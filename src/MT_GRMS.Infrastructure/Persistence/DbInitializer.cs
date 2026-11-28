@@ -798,20 +798,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS ""IX_OutboxMessages_TenantId_IdempotencyKey""
                 SET ""NormalizedEmail"" = LOWER(TRIM(""Email""))
                 WHERE ""NormalizedEmail"" = '' AND ""Email"" IS NOT NULL AND TRIM(""Email"") <> '';
 
-                CREATE TABLE IF NOT EXISTS ""RegistrationOtpChallenges"" (
-                    ""Key"" character varying(120) NOT NULL PRIMARY KEY,
-                    ""NormalizedEmail"" character varying(100) NOT NULL,
-                    ""OtpHash"" character varying(64) NOT NULL,
-                    ""Intent"" character varying(20) NOT NULL,
-                    ""RequestFingerprint"" character varying(64) NOT NULL,
-                    ""State"" character varying(20) NOT NULL,
-                    ""ReservedByIdempotencyKey"" character varying(120) NULL,
-                    ""ExpiresAtUtc"" timestamp with time zone NOT NULL,
-                    ""FailedAttempts"" integer NOT NULL DEFAULT 0,
-                    ""CreatedAtUtc"" timestamp with time zone NOT NULL DEFAULT (NOW() AT TIME ZONE 'UTC'),
-                    ""UpdatedAtUtc"" timestamp with time zone NOT NULL DEFAULT (NOW() AT TIME ZONE 'UTC')
-                );
-                CREATE INDEX IF NOT EXISTS ""IX_RegistrationOtpChallenges_NormalizedEmail_State"" ON ""RegistrationOtpChallenges"" (""NormalizedEmail"", ""State"");
+                DROP TABLE IF EXISTS ""RegistrationOtpChallenges"";
 
                 CREATE TABLE IF NOT EXISTS ""WalletTransactions"" (
                     ""Id"" character varying(50) NOT NULL PRIMARY KEY,
