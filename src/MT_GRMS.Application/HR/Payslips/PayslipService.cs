@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using MT_GRMS.Application.Cashbook;
 using MT_GRMS.Application.Common;
@@ -103,10 +105,17 @@ public class PayslipService : IPayslipService
                 $"Không có nhân viên nào có ca làm việc trong kỳ tháng {month:D2}/{year} để khởi tạo hoặc tính lại bảng lương.");
         }
 
-        var payslipCountInMonth = await _payslipRepository.GetCountByPeriodMonthAsync(request.PeriodMonth, cancellationToken);
+        var maxExistingSeq = existingPayslips
+            .Select(p => ParsePayslipCodeSequence(p.PayslipCode))
+            .DefaultIfEmpty(0)
+            .Max();
+        var payslipCountInMonth = Math.Max(
+            await _payslipRepository.GetMaxSequenceByPeriodMonthAsync(request.PeriodMonth, cancellationToken),
+            maxExistingSeq);
         var defaultCalendarStandardDays = CalculateCalendarStandardDays(year, month);
         var resultList = new List<Payslip>();
         var periodMonthShort = request.PeriodMonth.Replace("-", "").Substring(2);
+        var tenantTag = BuildTenantTag(_tenantContext.CurrentTenantId);
 
         foreach (var emp in employees)
         {
@@ -308,7 +317,7 @@ public class PayslipService : IPayslipService
             else
             {
                 payslipCountInMonth++;
-                var payslipCode = $"PL-{periodMonthShort}-{payslipCountInMonth:D4}";
+                var payslipCode = $"PL-{periodMonthShort}-{tenantTag}-{payslipCountInMonth:D4}";
 
                 payslip = new Payslip
                 {
@@ -1136,5 +1145,22 @@ public class PayslipService : IPayslipService
             OtSunday: p.Employee?.OtSunday ?? "200%",
             InsuranceBaseSalary: p.InsuranceBaseSalary
         );
+    }
+
+    private static int ParsePayslipCodeSequence(string? payslipCode)
+    {
+        if (string.IsNullOrWhiteSpace(payslipCode)) return 0;
+        var dashIdx = payslipCode.LastIndexOf('-');
+        return dashIdx >= 0 && dashIdx + 1 < payslipCode.Length
+            && int.TryParse(payslipCode.AsSpan(dashIdx + 1), out var seq)
+            ? seq
+            : 0;
+    }
+
+    private static string BuildTenantTag(string? tenantId)
+    {
+        var normalized = (tenantId ?? string.Empty).Trim().ToUpperInvariant();
+        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(normalized));
+        return Convert.ToHexString(hash.AsSpan(0, 3));
     }
 }

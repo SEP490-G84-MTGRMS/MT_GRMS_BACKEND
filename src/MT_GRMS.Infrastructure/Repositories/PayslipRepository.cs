@@ -136,4 +136,29 @@ public class PayslipRepository : IPayslipRepository
             .CountAsync(cancellationToken);
     }
 
+    public async Task<int> GetMaxSequenceByPeriodMonthAsync(string periodMonth, CancellationToken cancellationToken = default)
+    {
+        var codes = await _context.Payslips
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .Where(p => p.TenantId == _tenantContext.CurrentTenantId && p.PeriodMonth == periodMonth)
+            .Select(p => p.PayslipCode)
+            .ToListAsync(cancellationToken);
+
+        var maxSeq = 0;
+        foreach (var code in codes)
+        {
+            if (string.IsNullOrWhiteSpace(code)) continue;
+            var dashIdx = code.LastIndexOf('-');
+            if (dashIdx >= 0 && dashIdx + 1 < code.Length
+                && int.TryParse(code.AsSpan(dashIdx + 1), out var seq)
+                && seq > maxSeq)
+            {
+                maxSeq = seq;
+            }
+        }
+
+        return maxSeq;
+    }
+
 }

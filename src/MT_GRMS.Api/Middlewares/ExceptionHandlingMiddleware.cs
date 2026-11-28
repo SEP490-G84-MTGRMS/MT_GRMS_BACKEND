@@ -117,6 +117,7 @@ public class ExceptionHandlingMiddleware
                     var c when c != null && c.Contains("IX_Users_UserName", StringComparison.OrdinalIgnoreCase) => "Tên đăng nhập hoặc số điện thoại này đã tồn tại.",
                     var c when c != null && c.Contains("IX_Tenants", StringComparison.OrdinalIgnoreCase) => "Tên cửa hàng hoặc mã cửa hàng đã tồn tại.",
                     var c when c != null && c.Contains("IX_Branches", StringComparison.OrdinalIgnoreCase) => "Mã chi nhánh bị trùng lặp trong cửa hàng.",
+                    var c when c != null && c.Contains("IX_Payslips", StringComparison.OrdinalIgnoreCase) => "Bảng lương kỳ này đang được khởi tạo hoặc mã phiếu lương bị trùng. Vui lòng tải lại trang và thử lại.",
                     _ => "Dữ liệu bị trùng lặp trong hệ thống (vi phạm ràng buộc duy nhất)."
                 };
                 apiResponse = ApiResponse<object>.Fail("DUPLICATE_KEY", friendlyMsg, statusCode);
