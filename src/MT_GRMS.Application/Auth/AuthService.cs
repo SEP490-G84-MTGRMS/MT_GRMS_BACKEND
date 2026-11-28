@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
 using System.Security.Cryptography;
@@ -29,21 +28,11 @@ public class AuthService : IAuthService
     private const int MaxSendOtpPerWindow = 5;
     private static readonly TimeSpan SendOtpRateLimitWindow = TimeSpan.FromMinutes(10);
 
-    private sealed record LoginOtpEntry(string UserId, string? TenantCode, string OtpCode, DateTime ExpiresAtUtc, int FailedAttempts = 0);
-    private sealed record TwoFactorSettingsEntry(string UserId, bool Enabled, string OtpCode, DateTime ExpiresAtUtc, int FailedAttempts = 0);
-
-    private static readonly ConcurrentDictionary<string, RegistrationOtpState> RegistrationOtpStore = new();
-    private static readonly ConcurrentDictionary<string, Queue<DateTime>> RegistrationOtpSendWindows = new();
-    private static readonly object InMemoryOtpSync = new();
-    private static readonly ConcurrentDictionary<string, LoginOtpEntry> LoginOtpStore = new();
-    private static readonly ConcurrentDictionary<string, TwoFactorSettingsEntry> TwoFactorSettingsStore = new();
-    private static readonly ConcurrentDictionary<string, int> PasswordResetFailedAttempts = new();
-
     private readonly IUserRepository _userRepository;
     private readonly IConfiguration? _configuration;
     private readonly IPasswordHasher _passwordHasher;
     private readonly IEmailService? _emailService;
-    private readonly IRegistrationOtpStore? _registrationOtpStore;
+    private readonly IRegistrationOtpStore _otpStore;
     private readonly IEmployeeRepository? _employeeRepository;
     private readonly Admin.Services.IPlatformSettingService? _platformSettingService;
 
@@ -60,7 +49,7 @@ public class AuthService : IAuthService
         _configuration = configuration;
         _passwordHasher = passwordHasher ?? new PasswordHasher();
         _emailService = emailService;
-        _registrationOtpStore = registrationOtpStore;
+        _otpStore = registrationOtpStore ?? new FallbackInMemoryOtpStore();
         _employeeRepository = employeeRepository;
         _platformSettingService = platformSettingService;
     }
@@ -106,12 +95,13 @@ public class AuthService : IAuthService
         var tempToken = $"otp_login_{Guid.NewGuid():N}";
         var expiresAtUtc = DateTime.UtcNow.AddMinutes(5);
 
-        LoginOtpStore[tempToken] = new LoginOtpEntry(
+        await _otpStore.SetLoginOtpAsync(new LoginOtpState(
+            TempToken: tempToken,
             UserId: user.Id,
             TenantCode: request.TenantCode,
             OtpCode: otpCode,
             ExpiresAtUtc: expiresAtUtc,
-            FailedAttempts: 0);
+            FailedAttempts: 0), cancellationToken);
 
         var isRealEmailSent = false;
         if (_emailService != null)
@@ -122,7 +112,7 @@ public class AuthService : IAuthService
         var isDevelopment = string.Equals(_configuration?["ASPNETCORE_ENVIRONMENT"], "Development", StringComparison.OrdinalIgnoreCase);
         if (!isRealEmailSent && !isDevelopment)
         {
-            LoginOtpStore.TryRemove(tempToken, out _);
+            await _otpStore.RemoveLoginOtpAsync(tempToken, cancellationToken);
             throw new InvalidOperationException("Không thể gửi mã xác thực. Vui lòng thử lại sau.");
         }
 
@@ -149,33 +139,32 @@ public class AuthService : IAuthService
         AuthRequestValidation.EnsureValid(new VerifyLoginOtpRequestValidator(), request);
 
         var tempToken = request.TempToken.Trim();
-        if (!LoginOtpStore.TryGetValue(tempToken, out var entry))
+        var entry = await _otpStore.GetLoginOtpAsync(tempToken, cancellationToken);
+        if (entry == null)
         {
             throw new ArgumentException("Phiên xác thực OTP không tồn tại hoặc đã hết hạn. Vui lòng đăng nhập lại.");
         }
 
         if (entry.ExpiresAtUtc < DateTime.UtcNow)
         {
-            LoginOtpStore.TryRemove(tempToken, out _);
+            await _otpStore.RemoveLoginOtpAsync(tempToken, cancellationToken);
             throw new ArgumentException("Mã OTP đăng nhập đã hết hạn (quá 5 phút). Vui lòng đăng nhập lại để nhận mã mới.");
         }
 
         var cleanOtp = request.OtpCode.Trim();
         if (!string.Equals(entry.OtpCode, cleanOtp, StringComparison.Ordinal))
         {
-            var nextFailures = entry.FailedAttempts + 1;
+            var nextFailures = await _otpStore.IncrementLoginOtpFailureOrRemoveAsync(tempToken, MaxOtpFailedAttempts, cancellationToken);
             if (nextFailures >= MaxOtpFailedAttempts)
             {
-                LoginOtpStore.TryRemove(tempToken, out _);
                 throw new ArgumentException("Bạn đã nhập sai mã OTP quá 5 lần. Phiên xác thực đã bị hủy, vui lòng đăng nhập lại.");
             }
 
-            LoginOtpStore[tempToken] = entry with { FailedAttempts = nextFailures };
             throw new ArgumentException($"Mã xác thực Email OTP không chính xác (còn {MaxOtpFailedAttempts - nextFailures} lần thử).");
         }
 
         // Xóa mã OTP ngay sau khi xác thực thành công (One-Time-Use)
-        LoginOtpStore.TryRemove(tempToken, out _);
+        await _otpStore.RemoveLoginOtpAsync(tempToken, cancellationToken);
 
         var user = await _userRepository.GetByIdAsync(entry.UserId, cancellationToken)
             ?? throw new UnauthorizedAccessException("Tài khoản người dùng không tồn tại.");
@@ -198,12 +187,14 @@ public class AuthService : IAuthService
 
         var otp = RandomNumberGenerator.GetInt32(100000, 1000000).ToString();
         var token = $"otp_2fa_settings_{Guid.NewGuid():N}";
-        TwoFactorSettingsStore[token] = new TwoFactorSettingsEntry(user.Id, request.Enabled, otp, DateTime.UtcNow.AddMinutes(5));
+        await _otpStore.SetTwoFactorSettingsOtpAsync(
+            new TwoFactorSettingsOtpState(token, user.Id, request.Enabled, otp, DateTime.UtcNow.AddMinutes(5)),
+            cancellationToken);
         var sent = _emailService != null && await _emailService.SendTwoFactorSettingsOtpAsync(user.Email, user.FullName, otp, cancellationToken);
         var isDevelopment = string.Equals(_configuration?["ASPNETCORE_ENVIRONMENT"], "Development", StringComparison.OrdinalIgnoreCase);
         if (!sent && !isDevelopment)
         {
-            TwoFactorSettingsStore.TryRemove(token, out _);
+            await _otpStore.RemoveTwoFactorSettingsOtpAsync(token, cancellationToken);
             throw new InvalidOperationException("Không thể gửi mã xác thực. Vui lòng thử lại sau.");
         }
         return new TwoFactorChallengeResponse(token, MaskEmailDisplay(user.Email), 300, isDevelopment && !sent ? otp : null);
@@ -211,7 +202,8 @@ public class AuthService : IAuthService
 
     public async Task<TwoFactorStatusResponse> ConfirmTwoFactorChallengeAsync(string userId, TwoFactorConfirmRequest request, CancellationToken cancellationToken = default)
     {
-        if (!TwoFactorSettingsStore.TryRemove(request.ChallengeToken.Trim(), out var challenge) || challenge.UserId != userId)
+        var challenge = await _otpStore.TakeTwoFactorSettingsOtpAsync(request.ChallengeToken.Trim(), cancellationToken);
+        if (challenge == null || challenge.UserId != userId)
             throw new UnauthorizedAccessException("Phiên xác thực không hợp lệ hoặc đã được sử dụng.");
         if (challenge.ExpiresAtUtc < DateTime.UtcNow || !string.Equals(challenge.OtpCode, request.OtpCode.Trim(), StringComparison.Ordinal))
             throw new ArgumentException("Mã xác thực không chính xác hoặc đã hết hạn.");
@@ -254,8 +246,7 @@ public class AuthService : IAuthService
 
         user.PasswordHash = _passwordHasher.HashPassword(request.NewPassword);
         user.SecurityStamp = Guid.NewGuid().ToString("N");
-        user.PasswordResetOtp = null;
-        user.OtpExpiry = null;
+        await _otpStore.RemovePasswordResetOtpAsync(user.Id, cancellationToken);
 
         return await IssueLoginSessionAsync(user, null, cancellationToken);
     }
@@ -597,59 +588,20 @@ public class AuthService : IAuthService
             throw new ArgumentException("Số điện thoại hoặc email đã được đăng ký trong hệ thống.");
         }
 
-        var challenge = await GetRegistrationOtpAsync(request.ChallengeId, userEmail, cancellationToken);
-        if (challenge == null)
-        {
-            throw new ArgumentException("OTP_REQUIRED: Mã xác thực OTP không tồn tại hoặc đã hết hạn. Vui lòng bấm gửi lại mã.");
-        }
+        var (challengeId, idempotencyKey) = await ValidateAndReserveRegistrationOtpAsync(
+            request, userEmail, normalizedPhone, cancellationToken);
 
-        var utcNow = DateTime.UtcNow;
-        if (challenge.ExpiresAtUtc <= utcNow)
-        {
-            await RemoveRegistrationOtpAsync(challenge.ChallengeId, cancellationToken);
-            throw new ArgumentException("OTP_EXPIRED: Mã xác thực OTP đã hết hạn (quá 5 phút). Vui lòng yêu cầu gửi lại mã mới.");
-        }
+        var cleanSlug = BuildCleanSlug(request.StoreName);
+        var uniqueSuffix = Guid.NewGuid().ToString("N")[..8];
+        var idSlug = cleanSlug.Length > 30 ? cleanSlug[..30].TrimEnd('-') : cleanSlug;
+        var subSlug = cleanSlug.Length > 80 ? cleanSlug[..80].TrimEnd('-') : cleanSlug;
+        var codePrefix = cleanSlug.Length > 11 ? cleanSlug[..11].TrimEnd('-') : cleanSlug;
+        if (string.IsNullOrEmpty(idSlug)) idSlug = "tiemmoi";
+        if (string.IsNullOrEmpty(subSlug)) subSlug = "tiemmoi";
+        if (string.IsNullOrEmpty(codePrefix)) codePrefix = "tiemmoi";
 
-        if (!string.Equals(challenge.NormalizedEmail, userEmail, StringComparison.Ordinal))
-        {
-            throw new ArgumentException("OTP_EMAIL_MISMATCH: Email đăng ký không khớp với yêu cầu OTP ban đầu.");
-        }
-
-        var expectedIntent = request.StartTrial ? "TRIAL" : "NO_PLAN";
-        if (!string.Equals(challenge.Intent, "ANY", StringComparison.OrdinalIgnoreCase) &&
-            !string.Equals(challenge.Intent, expectedIntent, StringComparison.OrdinalIgnoreCase))
-        {
-            throw new ArgumentException("OTP_INTENT_MISMATCH: Mã OTP không khớp với luồng đăng ký hiện tại. Vui lòng yêu cầu gửi lại mã mới.");
-        }
-
-        var expectedFingerprint = ComputeRegistrationFingerprint(userEmail, normalizedPhone, request.StoreName);
-        if (!string.IsNullOrWhiteSpace(challenge.RequestFingerprint) &&
-            !string.Equals(challenge.RequestFingerprint, expectedFingerprint, StringComparison.Ordinal))
-        {
-            throw new ArgumentException("OTP_FINGERPRINT_MISMATCH: Thông tin đăng ký đã thay đổi sau khi gửi OTP. Vui lòng yêu cầu gửi lại mã mới.");
-        }
-
-        await VerifyChallengeOtpHashAsync(challenge, request.OtpCode ?? throw new ArgumentException("Vui lòng nhập mã OTP."), cancellationToken);
-
-        var idempotencyKey = string.IsNullOrWhiteSpace(request.IdempotencyKey)
-            ? $"reg_{Guid.NewGuid():N}"
-            : request.IdempotencyKey.Trim();
-
-        var reserved = await TryReserveRegistrationOtpAsync(challenge.ChallengeId, idempotencyKey, utcNow, cancellationToken);
-        if (!reserved)
-        {
-            throw new InvalidOperationException("OTP_ALREADY_USED: Mã xác thực OTP đang được xử lý hoặc đã được sử dụng.");
-        }
-
-        var rawSlug = request.StoreName.Trim().ToLowerInvariant()
-            .Replace(" ", "-")
-            .Replace(".", "-")
-            .Replace("/", "-");
-        var cleanSlug = Regex.Replace(rawSlug, @"[^a-z0-9\-]", "");
-        if (string.IsNullOrWhiteSpace(cleanSlug)) cleanSlug = "tiemmoi";
-        var uniqueSuffix = DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString("x");
-        var tenantId = $"tenant_{cleanSlug}_{uniqueSuffix}";
-        var tenantCode = $"{cleanSlug.ToUpperInvariant()}-{uniqueSuffix.ToUpperInvariant()}";
+        var tenantId = $"tenant_{idSlug}_{uniqueSuffix}";
+        var tenantCode = $"{codePrefix.ToUpperInvariant()}-{uniqueSuffix.ToUpperInvariant()}";
 
         var trialStartedAt = request.StartTrial ? DateTime.UtcNow : (DateTime?)null;
         int trialDays = 3;
@@ -670,8 +622,8 @@ public class AuthService : IAuthService
         {
             Id = tenantId,
             Name = request.StoreName.Trim(),
-            Subdomain = $"{cleanSlug}-{uniqueSuffix}",
-            Code = tenantCode.Length > 20 ? tenantCode.Substring(0, 20) : tenantCode,
+            Subdomain = $"{subSlug}-{uniqueSuffix}",
+            Code = tenantCode,
             Hotline = normalizedPhone,
             Status = "ACTIVE",
             CurrentPlan = request.StartTrial ? "TRIAL" : null,
@@ -711,7 +663,7 @@ public class AuthService : IAuthService
             Id = Guid.NewGuid(),
             TenantId = tenantId,
             BranchCode = "BR-01",
-            Name = $"Cơ sở 1",
+            Name = "Cơ sở 1",
             Phone = normalizedPhone,
             IsHeadquarter = true,
             IsActive = true
@@ -729,7 +681,7 @@ public class AuthService : IAuthService
             NewValuesJson = JsonSerializer.Serialize(new
             {
                 idempotencyKey,
-                challengeId = challenge.ChallengeId,
+                challengeId,
                 startTrial = request.StartTrial,
                 subscriptionStatus = tenant.SubscriptionStatus,
                 trialStartedAt = tenant.TrialStartedAt,
@@ -743,11 +695,11 @@ public class AuthService : IAuthService
         }
         catch
         {
-            await ReleaseRegistrationOtpReservationAsync(challenge.ChallengeId, idempotencyKey, DateTime.UtcNow, cancellationToken);
+            await ReleaseRegistrationOtpReservationAsync(challengeId, idempotencyKey, DateTime.UtcNow, cancellationToken);
             throw;
         }
 
-        await ConsumeRegistrationOtpAsync(challenge.ChallengeId, idempotencyKey, cancellationToken);
+        await ConsumeRegistrationOtpAsync(challengeId, idempotencyKey, cancellationToken);
 
         var expiresMinutes = int.TryParse(_configuration?["Jwt:ExpiresMinutes"], out var parsedMins) && parsedMins > 0 ? parsedMins : 15;
         var expiresAt = DateTime.UtcNow.AddMinutes(expiresMinutes);
@@ -773,6 +725,74 @@ public class AuthService : IAuthService
             User: userInfo,
             RefreshExpiresAt: user.RefreshTokenExpiryTime
         );
+    }
+
+    private async Task<(string ChallengeId, string IdempotencyKey)> ValidateAndReserveRegistrationOtpAsync(
+        RegisterTenantRequest request,
+        string userEmail,
+        string normalizedPhone,
+        CancellationToken cancellationToken)
+    {
+        var challenge = await GetRegistrationOtpAsync(request.ChallengeId, userEmail, cancellationToken)
+            ?? throw new ArgumentException("OTP_REQUIRED: Mã xác thực OTP không tồn tại hoặc đã hết hạn. Vui lòng bấm gửi lại mã.");
+
+        var utcNow = DateTime.UtcNow;
+        if (challenge.ExpiresAtUtc <= utcNow)
+        {
+            await RemoveRegistrationOtpAsync(challenge.ChallengeId, cancellationToken);
+            throw new ArgumentException("OTP_EXPIRED: Mã xác thực OTP đã hết hạn (quá 5 phút). Vui lòng yêu cầu gửi lại mã mới.");
+        }
+
+        if (!string.Equals(challenge.NormalizedEmail, userEmail, StringComparison.Ordinal))
+        {
+            throw new ArgumentException("OTP_EMAIL_MISMATCH: Email đăng ký không khớp với yêu cầu OTP ban đầu.");
+        }
+
+        var expectedIntent = request.StartTrial ? "TRIAL" : "NO_PLAN";
+        if (!string.Equals(challenge.Intent, "ANY", StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(challenge.Intent, expectedIntent, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new ArgumentException("OTP_INTENT_MISMATCH: Mã OTP không khớp với luồng đăng ký hiện tại. Vui lòng yêu cầu gửi lại mã mới.");
+        }
+
+        var expectedFingerprint = ComputeRegistrationFingerprint(userEmail, normalizedPhone, request.StoreName);
+        if (!string.IsNullOrWhiteSpace(challenge.RequestFingerprint) &&
+            !string.Equals(challenge.RequestFingerprint, expectedFingerprint, StringComparison.Ordinal))
+        {
+            throw new ArgumentException("OTP_FINGERPRINT_MISMATCH: Thông tin đăng ký đã thay đổi sau khi gửi OTP. Vui lòng yêu cầu gửi lại mã mới.");
+        }
+
+        await VerifyChallengeOtpHashAsync(challenge, request.OtpCode ?? throw new ArgumentException("Vui lòng nhập mã OTP."), cancellationToken);
+
+        var idempotencyKey = string.IsNullOrWhiteSpace(request.IdempotencyKey)
+            ? $"reg_{Guid.NewGuid():N}"
+            : request.IdempotencyKey.Trim();
+
+        var reserved = await TryReserveRegistrationOtpAsync(challenge.ChallengeId, idempotencyKey, utcNow, cancellationToken);
+        if (!reserved)
+        {
+            throw new InvalidOperationException("OTP_ALREADY_USED: Mã xác thực OTP đang được xử lý hoặc đã được sử dụng.");
+        }
+
+        return (challenge.ChallengeId, idempotencyKey);
+    }
+
+    private static string BuildCleanSlug(string storeName)
+    {
+        var normalized = storeName.Trim().ToLowerInvariant()
+            .Replace('đ', 'd')
+            .Normalize(System.Text.NormalizationForm.FormD);
+        var sb = new System.Text.StringBuilder(normalized.Length);
+        foreach (var ch in normalized)
+        {
+            if (System.Globalization.CharUnicodeInfo.GetUnicodeCategory(ch) != System.Globalization.UnicodeCategory.NonSpacingMark)
+            {
+                sb.Append(ch);
+            }
+        }
+
+        var slug = Regex.Replace(sb.ToString(), @"[^a-z0-9]+", "-").Trim('-');
+        return string.IsNullOrEmpty(slug) ? "tiemmoi" : slug;
     }
 
     /// <summary>
@@ -852,12 +872,11 @@ public class AuthService : IAuthService
         var targetEmail = string.IsNullOrWhiteSpace(user.Email) ? cleanInput : user.Email;
         var otpCode = RandomNumberGenerator.GetInt32(100000, 1000000).ToString();
 
-        user.PasswordResetOtp = HashPasswordResetOtp(user.Id, otpCode);
-        user.OtpExpiry = DateTime.UtcNow.AddMinutes(10);
-        PasswordResetFailedAttempts.TryRemove(user.Id, out _);
-
-        _userRepository.Update(user);
-        await _userRepository.SaveChangesAsync(cancellationToken);
+        await _otpStore.SetPasswordResetOtpAsync(new PasswordResetOtpState(
+            UserId: user.Id,
+            OtpHash: HashPasswordResetOtp(user.Id, otpCode),
+            ExpiresAtUtc: DateTime.UtcNow.AddMinutes(5),
+            FailedAttempts: 0), cancellationToken);
 
         if (_emailService != null)
         {
@@ -885,33 +904,25 @@ public class AuthService : IAuthService
             throw new KeyNotFoundException("Mã xác thực OTP không hợp lệ hoặc đã hết hạn.");
         }
 
-        if (string.IsNullOrWhiteSpace(user.PasswordResetOtp) || user.OtpExpiry == null)
+        var otpEntry = await _otpStore.GetPasswordResetOtpAsync(user.Id, cancellationToken);
+        if (otpEntry == null)
         {
             throw new ArgumentException("OTP_INVALID: Mã xác thực OTP không hợp lệ, đã hết hạn hoặc chưa được yêu cầu.");
         }
 
-        if (user.OtpExpiry < DateTime.UtcNow)
+        if (otpEntry.ExpiresAtUtc < DateTime.UtcNow)
         {
-            user.PasswordResetOtp = null;
-            user.OtpExpiry = null;
-            PasswordResetFailedAttempts.TryRemove(user.Id, out _);
-            _userRepository.Update(user);
-            await _userRepository.SaveChangesAsync(cancellationToken);
-            throw new ArgumentException("OTP_EXPIRED: Mã OTP đã hết hạn sử dụng (quá 10 phút). Vui lòng yêu cầu mã mới.");
+            await _otpStore.RemovePasswordResetOtpAsync(user.Id, cancellationToken);
+            throw new ArgumentException("OTP_EXPIRED: Mã OTP đã hết hạn sử dụng (quá 5 phút). Vui lòng yêu cầu mã mới.");
         }
 
-        var expectedBytes = Encoding.UTF8.GetBytes(user.PasswordResetOtp.Trim());
+        var expectedBytes = Encoding.UTF8.GetBytes(otpEntry.OtpHash.Trim());
         var actualBytes = Encoding.UTF8.GetBytes(HashPasswordResetOtp(user.Id, cleanOtp));
         if (!CryptographicOperations.FixedTimeEquals(expectedBytes, actualBytes))
         {
-            var failures = PasswordResetFailedAttempts.AddOrUpdate(user.Id, 1, (_, count) => count + 1);
+            var failures = await _otpStore.IncrementPasswordResetOtpFailureOrRemoveAsync(user.Id, MaxOtpFailedAttempts, cancellationToken);
             if (failures >= MaxOtpFailedAttempts)
             {
-                user.PasswordResetOtp = null;
-                user.OtpExpiry = null;
-                PasswordResetFailedAttempts.TryRemove(user.Id, out _);
-                _userRepository.Update(user);
-                await _userRepository.SaveChangesAsync(cancellationToken);
                 throw new ArgumentException("OTP_ATTEMPTS_EXCEEDED: Bạn đã nhập sai mã OTP quá 5 lần. Vui lòng yêu cầu gửi lại mã mới.");
             }
 
@@ -953,9 +964,7 @@ public class AuthService : IAuthService
         user.SecurityStamp = Guid.NewGuid().ToString("N");
         user.RefreshToken = null;
         user.RefreshTokenExpiryTime = null;
-        user.PasswordResetOtp = null;
-        user.OtpExpiry = null;
-        PasswordResetFailedAttempts.TryRemove(user.Id, out _);
+        await _otpStore.RemovePasswordResetOtpAsync(user.Id, cancellationToken);
 
         _userRepository.Update(user);
         await _userRepository.SaveChangesAsync(cancellationToken);
@@ -1082,151 +1091,26 @@ public class AuthService : IAuthService
         }
     }
 
-    private async Task CreateRegistrationOtpAsync(RegistrationOtpState state, CancellationToken cancellationToken)
-    {
-        if (_registrationOtpStore != null)
-        {
-            await _registrationOtpStore.CreateAsync(state, cancellationToken);
-            return;
-        }
+    private Task CreateRegistrationOtpAsync(RegistrationOtpState state, CancellationToken cancellationToken)
+        => _otpStore.CreateAsync(state, cancellationToken);
 
-        lock (InMemoryOtpSync)
-        {
-            foreach (var oldKey in RegistrationOtpStore.Where(kvp =>
-                         kvp.Value.NormalizedEmail == state.NormalizedEmail &&
-                         kvp.Value.State != RegistrationOtpStates.Consumed).Select(kvp => kvp.Key).ToList())
-            {
-                RegistrationOtpStore.TryRemove(oldKey, out _);
-            }
-            RegistrationOtpStore[state.ChallengeId] = state;
-        }
-    }
+    private Task<RegistrationOtpState?> GetRegistrationOtpAsync(string? challengeId, string normalizedEmail, CancellationToken cancellationToken)
+        => _otpStore.GetAsync(challengeId, normalizedEmail, cancellationToken);
 
-    private async Task<RegistrationOtpState?> GetRegistrationOtpAsync(string? challengeId, string normalizedEmail, CancellationToken cancellationToken)
-    {
-        if (_registrationOtpStore != null)
-        {
-            return await _registrationOtpStore.GetAsync(challengeId, normalizedEmail, cancellationToken);
-        }
+    private Task<bool> TryReserveRegistrationOtpAsync(string challengeId, string idempotencyKey, DateTime utcNow, CancellationToken cancellationToken)
+        => _otpStore.TryReserveAsync(challengeId, idempotencyKey, utcNow, cancellationToken);
 
-        lock (InMemoryOtpSync)
-        {
-            if (!string.IsNullOrWhiteSpace(challengeId))
-            {
-                return RegistrationOtpStore.TryGetValue(challengeId, out var found) ? found : null;
-            }
+    private Task ReleaseRegistrationOtpReservationAsync(string challengeId, string idempotencyKey, DateTime utcNow, CancellationToken cancellationToken)
+        => _otpStore.ReleaseReservationAsync(challengeId, idempotencyKey, utcNow, cancellationToken);
 
-            return RegistrationOtpStore.Values
-                .Where(x => x.NormalizedEmail == normalizedEmail && x.State != RegistrationOtpStates.Consumed)
-                .OrderByDescending(x => x.ExpiresAtUtc)
-                .FirstOrDefault();
-        }
-    }
+    private Task ConsumeRegistrationOtpAsync(string challengeId, string idempotencyKey, CancellationToken cancellationToken)
+        => _otpStore.ConsumeAsync(challengeId, idempotencyKey, cancellationToken);
 
-    private async Task<bool> TryReserveRegistrationOtpAsync(string challengeId, string idempotencyKey, DateTime utcNow, CancellationToken cancellationToken)
-    {
-        if (_registrationOtpStore != null)
-        {
-            return await _registrationOtpStore.TryReserveAsync(challengeId, idempotencyKey, utcNow, cancellationToken);
-        }
+    private Task<int> IncrementRegistrationOtpFailureAsync(string challengeId, int maxAttempts, CancellationToken cancellationToken)
+        => _otpStore.IncrementFailureOrRemoveAsync(challengeId, maxAttempts, cancellationToken);
 
-        lock (InMemoryOtpSync)
-        {
-            if (!RegistrationOtpStore.TryGetValue(challengeId, out var row) || row.ExpiresAtUtc <= utcNow)
-                return false;
-
-            if (row.State == RegistrationOtpStates.Pending ||
-                (row.State == RegistrationOtpStates.Reserved && row.ReservedByIdempotencyKey == idempotencyKey))
-            {
-                RegistrationOtpStore[challengeId] = row with
-                {
-                    State = RegistrationOtpStates.Reserved,
-                    ReservedByIdempotencyKey = idempotencyKey
-                };
-                return true;
-            }
-
-            return false;
-        }
-    }
-
-    private async Task ReleaseRegistrationOtpReservationAsync(string challengeId, string idempotencyKey, DateTime utcNow, CancellationToken cancellationToken)
-    {
-        if (_registrationOtpStore != null)
-        {
-            await _registrationOtpStore.ReleaseReservationAsync(challengeId, idempotencyKey, utcNow, cancellationToken);
-            return;
-        }
-
-        lock (InMemoryOtpSync)
-        {
-            if (RegistrationOtpStore.TryGetValue(challengeId, out var row) &&
-                row.State == RegistrationOtpStates.Reserved &&
-                row.ReservedByIdempotencyKey == idempotencyKey &&
-                row.ExpiresAtUtc > utcNow)
-            {
-                RegistrationOtpStore[challengeId] = row with
-                {
-                    State = RegistrationOtpStates.Pending,
-                    ReservedByIdempotencyKey = null
-                };
-            }
-        }
-    }
-
-    private async Task ConsumeRegistrationOtpAsync(string challengeId, string idempotencyKey, CancellationToken cancellationToken)
-    {
-        if (_registrationOtpStore != null)
-        {
-            await _registrationOtpStore.ConsumeAsync(challengeId, idempotencyKey, cancellationToken);
-            return;
-        }
-
-        lock (InMemoryOtpSync)
-        {
-            if (RegistrationOtpStore.TryGetValue(challengeId, out var row) &&
-                row.State == RegistrationOtpStates.Reserved &&
-                row.ReservedByIdempotencyKey == idempotencyKey)
-            {
-                RegistrationOtpStore[challengeId] = row with { State = RegistrationOtpStates.Consumed };
-            }
-        }
-    }
-
-    private async Task<int> IncrementRegistrationOtpFailureAsync(string challengeId, int maxAttempts, CancellationToken cancellationToken)
-    {
-        if (_registrationOtpStore != null)
-        {
-            return await _registrationOtpStore.IncrementFailureOrRemoveAsync(challengeId, maxAttempts, cancellationToken);
-        }
-
-        lock (InMemoryOtpSync)
-        {
-            if (!RegistrationOtpStore.TryGetValue(challengeId, out var row))
-                return maxAttempts;
-
-            var next = row.FailedAttempts + 1;
-            if (next >= maxAttempts)
-            {
-                RegistrationOtpStore.TryRemove(challengeId, out _);
-            }
-            else
-            {
-                RegistrationOtpStore[challengeId] = row with { FailedAttempts = next };
-            }
-            return next;
-        }
-    }
-
-    private async Task RemoveRegistrationOtpAsync(string challengeId, CancellationToken cancellationToken)
-    {
-        if (_registrationOtpStore != null)
-        {
-            await _registrationOtpStore.RemoveAsync(challengeId, cancellationToken);
-            return;
-        }
-        RegistrationOtpStore.TryRemove(challengeId, out _);
-    }
+    private Task RemoveRegistrationOtpAsync(string challengeId, CancellationToken cancellationToken)
+        => _otpStore.RemoveAsync(challengeId, cancellationToken);
 
     private bool IsDevelopmentEnvironment()
     {
@@ -1254,23 +1138,11 @@ public class AuthService : IAuthService
         }
     }
 
-    private static void EnforceSendOtpIdentifierRateLimit(string normalizedEmail)
+    private void EnforceSendOtpIdentifierRateLimit(string normalizedEmail)
     {
-        var now = DateTime.UtcNow;
-        var queue = RegistrationOtpSendWindows.GetOrAdd(normalizedEmail, _ => new Queue<DateTime>());
-        lock (queue)
+        if (!_otpStore.TryAcquireSendSlot(normalizedEmail, MaxSendOtpPerWindow, SendOtpRateLimitWindow, DateTime.UtcNow))
         {
-            while (queue.Count > 0 && now - queue.Peek() > SendOtpRateLimitWindow)
-            {
-                queue.Dequeue();
-            }
-
-            if (queue.Count >= MaxSendOtpPerWindow)
-            {
-                throw new InvalidOperationException("RATE_LIMIT_EXCEEDED: Bạn đã yêu cầu gửi mã OTP quá nhiều lần. Vui lòng thử lại sau ít phút.");
-            }
-
-            queue.Enqueue(now);
+            throw new InvalidOperationException("RATE_LIMIT_EXCEEDED: Bạn đã yêu cầu gửi mã OTP quá nhiều lần. Vui lòng thử lại sau ít phút.");
         }
     }
 
