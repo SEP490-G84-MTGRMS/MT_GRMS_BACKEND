@@ -176,33 +176,16 @@ public class BranchService : IBranchService
         if (string.IsNullOrWhiteSpace(request.BranchCode))
             throw new BusinessException("INVALID_INPUT", "Mã chi nhánh không được để trống.");
 
-        var name = request.Name?.Trim();
-        if (name is null || name.Length < 2)
-            throw new BusinessException("INVALID_INPUT", "Tên chi nhánh phải có ít nhất 2 ký tự.");
-
         var code = request.BranchCode.Trim().ToUpperInvariant();
-        var address = request.Address?.Trim();
-        var phone = request.Phone?.Trim();
-        var email = request.Email?.Trim();
-        var managerName = request.ManagerName?.Trim();
-
         if (code.Length > 30)
             throw new BusinessException("INVALID_INPUT", "Mã chi nhánh không được vượt quá 30 ký tự.");
-        if (name.Length > 150)
-            throw new BusinessException("INVALID_INPUT", "Tên chi nhánh không được vượt quá 150 ký tự.");
-        if (string.IsNullOrEmpty(address))
-            throw new BusinessException("INVALID_INPUT", "Vui lòng nhập địa chỉ chi nhánh.");
-        if (address.Length > 255)
-            throw new BusinessException("INVALID_INPUT", "Địa chỉ chi nhánh không được vượt quá 255 ký tự.");
-        if (!string.IsNullOrEmpty(phone) && (phone.Length > 20
-            || !Regex.IsMatch(phone, @"^\+?[0-9][0-9 .-]*[0-9]$")
-            || phone.Count(c => c is >= '0' and <= '9') is < 8 or > 15))
-            throw new BusinessException("INVALID_INPUT", "Hotline phải có 8–15 chữ số và không vượt quá 20 ký tự. Có thể dùng dấu + ở đầu, dấu cách, dấu chấm hoặc dấu gạch ngang.");
-        if (!string.IsNullOrEmpty(email) && (email.Length > 150
-            || !Regex.IsMatch(email, @"^[A-Za-z0-9!#$%&'*+/=?^_\x60{|}~-]+(?:\.[A-Za-z0-9!#$%&'*+/=?^_\x60{|}~-]+)*@(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.)+[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$")))
-            throw new BusinessException("INVALID_INPUT", "Email phải đúng định dạng và không vượt quá 150 ký tự.");
-        if (managerName?.Length > 150)
-            throw new BusinessException("INVALID_INPUT", "Tên quản lý không được vượt quá 150 ký tự.");
+
+        var (name, address, phone, email, managerName) = ValidateAndNormalizeBranchFields(
+            request.Name,
+            request.Address,
+            request.Phone,
+            request.Email,
+            request.ManagerName);
 
         // 1. Kiểm tra trùng mã chi nhánh
         if (await _branchRepo.ExistsByCodeAsync(code, cancellationToken))
@@ -225,9 +208,9 @@ public class BranchService : IBranchService
             BranchCode = code,
             Name = name,
             Address = address,
-            Phone = string.IsNullOrEmpty(phone) ? null : phone,
-            Email = string.IsNullOrEmpty(email) ? null : email,
-            ManagerName = string.IsNullOrEmpty(managerName) ? null : managerName,
+            Phone = phone,
+            Email = email,
+            ManagerName = managerName,
             IsHeadquarter = quota.UsedBranches == 0 || request.IsHeadquarter,
             IsActive = true,
             CreatedAt = DateTime.UtcNow
@@ -241,9 +224,12 @@ public class BranchService : IBranchService
 
     public async Task<BranchDto> UpdateBranchAsync(Guid id, UpdateBranchRequest request, CancellationToken cancellationToken = default)
     {
-        var name = request.Name?.Trim();
-        if (name is null || name.Length < 2)
-            throw new BusinessException("INVALID_INPUT", "Tên chi nhánh phải có ít nhất 2 ký tự.");
+        var (name, address, phone, email, managerName) = ValidateAndNormalizeBranchFields(
+            request.Name,
+            request.Address,
+            request.Phone,
+            request.Email,
+            request.ManagerName);
 
         var branch = await _branchRepo.GetByIdAsync(id, cancellationToken);
         if (branch == null || branch.IsDeleted)
@@ -265,10 +251,10 @@ public class BranchService : IBranchService
         }
 
         branch.Name = name;
-        branch.Address = request.Address?.Trim() ?? string.Empty;
-        branch.Phone = request.Phone?.Trim();
-        branch.Email = request.Email?.Trim();
-        branch.ManagerName = request.ManagerName?.Trim();
+        branch.Address = address;
+        branch.Phone = phone;
+        branch.Email = email;
+        branch.ManagerName = managerName;
         branch.IsHeadquarter = isOnlyBranch || request.IsHeadquarter;
         branch.UpdatedAt = DateTime.UtcNow;
 
@@ -276,6 +262,44 @@ public class BranchService : IBranchService
         await _unitOfWork.SaveChangesAsync(cancellationToken);
 
         return MapToDto(branch);
+    }
+
+    private static (string Name, string? Address, string? Phone, string? Email, string? ManagerName) ValidateAndNormalizeBranchFields(
+        string? rawName,
+        string? rawAddress,
+        string? rawPhone,
+        string? rawEmail,
+        string? rawManagerName)
+    {
+        var name = rawName?.Trim();
+        if (name is null || name.Length < 2)
+            throw new BusinessException("INVALID_INPUT", "Tên chi nhánh phải có ít nhất 2 ký tự.");
+        if (name.Length > 150)
+            throw new BusinessException("INVALID_INPUT", "Tên chi nhánh không được vượt quá 150 ký tự.");
+
+        var address = rawAddress?.Trim();
+        if (!string.IsNullOrEmpty(address) && address.Length > 255)
+            throw new BusinessException("INVALID_INPUT", "Địa chỉ chi nhánh không được vượt quá 255 ký tự.");
+
+        var phone = rawPhone?.Trim();
+        if (!string.IsNullOrEmpty(phone) && !Regex.IsMatch(phone, @"^(03|05|07|08|09)[0-9]{8}$"))
+            throw new BusinessException("INVALID_INPUT", "Số điện thoại phải gồm đúng 10 chữ số hợp lệ tại Việt Nam (bắt đầu bằng 03, 05, 07, 08 hoặc 09).");
+
+        var email = rawEmail?.Trim();
+        if (!string.IsNullOrEmpty(email) && (email.Length > 150
+            || !Regex.IsMatch(email, @"^[A-Za-z0-9!#$%&'*+/=?^_\x60{|}~-]+(?:\.[A-Za-z0-9!#$%&'*+/=?^_\x60{|}~-]+)*@(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.)+[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$")))
+            throw new BusinessException("INVALID_INPUT", "Email phải đúng định dạng và không vượt quá 150 ký tự.");
+
+        var managerName = rawManagerName?.Trim();
+        if (!string.IsNullOrEmpty(managerName) && managerName.Length > 150)
+            throw new BusinessException("INVALID_INPUT", "Tên quản lý không được vượt quá 150 ký tự.");
+
+        return (
+            name,
+            string.IsNullOrEmpty(address) ? null : address,
+            string.IsNullOrEmpty(phone) ? null : phone,
+            string.IsNullOrEmpty(email) ? null : email,
+            string.IsNullOrEmpty(managerName) ? null : managerName);
     }
 
     public Task<BranchDto> ToggleBranchStatusAsync(Guid id, UpdateBranchStatusRequest request, CancellationToken cancellationToken = default)

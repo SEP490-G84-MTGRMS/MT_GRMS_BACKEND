@@ -156,7 +156,7 @@ public class BranchManagementTests
     {
         // Arrange - Giảm bớt 1 chi nhánh để quota chưa đầy (4/5)
         _repo.Branches.RemoveAll(b => b.Code == "DC-01");
-        var req = new CreateBranchRequest("BR-NEW", "Chi nhánh Mới", "789 Phố Mới", "024.3768.9999", "Trần Văn Mới")
+        var req = new CreateBranchRequest("BR-NEW", "Chi nhánh Mới", "789 Phố Mới", "0912345678", "Trần Văn Mới")
         {
             Email = "branch.sales+alerts@mt-grms.vn"
         };
@@ -168,7 +168,7 @@ public class BranchManagementTests
         Assert.NotNull(result);
         Assert.Equal("BR-NEW", result.Code);
         Assert.Equal("Chi nhánh Mới", result.Name);
-        Assert.Equal("024.3768.9999", result.Phone);
+        Assert.Equal("0912345678", result.Phone);
         Assert.Equal("branch.sales+alerts@mt-grms.vn", result.Email);
         Assert.Equal("Active", result.Status);
     }
@@ -264,15 +264,55 @@ public class BranchManagementTests
     }
 
     [Theory]
-    [InlineData(" ", null, null)]
-    [InlineData("Hà Nội", "abc12345678", null)]
-    [InlineData("Hà Nội", "1234567", null)]
+    [InlineData("Hà Nội", "abc1234567", null)]
+    [InlineData("Hà Nội", "091234567", null)]
+    [InlineData("Hà Nội", "09123456789", null)]
+    [InlineData("Hà Nội", "0123456789", null)]
     [InlineData("Hà Nội", null, "owner@domain")]
     [InlineData("Hà Nội", null, "owner,sales@domain.com")]
-    public async Task CreateBranch_RejectsBlankAddressAndInvalidContact(string address, string? phone, string? email)
+    public async Task CreateBranch_RejectsInvalidContact(string? address, string? phone, string? email)
     {
         var request = new CreateBranchRequest("BR-NEW", "Chi nhánh mới", address) { Phone = phone, Email = email };
         var exception = await Assert.ThrowsAsync<BusinessException>(() => _service.CreateBranchAsync(request));
+        Assert.Equal("INVALID_INPUT", exception.ErrorCode);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    public async Task CreateAndUpdateBranch_AllowNullOrBlankAddress(string? address)
+    {
+        _repo.Branches.RemoveAll(b => b.Code == "DC-01");
+        var created = await _service.CreateBranchAsync(new CreateBranchRequest("BR-NULL-ADDR", "Chi nhánh không địa chỉ", address));
+        var stored = _repo.Branches.Single(b => b.Id == created.Id);
+        Assert.Null(stored.Address);
+
+        await _service.UpdateBranchAsync(created.Id, new UpdateBranchRequest("Chi nhánh cập nhật", address));
+        Assert.Null(stored.Address);
+    }
+
+    [Theory]
+    [InlineData("name", 151)]
+    [InlineData("address", 256)]
+    [InlineData("manager", 151)]
+    [InlineData("phone", 21)]
+    [InlineData("email", 151)]
+    public async Task UpdateBranch_RejectsValuesLongerThanDatabaseColumns(string field, int length)
+    {
+        var id = Guid.Parse("11111111-1111-1111-1111-111111111111");
+        var request = new UpdateBranchRequest("Chi nhánh hợp lệ", "Hà Nội");
+        var value = new string('a', length);
+        switch (field)
+        {
+            case "name": request.Name = value; break;
+            case "address": request.Address = value; break;
+            case "manager": request.ManagerName = value; break;
+            case "phone": request.Phone = "0" + new string('.', length - 9) + "12345678"; break;
+            case "email": request.Email = new string('a', length - 6) + "@x.com"; break;
+        }
+
+        var exception = await Assert.ThrowsAsync<BusinessException>(() => _service.UpdateBranchAsync(id, request));
         Assert.Equal("INVALID_INPUT", exception.ErrorCode);
     }
 
