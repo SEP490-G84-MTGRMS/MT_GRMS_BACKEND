@@ -10,6 +10,7 @@ using MT_GRMS.Domain.Entities.Sales;
 using MT_GRMS.Domain.Entities.Supplier;
 using MT_GRMS.Domain.Enums;
 using MT_GRMS.Infrastructure.Persistence;
+using MT_GRMS.Infrastructure.Repositories;
 
 namespace MT_GRMS.Infrastructure.Services;
 
@@ -97,19 +98,53 @@ public class TaxExportService : ITaxExportService
 
             // Tính doanh thu chi nhánh bằng 2 truy vấn gộp thay vì vòng lặp N+1 roundtrip lên Cloud DB
             var branchIds = branches.Select(b => b.Id).ToList();
-            var branchOrderStats = branchIds.Count > 0
+            var branchRawOrders = branchIds.Count > 0
                 ? await _context.Orders.AsNoTracking()
-                    .Where(o => branchIds.Contains(o.BranchId) && o.CreatedAt >= fromDateUtc && o.CreatedAt < toDateUtc)
-                    .GroupBy(o => o.BranchId)
-                    .Select(g => new
+                    .Where(o => branchIds.Contains(o.BranchId) &&
+                                o.CreatedAt >= fromDateUtc && o.CreatedAt < toDateUtc &&
+                                o.Status != "Cancelled")
+                    .Select(o => new
                     {
-                        BranchId = g.Key,
-                        Gross = g.Where(o => (o.PaymentStatus == "PAID" || o.PaymentStatus == "Paid" || o.PaymentStatus == "DEBT" || o.PaymentStatus == "Debt") && o.Status != "Cancelled").Sum(o => o.TotalAmount),
-                        Discount = g.Where(o => (o.PaymentStatus == "PAID" || o.PaymentStatus == "Paid" || o.PaymentStatus == "DEBT" || o.PaymentStatus == "Debt") && o.Status != "Cancelled").Sum(o => o.DiscountAmount),
-                        Returns = g.Sum(o => o.ReturnedAmount)
+                        o.BranchId,
+                        o.OrderCode,
+                        o.Note,
+                        o.PaymentStatus,
+                        o.TotalAmount,
+                        o.DiscountAmount,
+                        o.ReturnedAmount
                     })
                     .ToListAsync(cancellationToken)
                 : [];
+
+            var branchOrderStats = branchRawOrders
+                .GroupBy(o => o.BranchId)
+                .Select(g =>
+                {
+                    var validSales = g.Where(o =>
+                        o.PaymentStatus == "PAID" || o.PaymentStatus == "Paid" ||
+                        o.PaymentStatus == "DEBT" || o.PaymentStatus == "Debt").ToList();
+                    var validCodes = validSales.Select(o => o.OrderCode).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                    decimal returns = 0m;
+                    foreach (var ro in g.Where(o => o.ReturnedAmount > 0m))
+                    {
+                        var originCode = CogsCalculationHelper.ExtractExchangeOriginOrderCode(
+                            new Order { OrderCode = ro.OrderCode, Note = ro.Note });
+                        if (!string.IsNullOrEmpty(originCode) && validCodes.Contains(originCode))
+                        {
+                            continue;
+                        }
+                        returns += ro.ReturnedAmount;
+                    }
+
+                    return new
+                    {
+                        BranchId = g.Key,
+                        Gross = validSales.Sum(o => o.TotalAmount),
+                        Discount = validSales.Sum(o => o.DiscountAmount),
+                        Returns = returns
+                    };
+                })
+                .ToList();
 
             var branchManualStats = branchIds.Count > 0
                 ? await _context.CashbookEntries.AsNoTracking()
@@ -167,7 +202,7 @@ public class TaxExportService : ITaxExportService
         var needsOrdersForExport = !effectiveBookType.HasValue || effectiveBookType.Value != AccountingBookType.S3a_TaxObligation;
         var orders = needsOrdersForExport
             ? await baseOrderQuery
-                .Where(o => o.CreatedAt >= fromDateUtc && o.CreatedAt <= toDateUtc)
+                .Where(o => o.CreatedAt >= fromDateUtc && o.CreatedAt < toDateUtc)
                 .OrderBy(o => o.CreatedAt)
                 .ToListAsync(cancellationToken)
             : new List<Order>();
@@ -206,7 +241,15 @@ public class TaxExportService : ITaxExportService
         var s2dProductCostDict = new Dictionary<Guid, decimal>();
         if (needsS2dInventory)
         {
-            var baseReceiptQuery = _context.GoodsReceipts.Include(g => g.Supplier).Include(g => g.Lines).AsNoTracking().AsQueryable();
+            var baseReceiptQuery = _context.GoodsReceipts
+                .Include(g => g.Supplier)
+                .Include(g => g.Lines)
+                    .ThenInclude(l => l.PurchaseOrderDetail)
+                .Include(g => g.Lines)
+                    .ThenInclude(l => l.Product)
+                        .ThenInclude(p => p!.Units)
+                .AsNoTracking()
+                .AsQueryable();
             if (!string.IsNullOrWhiteSpace(currentTenantId))
             {
                 baseReceiptQuery = baseReceiptQuery.Where(g => g.TenantId == currentTenantId);
@@ -218,7 +261,7 @@ public class TaxExportService : ITaxExportService
             baseReceiptQuery = baseReceiptQuery.Where(g => g.Status == "CONFIRMED" || g.Status == "COMPLETED");
 
             receipts = await baseReceiptQuery
-                .Where(g => g.ReceivedAtUtc >= fromDateUtc && g.ReceivedAtUtc <= toDateUtc)
+                .Where(g => g.ReceivedAtUtc >= fromDateUtc && g.ReceivedAtUtc < toDateUtc)
                 .OrderBy(g => g.ReceivedAtUtc)
                 .ToListAsync(cancellationToken);
 
@@ -231,15 +274,11 @@ public class TaxExportService : ITaxExportService
 
             var openingInQty = priorReceipts.Sum(r =>
             {
-                var rawInQty = r.Lines?.Sum(l => l.AcceptedQty > 0 ? l.AcceptedQty : (l.DeliveredQty > 0 ? l.DeliveredQty : l.OrderedQty)) ?? 0m;
+                var rawInQty = r.Lines?.Sum(CogsCalculationHelper.CalculateReceiptBaseQuantity) ?? 0m;
                 return rawInQty > 0m ? rawInQty : 1m;
             });
             var openingInAmount = priorReceipts.Sum(r => r.GrandTotal);
-            var openingOutQty = priorOrders.Sum(o =>
-            {
-                var rawOutQty = o.Details?.Sum(d => d.Qty) ?? 0m;
-                return rawOutQty > 0m ? rawOutQty : 1m;
-            });
+
             var missingS2dCostIds = priorOrders
                 .Concat(orders)
                 .SelectMany(o => o.Details ?? Enumerable.Empty<OrderDetail>())
@@ -254,16 +293,64 @@ public class TaxExportService : ITaxExportService
                     .ToDictionaryAsync(p => p.Id, p => p.CostPrice ?? 0m, cancellationToken);
             }
 
-            var openingOutAmount = priorOrders.Sum(o =>
-                o.Details != null && o.Details.Count > 0
-                    ? o.Details.Sum(d =>
+            var priorOrderCodes = priorOrders.Select(o => o.OrderCode).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            decimal openingOutQty = 0m;
+            decimal openingOutAmount = 0m;
+            foreach (var o in priorOrders)
+            {
+                var orderBaseOutQty = o.Details?.Sum(d => d.Qty * CogsCalculationHelper.GetEffectiveConversionRate(d)) ?? 0m;
+                decimal orderOutAmt = 0m;
+                decimal explicitRetBaseQty = 0m;
+                decimal explicitRetAmt = 0m;
+                bool hasExplicitReturn = false;
+
+                if (o.Details != null)
+                {
+                    foreach (var d in o.Details)
                     {
-                        var unitCost = d.CostPriceAtSale > 0m
-                            ? d.CostPriceAtSale
-                            : s2dProductCostDict.GetValueOrDefault(d.ProductId, 0m);
-                        return unitCost * d.Qty;
-                    })
-                    : 0m);
+                        var catalogCost = s2dProductCostDict.GetValueOrDefault(d.ProductId, 0m);
+                        var (unitCost, _) = CogsCalculationHelper.ResolveEffectiveLineUnitCost(d, catalogCost);
+                        orderOutAmt += unitCost * d.Qty;
+
+                        if (CogsCalculationHelper.TryCalculateExplicitLineReturn(
+                            d,
+                            catalogCost,
+                            null,
+                            out var lineRetQty,
+                            out var lineRetAmt,
+                            out _))
+                        {
+                            hasExplicitReturn = true;
+                            explicitRetBaseQty += lineRetQty;
+                            explicitRetAmt += lineRetAmt;
+                        }
+                    }
+                }
+
+                if (hasExplicitReturn)
+                {
+                    openingOutQty += Math.Max(0m, orderBaseOutQty - explicitRetBaseQty);
+                    openingOutAmount += Math.Max(0m, orderOutAmt - Math.Min(orderOutAmt, explicitRetAmt));
+                }
+                else
+                {
+                    var originCode = CogsCalculationHelper.ExtractExchangeOriginOrderCode(o);
+                    var isDuplicate = !string.IsNullOrEmpty(originCode) && priorOrderCodes.Contains(originCode);
+                    var postDiscountRev = Math.Max(0m, o.TotalAmount - o.DiscountAmount);
+                    decimal retAmt = 0m;
+                    decimal retQty = 0m;
+                    if (!isDuplicate && o.ReturnedAmount > 0m && postDiscountRev > 0m && orderOutAmt > 0m)
+                    {
+                        retAmt = CogsCalculationHelper.CalculateFallbackReturnCogs(o.ReturnedAmount, postDiscountRev, orderOutAmt);
+                        var ratio = Math.Min(1m, o.ReturnedAmount / postDiscountRev);
+                        retQty = Math.Round(orderBaseOutQty * ratio, 3, MidpointRounding.AwayFromZero);
+                    }
+
+                    openingOutQty += orderBaseOutQty > 0m ? Math.Max(0m, orderBaseOutQty - retQty) : 1m;
+                    openingOutAmount += Math.Max(0m, orderOutAmt - retAmt);
+                }
+            }
+
             openingStockQty = Math.Max(0m, openingInQty - openingOutQty);
             openingStockAmount = Math.Max(0m, openingInAmount - openingOutAmount);
         }
@@ -275,7 +362,7 @@ public class TaxExportService : ITaxExportService
         if (needsS3a)
         {
             var taxPaymentQuery = _context.ExpenseVouchers.AsNoTracking()
-                .Where(v => v.ExpenseDate >= fromDateUtc && v.ExpenseDate <= toDateUtc &&
+                .Where(v => v.ExpenseDate >= fromDateUtc && v.ExpenseDate < toDateUtc &&
                             (v.Status == ExpenseVoucherStatus.Paid || v.Status == ExpenseVoucherStatus.Approved) &&
                             (v.Nature == FinancialNature.TaxPayment ||
                              v.Category.ToLower().Contains("thuế") ||
@@ -337,7 +424,7 @@ public class TaxExportService : ITaxExportService
             openingBank = openingBankReceipts - openingBankPayments;
 
             cashEntries = await baseCashQuery
-                .Where(c => c.OccurredAtUtc >= fromDateUtc && c.OccurredAtUtc <= toDateUtc)
+                .Where(c => c.OccurredAtUtc >= fromDateUtc && c.OccurredAtUtc < toDateUtc)
                 .OrderBy(c => c.OccurredAtUtc)
                 .ToListAsync(cancellationToken);
         }
@@ -1145,9 +1232,12 @@ public class TaxExportService : ITaxExportService
         }
 
         // 2.a Chi phí NVL, hàng hóa (có dòng Giá vốn COGS có chứng từ hợp lệ — KHÔNG cộng 70% ước tính theo Điều 6 NĐ 68)
-        var cogsDesc = summary.IsCogsEstimated
+        var riskyGrnNote = summary.RiskyGoodsReceipts != null && summary.RiskyGoodsReceipts.Count > 0
+            ? $" | ⚠️ Cảnh báo Điều 6 NĐ 68/2026: có {summary.RiskyGoodsReceipts.Count} phiếu nhập kho ({summary.RiskyGoodsReceipts.Sum(r => r.GrandTotal):N0}đ) trả tiền mặt ≥ 5tr hoặc thiếu số hóa đơn (chưa tự động loại khỏi COGS)"
+            : string.Empty;
+        var cogsDesc = (summary.IsCogsEstimated
             ? "Giá vốn hàng bán có chứng từ hợp lệ trong kỳ (còn mặt hàng thiếu giá vốn chưa được trừ)"
-            : "Giá vốn hàng bán xuất trong kỳ (COGS có hóa đơn chứng từ hợp lệ)";
+            : "Giá vốn hàng bán xuất trong kỳ (COGS theo lô FEFO thực tế)") + riskyGrnNote;
         var row2a = RenderExpenseSubSection("2.a: Chi phí nguyên vật liệu, hàng hóa (bao gồm Giá vốn COGS)", "nguyên vật liệu|hàng hóa|nhập hàng|vật tư|cogs", summary.CogsAmount, cogsDesc);
 
         // 2.b Chi phí tiền lương, tiền công (đã loại lương chủ hộ/thành viên hộ theo Điều 6 NĐ 68)
@@ -1192,7 +1282,18 @@ public class TaxExportService : ITaxExportService
         // ================= NHÓM 4: THUẾ TNCN PHẢI NỘP =================
         var settlementRate = summary.AnnualSettlementPitRate > 0 ? summary.AnnualSettlementPitRate : (summary.PitRate > 0 ? summary.PitRate : 15m);
         var settlementRateDec = settlementRate / 100m;
-        if (summary.IsProvisionalPitPeriod)
+        if (summary.IsTaxExempt)
+        {
+            ws.Cell(row, 1).Value = "4. Thuế Thu nhập cá nhân (TNCN) phải nộp (Miễn thuế - Nhóm 1 ≤ 1 tỷ đồng/năm)";
+            ws.Range(row, 1, row, 3).Merge();
+            ws.Cell(row, 1).Style.Font.Bold = true;
+            ws.Cell(row, 1).Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Center;
+            ws.Cell(row, 4).Value = 0m;
+            ws.Cell(row, 4).Style.Font.Bold = true;
+            ws.Cell(row, 4).Style.NumberFormat.Format = NumberFormatVnd;
+            FormatTotalRow(ws.Range(row, 1, row, 4));
+        }
+        else if (summary.IsProvisionalPitPeriod)
         {
             ws.Cell(row, 1).Value = $"4.a Thuế TNCN dự kiến quyết toán năm theo lợi nhuận ({settlementRate:0.##}%){(summary.IsPitReduced ? $" - đã giảm {summary.PitReductionPercentage:0.##}% NĐ 398" : string.Empty)}";
             ws.Range(row, 1, row, 3).Merge();
@@ -1344,11 +1445,11 @@ public class TaxExportService : ITaxExportService
         int startTxRow = row;
         var vnTz = GetVietnamTimeZone();
 
-        // 1. Nhập kho từ phiếu nhập GRN
+        // 1. Nhập kho từ phiếu nhập GRN (quy đổi đồng nhất về ĐVT gốc)
         foreach (var r in receipts)
         {
             var localDate = ToVietnamTime(r.ReceivedAtUtc);
-            var rawInQty = r.Lines?.Sum(l => l.AcceptedQty > 0 ? l.AcceptedQty : (l.DeliveredQty > 0 ? l.DeliveredQty : l.OrderedQty)) ?? 0m;
+            var rawInQty = r.Lines?.Sum(CogsCalculationHelper.CalculateReceiptBaseQuantity) ?? 0m;
             var inQty = rawInQty > 0m ? rawInQty : 1m;
             var unitPrice = inQty > 0m ? Math.Round(r.GrandTotal / inQty, 0, MidpointRounding.AwayFromZero) : r.GrandTotal;
 
@@ -1356,7 +1457,7 @@ public class TaxExportService : ITaxExportService
             SetTextCell(ws.Cell(row, 2), r.Code);
             ws.Cell(row, 3).Value = localDate.ToString("dd/MM/yyyy");
             ws.Cell(row, 4).Value = $"Nhập hàng từ NCC {r.Supplier?.Name ?? "Nhà cung cấp"}";
-            ws.Cell(row, 5).Value = "Kiện/Lô";
+            ws.Cell(row, 5).Value = "ĐVT gốc";
             ws.Cell(row, 6).Value = unitPrice > 0 ? unitPrice : 0m;
             ws.Cell(row, 6).Style.NumberFormat.Format = NumberFormatVnd;
             ws.Cell(row, 7).Value = inQty;
@@ -1373,28 +1474,48 @@ public class TaxExportService : ITaxExportService
             row++;
         }
 
-        // 2. Xuất kho bán lẻ POS (chỉ tính theo Giá vốn gốc thực tế, không ước tính 70%)
+        // 2. Xuất kho bán lẻ POS & Hoàn nhập hàng bán bị trả lại (quy đổi đồng nhất về ĐVT gốc, khớp S2c-HKD)
+        var s2dOrderCodes = orders.Select(o => o.OrderCode).ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var o in orders)
         {
             var localDate = ToVietnamTime(o.CreatedAt);
-            var rawOutQty = o.Details?.Sum(d => d.Qty) ?? 0m;
+            var rawOutQty = o.Details?.Sum(d => d.Qty * CogsCalculationHelper.GetEffectiveConversionRate(d)) ?? 0m;
             var outQty = rawOutQty > 0m ? rawOutQty : 1m;
-            var outCost = o.Details != null && o.Details.Count > 0
-                ? o.Details.Sum(d =>
+            decimal outCost = 0m;
+            decimal explicitRetBaseQty = 0m;
+            decimal explicitRetCost = 0m;
+            bool hasExplicitReturn = false;
+
+            if (o.Details != null && o.Details.Count > 0)
+            {
+                foreach (var d in o.Details)
                 {
-                    var cost = d.CostPriceAtSale > 0m
-                        ? d.CostPriceAtSale
-                        : (productCostByProductId != null && productCostByProductId.TryGetValue(d.ProductId, out var catCost) ? catCost : 0m);
-                    return cost * d.Qty;
-                })
-                : 0m;
+                    var catCost = productCostByProductId != null && productCostByProductId.TryGetValue(d.ProductId, out var c) ? c : 0m;
+                    var (lineUnitCost, _) = CogsCalculationHelper.ResolveEffectiveLineUnitCost(d, catCost);
+                    outCost += lineUnitCost * d.Qty;
+
+                    if (CogsCalculationHelper.TryCalculateExplicitLineReturn(
+                        d,
+                        catCost,
+                        null,
+                        out var lineRetBaseQty,
+                        out var lineRetCogs,
+                        out _))
+                    {
+                        hasExplicitReturn = true;
+                        explicitRetBaseQty += lineRetBaseQty;
+                        explicitRetCost += lineRetCogs;
+                    }
+                }
+            }
+
             var unitCost = outQty > 0m ? Math.Round(outCost / outQty, 0, MidpointRounding.AwayFromZero) : outCost;
 
             ws.Cell(row, 1).Value = localDate.ToString("dd/MM/yyyy");
             SetTextCell(ws.Cell(row, 2), o.OrderCode);
             ws.Cell(row, 3).Value = localDate.ToString("dd/MM/yyyy");
             ws.Cell(row, 4).Value = $"Xuất bán lẻ đơn hàng {o.OrderCode} (Giá vốn)";
-            ws.Cell(row, 5).Value = "Sản phẩm";
+            ws.Cell(row, 5).Value = "ĐVT gốc";
             ws.Cell(row, 6).Value = unitCost;
             ws.Cell(row, 6).Style.NumberFormat.Format = NumberFormatVnd;
             ws.Cell(row, 7).Value = 0m;
@@ -1409,6 +1530,53 @@ public class TaxExportService : ITaxExportService
             ws.Cell(row, 12).Style.NumberFormat.Format = NumberFormatVnd;
             FormatDataRow(ws.Range(row, 1, row, 12));
             row++;
+
+            // Bút toán hoàn nhập kho khi đơn hàng có khách trả lại hàng
+            decimal returnInQty = 0m;
+            decimal returnInAmt = 0m;
+            if (hasExplicitReturn)
+            {
+                returnInQty = explicitRetBaseQty;
+                returnInAmt = Math.Min(outCost, explicitRetCost);
+            }
+            else if (o.ReturnedAmount > 0m)
+            {
+                var originCode = CogsCalculationHelper.ExtractExchangeOriginOrderCode(o);
+                var isDuplicate = !string.IsNullOrEmpty(originCode) && s2dOrderCodes.Contains(originCode);
+                var postDiscountRev = Math.Max(0m, o.TotalAmount - o.DiscountAmount);
+                if (!isDuplicate && postDiscountRev > 0m && outCost > 0m)
+                {
+                    returnInAmt = CogsCalculationHelper.CalculateFallbackReturnCogs(o.ReturnedAmount, postDiscountRev, outCost);
+                    var ratio = Math.Min(1m, o.ReturnedAmount / postDiscountRev);
+                    returnInQty = Math.Round(rawOutQty * ratio, 3, MidpointRounding.AwayFromZero);
+                }
+            }
+
+            if (returnInQty > 0m || returnInAmt > 0m)
+            {
+                var retDate = ToVietnamTime(o.UpdatedAt ?? o.CreatedAt);
+                var retUnitPrice = returnInQty > 0m ? Math.Round(returnInAmt / returnInQty, 0, MidpointRounding.AwayFromZero) : returnInAmt;
+
+                ws.Cell(row, 1).Value = retDate.ToString("dd/MM/yyyy");
+                SetTextCell(ws.Cell(row, 2), $"RT-{o.OrderCode}");
+                ws.Cell(row, 3).Value = retDate.ToString("dd/MM/yyyy");
+                ws.Cell(row, 4).Value = $"Hoàn nhập hàng bán bị trả lại đơn {o.OrderCode}";
+                ws.Cell(row, 5).Value = "ĐVT gốc";
+                ws.Cell(row, 6).Value = retUnitPrice;
+                ws.Cell(row, 6).Style.NumberFormat.Format = NumberFormatVnd;
+                ws.Cell(row, 7).Value = returnInQty;
+                ws.Cell(row, 7).Style.NumberFormat.Format = "#,##0";
+                ws.Cell(row, 8).Value = returnInAmt;
+                ws.Cell(row, 8).Style.NumberFormat.Format = NumberFormatVnd;
+                ws.Cell(row, 9).Value = 0m;
+                ws.Cell(row, 10).Value = 0m;
+                ws.Cell(row, 11).FormulaA1 = $"K{row - 1} + G{row} - I{row}";
+                ws.Cell(row, 11).Style.NumberFormat.Format = "#,##0";
+                ws.Cell(row, 12).FormulaA1 = $"L{row - 1} + H{row} - J{row}";
+                ws.Cell(row, 12).Style.NumberFormat.Format = NumberFormatVnd;
+                FormatDataRow(ws.Range(row, 1, row, 12));
+                row++;
+            }
         }
 
         if (row == startTxRow)
@@ -2322,7 +2490,16 @@ public class TaxExportService : ITaxExportService
         {
             AddSummaryRow(1, "1. Tổng doanh thu bán hàng hóa", summary.TaxableRevenueInPeriod, "-", 0m, "Doanh thu thuần tính thuế trong kỳ");
             AddSummaryRow(2, "2. Thuế GTGT trực tiếp trên doanh thu", summary.TaxableRevenueInPeriod, $"{summary.VatRate:0.##}%", summary.VatAmount, "GTGT trực tiếp theo tỷ lệ %", true);
-            AddSummaryRow(3, "3. Giá vốn hàng bán hợp lệ (COGS)", summary.CogsAmount, "-", 0m, summary.IsCogsEstimated ? "Chỉ tính phần có chứng từ (không cộng 70% ước tính theo Điều 6 NĐ 68)" : "Chứng từ hóa đơn hợp lệ");
+            var riskyCount = summary.RiskyGoodsReceipts?.Count ?? 0;
+            var riskyTotal = summary.RiskyGoodsReceipts?.Sum(r => r.GrandTotal) ?? 0m;
+            var cogsNote = summary.IsCogsEstimated
+                ? "Chỉ tính phần có chứng từ (không cộng 70% ước tính theo Điều 6 NĐ 68)"
+                : "Giá vốn thực tế đích danh theo lô FEFO";
+            if (riskyCount > 0)
+            {
+                cogsNote += $" | ⚠️ Có {riskyCount} phiếu nhập ({riskyTotal:N0}đ) trả tiền mặt ≥ 5tr hoặc thiếu số hóa đơn (chưa tự động loại khỏi COGS)";
+            }
+            AddSummaryRow(3, "3. Giá vốn hàng bán hợp lệ (COGS)", summary.CogsAmount, "-", 0m, cogsNote);
             var effectiveOpex = (summary.CogsAmount > 0m || summary.OpexAmount > 0m)
                 ? summary.OpexAmount
                 : summary.DeductibleExpensesInPeriod;
@@ -2338,6 +2515,10 @@ public class TaxExportService : ITaxExportService
                 : $"6. Thuế TNCN quyết toán kê khai{(summary.IsPitReduced ? $" (đã giảm {summary.PitReductionPercentage:0.##}% NĐ 398)" : string.Empty)}";
             AddSummaryRow(6, pitLabel, summary.PitTaxableRevenue, $"{summary.PitRate:0.##}%", summary.PitAmount, summary.IsProvisionalPitPeriod ? $"Dự kiến quyết toán năm ({summary.AnnualSettlementPitRate:0.##}%): {summary.EstimatedAnnualSettlementPit:N0}đ" : "Quyết toán năm hạn 31/03 năm sau", true);
             AddSummaryRow(7, "7. TỔNG CỘNG NGHĨA VỤ THUẾ ƯỚC TÍNH", summary.TaxableRevenueInPeriod, "-", summary.TotalTaxAmount, "⚠️ Dữ liệu ước tính, mang tính tham khảo", true);
+            if (riskyCount > 0)
+            {
+                AddSummaryRow(8, "8. Cảnh báo chứng từ nhập kho (Điều 6 NĐ 68/2026)", riskyTotal, "-", 0m, $"⚠️ {riskyCount} phiếu nhập kho trả tiền mặt ≥ 5 triệu hoặc thiếu InvoiceNo — chưa tự động loại khỏi COGS, cần bổ sung trước quyết toán");
+            }
         }
 
         ws.Columns().AdjustToContents();
@@ -2545,40 +2726,7 @@ public class TaxExportService : ITaxExportService
 
     private static (DateTime FromUtc, DateTime ToUtc) GetPeriodDatesUtc(int year, TaxPeriodType periodType, int periodNumber)
     {
-        DateTime startLocal;
-        DateTime endLocal;
-
-        switch (periodType)
-        {
-            case TaxPeriodType.Month:
-                var month = Math.Clamp(periodNumber, 1, 12);
-                startLocal = new DateTime(year, month, 1, 0, 0, 0);
-                endLocal = startLocal.AddMonths(1).AddTicks(-1);
-                break;
-
-            case TaxPeriodType.Quarter:
-                var q = Math.Clamp(periodNumber, 1, 4);
-                var startMonth = (q - 1) * 3 + 1;
-                startLocal = new DateTime(year, startMonth, 1, 0, 0, 0);
-                endLocal = startLocal.AddMonths(3).AddTicks(-1);
-                break;
-
-            case TaxPeriodType.Year:
-                startLocal = new DateTime(year, 1, 1, 0, 0, 0);
-                endLocal = new DateTime(year, 12, 31, 23, 59, 59, 999);
-                break;
-
-            default:
-                startLocal = new DateTime(year, 1, 1, 0, 0, 0, DateTimeKind.Unspecified);
-                endLocal = startLocal.AddMonths(3).AddTicks(-1);
-                break;
-        }
-
-        var vnTz = GetVietnamTimeZone();
-        startLocal = DateTime.SpecifyKind(startLocal, DateTimeKind.Unspecified);
-        endLocal = DateTime.SpecifyKind(endLocal, DateTimeKind.Unspecified);
-        var fromUtc = TimeZoneInfo.ConvertTimeToUtc(startLocal, vnTz);
-        var toUtc = TimeZoneInfo.ConvertTimeToUtc(endLocal, vnTz);
+        var (fromUtc, toUtc, _) = HouseholdTaxService.GetDateRangesForPeriod(year, periodType, periodNumber);
         return (fromUtc, toUtc);
     }
 

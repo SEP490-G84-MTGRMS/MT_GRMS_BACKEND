@@ -26,7 +26,7 @@ public record CogsValuationComparisonDto(
     decimal FefoSpecificGrossMarginPct,
     decimal WeightedAverageNetProfit,
     decimal FefoSpecificNetProfit,
-    string AppliedTaxMethod = "WEIGHTED_AVERAGE_TT152"
+    string AppliedTaxMethod = "FEFO_SPECIFIC_LOT"
 );
 
 public record TopProductPnLDto(

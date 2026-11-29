@@ -84,7 +84,7 @@ public class PnLReportService : IPnLReportService
             fefoGpMarginPct,
             weightedNp,
             fefoNp,
-            "WEIGHTED_AVERAGE_TT152"
+            "FEFO_SPECIFIC_LOT"
         );
 
         var topProducts = topProductItems.Select(p => new TopProductPnLDto(
