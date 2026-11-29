@@ -456,4 +456,80 @@ public class PendingPaymentAndShiftCashbookTests
         Assert.Equal(400_000m, till.CurrentBalance);
         Assert.Equal(1_630_000m, safe.CurrentBalance);
     }
+
+    [Fact]
+    public async Task ForceCloseShift_AutoPostsTillAndSafeImmediately_AndMarksCashbookPosted()
+    {
+        var branchId = Guid.NewGuid();
+        var ownerId = Guid.NewGuid();
+        var cashierId = Guid.NewGuid();
+        var tenant = new TestTenantContext { CurrentRole = "STORE_OWNER", CurrentUserId = ownerId, CurrentBranchId = branchId };
+        var uow = new TestUnitOfWork();
+        var cashbookRepo = new TestCashbookRepo();
+        var cashbookService = new CashbookService(
+            cashbookRepo,
+            cashbookRepo.AccountRepo,
+            new TestGenericRepo<ShiftZReport>(),
+            new TestAuditHashService(),
+            tenant,
+            uow);
+
+        var shiftId = Guid.NewGuid();
+        var shift = new ShiftZReport
+        {
+            Id = shiftId,
+            TenantId = tenant.CurrentTenantId,
+            BranchId = branchId,
+            ShiftCode = "CA-20261130-001",
+            ShiftName = "Ca sáng",
+            CashierUserId = cashierId,
+            Status = ShiftState.Open,
+            HandoverStatus = HandoverStatus.PENDING,
+            CashbookPostingStatus = CashbookPostingStatus.NotPosted,
+            OpeningFloat = 300_000m,
+            TotalCashIn = 0m,
+            TotalCashOut = 50_000m,
+            CashMovements = new List<ShiftCashMovement>
+            {
+                new()
+                {
+                    Id = Guid.NewGuid(),
+                    ShiftId = shiftId,
+                    MovementType = CashMovementType.OUT,
+                    Category = CashMovementCategory.EXPENSE,
+                    Amount = 50_000m,
+                    Reason = "Mua đá lạnh",
+                    Status = CashMovementStatus.Recorded
+                }
+            }
+        };
+
+        var shiftRepo = new Mock<IShiftRepository>();
+        shiftRepo.Setup(r => r.GetByIdAsync(shiftId, It.IsAny<CancellationToken>())).ReturnsAsync(shift);
+        shiftRepo.Setup(r => r.GetShiftSalesMetricsAsync(shiftId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync((700_000m, 200_000m, 5));
+
+        var shiftService = new ShiftService(shiftRepo.Object, uow, tenant, cashbookService);
+        var result = await shiftService.ForceCloseShiftAsync(
+            shiftId,
+            ownerId,
+            new ForceCloseShiftRequest(
+                ActualCashCounted: 950_000m,
+                RetainedFloatAmount: 300_000m,
+                DroppedToSafeAmount: 650_000m,
+                Reason: "Nhân viên về đột xuất"));
+
+        Assert.Equal(ShiftState.ForceClosed, shift.Status);
+        Assert.Equal(HandoverStatus.CONFIRMED, shift.HandoverStatus);
+        Assert.Equal(CashbookPostingStatus.Posted, shift.CashbookPostingStatus);
+
+        var till = Assert.Single(cashbookRepo.AccountRepo.Items, a => a.AccountType == FinanceAccountType.Till);
+        var safe = Assert.Single(cashbookRepo.AccountRepo.Items, a => a.AccountType == FinanceAccountType.Safe);
+        Assert.Equal(300_000m, till.CurrentBalance);
+        Assert.Equal(650_000m, safe.CurrentBalance);
+        Assert.Contains(cashbookRepo.Items, e => e.AccountId == till.Id && e.SourceType == "POS_SALE" && e.Description == "Doanh thu tiền mặt ca 'CA-20261130-001'");
+        Assert.Contains(cashbookRepo.Items, e => e.AccountId == till.Id && e.SourceType == "SHIFT_EXPENSE" && e.Amount == 50_000m);
+        Assert.Contains(cashbookRepo.Items, e => e.AccountId == safe.Id && e.SourceType == "CASH_DROP" && e.Amount == 650_000m);
+        Assert.NotNull(result);
+    }
 }

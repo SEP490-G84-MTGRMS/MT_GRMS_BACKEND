@@ -55,9 +55,6 @@ public class HouseholdTaxRepository : IHouseholdTaxRepository
         var orderGross = await annualOrderQuery.SumAsync(o => (decimal?)o.TotalAmount, cancellationToken) ?? 0m;
         var orderDiscounts = await annualOrderQuery.SumAsync(o => (decimal?)o.DiscountAmount, cancellationToken) ?? 0m;
 
-        var annualOrderCodes = (await annualOrderQuery.Select(o => o.OrderCode).ToListAsync(cancellationToken))
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
-
         var annualReturnRows = await _context.Orders
             .AsNoTracking()
             .Where(o => o.CreatedAt >= startOfYearUtc && o.CreatedAt < upToDateUtc &&
@@ -66,12 +63,16 @@ public class HouseholdTaxRepository : IHouseholdTaxRepository
             .Select(o => new { o.OrderCode, o.Note, o.ReturnedAmount })
             .ToListAsync(cancellationToken);
 
+        var annualReturnedOrderCodes = annualReturnRows
+            .Select(o => o.OrderCode)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
         decimal returns = 0m;
         foreach (var ro in annualReturnRows)
         {
             var originCode = CogsCalculationHelper.ExtractExchangeOriginOrderCode(
                 new Domain.Entities.Sales.Order { OrderCode = ro.OrderCode, Note = ro.Note });
-            if (!string.IsNullOrEmpty(originCode) && annualOrderCodes.Contains(originCode))
+            if (!string.IsNullOrEmpty(originCode) && annualReturnedOrderCodes.Contains(originCode))
             {
                 continue;
             }
@@ -107,8 +108,6 @@ public class HouseholdTaxRepository : IHouseholdTaxRepository
 
         var gross = await orderQuery.SumAsync(o => (decimal?)o.TotalAmount, cancellationToken) ?? 0m;
         var discounts = await orderQuery.SumAsync(o => (decimal?)o.DiscountAmount, cancellationToken) ?? 0m;
-        var periodOrderCodes = (await orderQuery.Select(o => o.OrderCode).ToListAsync(cancellationToken))
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
         var returnQuery = _context.Orders.AsNoTracking().AsQueryable();
         if (branchId.HasValue)
@@ -123,12 +122,16 @@ public class HouseholdTaxRepository : IHouseholdTaxRepository
             .Select(o => new { o.OrderCode, o.Note, o.ReturnedAmount })
             .ToListAsync(cancellationToken);
 
+        var periodReturnedOrderCodes = returnRows
+            .Select(o => o.OrderCode)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
         decimal returns = 0m;
         foreach (var ro in returnRows)
         {
             var originCode = CogsCalculationHelper.ExtractExchangeOriginOrderCode(
                 new Domain.Entities.Sales.Order { OrderCode = ro.OrderCode, Note = ro.Note });
-            if (!string.IsNullOrEmpty(originCode) && periodOrderCodes.Contains(originCode))
+            if (!string.IsNullOrEmpty(originCode) && periodReturnedOrderCodes.Contains(originCode))
             {
                 continue;
             }
