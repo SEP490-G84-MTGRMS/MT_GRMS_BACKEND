@@ -1,5 +1,6 @@
 using MT_GRMS.Application.Cashbook;
 using MT_GRMS.Application.Common;
+using MT_GRMS.Application.Common.Interfaces;
 using MT_GRMS.Application.Suppliers.Dtos;
 using MT_GRMS.Application.Suppliers.Validators;
 using MT_GRMS.Domain.Entities.Catalog;
@@ -16,17 +17,20 @@ public class SupplierService : ISupplierService
     private readonly IUnitOfWork _unitOfWork;
     private readonly ITenantContext _tenantContext;
     private readonly ICashbookService? _cashbookService;
+    private readonly IEmailService? _emailService;
 
     public SupplierService(
         ISupplierRepository supplierRepository,
         IUnitOfWork unitOfWork,
         ITenantContext tenantContext,
-        ICashbookService? cashbookService = null)
+        ICashbookService? cashbookService = null,
+        IEmailService? emailService = null)
     {
         _supplierRepository = supplierRepository;
         _unitOfWork = unitOfWork;
         _tenantContext = tenantContext;
         _cashbookService = cashbookService;
+        _emailService = emailService;
     }
 
     public async Task<PagedResult<SupplierSummaryDto>> GetSuppliersAsync(SupplierQueryFilter filter, CancellationToken cancellationToken = default)
@@ -754,13 +758,19 @@ public class SupplierService : ISupplierService
             }
         }
 
-        return await _unitOfWork.ExecuteInTransactionAsync(async token =>
+        string? notifyEmail = null;
+        string notifySupplierName = string.Empty;
+
+        var result = await _unitOfWork.ExecuteInTransactionAsync(async token =>
         {
             var supplier = await _supplierRepository.GetByIdAsync(command.SupplierId, token);
             if (supplier == null)
             {
                 throw new NotFoundException("Nhà cung cấp", command.SupplierId);
             }
+
+            notifyEmail = supplier.Email;
+            notifySupplierName = supplier.Name;
 
             // v1: không cho trả vượt dư nợ (PaymentVoucher giảm nợ)
             if (command.Direction == -1 && command.DocType == APDocType.PaymentVoucher)
@@ -853,6 +863,40 @@ public class SupplierService : ISupplierService
 
             return MapLedgerDto(ledger);
         }, cancellationToken);
+
+        // Gửi email thông báo cho NCC sau khi giao dịch thanh toán đã commit thành công (best-effort, không chặn luồng)
+        if (_emailService != null
+            && command.DocType == APDocType.PaymentVoucher
+            && command.Direction == -1
+            && !string.IsNullOrWhiteSpace(notifyEmail))
+        {
+            var methodLabel = result.PaymentMethod switch
+            {
+                "BANK_TRANSFER" => "Chuyển khoản ngân hàng",
+                "CASH" => "Tiền mặt",
+                _ => "Thanh toán công nợ"
+            };
+            try
+            {
+                await _emailService.SendSupplierPaymentNotificationAsync(
+                    toEmail: notifyEmail!,
+                    supplierName: notifySupplierName,
+                    docNo: result.DocNo,
+                    paidAmount: result.Amount,
+                    remainingDebt: result.BalanceAfter,
+                    paymentMethodLabel: methodLabel,
+                    referenceNo: result.ReferenceNo,
+                    description: result.Description,
+                    paidAtUtc: result.TransactionDate,
+                    cancellationToken: cancellationToken);
+            }
+            catch
+            {
+                // Best-effort: không làm fail giao dịch đã thanh toán nếu lỗi SMTP
+            }
+        }
+
+        return result;
     }
 
     private async Task<string> GeneratePaymentDocNoAsync(CancellationToken cancellationToken)
