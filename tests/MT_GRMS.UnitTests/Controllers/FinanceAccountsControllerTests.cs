@@ -58,14 +58,23 @@ public class FinanceAccountsControllerTests
     [InlineData("NotConfigured")]
     [InlineData("Error")]
     [InlineData("")]
-    public async Task SetStatus_ActivatingBankAccountWithoutSepayConnected_Returns422(string sepayStatus)
+    public async Task SetStatus_ActivatingBankAccountWithoutSepayConnected_ActivatesManualModeAndBindsBranch(string sepayStatus)
     {
         using var db = CreateDbContext();
+        var branchId = Guid.NewGuid();
+        db.Branches.Add(new Branch
+        {
+            Id = branchId,
+            TenantId = TenantId,
+            BranchCode = "B1",
+            Name = "Chi nhánh 1"
+        });
         var account = new FinanceAccount
         {
             Id = Guid.NewGuid(),
             TenantId = TenantId,
-            AccountName = "MB Unconnected",
+            BranchId = branchId,
+            AccountName = "MB Manual",
             AccountType = FinanceAccountType.Bank,
             BankCode = "MB",
             AccountNumber = "0123456789",
@@ -79,11 +88,11 @@ public class FinanceAccountsControllerTests
         var controller = CreateController(db);
         var result = await controller.SetStatus(account.Id, new SetFinanceAccountStatusRequest(true), CancellationToken.None);
 
-        var unprocessable = Assert.IsType<UnprocessableEntityObjectResult>(result.Result);
-        var body = Assert.IsType<ApiResponse<bool>>(unprocessable.Value);
-        Assert.False(body.Success);
-        Assert.Equal("SEPAY_CONNECTION_REQUIRED", body.ErrorCode);
-        Assert.False((await db.FinanceAccounts.FindAsync(account.Id))!.IsActive);
+        var ok = Assert.IsType<OkObjectResult>(result.Result);
+        var body = Assert.IsType<ApiResponse<bool>>(ok.Value);
+        Assert.True(body.Success);
+        Assert.True((await db.FinanceAccounts.FindAsync(account.Id))!.IsActive);
+        Assert.Equal(account.Id, (await db.Branches.FindAsync(branchId))!.CurrentBankFinanceAccountId);
     }
 
     [Fact]
@@ -204,28 +213,138 @@ public class FinanceAccountsControllerTests
     }
 
     [Fact]
-    public async Task CreateBank_ForcesInactiveAndBlocksActivationWithoutSepay_RuleVerify02()
+    public async Task CreateBank_SupportsManualImmediateActivationAndSepayPendingMode()
     {
         var (db, tenant, branchId) = CreateSeededContext();
         await using var _ = db;
         var controller = new FinanceAccountsController(db, Mock.Of<IHttpClientFactory>(),
             new EphemeralDataProtectionProvider(), new ConfigurationBuilder().Build(), tenant);
-        var request = new SaveFinanceAccountRequest("Ngân hàng thu nợ", "Bank", branchId,
+
+        // 1. Tạo TK ngân hàng ở chế độ VietQR thủ công -> kích hoạt ngay & gắn cho chi nhánh
+        var manualRequest = new SaveFinanceAccountRequest("Ngân hàng VietQR thủ công", "Bank", branchId,
             "VCB", "Vietcombank", "0123456789", "CHU CUA HANG", true, true);
+        var manualResponse = await controller.Create(manualRequest, CancellationToken.None);
+        var manualCreated = Assert.IsType<ApiResponse<FinanceAccountDto>>(Assert.IsType<OkObjectResult>(manualResponse.Result).Value).Data!;
+        Assert.True(manualCreated.IsActive);
+        Assert.Equal("NotConfigured", manualCreated.SepayConnectionStatus);
+        Assert.Equal(manualCreated.Id, (await db.Branches.FindAsync(branchId))!.CurrentBankFinanceAccountId);
 
-        var createResponse = await controller.Create(request, CancellationToken.None);
-        var created = Assert.IsType<ApiResponse<FinanceAccountDto>>(Assert.IsType<OkObjectResult>(createResponse.Result).Value).Data!;
-        Assert.False(created.IsActive);
+        // 2. Tạo TK ngân hàng thứ 2 chờ kết nối SePay (IsActive = false) -> không ghi đè TK thủ công đang hoạt động
+        var sepayPendingRequest = new SaveFinanceAccountRequest("Ngân hàng chờ SePay", "Bank", branchId,
+            "MB", "MBBank", "9876543210", "CHU CUA HANG", false, false);
+        var pendingResponse = await controller.Create(sepayPendingRequest, CancellationToken.None);
+        var pendingCreated = Assert.IsType<ApiResponse<FinanceAccountDto>>(Assert.IsType<OkObjectResult>(pendingResponse.Result).Value).Data!;
+        Assert.False(pendingCreated.IsActive);
+        Assert.Equal(manualCreated.Id, (await db.Branches.FindAsync(branchId))!.CurrentBankFinanceAccountId);
 
-        var activateResult = await controller.SetStatus(created.Id, new(true), CancellationToken.None);
-        var unprocessable = Assert.IsType<UnprocessableEntityObjectResult>(activateResult.Result);
-        var errorBody = Assert.IsType<ApiResponse<bool>>(unprocessable.Value);
-        Assert.Equal("SEPAY_CONNECTION_REQUIRED", errorBody.ErrorCode);
-        Assert.Equal(422, errorBody.StatusCode);
+        // 3. Chuyển sang kích hoạt TK thứ 2 -> TK thứ 1 tự động tắt để giữ đúng luật 1 chi nhánh = 1 TK nhận QR
+        var activateResult = await controller.SetStatus(pendingCreated.Id, new(true), CancellationToken.None);
+        Assert.IsType<OkObjectResult>(activateResult.Result);
+        Assert.False((await db.FinanceAccounts.FindAsync(manualCreated.Id))!.IsActive);
+        Assert.True((await db.FinanceAccounts.FindAsync(pendingCreated.Id))!.IsActive);
+        Assert.Equal(pendingCreated.Id, (await db.Branches.FindAsync(branchId))!.CurrentBankFinanceAccountId);
+    }
 
-        var account = await db.FinanceAccounts.SingleAsync();
-        Assert.False(account.IsActive);
-        Assert.Equal("NotConfigured", account.SepayConnectionStatus);
+    [Fact]
+    public async Task DisconnectSepay_PausesSepayKeepsManualVietQr_AndResumeRestoresConnected()
+    {
+        var (db, tenant, branchId) = CreateSeededContext();
+        await using var _ = db;
+        var verifiedAt = DateTime.UtcNow.AddDays(-1);
+        var seededTenant = await db.Tenants.FindAsync(tenant.CurrentTenantId);
+        seededTenant!.SepayApiKeyEncrypted = "DP:encrypted-token";
+        var bank = new FinanceAccount
+        {
+            Id = Guid.NewGuid(),
+            TenantId = tenant.CurrentTenantId,
+            BranchId = branchId,
+            AccountName = "MB SePay",
+            AccountType = FinanceAccountType.Bank,
+            BankCode = "MB",
+            AccountNumber = "0999888777",
+            AccountHolderName = "NGUYEN VAN A",
+            SepayConnectionStatus = "Connected",
+            SepayLastVerifiedAtUtc = verifiedAt,
+            IsActive = true,
+            IsDefaultForVietQr = true
+        };
+        db.FinanceAccounts.Add(bank);
+        var branch = await db.Branches.FindAsync(branchId);
+        branch!.CurrentBankFinanceAccountId = bank.Id;
+        await db.SaveChangesAsync();
+
+        var controller = new FinanceAccountsController(db, Mock.Of<IHttpClientFactory>(),
+            new EphemeralDataProtectionProvider(), new ConfigurationBuilder().Build(), tenant);
+        var result = await controller.DisconnectSepay(bank.Id, CancellationToken.None);
+
+        Assert.IsType<OkObjectResult>(result.Result);
+        var refreshedBank = await db.FinanceAccounts.FindAsync(bank.Id);
+        var refreshedBranch = await db.Branches.FindAsync(branchId);
+        var refreshedTenant = await db.Tenants.FindAsync(tenant.CurrentTenantId);
+        Assert.Equal("Paused", refreshedBank!.SepayConnectionStatus);
+        Assert.Equal(verifiedAt, refreshedBank.SepayLastVerifiedAtUtc);
+        Assert.True(refreshedBank.IsActive);
+        Assert.Equal(bank.Id, refreshedBranch!.CurrentBankFinanceAccountId);
+        Assert.False(refreshedTenant!.IsSepayEnabled);
+        Assert.Equal("DP:encrypted-token", refreshedTenant.SepayApiKeyEncrypted);
+
+        // 1-click bật lại SePay không cần nhập lại API Token
+        var resumeResult = await controller.ResumeSepay(bank.Id, CancellationToken.None);
+        Assert.IsType<OkObjectResult>(resumeResult.Result);
+        Assert.Equal("Connected", (await db.FinanceAccounts.FindAsync(bank.Id))!.SepayConnectionStatus);
+        Assert.True((await db.Tenants.FindAsync(tenant.CurrentTenantId))!.IsSepayEnabled);
+    }
+
+    [Theory]
+    [InlineData("12345")]
+    [InlineData("ABC123456")]
+    [InlineData("01234567890123456789")]
+    public async Task CreateBank_InvalidAccountNumberFormat_Returns400(string invalidAccountNumber)
+    {
+        var (db, tenant, branchId) = CreateSeededContext();
+        await using var _ = db;
+        var controller = new FinanceAccountsController(db, Mock.Of<IHttpClientFactory>(),
+            new EphemeralDataProtectionProvider(), new ConfigurationBuilder().Build(), tenant);
+
+        var request = new SaveFinanceAccountRequest("TK Sai", "Bank", branchId,
+            "VCB", "Vietcombank", invalidAccountNumber, "NGUYEN VAN A", true, true);
+        var result = await controller.Create(request, CancellationToken.None);
+
+        var badReq = Assert.IsType<BadRequestObjectResult>(result.Result);
+        var body = Assert.IsType<ApiResponse<FinanceAccountDto>>(badReq.Value);
+        Assert.Equal("FINANCE_ACCOUNT_INVALID", body.ErrorCode);
+    }
+
+    [Fact]
+    public async Task CreateBank_DuplicateAccountAcrossBranches_RejectsEvenWithWhitespaceOrCase()
+    {
+        var (db, tenant, branchAId) = CreateSeededContext();
+        await using var _ = db;
+        var branchBId = Guid.NewGuid();
+        db.Branches.Add(new Branch
+        {
+            Id = branchBId,
+            TenantId = tenant.CurrentTenantId,
+            BranchCode = "QB",
+            Name = "Chi nhánh B"
+        });
+        await db.SaveChangesAsync();
+
+        var controller = new FinanceAccountsController(db, Mock.Of<IHttpClientFactory>(),
+            new EphemeralDataProtectionProvider(), new ConfigurationBuilder().Build(), tenant);
+
+        var firstResp = await controller.Create(
+            new SaveFinanceAccountRequest("TK CN A", "Bank", branchAId, "VCB", "Vietcombank", "0123 456 789", "NGUYEN VAN A", true, true),
+            CancellationToken.None);
+        Assert.IsType<OkObjectResult>(firstResp.Result);
+
+        var dupResp = await controller.Create(
+            new SaveFinanceAccountRequest("TK CN B", "Bank", branchBId, "vcb", "Vietcombank", "0123456789", "NGUYEN VAN A", true, true),
+            CancellationToken.None);
+        var badReq = Assert.IsType<BadRequestObjectResult>(dupResp.Result);
+        var body = Assert.IsType<ApiResponse<FinanceAccountDto>>(badReq.Value);
+        Assert.Equal("FINANCE_ACCOUNT_INVALID", body.ErrorCode);
+        Assert.Contains("Chi nhánh QA", body.Message);
     }
 
     [Fact]

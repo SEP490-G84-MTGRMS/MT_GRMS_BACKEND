@@ -147,6 +147,7 @@ public static class DependencyInjection
         services.AddHostedService<BusinessNotificationWorker>();
         services.AddHostedService<ExpenseReminderWorker>();
         services.AddHostedService<OperationalReminderWorker>();
+        services.AddHostedService<PendingPaymentExpirationWorker>();
 
         // Cấu hình SePay & Dịch vụ Ví gian hàng
         services.Configure<MT_GRMS.Application.Common.SePaySettings>(configuration.GetSection(MT_GRMS.Application.Common.SePaySettings.SectionName));
