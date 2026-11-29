@@ -139,6 +139,7 @@ public static class DependencyInjection
         services.AddScoped<ISupplierOrderExcelGenerator, SupplierOrderExcelGenerator>();
         services.AddScoped<ISupplierProductExcelService, Services.SupplierProductExcelService>();
         services.AddScoped<IBranchProductExcelService, Services.BranchProductExcelService>();
+        services.AddScoped<MT_GRMS.Application.Inventory.SupplierVisits.ISupplierDirectVisitService, Services.SupplierDirectVisitService>();
         services.AddScoped<ISupplierOrderEmailSender, SmtpSupplierOrderEmailSender>();
         services.AddScoped<ISupplierDispatchPackageService, SupplierDispatchPackageService>();
         services.AddHostedService<SupplierOrderDispatchWorker>();

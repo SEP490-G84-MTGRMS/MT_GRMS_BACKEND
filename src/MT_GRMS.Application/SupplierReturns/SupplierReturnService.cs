@@ -79,11 +79,14 @@ public class SupplierReturnService : ISupplierReturnService
         BranchScopeGuard.EnsureCanAccessBranch(_tenantContext, entity.BranchId);
 
         List<GrnReturnableLineDto>? returnableLines = null;
-        try
+        if (entity.GoodsReceiptId.HasValue)
         {
-            returnableLines = await _repository.GetGrnReturnableLinesAsync(tenantId, entity.GoodsReceiptId, cancellationToken);
+            try
+            {
+                returnableLines = await _repository.GetGrnReturnableLinesAsync(tenantId, entity.GoodsReceiptId.Value, cancellationToken);
+            }
+            catch { }
         }
-        catch { }
 
         return MapToDetailDto(entity, returnableLines);
     }

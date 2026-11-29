@@ -12,7 +12,7 @@ namespace MT_GRMS.Domain.Entities.Supplier;
 public class SupplierReturn : BaseTenantEntity
 {
     public string Code { get; set; } = string.Empty;
-    public Guid GoodsReceiptId { get; set; }
+    public Guid? GoodsReceiptId { get; set; }
     public Guid SupplierId { get; set; }
     public Guid BranchId { get; set; }
     public Guid? StocktakeId { get; set; }

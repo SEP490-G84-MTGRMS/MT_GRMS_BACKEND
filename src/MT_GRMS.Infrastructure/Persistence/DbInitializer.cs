@@ -30,6 +30,8 @@ public static class DbInitializer
 
         await context.Database.ExecuteSqlRawAsync(Migrations.AddOrderDetailStockAllocations.UpSql);
         await context.Database.ExecuteSqlRawAsync(Migrations.AddExpenseVoucherDueDate.UpSql);
+        await context.Database.ExecuteSqlRawAsync(Migrations.AddBranchProductAllowedSupplierIds.UpSql);
+        await context.Database.ExecuteSqlRawAsync(Migrations.MakeSupplierReturnGoodsReceiptNullable.UpSql);
     }
 
     private static async Task EnsureSupplierDispatchSchemaAsync(AppDbContext context, ILogger? logger = null)
@@ -1819,6 +1821,7 @@ END $$;
                     await context.Database.ExecuteSqlRawAsync(Migrations.AddBranchConversionRulesAndNotifications.UpSql);
                     await context.Database.ExecuteSqlRawAsync(Migrations.RemoveGoodsReceiptFreight.UpSql);
                     await context.Database.ExecuteSqlRawAsync(Migrations.AddBranchProductAllowedSupplierIds.UpSql);
+                    await context.Database.ExecuteSqlRawAsync(Migrations.MakeSupplierReturnGoodsReceiptNullable.UpSql);
                 }
                 catch (Exception ex)
                 {
