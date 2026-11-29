@@ -53,13 +53,35 @@ public class FinanceControllerAuthorizationTests
             typeof(ExpensesController),
             typeof(CustomerDebtController),
             typeof(FinanceOverviewController),
-            typeof(FinanceAccountsController),
             typeof(PnLReportController)
         })
         {
             var authorization = controller.GetCustomAttribute<AuthorizeAttribute>();
             Assert.NotNull(authorization);
             Assert.Equal(SystemRoles.StoreOwner, authorization!.Roles);
+        }
+
+        // FinanceAccountsController allows Staff/Employee ONLY on GetVietQrDefault; all management endpoints require StoreOwner.
+        var faType = typeof(FinanceAccountsController);
+        Assert.Equal(SystemRoles.HrAllStaffAndOwner, faType.GetCustomAttribute<AuthorizeAttribute>()?.Roles);
+        Assert.Equal(
+            SystemRoles.HrAllStaffAndOwner,
+            faType.GetMethod(nameof(FinanceAccountsController.GetVietQrDefault))?.GetCustomAttribute<AuthorizeAttribute>()?.Roles);
+        foreach (var ownerAction in new[]
+        {
+            nameof(FinanceAccountsController.GetAll),
+            nameof(FinanceAccountsController.GetSepayTransactions),
+            nameof(FinanceAccountsController.GetSepayTransactionsByAccount),
+            nameof(FinanceAccountsController.Create),
+            nameof(FinanceAccountsController.Update),
+            nameof(FinanceAccountsController.SetStatus),
+            nameof(FinanceAccountsController.ConnectSepay),
+            nameof(FinanceAccountsController.DisconnectSepay)
+        })
+        {
+            var methodAuth = faType.GetMethod(ownerAction)?.GetCustomAttribute<AuthorizeAttribute>();
+            Assert.NotNull(methodAuth);
+            Assert.Equal(SystemRoles.StoreOwner, methodAuth!.Roles);
         }
     }
 
@@ -93,19 +115,19 @@ public class FinanceControllerAuthorizationTests
     }
 
     [Fact]
-    public void HouseholdTaxController_And_PinEndpoints_RequireCanonicalStoreOwner()
+    public void HouseholdTaxController_RequiresCanonicalStoreOwner_AndRemovesPinEndpoints()
     {
         var authAttr = typeof(HouseholdTaxController).GetCustomAttribute<AuthorizeAttribute>();
         Assert.NotNull(authAttr);
         Assert.Equal(SystemRoles.StoreOwner, authAttr!.Roles);
 
-        var changePinMethod = typeof(HouseholdTaxController).GetMethod(nameof(HouseholdTaxController.ChangePin));
-        Assert.NotNull(changePinMethod);
-        Assert.Null(changePinMethod!.GetCustomAttribute<AllowAnonymousAttribute>());
+        var createSnapshotMethod = typeof(HouseholdTaxController).GetMethod(nameof(HouseholdTaxController.CreateSnapshot));
+        Assert.NotNull(createSnapshotMethod);
+        Assert.Null(createSnapshotMethod!.GetCustomAttribute<AllowAnonymousAttribute>());
+        Assert.NotNull(createSnapshotMethod.GetCustomAttribute<MT_GRMS.Api.Filters.RequireIdempotencyAttribute>());
 
-        var resetPinMethod = typeof(HouseholdTaxController).GetMethod(nameof(HouseholdTaxController.ResetPin));
-        Assert.NotNull(resetPinMethod);
-        Assert.Null(resetPinMethod!.GetCustomAttribute<AllowAnonymousAttribute>());
+        Assert.Null(typeof(HouseholdTaxController).GetMethod("ChangePin"));
+        Assert.Null(typeof(HouseholdTaxController).GetMethod("ResetPin"));
     }
 
     private static string GetControllerSourcePath()

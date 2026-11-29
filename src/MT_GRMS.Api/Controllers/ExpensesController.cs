@@ -79,6 +79,20 @@ public class ExpensesController : BaseApiController
         return Ok(ApiResponse<ExpenseVoucherResponse>.Ok(result));
     }
 
+    [HttpPatch("{id:guid}/tax-deductible")]
+    [Authorize(Roles = SystemRoles.StoreOwner)]
+    public async Task<ActionResult<ApiResponse<ExpenseVoucherResponse>>> UpdateTaxDeductibility(
+        [FromRoute] Guid id,
+        [FromBody] UpdateExpenseTaxDeductibilityRequest request,
+        CancellationToken ct)
+    {
+        var result = await _expenseService.UpdateTaxDeductibilityAsync(id, request.IsTaxDeductible, ct);
+        var message = result.IsTaxDeductible
+            ? "Đã chuyển khoản chi sang danh sách hợp lệ trừ thuế."
+            : "Đã chuyển khoản chi sang danh sách loại trừ thuế.";
+        return Ok(ApiResponse<ExpenseVoucherResponse>.Ok(result, message));
+    }
+
     [HttpGet]
     public async Task<ActionResult<ApiResponse<List<ExpenseVoucherResponse>>>> GetExpenses(
         [FromQuery] Guid? branchId,
@@ -86,9 +100,28 @@ public class ExpensesController : BaseApiController
         [FromQuery] DateTime? toDate,
         [FromQuery] int page = 1,
         [FromQuery] int pageSize = 50,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        [FromQuery] string? keyword = null,
+        [FromQuery] string? category = null,
+        [FromQuery] string? status = null,
+        [FromQuery] string? quickStatus = null,
+        [FromQuery] bool? isTaxDeductible = null)
     {
-        var result = await _expenseService.GetExpensesAsync(branchId, fromDate, toDate, page, pageSize, ct);
-        return Ok(ApiResponse<List<ExpenseVoucherResponse>>.Ok(result));
+        var paged = isTaxDeductible.HasValue
+            ? await _expenseService.GetExpensesPageAsync(
+                branchId, fromDate, toDate, page, pageSize, keyword, category, status, quickStatus, isTaxDeductible, ct)
+            : await _expenseService.GetExpensesPageAsync(
+                branchId, fromDate, toDate, page, pageSize, keyword, category, status, quickStatus, ct);
+        return Ok(new ExpensesPagedResponse
+        {
+            Success = true,
+            Data = paged.Items.ToList(),
+            TotalItems = paged.TotalItems,
+        });
     }
+}
+
+public class ExpensesPagedResponse : ApiResponse<List<ExpenseVoucherResponse>>
+{
+    public int TotalItems { get; set; }
 }

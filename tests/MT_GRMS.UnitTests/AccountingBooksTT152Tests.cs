@@ -301,26 +301,31 @@ public class AccountingBooksTT152Tests
         Category = "Bao bì đóng gói siêu thị",
         Amount = 500_000m,
         Status = ExpenseVoucherStatus.Paid,
+        IsTaxDeductible = true,
         ExpenseDate = new DateTime(2026, 1, 25, 0, 0, 0, DateTimeKind.Utc)
       },
-      // 2.b: Lương, tiền công nhân viên
+      // 2.b: Lương, tiền công nhân viên (>= 5 triệu thanh toán qua ngân hàng theo Đ6 NĐ 68/2026)
       new ExpenseVoucher
       {
         VoucherCode = "PC-2B",
         BranchId = branchId,
         Category = "Tiền lương nhân viên ca trực",
         Amount = 15_000_000m,
+        PaymentSourceType = FinanceAccountType.Bank,
         Status = ExpenseVoucherStatus.Paid,
+        IsTaxDeductible = true,
         ExpenseDate = new DateTime(2026, 1, 31, 0, 0, 0, DateTimeKind.Utc)
       },
-      // 2.c: Thuê mặt bằng, kho bãi
+      // 2.c: Thuê mặt bằng, kho bãi (>= 5 triệu thanh toán qua ngân hàng theo Đ6 NĐ 68/2026)
       new ExpenseVoucher
       {
         VoucherCode = "PC-2C",
         BranchId = branchId,
         Category = "Tiền thuê mặt bằng kinh doanh",
         Amount = 20_000_000m,
+        PaymentSourceType = FinanceAccountType.Bank,
         Status = ExpenseVoucherStatus.Paid,
+        IsTaxDeductible = true,
         ExpenseDate = new DateTime(2026, 2, 1, 0, 0, 0, DateTimeKind.Utc)
       },
       // 2.d: Dịch vụ mua ngoài (điện, nước, internet)
@@ -331,6 +336,7 @@ public class AccountingBooksTT152Tests
         Category = "Tiền điện nước và internet",
         Amount = 4_500_000m,
         Status = ExpenseVoucherStatus.Paid,
+        IsTaxDeductible = true,
         ExpenseDate = new DateTime(2026, 2, 15, 0, 0, 0, DateTimeKind.Utc)
       },
       // 2.e: Thuế, phí, lệ phí được trừ (lệ phí môn bài)
@@ -341,6 +347,7 @@ public class AccountingBooksTT152Tests
         Category = "Lệ phí môn bài và phí công chứng",
         Amount = 300_000m,
         Status = ExpenseVoucherStatus.Paid,
+        IsTaxDeductible = true,
         ExpenseDate = new DateTime(2026, 2, 20, 0, 0, 0, DateTimeKind.Utc)
       },
       // 2.đ: Chi phí khác phục vụ SXKD
@@ -351,6 +358,7 @@ public class AccountingBooksTT152Tests
         Category = "Văn phòng phẩm và tiếp khách",
         Amount = 800_000m,
         Status = ExpenseVoucherStatus.Paid,
+        IsTaxDeductible = true,
         ExpenseDate = new DateTime(2026, 3, 1, 0, 0, 0, DateTimeKind.Utc)
       },
       // EXCLUDED: Equity / Capital withdrawal (Rút vốn chủ sở hữu)

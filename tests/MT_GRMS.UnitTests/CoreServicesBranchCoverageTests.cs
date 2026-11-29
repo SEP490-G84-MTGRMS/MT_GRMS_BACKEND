@@ -293,6 +293,16 @@ public class CoreServicesBranchCoverageTests
     {
         var shiftRepo = new Mock<IShiftRepository>();
         var uow = new Mock<IUnitOfWork>();
+        uow.Setup(u => u.ExecuteInTransactionAsync(
+                It.IsAny<Func<CancellationToken, Task<ShiftCashMovementDto>>>(),
+                It.IsAny<CancellationToken>(),
+                It.IsAny<System.Data.IsolationLevel>()))
+            .Returns((Func<CancellationToken, Task<ShiftCashMovementDto>> action, CancellationToken ct, System.Data.IsolationLevel _) => action(ct));
+        uow.Setup(u => u.ExecuteInTransactionAsync(
+                It.IsAny<Func<CancellationToken, Task<ShiftDetailResponse>>>(),
+                It.IsAny<CancellationToken>(),
+                It.IsAny<System.Data.IsolationLevel>()))
+            .Returns((Func<CancellationToken, Task<ShiftDetailResponse>> action, CancellationToken ct, System.Data.IsolationLevel _) => action(ct));
         var tenant = new FakeTenantContext();
         tenant.CurrentRole = "STORE_OWNER";
 
@@ -408,8 +418,10 @@ public class CoreServicesBranchCoverageTests
         orderRepo.Setup(r => r.GetBranchByIdAsync(branchId, It.IsAny<CancellationToken>())).ReturnsAsync(branch);
 
         // 2. CreateOrderAsync: SHIFT_CLOSING_LOCKDOWN and SHIFT_CLOSED_OR_INVALID
-        var closingShift = new ShiftZReport { Id = shiftId, Status = ShiftState.Closing };
+        var closingShift = new ShiftZReport { Id = shiftId, BranchId = branchId, Status = ShiftState.Closing };
         shiftRepo.Setup(r => r.GetActiveShiftAsync(branchId, It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(closingShift);
+        shiftRepo.Setup(r => r.GetByIdAsync(shiftId, It.IsAny<CancellationToken>()))
             .ReturnsAsync(closingShift);
 
         var reqClosing = new OrderCreateRequest(
@@ -532,7 +544,7 @@ public class CoreServicesBranchCoverageTests
         var completeRes = await service.ConfirmOrderPaymentAsync(completedOrder.Id);
         Assert.NotNull(completeRes);
         // (100,000 / 50,000) * 2 = 4 points earned
-        Assert.Equal(74, customer.RewardPoints); // 70 + 4
+        Assert.Equal(54, customer.RewardPoints); // 50 + 4 (debtOrder cancel was rejected, so 20 pts were not refunded)
     }
 
     [Fact]

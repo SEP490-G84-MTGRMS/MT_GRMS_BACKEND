@@ -1,4 +1,6 @@
-﻿using MT_GRMS.Application.Reports.Dtos;
+﻿using Microsoft.Extensions.Configuration;
+using MT_GRMS.Application.Reports.Dtos;
+using MT_GRMS.Application.Tax;
 
 namespace MT_GRMS.Application.Reports;
 
@@ -6,20 +8,37 @@ public class PnLReportService : IPnLReportService
 {
     private readonly IPnLReportRepository _pnlRepo;
     private readonly MT_GRMS.Application.Common.ITenantContext _tenantContext;
+    private readonly TaxPolicy _taxPolicy;
 
-    public PnLReportService(IPnLReportRepository pnlRepo, MT_GRMS.Application.Common.ITenantContext tenantContext)
+    public PnLReportService(
+        IPnLReportRepository pnlRepo,
+        MT_GRMS.Application.Common.ITenantContext tenantContext,
+        IConfiguration? configuration = null)
     {
         _pnlRepo = pnlRepo;
         _tenantContext = tenantContext;
+        _taxPolicy = TaxPolicy.Load(configuration);
     }
 
     public async Task<PnLSummaryResponse> GetPnLSummaryAsync(PnLFilterRequest request, CancellationToken ct = default)
     {
         RequireOwner();
+        string branchName;
+        if (request.BranchId.HasValue)
+        {
+            branchName = await _pnlRepo.GetBranchNameAsync(request.BranchId.Value, ct)
+                ?? throw new MT_GRMS.Domain.Exceptions.NotFoundException($"Không tìm thấy chi nhánh với mã {request.BranchId.Value}.");
+        }
+        else
+        {
+            branchName = "Toàn chuỗi (Consolidated)";
+        }
+
         var revenue = await _pnlRepo.GetRevenueAsync(request.BranchId, request.FromDate, request.ToDate, ct);
         var cogsData = await _pnlRepo.GetCogsAsync(request.BranchId, request.FromDate, request.ToDate, ct);
         var expenseItems = await _pnlRepo.GetOperatingExpensesAsync(request.BranchId, request.FromDate, request.ToDate, ct);
         var topProductItems = await _pnlRepo.GetTopProductsAsync(request.BranchId, request.FromDate, request.ToDate, 10, ct);
+        var shrinkageLoss = await _pnlRepo.GetShrinkageLossAsync(request.BranchId, request.FromDate, request.ToDate, ct);
 
         var netRevenue = Math.Max(0, revenue.GrossRevenue - revenue.Discounts - revenue.SalesReturns);
         var cogs = cogsData.TotalCogs;
@@ -35,10 +54,12 @@ public class PnLReportService : IPnLReportService
             netRevenue > 0 ? Math.Round((e.Amount / netRevenue) * 100m, 2, MidpointRounding.AwayFromZero) : 0m
         )).ToList();
 
-        var netProfit = grossProfit - totalOpex;
+        var netProfit = grossProfit - totalOpex - shrinkageLoss;
         var netMarginPct = netRevenue > 0
             ? Math.Round((netProfit / netRevenue) * 100m, 2, MidpointRounding.AwayFromZero)
             : 0m;
+
+        var estimatedTaxAmount = await CalculatePolicyDrivenEstimatedTaxAsync(request.ToDate, netRevenue, ct);
 
         var totalOrders = revenue.TotalOrders;
         var aov = totalOrders > 0 ? Math.Round(netRevenue / totalOrders, 0, MidpointRounding.AwayFromZero) : 0m;
@@ -50,8 +71,8 @@ public class PnLReportService : IPnLReportService
         var fefoGp = netRevenue - fefoSpecificCogs;
         var weightedGpMarginPct = netRevenue > 0 ? Math.Round((weightedGp / netRevenue) * 100m, 2, MidpointRounding.AwayFromZero) : 0m;
         var fefoGpMarginPct = netRevenue > 0 ? Math.Round((fefoGp / netRevenue) * 100m, 2, MidpointRounding.AwayFromZero) : 0m;
-        var weightedNp = weightedGp - totalOpex;
-        var fefoNp = fefoGp - totalOpex;
+        var weightedNp = weightedGp - totalOpex - shrinkageLoss;
+        var fefoNp = fefoGp - totalOpex - shrinkageLoss;
 
         var cogsComparison = new CogsValuationComparisonDto(
             weightedAvgCogs,
@@ -77,8 +98,6 @@ public class PnLReportService : IPnLReportService
             p.MarginPct
         )).ToList();
 
-        var branchName = request.BranchId.HasValue ? $"Chi nhánh {request.BranchId.Value.ToString()[..8]}" : "Toàn chuỗi (Consolidated)";
-
         return new PnLSummaryResponse(
             new PnLPeriod(request.FromDate, request.ToDate),
             request.BranchId,
@@ -99,7 +118,9 @@ public class PnLReportService : IPnLReportService
             totalOrders,
             aov,
             cogsComparison,
-            topProducts
+            topProducts,
+            shrinkageLoss,
+            estimatedTaxAmount
         );
     }
 
@@ -140,6 +161,12 @@ public class PnLReportService : IPnLReportService
     public async Task<List<PnLTrendPointResponse>> GetTrendAsync(PnLFilterRequest request, CancellationToken ct = default)
     {
         RequireOwner();
+        if (request.BranchId.HasValue)
+        {
+            _ = await _pnlRepo.GetBranchNameAsync(request.BranchId.Value, ct)
+                ?? throw new MT_GRMS.Domain.Exceptions.NotFoundException($"Không tìm thấy chi nhánh với mã {request.BranchId.Value}.");
+        }
+
         // Tối ưu hóa: Thay thế vòng lặp N+1 queries bằng 1 lần gom toàn kỳ qua GetDailyTrendAsync
         var dailyItems = await _pnlRepo.GetDailyTrendAsync(request.BranchId, request.FromDate, request.ToDate, ct);
 
@@ -150,6 +177,54 @@ public class PnLReportService : IPnLReportService
             d.Expenses,
             d.NetRevenue - d.Cogs - d.Expenses
         )).ToList();
+    }
+
+    /// <summary>
+    /// Computes policy-driven estimated retail household tax (Decree 68/2026 &amp; Decree 398/2026):
+    /// 0 VND when annual YTD net revenue &lt;= 1B; otherwise VAT on full period revenue + PIT on excess over 1B (with 30% PIT relief when &lt;= 10B in 2026-2027).
+    /// </summary>
+    private async Task<decimal> CalculatePolicyDrivenEstimatedTaxAsync(DateTime periodToDate, decimal periodNetRevenue, CancellationToken ct)
+    {
+        if (periodNetRevenue <= 0m) return 0m;
+
+        var vnTz = HouseholdTaxService.GetVietnamTimeZone();
+        var toDateUtc = periodToDate.Kind == DateTimeKind.Local
+            ? periodToDate.ToUniversalTime()
+            : DateTime.SpecifyKind(periodToDate, DateTimeKind.Utc);
+        var toDateVn = TimeZoneInfo.ConvertTimeFromUtc(toDateUtc, vnTz);
+        var periodYear = toDateVn.Year;
+        var startOfYearUtc = TimeZoneInfo.ConvertTimeToUtc(
+            new DateTime(periodYear, 1, 1, 0, 0, 0, DateTimeKind.Unspecified),
+            vnTz);
+
+        var ytdRevenue = await _pnlRepo.GetRevenueAsync(null, startOfYearUtc, toDateUtc, ct);
+        var ytdNetRevenue = Math.Max(
+            periodNetRevenue,
+            Math.Max(0m, ytdRevenue.GrossRevenue - ytdRevenue.Discounts - ytdRevenue.SalesReturns));
+
+        if (ytdNetRevenue <= _taxPolicy.ExemptionThreshold) return 0m;
+
+        var vatAmount = Math.Round(
+            periodNetRevenue * (HouseholdTaxService.RetailVatRate / 100m),
+            0,
+            MidpointRounding.AwayFromZero);
+
+        var pitTaxableInPeriod = Math.Min(
+            periodNetRevenue,
+            Math.Max(0m, ytdNetRevenue - _taxPolicy.ExemptionThreshold));
+        var pitBeforeReduction = Math.Round(
+            pitTaxableInPeriod * (HouseholdTaxService.RetailPitRate / 100m),
+            0,
+            MidpointRounding.AwayFromZero);
+        var pitReduction = _taxPolicy.IsPitReductionEligible(periodYear, ytdNetRevenue)
+            ? Math.Round(
+                pitBeforeReduction * (_taxPolicy.EffectivePitReductionPercentage / 100m),
+                0,
+                MidpointRounding.AwayFromZero)
+            : 0m;
+        var pitAmount = Math.Max(0m, pitBeforeReduction - pitReduction);
+
+        return vatAmount + pitAmount;
     }
 
     private void RequireOwner() => MT_GRMS.Application.Common.TenantRoleGuard.RequireStoreOwner(_tenantContext, "báo cáo lãi lỗ");

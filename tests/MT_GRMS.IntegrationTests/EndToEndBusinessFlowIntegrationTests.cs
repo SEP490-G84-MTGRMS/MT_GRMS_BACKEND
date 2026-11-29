@@ -61,15 +61,6 @@ public class EndToEndBusinessFlowIntegrationTests
         public void SetRole(string? role) => CurrentRole = role?.Trim() ?? string.Empty;
     }
 
-    private sealed class AcceptingPinService : IPinVerificationService
-    {
-        public Task<PinVerificationResult> VerifyStoreOwnerPinAsync(string userId, string inputPin, CancellationToken ct = default) =>
-            Task.FromResult(new PinVerificationResult(true));
-        public Task SetStoreOwnerPinAsync(string userId, string newPin, CancellationToken ct = default) => Task.CompletedTask;
-        public Task ChangeSecurityPinAsync(string userId, ChangeSecurityPinRequest request, CancellationToken ct = default) => Task.CompletedTask;
-        public Task ResetSecurityPinAsync(string userId, ResetSecurityPinRequest request, CancellationToken ct = default) => Task.CompletedTask;
-    }
-
     private class FakeThermalPrintService : IThermalPrintService
     {
         public bool PrintOrderInvoice(Order order, string printerName = "POS-58", decimal? cashReceived = null, decimal? changeAmount = null, string? cashierName = null) => true;
@@ -873,7 +864,6 @@ public class EndToEndBusinessFlowIntegrationTests
         var taxService = new HouseholdTaxService(
             taxRepo,
             strategyFactory,
-            new AcceptingPinService(),
             signatureService,
             null,
             tenantContext);
@@ -905,8 +895,7 @@ public class EndToEndBusinessFlowIntegrationTests
                 BranchId = branchId,
                 CalculationMethod = TaxCalculationMethod.DeclarationBased,
                 Tier2Method = "PROFIT_15",
-                ConfirmEstimatedCogsResponsible = true,
-                SecurityPin = "123456"
+                ConfirmEstimatedCogsResponsible = true
             },
             finalizedBy: "store_owner_an",
             userId: "owner-user-id");
@@ -927,8 +916,7 @@ public class EndToEndBusinessFlowIntegrationTests
                 PeriodType = TaxPeriodType.Quarter,
                 PeriodNumber = 1,
                 BranchId = branchId,
-                CalculationMethod = TaxCalculationMethod.DeclarationBased,
-                SecurityPin = "123456"
+                CalculationMethod = TaxCalculationMethod.DeclarationBased
             },
             finalizedBy: "attacker",
             userId: "owner-user-id"));

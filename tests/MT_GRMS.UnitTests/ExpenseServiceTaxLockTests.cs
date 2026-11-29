@@ -100,16 +100,12 @@ public class ExpenseServiceTaxLockTests
     }
 
     [Fact]
-    public async Task CreateExpenseAsync_WhenPeriodFinalized_ThrowsTaxPeriodFinalized()
+    public async Task CreateExpenseAsync_WhenPeriodFinalized_StillSucceedsWithoutBlockingStoreOperations()
     {
-        // Arrange
         var finalizedDate = new DateTime(2026, 3, 15, 10, 0, 0, DateTimeKind.Utc);
         _taxLockGuardMock.Setup(g => g.ValidateTaxPeriodUnlockedAsync(
-                finalizedDate,
-                It.IsAny<string>(),
-                It.IsAny<Guid?>(),
-                It.IsAny<CancellationToken>()))
-            .ThrowsAsync(new BusinessException("TAX_PERIOD_FINALIZED", "Kỳ tính thuế Tháng 3/2026 đã được chốt sổ bất biến. Không thể tạo phiếu chi."));
+                It.IsAny<DateTime>(), It.IsAny<string>(), It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new BusinessException("TAX_PERIOD_FINALIZED", "Must not be invoked"));
 
         var request = new CreateExpenseRequest(
             BranchId: Guid.NewGuid(),
@@ -126,17 +122,15 @@ public class ExpenseServiceTaxLockTests
             ExpenseDate: finalizedDate
         );
 
-        // Act & Assert
-        var ex = await Assert.ThrowsAsync<BusinessException>(() =>
-            _service.CreateExpenseAsync(request));
+        var created = await _service.CreateExpenseAsync(request);
 
-        Assert.Equal("TAX_PERIOD_FINALIZED", ex.ErrorCode);
+        Assert.Equal(300_000m, created.Amount);
+        Assert.Equal("Nhà xe Vận Tải", created.BeneficiaryName);
     }
 
     [Fact]
-    public async Task ApproveExpenseAsync_WhenPeriodFinalized_ThrowsTaxPeriodFinalized()
+    public async Task ApproveExpenseAsync_WhenPeriodFinalized_StillSucceeds()
     {
-        // Arrange
         var finalizedDate = new DateTime(2026, 3, 10, 8, 0, 0, DateTimeKind.Utc);
         var voucher = new ExpenseVoucher
         {
@@ -148,24 +142,14 @@ public class ExpenseServiceTaxLockTests
         };
         _expenseRepo.Items.Add(voucher);
 
-        _taxLockGuardMock.Setup(g => g.ValidateTaxPeriodUnlockedAsync(
-                finalizedDate,
-                It.IsAny<string>(),
-                It.IsAny<Guid?>(),
-                It.IsAny<CancellationToken>()))
-            .ThrowsAsync(new BusinessException("TAX_PERIOD_FINALIZED", "Kỳ tính thuế Tháng 3/2026 đã được chốt sổ bất biến."));
+        var approved = await _service.ApproveExpenseAsync(new ApproveExpenseRequest(voucher.Id, "Duyệt chi"));
 
-        // Act & Assert
-        var ex = await Assert.ThrowsAsync<BusinessException>(() =>
-            _service.ApproveExpenseAsync(new ApproveExpenseRequest(voucher.Id, "Duyệt chi")));
-
-        Assert.Equal("TAX_PERIOD_FINALIZED", ex.ErrorCode);
+        Assert.Equal(ExpenseVoucherStatus.Approved.ToString(), approved.Status);
     }
 
     [Fact]
-    public async Task RejectExpenseAsync_WhenPeriodFinalized_ThrowsTaxPeriodFinalized()
+    public async Task RejectExpenseAsync_WhenPeriodFinalized_StillSucceeds()
     {
-        // Arrange
         var finalizedDate = new DateTime(2026, 3, 10, 8, 0, 0, DateTimeKind.Utc);
         var voucher = new ExpenseVoucher
         {
@@ -177,26 +161,16 @@ public class ExpenseServiceTaxLockTests
         };
         _expenseRepo.Items.Add(voucher);
 
-        _taxLockGuardMock.Setup(g => g.ValidateTaxPeriodUnlockedAsync(
-                finalizedDate,
-                It.IsAny<string>(),
-                It.IsAny<Guid?>(),
-                It.IsAny<CancellationToken>()))
-            .ThrowsAsync(new BusinessException("TAX_PERIOD_FINALIZED", "Kỳ tính thuế Tháng 3/2026 đã được chốt sổ bất biến."));
+        var rejected = await _service.RejectExpenseAsync(new RejectExpenseRequest(voucher.Id, "Từ chối duyệt"));
 
-        // Act & Assert
-        var ex = await Assert.ThrowsAsync<BusinessException>(() =>
-            _service.RejectExpenseAsync(new RejectExpenseRequest(voucher.Id, "Từ chối duyệt")));
-
-        Assert.Equal("TAX_PERIOD_FINALIZED", ex.ErrorCode);
+        Assert.Equal(ExpenseVoucherStatus.Cancelled.ToString(), rejected.Status);
     }
 
     [Fact]
-    public async Task CancelExpenseAsync_WhenPaidVoucherInFinalizedPeriod_ReversalBlockedWithTaxPeriodFinalized()
+    public async Task CancelExpenseAsync_WhenPaidVoucherInFinalizedPeriod_ReversesAndRefundsCashbook()
     {
-        // Arrange: Phiếu đã chi tiền (Paid) rơi vào kỳ thuế đã chốt.
-        // Quy tắc: Không cho phép tạo bút toán đảo (Reversal) trực tiếp vào kỳ đã chốt.
         var finalizedDate = new DateTime(2026, 2, 20, 14, 0, 0, DateTimeKind.Utc);
+        var accountId = Guid.NewGuid();
         var voucher = new ExpenseVoucher
         {
             Id = Guid.NewGuid(),
@@ -204,34 +178,23 @@ public class ExpenseServiceTaxLockTests
             ExpenseDate = finalizedDate,
             Status = ExpenseVoucherStatus.Paid,
             Amount = 500_000m,
-            PaymentSourceAccountId = Guid.NewGuid(),
+            PaymentSourceAccountId = accountId,
             PaymentSourceType = FinanceAccountType.Till
         };
         _expenseRepo.Items.Add(voucher);
 
-        _taxLockGuardMock.Setup(g => g.ValidateTaxPeriodUnlockedAsync(
-                finalizedDate,
-                It.IsAny<string>(),
-                It.IsAny<Guid?>(),
-                It.IsAny<CancellationToken>()))
-            .ThrowsAsync(new BusinessException("TAX_PERIOD_FINALIZED", "Kỳ tính thuế Tháng 2/2026 đã được chốt sổ bất biến. Không cho phép tạo bút toán đảo vào kỳ đã chốt."));
+        var reversed = await _service.CancelExpenseAsync(new CancelExpenseRequest(voucher.Id, "Hủy và hoàn tiền"));
 
-        // Act & Assert
-        var ex = await Assert.ThrowsAsync<BusinessException>(() =>
-            _service.CancelExpenseAsync(new CancelExpenseRequest(voucher.Id, "Hủy và hoàn tiền")));
-
-        Assert.Equal("TAX_PERIOD_FINALIZED", ex.ErrorCode);
-        // Không gọi cashbook hoàn tiền khi bị chặn
+        Assert.Equal(ExpenseVoucherStatus.Reversed.ToString(), reversed.Status);
         _cashbookServiceMock.Verify(c => c.ReceiveCashAsync(
-            It.IsAny<Guid>(), It.IsAny<FinanceAccountType>(), It.IsAny<decimal>(),
-            It.IsAny<string>(), It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<string>(),
-            It.IsAny<CancellationToken>()), Times.Never);
+            accountId, FinanceAccountType.Till, 500_000m,
+            "EXPENSE_REVERSAL", voucher.Id, "REV-EXP-20260220-01", It.IsAny<string>(),
+            It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Fact]
-    public async Task DisburseExpenseAsync_WhenPeriodFinalized_ThrowsTaxPeriodFinalized()
+    public async Task DisburseExpenseAsync_WhenPeriodFinalized_StillSucceeds()
     {
-        // Arrange
         var finalizedDate = new DateTime(2026, 3, 12, 9, 0, 0, DateTimeKind.Utc);
         var voucher = new ExpenseVoucher
         {
@@ -243,29 +206,19 @@ public class ExpenseServiceTaxLockTests
         };
         _expenseRepo.Items.Add(voucher);
 
-        _taxLockGuardMock.Setup(g => g.ValidateTaxPeriodUnlockedAsync(
-                finalizedDate,
-                It.IsAny<string>(),
-                It.IsAny<Guid?>(),
-                It.IsAny<CancellationToken>()))
-            .ThrowsAsync(new BusinessException("TAX_PERIOD_FINALIZED", "Kỳ tính thuế Tháng 3/2026 đã được chốt sổ bất biến."));
+        var paid = await _service.DisburseExpenseAsync(new DisburseExpenseRequest(
+            voucher.Id,
+            FinanceAccountType.Till,
+            Guid.NewGuid(),
+            "Chi tiền"
+        ));
 
-        // Act & Assert
-        var ex = await Assert.ThrowsAsync<BusinessException>(() =>
-            _service.DisburseExpenseAsync(new DisburseExpenseRequest(
-                voucher.Id,
-                FinanceAccountType.Till,
-                Guid.NewGuid(),
-                "Chi tiền"
-            )));
-
-        Assert.Equal("TAX_PERIOD_FINALIZED", ex.ErrorCode);
+        Assert.Equal(ExpenseVoucherStatus.Paid.ToString(), paid.Status);
     }
 
     [Fact]
-    public async Task ResolveTriageAsync_WhenPeriodFinalized_ThrowsTaxPeriodFinalized()
+    public async Task ResolveTriageAsync_WhenPeriodFinalized_StillSucceeds()
     {
-        // Arrange
         var finalizedDate = new DateTime(2026, 3, 5, 14, 0, 0, DateTimeKind.Utc);
         var voucher = new ExpenseVoucher
         {
@@ -278,39 +231,22 @@ public class ExpenseServiceTaxLockTests
         };
         _expenseRepo.Items.Add(voucher);
 
-        _taxLockGuardMock.Setup(g => g.ValidateTaxPeriodUnlockedAsync(
-                finalizedDate,
-                "xử lý mục tài chính trong Triage Inbox",
-                It.IsAny<Guid?>(),
-                It.IsAny<CancellationToken>()))
-            .ThrowsAsync(new BusinessException("TAX_PERIOD_FINALIZED", "Kỳ tính thuế Tháng 3/2026 đã được chốt sổ bất biến."));
+        var resolved = await _service.ResolveTriageAsync(voucher.Id, new ResolveTriageRequest(
+            FinancialNature.OperatingExpense,
+            true,
+            "Chi phí hợp lý",
+            "Giải trình hợp lệ"
+        ));
 
-        // Act & Assert
-        var ex = await Assert.ThrowsAsync<BusinessException>(() =>
-            _service.ResolveTriageAsync(voucher.Id, new ResolveTriageRequest(
-                FinancialNature.OperatingExpense,
-                true,
-                "Chi phí hợp lý",
-                "Giải trình hợp lệ"
-            )));
-
-        Assert.Equal("TAX_PERIOD_FINALIZED", ex.ErrorCode);
+        Assert.Equal(ExpenseVoucherStatus.Approved.ToString(), resolved.Status);
     }
 
     [Fact]
-    public async Task CreateExpenseAsync_BranchScope_BothBranchesBlockedWhenPeriodFinalized()
+    public async Task CreateExpenseAsync_BranchScope_BothBranchesRemainUnblockedWhenPeriodFinalized()
     {
-        // Arrange: Cả 2 chi nhánh đều cố tạo phiếu chi trong kỳ tính thuế đã khóa
         var finalizedDate = new DateTime(2026, 2, 10, 10, 0, 0, DateTimeKind.Utc);
         var branchA = Guid.NewGuid();
         var branchB = Guid.NewGuid();
-
-        _taxLockGuardMock.Setup(g => g.ValidateTaxPeriodUnlockedAsync(
-                finalizedDate,
-                "tạo phiếu chi",
-                It.IsAny<Guid?>(),
-                It.IsAny<CancellationToken>()))
-            .ThrowsAsync(new BusinessException("TAX_PERIOD_FINALIZED", "Kỳ tính thuế Tháng 2/2026 đã được chốt sổ bất biến."));
 
         var reqA = new CreateExpenseRequest(
             BranchId: branchA,
@@ -342,11 +278,10 @@ public class ExpenseServiceTaxLockTests
             ExpenseDate: finalizedDate
         );
 
-        // Act & Assert
-        var exA = await Assert.ThrowsAsync<BusinessException>(() => _service.CreateExpenseAsync(reqA));
-        var exB = await Assert.ThrowsAsync<BusinessException>(() => _service.CreateExpenseAsync(reqB));
+        var resA = await _service.CreateExpenseAsync(reqA);
+        var resB = await _service.CreateExpenseAsync(reqB);
 
-        Assert.Equal("TAX_PERIOD_FINALIZED", exA.ErrorCode);
-        Assert.Equal("TAX_PERIOD_FINALIZED", exB.ErrorCode);
+        Assert.Equal(200_000m, resA.Amount);
+        Assert.Equal(300_000m, resB.Amount);
     }
 }

@@ -23,6 +23,7 @@ public class CustomersControllerTests
     {
         _mockTenant = new Mock<ITenantContext>();
         _mockTenant.SetupGet(t => t.CurrentTenantId).Returns(TenantId);
+        _mockTenant.SetupGet(t => t.CurrentRole).Returns("STORE_OWNER");
     }
 
     private AppDbContext CreateDbContext()
@@ -80,6 +81,12 @@ public class CustomersControllerTests
         var ok3 = Assert.IsType<OkObjectResult>(res3.Result);
         var apiRes3 = Assert.IsType<ApiResponse<List<CustomerResponse>>>(ok3.Value);
         Assert.Equal("KH02", Assert.Single(apiRes3.Data!).CustomerCode);
+
+        // Case-insensitive tier filtering (e.g. lowercase "gold" matches "Gold")
+        var res4 = await controller.GetCustomers(null, "gold", "DEBT", CancellationToken.None);
+        var ok4 = Assert.IsType<OkObjectResult>(res4.Result);
+        var apiRes4 = Assert.IsType<ApiResponse<List<CustomerResponse>>>(ok4.Value);
+        Assert.Equal("KH02", Assert.Single(apiRes4.Data!).CustomerCode);
     }
 
     [Fact]
@@ -120,21 +127,21 @@ public class CustomersControllerTests
         var controller = new CustomersController(context, _mockTenant.Object);
 
         // HTML tag in name
-        var reqHtml = new CreateCustomerRequest("0901234567", "<b>Customer</b>", null, null, null, "Standard");
+        var reqHtml = new CreateCustomerRequest("0901234567", "<b>Customer</b>", null, null, "Standard");
         var resHtml = await controller.CreateCustomer(reqHtml, CancellationToken.None);
         Assert.IsType<BadRequestObjectResult>(resHtml.Result);
 
         // Empty phone
-        var reqEmptyPhone = new CreateCustomerRequest("", "Nguyen Van C", null, null, null, "Standard");
+        var reqEmptyPhone = new CreateCustomerRequest("", "Nguyen Van C", null, null, "Standard");
         var resEmptyPhone = await controller.CreateCustomer(reqEmptyPhone, CancellationToken.None);
         Assert.IsType<BadRequestObjectResult>(resEmptyPhone.Result);
 
-        var reqEmptyName = new CreateCustomerRequest("0901234567", "  ", null, null, null, "Standard");
+        var reqEmptyName = new CreateCustomerRequest("0901234567", "  ", null, null, "Standard");
         var resEmptyName = await controller.CreateCustomer(reqEmptyName, CancellationToken.None);
         Assert.IsType<BadRequestObjectResult>(resEmptyName.Result);
 
         // Success
-        var reqSuccess = new CreateCustomerRequest(" 0901234567 ", " Nguyen Van C ", "c@example.com", "Hanoi", null, null);
+        var reqSuccess = new CreateCustomerRequest(" 0901234567 ", " Nguyen Van C ", "c@example.com", "Hanoi", null);
         var resSuccess = await controller.CreateCustomer(reqSuccess, CancellationToken.None);
         var ok = Assert.IsType<OkObjectResult>(resSuccess.Result);
         var apiRes = Assert.IsType<ApiResponse<CustomerResponse>>(ok.Value);
@@ -147,6 +154,35 @@ public class CustomersControllerTests
         // Duplicate phone -> Conflict (409)
         var resDup = await controller.CreateCustomer(reqSuccess, CancellationToken.None);
         Assert.IsType<ConflictObjectResult>(resDup.Result);
+    }
+
+    [Fact]
+    public async Task CreateCustomer_StaffCannotAssignNonStandardTier_AndOwnerCanonicalizesTier()
+    {
+        using var context = CreateDbContext();
+        _mockTenant.SetupGet(t => t.CurrentRole).Returns("STAFF");
+        var controller = new CustomersController(context, _mockTenant.Object);
+
+        // Staff attempting to create VIP customer -> 403 Forbidden
+        var staffVipReq = new CreateCustomerRequest("0903111222", "Khach VIP", null, null, "VIP");
+        var staffVipRes = await controller.CreateCustomer(staffVipReq, CancellationToken.None);
+        var forbidden = Assert.IsType<ObjectResult>(staffVipRes.Result);
+        Assert.Equal(403, forbidden.StatusCode);
+
+        // Staff creating Standard customer (case-insensitive) -> 200 OK with canonical "Standard"
+        var staffStdReq = new CreateCustomerRequest("0903111223", "Khach Standard", null, null, "standard");
+        var staffStdRes = await controller.CreateCustomer(staffStdReq, CancellationToken.None);
+        var stdOk = Assert.IsType<OkObjectResult>(staffStdRes.Result);
+        var stdApi = Assert.IsType<ApiResponse<CustomerResponse>>(stdOk.Value);
+        Assert.Equal("Standard", stdApi.Data?.MembershipTier);
+
+        // StoreOwner creating with lowercase "vip" -> 200 OK with canonical "VIP"
+        _mockTenant.SetupGet(t => t.CurrentRole).Returns("STORE_OWNER");
+        var ownerVipReq = new CreateCustomerRequest("0903111224", "Khach Owner VIP", null, null, "vip");
+        var ownerVipRes = await controller.CreateCustomer(ownerVipReq, CancellationToken.None);
+        var ownerOk = Assert.IsType<OkObjectResult>(ownerVipRes.Result);
+        var ownerApi = Assert.IsType<ApiResponse<CustomerResponse>>(ownerOk.Value);
+        Assert.Equal("VIP", ownerApi.Data?.MembershipTier);
     }
 
     [Fact]
@@ -168,16 +204,16 @@ public class CustomersControllerTests
         var controller = new CustomersController(context, _mockTenant.Object);
 
         // 1. NotFound
-        var dummyReq = new UpdateCustomerRequest(null, null, null, null, null, null);
+        var dummyReq = new UpdateCustomerRequest(null, null, null, null);
         var resNotFound = await controller.UpdateCustomer(Guid.NewGuid(), dummyReq, CancellationToken.None);
         Assert.IsType<NotFoundObjectResult>(resNotFound.Result);
 
         // 2. HTML tag in FullName -> BadRequest
-        var reqHtml = new UpdateCustomerRequest("Name <script>", null, null, null, null, null);
+        var reqHtml = new UpdateCustomerRequest("Name <script>", null, null, null);
         var resHtml = await controller.UpdateCustomer(id, reqHtml, CancellationToken.None);
         Assert.IsType<BadRequestObjectResult>(resHtml.Result);
 
-        var reqBlank = new UpdateCustomerRequest("  ", null, null, null, null, null);
+        var reqBlank = new UpdateCustomerRequest("  ", null, null, null);
         var resBlank = await controller.UpdateCustomer(id, reqBlank, CancellationToken.None);
         Assert.IsType<BadRequestObjectResult>(resBlank.Result);
 
@@ -185,9 +221,7 @@ public class CustomersControllerTests
             FullName: "New Clean Name",
             Email: " new@test.com ",
             Address: " <b>New Address</b> ",
-            TaxCode: null,
-            MembershipTier: "Gold",
-            Status: null
+            MembershipTier: "gold"
         );
         var resSuccess = await controller.UpdateCustomer(id, reqSuccess, CancellationToken.None);
         var ok = Assert.IsType<OkObjectResult>(resSuccess.Result);
@@ -246,5 +280,62 @@ public class CustomersControllerTests
         Assert.Equal(300_000m, apiRes.Data?.TotalDebtAR);
         Assert.Equal(1, apiRes.Data?.DebtorCount);
         Assert.Equal(150, apiRes.Data?.TotalLoyaltyPoints);
+    }
+
+    [Fact]
+    public async Task GetCustomers_AndGetCustomerById_AsStaff_HidesArDebtData()
+    {
+        using var context = CreateDbContext();
+        var customerId = Guid.NewGuid();
+        context.Customers.Add(new Customer
+        {
+            Id = customerId,
+            TenantId = TenantId,
+            CustomerCode = "KH-DEBT-01",
+            Name = "Khach Co No",
+            Phone = "0908887776",
+            MembershipTier = "Gold",
+            TotalDebt = 750_000m,
+            RewardPoints = 120
+        });
+        context.Orders.Add(new Order
+        {
+            Id = Guid.NewGuid(),
+            TenantId = TenantId,
+            BranchId = Guid.NewGuid(),
+            CustomerId = customerId,
+            OrderCode = "DH-NO-01",
+            OrderDate = DateTime.UtcNow,
+            Status = "Completed",
+            PaymentMethod = "DEBT",
+            PaymentStatus = "UNPAID",
+            TotalAmount = 750_000m,
+            FinalAmount = 750_000m
+        });
+        await context.SaveChangesAsync();
+
+        _mockTenant.SetupGet(t => t.CurrentRole).Returns("STAFF");
+        var controller = new CustomersController(context, _mockTenant.Object);
+
+        // List endpoint: STAFF sees customer profile & loyalty points, but AR debt fields are hidden and debtStatus filter is ignored
+        var listRes = await controller.GetCustomers(null, null, "NO_DEBT", CancellationToken.None);
+        var listOk = Assert.IsType<OkObjectResult>(listRes.Result);
+        var listApi = Assert.IsType<ApiResponse<List<CustomerResponse>>>(listOk.Value);
+        var listed = Assert.Single(listApi.Data!);
+        Assert.Equal("KH-DEBT-01", listed.CustomerCode);
+        Assert.Equal(120, listed.LoyaltyPoints);
+        Assert.Equal(0m, listed.CurrentDebtAR);
+        Assert.Equal(0, listed.DebtOrderCount);
+        Assert.Equal(0m, listed.TotalDebtPurchased);
+
+        // Detail endpoint: STAFF gets zero AR debt and empty invoices/payments
+        var detailRes = await controller.GetCustomerById(customerId, CancellationToken.None);
+        var detailOk = Assert.IsType<OkObjectResult>(detailRes.Result);
+        var detailApi = Assert.IsType<ApiResponse<CustomerResponse>>(detailOk.Value);
+        Assert.NotNull(detailApi.Data);
+        Assert.Equal(0m, detailApi.Data!.CurrentDebtAR);
+        Assert.Empty(detailApi.Data.Invoices!);
+        Assert.Empty(detailApi.Data.Payments!);
+        Assert.Equal(120, detailApi.Data.LoyaltyPoints);
     }
 }

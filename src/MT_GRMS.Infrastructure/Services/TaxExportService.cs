@@ -1,5 +1,7 @@
+using System.Globalization;
 using ClosedXML.Excel;
 using Microsoft.EntityFrameworkCore;
+using MT_GRMS.Application.Common;
 using MT_GRMS.Application.Tax;
 using MT_GRMS.Application.Tax.Dtos;
 using MT_GRMS.Domain.Entities.Finance;
@@ -26,15 +28,18 @@ public class TaxExportService : ITaxExportService
     private readonly IHouseholdTaxService _taxService;
     private readonly IHouseholdTaxRepository _taxRepository;
     private readonly AppDbContext _context;
+    private readonly ITenantContext? _tenantContext;
 
     public TaxExportService(
         IHouseholdTaxService taxService,
         IHouseholdTaxRepository taxRepository,
-        AppDbContext context)
+        AppDbContext context,
+        ITenantContext? tenantContext = null)
     {
         _taxService = taxService;
         _taxRepository = taxRepository;
         _context = context;
+        _tenantContext = tenantContext;
     }
 
     /// <summary>
@@ -55,90 +60,292 @@ public class TaxExportService : ITaxExportService
     {
         var summary = await _taxService.GetTaxSummaryAsync(filter, cancellationToken);
         var (fromDateUtc, toDateUtc) = GetPeriodDatesUtc(filter.Year, filter.PeriodType, filter.PeriodNumber);
-        var deductibleExpenses = await _taxRepository.GetDeductibleExpenseVouchersAsync(fromDateUtc, toDateUtc, filter.BranchId, cancellationToken);
+        var effectiveBookType = bookType ?? filter.BookType;
 
-        // Lấy thông tin tổ chức và chi nhánh
-        var tenant = await _context.Tenants.AsNoTracking().OrderBy(t => t.Id).FirstOrDefaultAsync(cancellationToken);
-        var branch = filter.BranchId.HasValue
-            ? await _context.Branches.AsNoTracking().FirstOrDefaultAsync(b => b.Id == filter.BranchId.Value, cancellationToken)
+        var needsDeductibleExpenses = !effectiveBookType.HasValue || effectiveBookType.Value is
+            AccountingBookType.S2c_RevenueAndExpense or
+            AccountingBookType.S2d_MaterialsAndGoods or
+            AccountingBookType.S2e_CashAndBank;
+        var deductibleExpenses = needsDeductibleExpenses
+            ? await _taxRepository.GetDeductibleExpenseVouchersAsync(fromDateUtc, toDateUtc, filter.BranchId, cancellationToken)
+            : new List<ExpenseVoucher>();
+
+        // Lấy thông tin tổ chức và chi nhánh đúng theo Tenant hiện tại (tránh cross-tenant leak)
+        var currentTenantId = _tenantContext?.CurrentTenantId;
+        var tenant = !string.IsNullOrWhiteSpace(currentTenantId)
+            ? await _context.Tenants.AsNoTracking().FirstOrDefaultAsync(t => t.Id == currentTenantId, cancellationToken)
             : null;
 
-        // Lấy danh sách doanh thu theo địa điểm kinh doanh
-        var branches = await _context.Branches.AsNoTracking().Where(b => b.IsActive).ToListAsync(cancellationToken);
-        if (filter.BranchId.HasValue)
+        var branchBaseQuery = _context.Branches.AsNoTracking().AsQueryable();
+        if (!string.IsNullOrWhiteSpace(currentTenantId))
         {
-            branches = branches.Where(b => b.Id == filter.BranchId.Value).ToList();
+            branchBaseQuery = branchBaseQuery.Where(b => b.TenantId == currentTenantId);
         }
+
+        var branch = filter.BranchId.HasValue
+            ? await branchBaseQuery.FirstOrDefaultAsync(b => b.Id == filter.BranchId.Value, cancellationToken)
+            : null;
 
         var branchRevenues = new List<(string Code, string Name, decimal Gross, decimal Discount, decimal Returns, decimal Net)>();
-        foreach (var b in branches)
+        if (!effectiveBookType.HasValue)
         {
-            var (gross, discount, returns) = await _taxRepository.GetPeriodRevenueAsync(fromDateUtc, toDateUtc, b.Id, cancellationToken);
-            var net = Math.Max(0m, gross - discount - returns);
-            branchRevenues.Add((b.BranchCode, b.Name, gross, discount, returns, net));
+            var branches = await branchBaseQuery.Where(b => b.IsActive).ToListAsync(cancellationToken);
+            if (filter.BranchId.HasValue)
+            {
+                branches = branches.Where(b => b.Id == filter.BranchId.Value).ToList();
+            }
+
+            // Tính doanh thu chi nhánh bằng 2 truy vấn gộp thay vì vòng lặp N+1 roundtrip lên Cloud DB
+            var branchIds = branches.Select(b => b.Id).ToList();
+            var branchOrderStats = branchIds.Count > 0
+                ? await _context.Orders.AsNoTracking()
+                    .Where(o => branchIds.Contains(o.BranchId) && o.CreatedAt >= fromDateUtc && o.CreatedAt < toDateUtc)
+                    .GroupBy(o => o.BranchId)
+                    .Select(g => new
+                    {
+                        BranchId = g.Key,
+                        Gross = g.Where(o => (o.PaymentStatus == "PAID" || o.PaymentStatus == "Paid" || o.PaymentStatus == "DEBT" || o.PaymentStatus == "Debt") && o.Status != "Cancelled").Sum(o => o.TotalAmount),
+                        Discount = g.Where(o => (o.PaymentStatus == "PAID" || o.PaymentStatus == "Paid" || o.PaymentStatus == "DEBT" || o.PaymentStatus == "Debt") && o.Status != "Cancelled").Sum(o => o.DiscountAmount),
+                        Returns = g.Sum(o => o.ReturnedAmount)
+                    })
+                    .ToListAsync(cancellationToken)
+                : [];
+
+            var branchManualStats = branchIds.Count > 0
+                ? await _context.CashbookEntries.AsNoTracking()
+                    .Where(e => e.BranchId.HasValue && branchIds.Contains(e.BranchId.Value) &&
+                                e.OccurredAtUtc >= fromDateUtc && e.OccurredAtUtc < toDateUtc &&
+                                (e.SourceType == "MANUAL" || e.SourceType == "COMPENSATING") &&
+                                e.TaxTreatment == CashbookTaxTreatment.TaxableRevenue)
+                    .GroupBy(e => e.BranchId!.Value)
+                    .Select(g => new
+                    {
+                        BranchId = g.Key,
+                        ManualNet = g.Sum(e => e.EntryType == CashbookEntryType.Receipt ? e.Amount : -e.Amount)
+                    })
+                    .ToListAsync(cancellationToken)
+                : [];
+
+            foreach (var b in branches)
+            {
+                var oStat = branchOrderStats.FirstOrDefault(x => x.BranchId == b.Id);
+                var mStat = branchManualStats.FirstOrDefault(x => x.BranchId == b.Id);
+                var gross = (oStat?.Gross ?? 0m) + (mStat?.ManualNet ?? 0m);
+                var discount = oStat?.Discount ?? 0m;
+                var returns = oStat?.Returns ?? 0m;
+                var net = Math.Max(0m, gross - discount - returns);
+                branchRevenues.Add((b.BranchCode, b.Name, gross, discount, returns, net));
+            }
+
+            if (branchRevenues.Count == 0)
+            {
+                branchRevenues.Add((
+                    "MAIN",
+                    string.IsNullOrWhiteSpace(summary.BranchName) ? "Điểm kinh doanh chính" : summary.BranchName,
+                    summary.GrossRevenueInPeriod,
+                    summary.DiscountAmountInPeriod,
+                    summary.ReturnAmountInPeriod,
+                    summary.TaxableRevenueInPeriod
+                ));
+            }
         }
 
-        if (branchRevenues.Count == 0)
+        // Lấy danh sách đơn hàng trong kỳ (chỉ khi xuất sổ cần Orders)
+        var baseOrderQuery = _context.Orders.Include(o => o.Details).AsNoTracking().AsQueryable();
+        if (!string.IsNullOrWhiteSpace(currentTenantId))
         {
-            branchRevenues.Add((
-                "MAIN",
-                string.IsNullOrWhiteSpace(summary.BranchName) ? "Điểm kinh doanh chính" : summary.BranchName,
-                summary.GrossRevenueInPeriod,
-                summary.DiscountAmountInPeriod,
-                summary.ReturnAmountInPeriod,
-                summary.TaxableRevenueInPeriod
-            ));
+            baseOrderQuery = baseOrderQuery.Where(o => o.TenantId == currentTenantId);
         }
-
-        // Lấy danh sách đơn hàng trong kỳ (Include Details để tính đúng giá vốn xuất kho S2d)
-        var orderQuery = _context.Orders.Include(o => o.Details).AsNoTracking().AsQueryable();
         if (filter.BranchId.HasValue)
         {
-            orderQuery = orderQuery.Where(o => o.BranchId == filter.BranchId.Value);
+            baseOrderQuery = baseOrderQuery.Where(o => o.BranchId == filter.BranchId.Value);
         }
-        orderQuery = orderQuery.Where(o =>
-            o.CreatedAt >= fromDateUtc &&
-            o.CreatedAt <= toDateUtc &&
+        baseOrderQuery = baseOrderQuery.Where(o =>
             (o.PaymentStatus == "PAID" || o.PaymentStatus == "Paid" || o.PaymentStatus == "DEBT" || o.PaymentStatus == "Debt") &&
             o.Status != "Cancelled");
-        var orders = await orderQuery.OrderBy(o => o.CreatedAt).ToListAsync(cancellationToken);
 
-        // Lấy danh sách phiếu nhập kho trong kỳ (Include Lines để tính số lượng nhập S2d)
-        var receiptQuery = _context.GoodsReceipts.Include(g => g.Supplier).Include(g => g.Lines).AsNoTracking().AsQueryable();
-        if (filter.BranchId.HasValue)
-        {
-            receiptQuery = receiptQuery.Where(g => g.BranchId == filter.BranchId.Value);
-        }
-        receiptQuery = receiptQuery.Where(g =>
-            g.ReceivedAtUtc >= fromDateUtc &&
-            g.ReceivedAtUtc <= toDateUtc &&
-            (g.Status == "CONFIRMED" || g.Status == "COMPLETED" || g.Status == "DRAFT"));
-        var receipts = await receiptQuery.OrderBy(g => g.ReceivedAtUtc).ToListAsync(cancellationToken);
+        var needsOrdersForExport = !effectiveBookType.HasValue || effectiveBookType.Value != AccountingBookType.S3a_TaxObligation;
+        var orders = needsOrdersForExport
+            ? await baseOrderQuery
+                .Where(o => o.CreatedAt >= fromDateUtc && o.CreatedAt <= toDateUtc)
+                .OrderBy(o => o.CreatedAt)
+                .ToListAsync(cancellationToken)
+            : new List<Order>();
 
-        // Lấy danh sách nhật ký quỹ tiền (Cashbook)
-        var cashQuery = _context.CashbookEntries.AsNoTracking().AsQueryable();
-        if (filter.BranchId.HasValue)
+        // Lấy danh sách phiếu thu thủ công / bút toán bù trừ doanh thu chịu thuế ngoài POS
+        var needsManualEntries = !effectiveBookType.HasValue || effectiveBookType.Value is
+            AccountingBookType.S1a_RevenueGroup1 or
+            AccountingBookType.S2a_RevenueGroup2 or
+            AccountingBookType.S2b_RevenueDeclaration;
+        var manualTaxableEntries = new List<CashbookEntry>();
+        if (needsManualEntries)
         {
-            cashQuery = cashQuery.Where(c => c.BranchId == filter.BranchId.Value);
+            var manualRevenueQuery = _context.CashbookEntries.AsNoTracking().Where(e =>
+                e.OccurredAtUtc >= fromDateUtc &&
+                e.OccurredAtUtc < toDateUtc &&
+                (e.SourceType == "MANUAL" || e.SourceType == "COMPENSATING") &&
+                e.TaxTreatment == CashbookTaxTreatment.TaxableRevenue);
+            if (!string.IsNullOrWhiteSpace(currentTenantId))
+            {
+                manualRevenueQuery = manualRevenueQuery.Where(e => e.TenantId == currentTenantId);
+            }
+            if (filter.BranchId.HasValue)
+            {
+                manualRevenueQuery = manualRevenueQuery.Where(e => e.BranchId == filter.BranchId.Value);
+            }
+            manualTaxableEntries = await manualRevenueQuery
+                .OrderBy(e => e.OccurredAtUtc)
+                .ToListAsync(cancellationToken);
         }
-        cashQuery = cashQuery.Where(c => c.OccurredAtUtc >= fromDateUtc && c.OccurredAtUtc <= toDateUtc);
-        var cashEntries = await cashQuery.OrderBy(c => c.OccurredAtUtc).ToListAsync(cancellationToken);
 
-        // Lấy danh sách snapshot chốt thuế
-        var snapshotQuery = _context.HouseholdTaxSnapshots.AsNoTracking().AsQueryable();
-        if (filter.BranchId.HasValue)
+        // Lấy danh sách phiếu nhập kho và tồn đầu kỳ cho S2d
+        var needsS2dInventory = !effectiveBookType.HasValue || effectiveBookType.Value == AccountingBookType.S2d_MaterialsAndGoods;
+        var receipts = new List<GoodsReceipt>();
+        decimal openingStockQty = 0m;
+        decimal openingStockAmount = 0m;
+        var s2dProductCostDict = new Dictionary<Guid, decimal>();
+        if (needsS2dInventory)
         {
-            snapshotQuery = snapshotQuery.Where(s => s.BranchId == filter.BranchId.Value || s.BranchId == null);
+            var baseReceiptQuery = _context.GoodsReceipts.Include(g => g.Supplier).Include(g => g.Lines).AsNoTracking().AsQueryable();
+            if (!string.IsNullOrWhiteSpace(currentTenantId))
+            {
+                baseReceiptQuery = baseReceiptQuery.Where(g => g.TenantId == currentTenantId);
+            }
+            if (filter.BranchId.HasValue)
+            {
+                baseReceiptQuery = baseReceiptQuery.Where(g => g.BranchId == filter.BranchId.Value);
+            }
+            baseReceiptQuery = baseReceiptQuery.Where(g => g.Status == "CONFIRMED" || g.Status == "COMPLETED");
+
+            receipts = await baseReceiptQuery
+                .Where(g => g.ReceivedAtUtc >= fromDateUtc && g.ReceivedAtUtc <= toDateUtc)
+                .OrderBy(g => g.ReceivedAtUtc)
+                .ToListAsync(cancellationToken);
+
+            var priorReceipts = await baseReceiptQuery
+                .Where(g => g.ReceivedAtUtc < fromDateUtc)
+                .ToListAsync(cancellationToken);
+            var priorOrders = await baseOrderQuery
+                .Where(o => o.CreatedAt < fromDateUtc)
+                .ToListAsync(cancellationToken);
+
+            var openingInQty = priorReceipts.Sum(r =>
+            {
+                var rawInQty = r.Lines?.Sum(l => l.AcceptedQty > 0 ? l.AcceptedQty : (l.DeliveredQty > 0 ? l.DeliveredQty : l.OrderedQty)) ?? 0m;
+                return rawInQty > 0m ? rawInQty : 1m;
+            });
+            var openingInAmount = priorReceipts.Sum(r => r.GrandTotal);
+            var openingOutQty = priorOrders.Sum(o =>
+            {
+                var rawOutQty = o.Details?.Sum(d => d.Qty) ?? 0m;
+                return rawOutQty > 0m ? rawOutQty : 1m;
+            });
+            var missingS2dCostIds = priorOrders
+                .Concat(orders)
+                .SelectMany(o => o.Details ?? Enumerable.Empty<OrderDetail>())
+                .Where(d => d.CostPriceAtSale <= 0m)
+                .Select(d => d.ProductId)
+                .Distinct()
+                .ToList();
+            if (missingS2dCostIds.Count > 0)
+            {
+                s2dProductCostDict = await _context.Products.AsNoTracking()
+                    .Where(p => missingS2dCostIds.Contains(p.Id))
+                    .ToDictionaryAsync(p => p.Id, p => p.CostPrice ?? 0m, cancellationToken);
+            }
+
+            var openingOutAmount = priorOrders.Sum(o =>
+                o.Details != null && o.Details.Count > 0
+                    ? o.Details.Sum(d =>
+                    {
+                        var unitCost = d.CostPriceAtSale > 0m
+                            ? d.CostPriceAtSale
+                            : s2dProductCostDict.GetValueOrDefault(d.ProductId, 0m);
+                        return unitCost * d.Qty;
+                    })
+                    : 0m);
+            openingStockQty = Math.Max(0m, openingInQty - openingOutQty);
+            openingStockAmount = Math.Max(0m, openingInAmount - openingOutAmount);
         }
-        snapshotQuery = snapshotQuery.Where(s => s.Year == filter.Year && s.Status == TaxSnapshotStatus.Finalized);
-        var snapshots = await snapshotQuery.OrderBy(s => s.PeriodNumber).ToListAsync(cancellationToken);
+
+        // Lấy danh sách chứng từ nộp thuế & snapshots cho S3a
+        var needsS3a = !effectiveBookType.HasValue || effectiveBookType.Value == AccountingBookType.S3a_TaxObligation;
+        var taxPaymentVouchers = new List<ExpenseVoucher>();
+        var snapshots = new List<HouseholdTaxSnapshot>();
+        if (needsS3a)
+        {
+            var taxPaymentQuery = _context.ExpenseVouchers.AsNoTracking()
+                .Where(v => v.ExpenseDate >= fromDateUtc && v.ExpenseDate <= toDateUtc &&
+                            (v.Status == ExpenseVoucherStatus.Paid || v.Status == ExpenseVoucherStatus.Approved) &&
+                            (v.Nature == FinancialNature.TaxPayment ||
+                             v.Category.ToLower().Contains("thuế") ||
+                             v.Category.ToLower().Contains("tax") ||
+                             v.Category.ToLower().Contains("nsnn") ||
+                             v.Category.ToLower().Contains("kho bạc")));
+            if (!string.IsNullOrWhiteSpace(currentTenantId))
+            {
+                taxPaymentQuery = taxPaymentQuery.Where(v => v.TenantId == currentTenantId);
+            }
+            if (filter.BranchId.HasValue)
+            {
+                taxPaymentQuery = taxPaymentQuery.Where(v => v.BranchId == filter.BranchId.Value);
+            }
+            taxPaymentVouchers = await taxPaymentQuery.OrderBy(v => v.ExpenseDate).ToListAsync(cancellationToken);
+
+            var snapshotQuery = _context.HouseholdTaxSnapshots.AsNoTracking().AsQueryable();
+            if (!string.IsNullOrWhiteSpace(currentTenantId))
+            {
+                snapshotQuery = snapshotQuery.Where(s => s.TenantId == currentTenantId);
+            }
+            if (filter.BranchId.HasValue)
+            {
+                snapshotQuery = snapshotQuery.Where(s => s.BranchId == filter.BranchId.Value || s.BranchId == null);
+            }
+            snapshotQuery = snapshotQuery.Where(s => s.Year == filter.Year && s.Status == TaxSnapshotStatus.Finalized);
+            snapshots = await snapshotQuery.OrderBy(s => s.PeriodNumber).ToListAsync(cancellationToken);
+        }
+
+        // Lấy danh sách nhật ký quỹ tiền (Cashbook) và số dư đầu kỳ bằng 1 truy vấn gộp cho S2e
+        var needsS2e = !effectiveBookType.HasValue || effectiveBookType.Value == AccountingBookType.S2e_CashAndBank;
+        decimal openingCash = 0m;
+        decimal openingBank = 0m;
+        var cashEntries = new List<CashbookEntry>();
+        if (needsS2e)
+        {
+            var baseCashQuery = _context.CashbookEntries.AsNoTracking().AsQueryable();
+            if (!string.IsNullOrWhiteSpace(currentTenantId))
+            {
+                baseCashQuery = baseCashQuery.Where(c => c.TenantId == currentTenantId);
+            }
+            if (filter.BranchId.HasValue)
+            {
+                baseCashQuery = baseCashQuery.Where(c => c.BranchId == filter.BranchId.Value || (c.AccountType == FinanceAccountType.Bank && c.BranchId == null));
+            }
+
+            var priorGrouped = await baseCashQuery
+                .Where(c => c.OccurredAtUtc < fromDateUtc)
+                .GroupBy(c => new { IsBank = c.AccountType == FinanceAccountType.Bank, c.EntryType })
+                .Select(g => new { g.Key.IsBank, g.Key.EntryType, Total = g.Sum(x => x.Amount) })
+                .ToListAsync(cancellationToken);
+
+            var openingCashReceipts = priorGrouped.Where(x => !x.IsBank && x.EntryType == CashbookEntryType.Receipt).Sum(x => x.Total);
+            var openingCashPayments = priorGrouped.Where(x => !x.IsBank && x.EntryType == CashbookEntryType.Payment).Sum(x => x.Total);
+            openingCash = openingCashReceipts - openingCashPayments;
+
+            var openingBankReceipts = priorGrouped.Where(x => x.IsBank && x.EntryType == CashbookEntryType.Receipt).Sum(x => x.Total);
+            var openingBankPayments = priorGrouped.Where(x => x.IsBank && x.EntryType == CashbookEntryType.Payment).Sum(x => x.Total);
+            openingBank = openingBankReceipts - openingBankPayments;
+
+            cashEntries = await baseCashQuery
+                .Where(c => c.OccurredAtUtc >= fromDateUtc && c.OccurredAtUtc <= toDateUtc)
+                .OrderBy(c => c.OccurredAtUtc)
+                .ToListAsync(cancellationToken);
+        }
 
         using var workbook = new XLWorkbook();
 
         // 1. Luôn xuất Sheet Thông tin
         BuildInfoSheet(workbook, summary, filter);
-
-        var effectiveBookType = bookType ?? filter.BookType;
 
         if (effectiveBookType.HasValue)
         {
@@ -146,38 +353,38 @@ public class TaxExportService : ITaxExportService
             switch (effectiveBookType.Value)
             {
                 case AccountingBookType.S1a_RevenueGroup1:
-                    BuildS1aSheet(workbook, summary, filter, orders, tenant, branch);
+                    BuildS1aSheet(workbook, summary, filter, orders, tenant, branch, manualTaxableEntries);
                     break;
                 case AccountingBookType.S2a_RevenueGroup2:
-                    BuildS2aSheet(workbook, summary, filter, orders, tenant, branch);
+                    BuildS2aSheet(workbook, summary, filter, orders, tenant, branch, manualTaxableEntries);
                     break;
                 case AccountingBookType.S2b_RevenueDeclaration:
-                    BuildS2bSheet(workbook, summary, filter, orders, tenant, branch);
+                    BuildS2bSheet(workbook, summary, filter, orders, tenant, branch, manualTaxableEntries);
                     break;
                 case AccountingBookType.S2c_RevenueAndExpense:
                     BuildS2cSheet(workbook, summary, filter, orders, deductibleExpenses, tenant, branch);
                     break;
                 case AccountingBookType.S2d_MaterialsAndGoods:
-                    BuildS2dSheet(workbook, summary, filter, receipts, orders, deductibleExpenses, tenant, branch);
+                    BuildS2dSheet(workbook, summary, filter, receipts, orders, deductibleExpenses, tenant, branch, openingStockQty, openingStockAmount, s2dProductCostDict);
                     break;
                 case AccountingBookType.S2e_CashAndBank:
-                    BuildS2eSheet(workbook, summary, filter, cashEntries, orders, deductibleExpenses, tenant, branch);
+                    BuildS2eSheet(workbook, summary, filter, cashEntries, orders, deductibleExpenses, tenant, branch, openingCash, openingBank);
                     break;
                 case AccountingBookType.S3a_TaxObligation:
-                    BuildS3aSheet(workbook, summary, filter, snapshots, deductibleExpenses, tenant, branch);
+                    BuildS3aSheet(workbook, summary, filter, snapshots, taxPaymentVouchers, tenant, branch);
                     break;
             }
         }
         else
         {
             // Xuất trọn bộ đầy đủ cả 7 Sheet theo Thông tư 152/2025/TT-BTC
-            BuildS1aSheet(workbook, summary, filter, orders, tenant, branch);
-            BuildS2aSheet(workbook, summary, filter, orders, tenant, branch);
-            BuildS2bSheet(workbook, summary, filter, orders, tenant, branch);
+            BuildS1aSheet(workbook, summary, filter, orders, tenant, branch, manualTaxableEntries);
+            BuildS2aSheet(workbook, summary, filter, orders, tenant, branch, manualTaxableEntries);
+            BuildS2bSheet(workbook, summary, filter, orders, tenant, branch, manualTaxableEntries);
             BuildS2cSheet(workbook, summary, filter, orders, deductibleExpenses, tenant, branch);
-            BuildS2dSheet(workbook, summary, filter, receipts, orders, deductibleExpenses, tenant, branch);
-            BuildS2eSheet(workbook, summary, filter, cashEntries, orders, deductibleExpenses, tenant, branch);
-            BuildS3aSheet(workbook, summary, filter, snapshots, deductibleExpenses, tenant, branch);
+            BuildS2dSheet(workbook, summary, filter, receipts, orders, deductibleExpenses, tenant, branch, openingStockQty, openingStockAmount, s2dProductCostDict);
+            BuildS2eSheet(workbook, summary, filter, cashEntries, orders, deductibleExpenses, tenant, branch, openingCash, openingBank);
+            BuildS3aSheet(workbook, summary, filter, snapshots, taxPaymentVouchers, tenant, branch);
 
             // Các sheet phụ trợ tổng hợp
             BuildRevenueByBranchSheet(workbook, branchRevenues);
@@ -196,13 +403,50 @@ public class TaxExportService : ITaxExportService
     /// 1. Mẫu số S1a-HKD: Sổ chi tiết doanh thu bán hàng hóa, dịch vụ (dành cho Nhóm 1).
     /// Bảng 3 cột: [Ngày tháng A, Diễn giải B, Doanh thu 1], dòng Tổng cộng doanh thu, phần ký.
     /// </summary>
+    private static (decimal StandardRev, decimal ReducedRev) SplitOrderRevenueByVatRate(
+        Order order,
+        bool hasReducedVat,
+        decimal fallbackReducedRatio)
+    {
+        var netOrderRevenue = Math.Max(0m, order.TotalAmount - order.DiscountAmount - order.ReturnedAmount);
+        if (!hasReducedVat || netOrderRevenue <= 0m)
+        {
+            return (netOrderRevenue, 0m);
+        }
+
+        if (order.Details != null && order.Details.Count > 0)
+        {
+            decimal detailReduced = 0m;
+            decimal detailStandard = 0m;
+            foreach (var d in order.Details)
+            {
+                var lineVal = d.Qty * d.UnitPrice;
+                if (d.AppliedVatRate == 0.008m || (d.AppliedVatRate == 0m && d.Product != null && d.Product.EligibleForVatReduction))
+                    detailReduced += lineVal;
+                else
+                    detailStandard += lineVal;
+            }
+            var detailTotal = detailReduced + detailStandard;
+            if (detailTotal > 0m)
+            {
+                var ratioReduced = detailReduced / detailTotal;
+                var reduced = Math.Round(netOrderRevenue * ratioReduced, 0, MidpointRounding.AwayFromZero);
+                return (netOrderRevenue - reduced, reduced);
+            }
+        }
+
+        var fallbackReduced = Math.Round(netOrderRevenue * fallbackReducedRatio, 0, MidpointRounding.AwayFromZero);
+        return (netOrderRevenue - fallbackReduced, fallbackReduced);
+    }
+
     public static void BuildS1aSheet(
         IXLWorkbook workbook,
         HouseholdTaxSummaryDto summary,
         HouseholdTaxFilterDto filter,
         List<Order> orders,
         Tenant? tenant,
-        Branch? branch)
+        Branch? branch,
+        List<CashbookEntry>? manualTaxableEntries = null)
     {
         var ws = workbook.Worksheets.Add("S1a-HKD");
         ws.Column(1).Width = 18;
@@ -224,8 +468,9 @@ public class TaxExportService : ITaxExportService
 
         int row = 12;
         var startRow = row;
+        var manualEntries = manualTaxableEntries ?? new List<CashbookEntry>();
 
-        if (orders.Count > 0)
+        if (orders.Count > 0 || manualEntries.Count > 0)
         {
             foreach (var o in orders)
             {
@@ -233,7 +478,7 @@ public class TaxExportService : ITaxExportService
                 ws.Cell(row, 1).Value = localDate.ToString("dd/MM/yyyy");
                 ws.Cell(row, 1).Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Center;
 
-                var netOrderRevenue = Math.Max(0m, o.TotalAmount - o.DiscountAmount);
+                var netOrderRevenue = Math.Max(0m, o.TotalAmount - o.DiscountAmount - o.ReturnedAmount);
                 ws.Cell(row, 2).Value = $"Bán lẻ hàng hóa theo đơn hàng {o.OrderCode}";
                 ws.Cell(row, 2).Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Left;
 
@@ -241,6 +486,21 @@ public class TaxExportService : ITaxExportService
                 ws.Cell(row, 3).Style.NumberFormat.Format = NumberFormatVnd;
                 ws.Cell(row, 3).Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Right;
 
+                FormatDataRow(ws.Range(row, 1, row, 3));
+                row++;
+            }
+
+            foreach (var e in manualEntries)
+            {
+                var localDate = ToVietnamTime(e.OccurredAtUtc);
+                var signedAmount = e.EntryType == CashbookEntryType.Receipt ? e.Amount : -e.Amount;
+                ws.Cell(row, 1).Value = localDate.ToString("dd/MM/yyyy");
+                ws.Cell(row, 1).Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Center;
+                ws.Cell(row, 2).Value = !string.IsNullOrWhiteSpace(e.Description) ? e.Description : $"Doanh thu ngoài POS ({e.EntryCode})";
+                ws.Cell(row, 2).Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Left;
+                ws.Cell(row, 3).Value = signedAmount;
+                ws.Cell(row, 3).Style.NumberFormat.Format = NumberFormatVnd;
+                ws.Cell(row, 3).Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Right;
                 FormatDataRow(ws.Range(row, 1, row, 3));
                 row++;
             }
@@ -280,8 +540,7 @@ public class TaxExportService : ITaxExportService
 
     /// <summary>
     /// 2. Mẫu số S2a-HKD: Sổ chi tiết doanh thu bán hàng hóa, dịch vụ theo tỷ lệ % (dành cho Nhóm 2).
-    /// Bảng 4 cột: [Số hiệu A, Ngày B, Diễn giải C, Doanh thu 1], gom theo từng ngành nghề kinh doanh,
-    /// dưới mỗi ngành có dòng Tổng cộng (1), dòng Số thuế GTGT phải nộp, dòng Số thuế TNCN phải nộp. Cuối sổ có 2 dòng tổng kết.
+    /// Tách rạch ròi nhóm hàng 1.0% và 0.8% (KHÔNG tính trùng) và đối soát khớp 100% thuế TNCN (trừ ngưỡng 1 tỷ + giảm 30% NĐ 398/2026).
     /// </summary>
     public static void BuildS2aSheet(
         IXLWorkbook workbook,
@@ -289,15 +548,16 @@ public class TaxExportService : ITaxExportService
         HouseholdTaxFilterDto filter,
         List<Order> orders,
         Tenant? tenant,
-        Branch? branch)
+        Branch? branch,
+        List<CashbookEntry>? manualTaxableEntries = null)
     {
         var ws = workbook.Worksheets.Add("S2a-HKD");
         ws.Column(1).Width = 18;
         ws.Column(2).Width = 16;
-        ws.Column(3).Width = 46;
+        ws.Column(3).Width = 48;
         ws.Column(4).Width = 24;
 
-        RenderCircularHeader(ws, "S2a", "SỔ CHI TIẾT DOANH THU BÁN HÀNG HÓA, DỊCH VỤ THEO TỶ LỆ %", "Hộ kinh doanh Nhóm 2 - Nộp thuế theo tỷ lệ % trên doanh thu", summary, tenant, branch, 4);
+        RenderCircularHeader(ws, "S2a", "SỔ CHI TIẾT DOANH THU BÁN HÀNG HÓA, DỊCH VỤ THEO TỶ LỆ %", "Hộ kinh doanh nộp thuế theo tỷ lệ % trên doanh thu", summary, tenant, branch, 4);
 
         // Header bảng (Dòng 10-11)
         ws.Cell(10, 1).Value = "Số hiệu chứng từ";
@@ -313,20 +573,80 @@ public class TaxExportService : ITaxExportService
         FormatColLettersRow(ws.Range(11, 1, 11, 4));
 
         int row = 12;
-        var vnTz = GetVietnamTimeZone();
-
         var vatTotalRowList = new List<int>();
         var pitTotalRowList = new List<int>();
+        var manualEntries = manualTaxableEntries ?? new List<CashbookEntry>();
 
-        // Phân ngành 1: Phân phối, cung cấp hàng hóa (Áp dụng mức thuế suất tiêu chuẩn 1.0% GTGT, 0.5% TNCN)
-        var hasReducedVat = summary.VatBreakdown.RevenueReducedRate08 > 0;
+        var hasReducedVat = summary.VatBreakdown.RevenueReducedRate08 > 0m;
+        var baseVatRate = (summary.OriginalVatRate > 0m ? summary.OriginalVatRate : 1.0m) / 100m;
+        var vatRedPct = summary.IsVatReduced ? summary.VatReductionPercentage : 0m;
+        var reducedVatRate = hasReducedVat
+            ? Math.Round(baseVatRate * Math.Max(0m, 1m - (vatRedPct > 0m ? vatRedPct : 20m) / 100m), 6, MidpointRounding.AwayFromZero)
+            : baseVatRate;
+        var pitRatePct = summary.PitRate > 0 ? summary.PitRate : 0.5m;
+        var pitNoteSuffix = summary.IsPitReduced && summary.PitReductionAmount > 0m
+            ? $" (đã trừ ngưỡng 1 tỷ & giảm {summary.PitReductionPercentage:0.##}% theo NĐ 398/2026)"
+            : " (tính trên phần doanh thu vượt ngưỡng 1 tỷ)";
+
+        var breakdownTotal = summary.VatBreakdown.RevenueStandardRate10 + summary.VatBreakdown.RevenueReducedRate08;
+        var fallbackReducedRatio = breakdownTotal > 0m ? summary.VatBreakdown.RevenueReducedRate08 / breakdownTotal : 0m;
+
+        // Tách chứng từ thành 2 rổ không chồng lấn: Nhóm chuẩn (1.0%) và Nhóm giảm thuế (0.8%)
+        var standardRows = new List<(string Code, string Date, string Desc, decimal Amount)>();
+        var reducedRows = new List<(string Code, string Date, string Desc, decimal Amount)>();
+
+        if (orders.Count > 0 || manualEntries.Count > 0)
+        {
+            foreach (var o in orders)
+            {
+                var localDate = ToVietnamTime(o.CreatedAt).ToString("dd/MM/yyyy");
+                var (stdAmt, redAmt) = SplitOrderRevenueByVatRate(o, hasReducedVat, fallbackReducedRatio);
+                if (stdAmt > 0m || (!hasReducedVat && redAmt == 0m))
+                {
+                    standardRows.Add((o.OrderCode, localDate, $"Bán lẻ hàng hóa đơn hàng {o.OrderCode}", stdAmt));
+                }
+                if (redAmt > 0m)
+                {
+                    reducedRows.Add((o.OrderCode, localDate, $"Bán lẻ hàng hóa giảm GTGT đơn hàng {o.OrderCode}", redAmt));
+                }
+            }
+
+            foreach (var e in manualEntries)
+            {
+                var localDate = ToVietnamTime(e.OccurredAtUtc).ToString("dd/MM/yyyy");
+                var signedAmount = e.EntryType == CashbookEntryType.Receipt ? e.Amount : -e.Amount;
+                standardRows.Add((e.EntryCode, localDate, !string.IsNullOrWhiteSpace(e.Description) ? e.Description : $"Doanh thu ngoài POS ({e.EntryCode})", signedAmount));
+            }
+        }
+        else
+        {
+            var todayStr = DateTime.Now.ToString("dd/MM/yyyy");
+            var stdFallback = hasReducedVat ? summary.VatBreakdown.RevenueStandardRate10 : summary.TaxableRevenueInPeriod;
+            standardRows.Add(("TH-001", todayStr, "Doanh thu bán lẻ hàng hóa tính thuế chuẩn trong kỳ", stdFallback));
+            if (hasReducedVat)
+            {
+                reducedRows.Add(("TH-002", todayStr, "Doanh thu hàng hóa thuộc đối tượng giảm thuế GTGT (NQ 204/2025)", summary.VatBreakdown.RevenueReducedRate08));
+            }
+        }
+
+        if (standardRows.Count == 0)
+        {
+            standardRows.Add(("-", "-", "Không phát sinh doanh thu nhóm chuẩn trong kỳ", 0m));
+        }
+
+        var totalStdRev = standardRows.Sum(r => r.Amount);
+        var totalRedRev = reducedRows.Sum(r => r.Amount);
+        var combinedRev = totalStdRev + totalRedRev;
+        var sec1PitShare = hasReducedVat && combinedRev > 0m
+            ? Math.Round(summary.PitAmount * (totalStdRev / combinedRev), 0, MidpointRounding.AwayFromZero)
+            : summary.PitAmount;
+        var sec2PitShare = hasReducedVat ? Math.Max(0m, summary.PitAmount - sec1PitShare) : 0m;
+
+        // Phân ngành 1: Hàng hóa chịu mức thuế suất chuẩn 1.0%
         var sec1Name = hasReducedVat
-            ? "1. Hàng hóa chịu mức thuế suất tiêu chuẩn (1.0% GTGT, 0.5% TNCN)"
-            : "1. Hoạt động phân phối, cung cấp hàng hóa (1.0% GTGT, 0.5% TNCN)";
-        var sec1VatRate = 0.01m;
-        var sec1PitRate = summary.PitRate > 0 ? summary.PitRate : 0.005m;
+            ? $"1. Hàng hóa chịu mức thuế suất chuẩn ({baseVatRate * 100:0.##}% GTGT, {pitRatePct:0.##}% TNCN)"
+            : $"1. Hoạt động phân phối, cung cấp hàng hóa ({baseVatRate * 100:0.##}% GTGT, {pitRatePct:0.##}% TNCN)";
 
-        // Tiêu đề Ngành 1
         ws.Cell(row, 1).Value = sec1Name;
         ws.Range(row, 1, row, 4).Merge();
         ws.Cell(row, 1).Style.Font.Bold = true;
@@ -334,29 +654,13 @@ public class TaxExportService : ITaxExportService
         row++;
 
         int sec1StartRow = row;
-        if (orders.Count > 0)
+        foreach (var item in standardRows)
         {
-            foreach (var o in orders)
-            {
-                var localDate = ToVietnamTime(o.CreatedAt);
-                var netOrderRevenue = Math.Max(0m, o.TotalAmount - o.DiscountAmount);
-                SetTextCell(ws.Cell(row, 1), o.OrderCode);
-                ws.Cell(row, 2).Value = localDate.ToString("dd/MM/yyyy");
-                ws.Cell(row, 2).Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Center;
-                ws.Cell(row, 3).Value = $"Bán lẻ hàng hóa đơn hàng {o.OrderCode}";
-                ws.Cell(row, 4).Value = netOrderRevenue;
-                ws.Cell(row, 4).Style.NumberFormat.Format = NumberFormatVnd;
-                FormatDataRow(ws.Range(row, 1, row, 4));
-                row++;
-            }
-        }
-        else
-        {
-            SetTextCell(ws.Cell(row, 1), "TH-001");
-            ws.Cell(row, 2).Value = DateTime.Now.ToString("dd/MM/yyyy");
+            SetTextCell(ws.Cell(row, 1), item.Code);
+            ws.Cell(row, 2).Value = item.Date;
             ws.Cell(row, 2).Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Center;
-            ws.Cell(row, 3).Value = "Doanh thu bán lẻ hàng hóa tính thuế trong kỳ";
-            ws.Cell(row, 4).Value = hasReducedVat ? summary.VatBreakdown.RevenueStandardRate10 : summary.TaxableRevenueInPeriod;
+            ws.Cell(row, 3).Value = item.Desc;
+            ws.Cell(row, 4).Value = item.Amount;
             ws.Cell(row, 4).Style.NumberFormat.Format = NumberFormatVnd;
             FormatDataRow(ws.Range(row, 1, row, 4));
             row++;
@@ -376,47 +680,50 @@ public class TaxExportService : ITaxExportService
         row++;
 
         // Dòng Số thuế GTGT phải nộp Ngành 1
-        ws.Cell(row, 1).Value = $"Số thuế GTGT phải nộp = (1) x {sec1VatRate * 100:0.##}%";
+        ws.Cell(row, 1).Value = $"Số thuế GTGT phải nộp = (1) x {baseVatRate * 100:0.##}%";
         ws.Range(row, 1, row, 3).Merge();
         ws.Cell(row, 1).Style.Font.Bold = true;
         ws.Cell(row, 1).Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Right;
-        ws.Cell(row, 4).FormulaA1 = $"ROUND(D{sec1TotalRow} * {sec1VatRate}, 0)";
+        ws.Cell(row, 4).FormulaA1 = $"ROUND(D{sec1TotalRow} * {baseVatRate.ToString(CultureInfo.InvariantCulture)}, 0)";
         ws.Cell(row, 4).Style.Font.Bold = true;
         ws.Cell(row, 4).Style.NumberFormat.Format = NumberFormatVnd;
         FormatSubTotalRow(ws.Range(row, 1, row, 4));
         vatTotalRowList.Add(row);
         row++;
 
-        // Dòng Số thuế TNCN phải nộp Ngành 1
-        ws.Cell(row, 1).Value = $"Số thuế TNCN phải nộp = (1) x {sec1PitRate * 100:0.##}%";
+        // Dòng Số thuế TNCN phải nộp Ngành 1 (khớp theo phần vượt 1 tỷ & giảm 30% NĐ 398)
+        ws.Cell(row, 1).Value = $"Số thuế TNCN phải nộp ({pitRatePct:0.##}%){pitNoteSuffix}";
         ws.Range(row, 1, row, 3).Merge();
         ws.Cell(row, 1).Style.Font.Bold = true;
         ws.Cell(row, 1).Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Right;
-        ws.Cell(row, 4).FormulaA1 = $"ROUND(D{sec1TotalRow} * {sec1PitRate}, 0)";
+        ws.Cell(row, 4).Value = sec1PitShare;
         ws.Cell(row, 4).Style.Font.Bold = true;
         ws.Cell(row, 4).Style.NumberFormat.Format = NumberFormatVnd;
         FormatSubTotalRow(ws.Range(row, 1, row, 4));
         pitTotalRowList.Add(row);
         row++;
 
-        // Nếu có hàng hóa giảm thuế 20% GTGT theo Nghị quyết 204/2025/QH15
-        if (hasReducedVat)
+        // Phân ngành 2: Hàng hóa giảm 20% mức thuế suất GTGT theo Nghị quyết 204/2025/QH15
+        if (hasReducedVat && reducedRows.Count > 0)
         {
-            ws.Cell(row, 1).Value = "2. Hàng hóa giảm 20% mức thuế suất GTGT theo NQ 204/2025 (0.8% GTGT, 0.5% TNCN)";
+            ws.Cell(row, 1).Value = $"2. Hàng hóa giảm thuế GTGT theo NQ 204/2025 ({reducedVatRate * 100:0.##}% GTGT, {pitRatePct:0.##}% TNCN)";
             ws.Range(row, 1, row, 4).Merge();
             ws.Cell(row, 1).Style.Font.Bold = true;
             ws.Cell(row, 1).Style.Fill.BackgroundColor = SectionBgColor;
             row++;
 
             int sec2StartRow = row;
-            SetTextCell(ws.Cell(row, 1), "TH-002");
-            ws.Cell(row, 2).Value = DateTime.Now.ToString("dd/MM/yyyy");
-            ws.Cell(row, 2).Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Center;
-            ws.Cell(row, 3).Value = "Doanh thu hàng hóa thuộc đối tượng giảm thuế GTGT (NQ 204/2025)";
-            ws.Cell(row, 4).Value = summary.VatBreakdown.RevenueReducedRate08;
-            ws.Cell(row, 4).Style.NumberFormat.Format = NumberFormatVnd;
-            FormatDataRow(ws.Range(row, 1, row, 4));
-            row++;
+            foreach (var item in reducedRows)
+            {
+                SetTextCell(ws.Cell(row, 1), item.Code);
+                ws.Cell(row, 2).Value = item.Date;
+                ws.Cell(row, 2).Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Center;
+                ws.Cell(row, 3).Value = item.Desc;
+                ws.Cell(row, 4).Value = item.Amount;
+                ws.Cell(row, 4).Style.NumberFormat.Format = NumberFormatVnd;
+                FormatDataRow(ws.Range(row, 1, row, 4));
+                row++;
+            }
             int sec2EndRow = row - 1;
 
             // Dòng Tổng cộng (1) Ngành 2
@@ -432,27 +739,37 @@ public class TaxExportService : ITaxExportService
             row++;
 
             // Dòng Số thuế GTGT phải nộp Ngành 2 (0.8%)
-            ws.Cell(row, 1).Value = "Số thuế GTGT phải nộp = (1) x 0.8%";
+            ws.Cell(row, 1).Value = $"Số thuế GTGT phải nộp = (1) x {reducedVatRate * 100:0.##}%";
             ws.Range(row, 1, row, 3).Merge();
             ws.Cell(row, 1).Style.Font.Bold = true;
             ws.Cell(row, 1).Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Right;
-            ws.Cell(row, 4).FormulaA1 = $"ROUND(D{sec2TotalRow} * 0.008, 0)";
+            ws.Cell(row, 4).FormulaA1 = $"ROUND(D{sec2TotalRow} * {reducedVatRate.ToString(CultureInfo.InvariantCulture)}, 0)";
             ws.Cell(row, 4).Style.Font.Bold = true;
             ws.Cell(row, 4).Style.NumberFormat.Format = NumberFormatVnd;
             FormatSubTotalRow(ws.Range(row, 1, row, 4));
             vatTotalRowList.Add(row);
             row++;
 
-            // Dòng Số thuế TNCN phải nộp Ngành 2 (0.5%)
-            ws.Cell(row, 1).Value = $"Số thuế TNCN phải nộp = (1) x {sec1PitRate * 100:0.##}%";
+            // Dòng Số thuế TNCN phải nộp Ngành 2
+            ws.Cell(row, 1).Value = $"Số thuế TNCN phải nộp ({pitRatePct:0.##}%){pitNoteSuffix}";
             ws.Range(row, 1, row, 3).Merge();
             ws.Cell(row, 1).Style.Font.Bold = true;
             ws.Cell(row, 1).Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Right;
-            ws.Cell(row, 4).FormulaA1 = $"ROUND(D{sec2TotalRow} * {sec1PitRate}, 0)";
+            ws.Cell(row, 4).Value = sec2PitShare;
             ws.Cell(row, 4).Style.Font.Bold = true;
             ws.Cell(row, 4).Style.NumberFormat.Format = NumberFormatVnd;
             FormatSubTotalRow(ws.Range(row, 1, row, 4));
             pitTotalRowList.Add(row);
+            row++;
+        }
+
+        // Dòng tham chiếu đối chiếu giảm 30% TNCN (NĐ 398/2026) nếu áp dụng
+        if (summary.IsPitReduced && summary.PitReductionAmount > 0m)
+        {
+            ws.Cell(row, 1).Value = $"Thông tin ưu đãi NQ 43/2026 & NĐ 398/2026: TNCN trước giảm = {summary.PitBeforeReduction:N0}đ | Giảm {summary.PitReductionPercentage:0.##}% = -{summary.PitReductionAmount:N0}đ";
+            ws.Range(row, 1, row, 4).Merge();
+            ws.Cell(row, 1).Style.Font.Italic = true;
+            ws.Cell(row, 1).Style.Font.FontColor = PrimaryColor;
             row++;
         }
 
@@ -488,7 +805,7 @@ public class TaxExportService : ITaxExportService
 
     /// <summary>
     /// 3. Mẫu số S2b-HKD: Sổ chi tiết doanh thu bán hàng hóa, dịch vụ (dành cho hộ Kê khai).
-    /// Bảng 4 cột: [Số hiệu A, Ngày B, Diễn giải C, Doanh thu 1], gom theo ngành nghề, dưới mỗi ngành CÓ dòng thuế GTGT,
+    /// Bảng 4 cột: [Số hiệu A, Ngày B, Diễn giải C, Doanh thu 1], gom theo nhóm thuế suất GTGT,
     /// TUYỆT ĐỐI KHÔNG CÓ dòng thuế TNCN (TNCN tính tại S2c). Cuối sổ có dòng tổng kết thuế GTGT.
     /// </summary>
     public static void BuildS2bSheet(
@@ -497,12 +814,13 @@ public class TaxExportService : ITaxExportService
         HouseholdTaxFilterDto filter,
         List<Order> orders,
         Tenant? tenant,
-        Branch? branch)
+        Branch? branch,
+        List<CashbookEntry>? manualTaxableEntries = null)
     {
         var ws = workbook.Worksheets.Add("S2b-HKD");
         ws.Column(1).Width = 18;
         ws.Column(2).Width = 16;
-        ws.Column(3).Width = 46;
+        ws.Column(3).Width = 48;
         ws.Column(4).Width = 24;
 
         RenderCircularHeader(ws, "S2b", "SỔ CHI TIẾT DOANH THU BÁN HÀNG HÓA, DỊCH VỤ", "Hộ kinh doanh nộp thuế theo phương pháp Kê khai (Doanh thu tính thuế GTGT)", summary, tenant, branch, 4);
@@ -521,40 +839,73 @@ public class TaxExportService : ITaxExportService
         FormatColLettersRow(ws.Range(11, 1, 11, 4));
 
         int row = 12;
-        var vnTz = GetVietnamTimeZone();
         var vatTotalRowList = new List<int>();
+        var manualEntries = manualTaxableEntries ?? new List<CashbookEntry>();
+        var hasReducedVat = summary.VatBreakdown.RevenueReducedRate08 > 0m;
+        var baseVatRate = (summary.OriginalVatRate > 0m ? summary.OriginalVatRate : 1.0m) / 100m;
+        var vatRedPct = summary.IsVatReduced ? summary.VatReductionPercentage : 0m;
+        var reducedVatRate = hasReducedVat
+            ? Math.Round(baseVatRate * Math.Max(0m, 1m - (vatRedPct > 0m ? vatRedPct : 20m) / 100m), 6, MidpointRounding.AwayFromZero)
+            : baseVatRate;
 
-        var sec1VatRate = 0.01m;
-        ws.Cell(row, 1).Value = "1. Hoạt động phân phối, cung cấp hàng hóa (1.0% GTGT)";
+        var breakdownTotal = summary.VatBreakdown.RevenueStandardRate10 + summary.VatBreakdown.RevenueReducedRate08;
+        var fallbackReducedRatio = breakdownTotal > 0m ? summary.VatBreakdown.RevenueReducedRate08 / breakdownTotal : 0m;
+
+        var standardRows = new List<(string Code, string Date, string Desc, decimal Amount)>();
+        var reducedRows = new List<(string Code, string Date, string Desc, decimal Amount)>();
+
+        if (orders.Count > 0 || manualEntries.Count > 0)
+        {
+            foreach (var o in orders)
+            {
+                var localDate = ToVietnamTime(o.CreatedAt).ToString("dd/MM/yyyy");
+                var (stdAmt, redAmt) = SplitOrderRevenueByVatRate(o, hasReducedVat, fallbackReducedRatio);
+                if (stdAmt > 0m || (!hasReducedVat && redAmt == 0m))
+                {
+                    standardRows.Add((o.OrderCode, localDate, $"Doanh thu bán lẻ đơn hàng kê khai {o.OrderCode}", stdAmt));
+                }
+                if (redAmt > 0m)
+                {
+                    reducedRows.Add((o.OrderCode, localDate, $"Doanh thu bán lẻ giảm GTGT đơn hàng {o.OrderCode}", redAmt));
+                }
+            }
+            foreach (var e in manualEntries)
+            {
+                var localDate = ToVietnamTime(e.OccurredAtUtc).ToString("dd/MM/yyyy");
+                var signedAmount = e.EntryType == CashbookEntryType.Receipt ? e.Amount : -e.Amount;
+                standardRows.Add((e.EntryCode, localDate, !string.IsNullOrWhiteSpace(e.Description) ? e.Description : $"Doanh thu ngoài POS kê khai ({e.EntryCode})", signedAmount));
+            }
+        }
+        else
+        {
+            var todayStr = DateTime.Now.ToString("dd/MM/yyyy");
+            var stdFallback = hasReducedVat ? summary.VatBreakdown.RevenueStandardRate10 : summary.TaxableRevenueInPeriod;
+            standardRows.Add(("KK-001", todayStr, "Tổng doanh thu bán hàng hóa tính thuế GTGT trong kỳ", stdFallback));
+            if (hasReducedVat)
+            {
+                reducedRows.Add(("KK-002", todayStr, "Doanh thu hàng hóa thuộc đối tượng giảm thuế GTGT (NQ 204/2025)", summary.VatBreakdown.RevenueReducedRate08));
+            }
+        }
+
+        if (standardRows.Count == 0)
+        {
+            standardRows.Add(("-", "-", "Không phát sinh doanh thu nhóm chuẩn trong kỳ", 0m));
+        }
+
+        ws.Cell(row, 1).Value = $"1. Hoạt động phân phối, cung cấp hàng hóa ({baseVatRate * 100:0.##}% GTGT)";
         ws.Range(row, 1, row, 4).Merge();
         ws.Cell(row, 1).Style.Font.Bold = true;
         ws.Cell(row, 1).Style.Fill.BackgroundColor = SectionBgColor;
         row++;
 
         int secStartRow = row;
-        if (orders.Count > 0)
+        foreach (var item in standardRows)
         {
-            foreach (var o in orders)
-            {
-                var localDate = ToVietnamTime(o.CreatedAt);
-                var netOrderRevenue = Math.Max(0m, o.TotalAmount - o.DiscountAmount);
-                SetTextCell(ws.Cell(row, 1), o.OrderCode);
-                ws.Cell(row, 2).Value = localDate.ToString("dd/MM/yyyy");
-                ws.Cell(row, 2).Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Center;
-                ws.Cell(row, 3).Value = $"Doanh thu bán lẻ đơn hàng kê khai {o.OrderCode}";
-                ws.Cell(row, 4).Value = netOrderRevenue;
-                ws.Cell(row, 4).Style.NumberFormat.Format = NumberFormatVnd;
-                FormatDataRow(ws.Range(row, 1, row, 4));
-                row++;
-            }
-        }
-        else
-        {
-            SetTextCell(ws.Cell(row, 1), "KK-001");
-            ws.Cell(row, 2).Value = DateTime.Now.ToString("dd/MM/yyyy");
+            SetTextCell(ws.Cell(row, 1), item.Code);
+            ws.Cell(row, 2).Value = item.Date;
             ws.Cell(row, 2).Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Center;
-            ws.Cell(row, 3).Value = "Tổng doanh thu bán hàng hóa tính thuế GTGT trong kỳ";
-            ws.Cell(row, 4).Value = summary.TaxableRevenueInPeriod;
+            ws.Cell(row, 3).Value = item.Desc;
+            ws.Cell(row, 4).Value = item.Amount;
             ws.Cell(row, 4).Style.NumberFormat.Format = NumberFormatVnd;
             FormatDataRow(ws.Range(row, 1, row, 4));
             row++;
@@ -574,16 +925,61 @@ public class TaxExportService : ITaxExportService
         row++;
 
         // Dòng Số thuế GTGT phải nộp = (1) x [Tỷ lệ %]
-        ws.Cell(row, 1).Value = $"Số thuế GTGT phải nộp = (1) x {sec1VatRate * 100:0.##}%";
+        ws.Cell(row, 1).Value = $"Số thuế GTGT phải nộp = (1) x {baseVatRate * 100:0.##}%";
         ws.Range(row, 1, row, 3).Merge();
         ws.Cell(row, 1).Style.Font.Bold = true;
         ws.Cell(row, 1).Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Right;
-        ws.Cell(row, 4).FormulaA1 = $"ROUND(D{secTotalRow} * {sec1VatRate}, 0)";
+        ws.Cell(row, 4).FormulaA1 = $"ROUND(D{secTotalRow} * {baseVatRate.ToString(CultureInfo.InvariantCulture)}, 0)";
         ws.Cell(row, 4).Style.Font.Bold = true;
         ws.Cell(row, 4).Style.NumberFormat.Format = NumberFormatVnd;
         FormatSubTotalRow(ws.Range(row, 1, row, 4));
         vatTotalRowList.Add(row);
         row++;
+
+        if (hasReducedVat && reducedRows.Count > 0)
+        {
+            ws.Cell(row, 1).Value = $"2. Hàng hóa giảm thuế GTGT theo NQ 204/2025 ({reducedVatRate * 100:0.##}% GTGT)";
+            ws.Range(row, 1, row, 4).Merge();
+            ws.Cell(row, 1).Style.Font.Bold = true;
+            ws.Cell(row, 1).Style.Fill.BackgroundColor = SectionBgColor;
+            row++;
+
+            int sec2StartRow = row;
+            foreach (var item in reducedRows)
+            {
+                SetTextCell(ws.Cell(row, 1), item.Code);
+                ws.Cell(row, 2).Value = item.Date;
+                ws.Cell(row, 2).Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Center;
+                ws.Cell(row, 3).Value = item.Desc;
+                ws.Cell(row, 4).Value = item.Amount;
+                ws.Cell(row, 4).Style.NumberFormat.Format = NumberFormatVnd;
+                FormatDataRow(ws.Range(row, 1, row, 4));
+                row++;
+            }
+            int sec2EndRow = row - 1;
+
+            ws.Cell(row, 1).Value = "Tổng cộng doanh thu (1)";
+            ws.Range(row, 1, row, 3).Merge();
+            ws.Cell(row, 1).Style.Font.Bold = true;
+            ws.Cell(row, 1).Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Center;
+            ws.Cell(row, 4).FormulaA1 = $"SUM(D{sec2StartRow}:D{sec2EndRow})";
+            ws.Cell(row, 4).Style.Font.Bold = true;
+            ws.Cell(row, 4).Style.NumberFormat.Format = NumberFormatVnd;
+            FormatSubTotalRow(ws.Range(row, 1, row, 4));
+            int sec2TotalRow = row;
+            row++;
+
+            ws.Cell(row, 1).Value = $"Số thuế GTGT phải nộp = (1) x {reducedVatRate * 100:0.##}%";
+            ws.Range(row, 1, row, 3).Merge();
+            ws.Cell(row, 1).Style.Font.Bold = true;
+            ws.Cell(row, 1).Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Right;
+            ws.Cell(row, 4).FormulaA1 = $"ROUND(D{sec2TotalRow} * {reducedVatRate.ToString(CultureInfo.InvariantCulture)}, 0)";
+            ws.Cell(row, 4).Style.Font.Bold = true;
+            ws.Cell(row, 4).Style.NumberFormat.Format = NumberFormatVnd;
+            FormatSubTotalRow(ws.Range(row, 1, row, 4));
+            vatTotalRowList.Add(row);
+            row++;
+        }
 
         // TUYỆT ĐỐI KHÔNG CÓ DÒNG THUẾ TNCN Ở ĐÂY (TNCN tính tại S2c)
 
@@ -748,13 +1144,13 @@ public class TaxExportService : ITaxExportService
             return subTotalRow;
         }
 
-        // 2.a Chi phí NVL, hàng hóa (có dòng Giá vốn COGS)
+        // 2.a Chi phí NVL, hàng hóa (có dòng Giá vốn COGS có chứng từ hợp lệ — KHÔNG cộng 70% ước tính theo Điều 6 NĐ 68)
         var cogsDesc = summary.IsCogsEstimated
-            ? "Giá vốn hàng bán trong kỳ (COGS ước tính theo tỷ lệ)"
+            ? "Giá vốn hàng bán có chứng từ hợp lệ trong kỳ (còn mặt hàng thiếu giá vốn chưa được trừ)"
             : "Giá vốn hàng bán xuất trong kỳ (COGS có hóa đơn chứng từ hợp lệ)";
         var row2a = RenderExpenseSubSection("2.a: Chi phí nguyên vật liệu, hàng hóa (bao gồm Giá vốn COGS)", "nguyên vật liệu|hàng hóa|nhập hàng|vật tư|cogs", summary.CogsAmount, cogsDesc);
 
-        // 2.b Chi phí tiền lương, tiền công
+        // 2.b Chi phí tiền lương, tiền công (đã loại lương chủ hộ/thành viên hộ theo Điều 6 NĐ 68)
         var row2b = RenderExpenseSubSection("2.b: Chi phí tiền lương, tiền công và các khoản chi cho người lao động", "lương|salary|nhân viên|tiền công|thưởng|bảo hiểm");
 
         // 2.c Chi phí thuê mặt bằng
@@ -766,8 +1162,8 @@ public class TaxExportService : ITaxExportService
         // 2.đ Chi phí khác
         var row2đ = RenderExpenseSubSection("2.đ: Chi phí quản lý và các chi phí khác", "văn phòng phẩm|công cụ|dụng cụ|tiếp khách|vệ sinh|rác");
 
-        // 2.e Thuế phí được trừ
-        var row2e = RenderExpenseSubSection("2.e: Thuế, phí, lệ phí liên quan đến hoạt động SXKD được trừ", "môn bài|lệ phí|phí kiểm định|thuế đất");
+        // 2.e Thuế phí được trừ (không gồm lệ phí môn bài từ 2026)
+        var row2e = RenderExpenseSubSection("2.e: Thuế, phí, lệ phí liên quan đến hoạt động SXKD được trừ", "lệ phí|phí kiểm định|thuế đất");
 
         // Dòng Tổng chi phí SXKD hợp lý hợp lệ (2)
         ws.Cell(row, 1).Value = "Tổng chi phí SXKD hợp lý hợp lệ (2) = 2.a + 2.b + 2.c + 2.d + 2.đ + 2.e";
@@ -794,15 +1190,46 @@ public class TaxExportService : ITaxExportService
         row++;
 
         // ================= NHÓM 4: THUẾ TNCN PHẢI NỘP =================
-        var pitRateStr = $"{summary.PitRate * 100:0.##}%";
-        ws.Cell(row, 1).Value = $"4. Thuế Thu nhập cá nhân (TNCN) phải nộp theo tỷ lệ kê khai ({pitRateStr})";
-        ws.Range(row, 1, row, 3).Merge();
-        ws.Cell(row, 1).Style.Font.Bold = true;
-        ws.Cell(row, 1).Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Center;
-        ws.Cell(row, 4).FormulaA1 = $"ROUND(D{profitRow} * {summary.PitRate}, 0)";
-        ws.Cell(row, 4).Style.Font.Bold = true;
-        ws.Cell(row, 4).Style.NumberFormat.Format = NumberFormatVnd;
-        FormatTotalRow(ws.Range(row, 1, row, 4));
+        var settlementRate = summary.AnnualSettlementPitRate > 0 ? summary.AnnualSettlementPitRate : (summary.PitRate > 0 ? summary.PitRate : 15m);
+        var settlementRateDec = settlementRate / 100m;
+        if (summary.IsProvisionalPitPeriod)
+        {
+            ws.Cell(row, 1).Value = $"4.a Thuế TNCN dự kiến quyết toán năm theo lợi nhuận ({settlementRate:0.##}%){(summary.IsPitReduced ? $" - đã giảm {summary.PitReductionPercentage:0.##}% NĐ 398" : string.Empty)}";
+            ws.Range(row, 1, row, 3).Merge();
+            ws.Cell(row, 1).Style.Font.Bold = true;
+            ws.Cell(row, 1).Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Right;
+            ws.Cell(row, 4).Value = summary.EstimatedAnnualSettlementPit;
+            ws.Cell(row, 4).Style.Font.Bold = true;
+            ws.Cell(row, 4).Style.NumberFormat.Format = NumberFormatVnd;
+            FormatSubTotalRow(ws.Range(row, 1, row, 4));
+            row++;
+
+            ws.Cell(row, 1).Value = $"4. Thuế Thu nhập cá nhân (TNCN) tạm nộp kỳ này (Khoản 2 Điều 10 NĐ 68 - {summary.PitRate:0.##}%)";
+            ws.Range(row, 1, row, 3).Merge();
+            ws.Cell(row, 1).Style.Font.Bold = true;
+            ws.Cell(row, 1).Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Center;
+            ws.Cell(row, 4).Value = summary.PitAmount;
+            ws.Cell(row, 4).Style.Font.Bold = true;
+            ws.Cell(row, 4).Style.NumberFormat.Format = NumberFormatVnd;
+            FormatTotalRow(ws.Range(row, 1, row, 4));
+        }
+        else
+        {
+            var netFactor = summary.IsPitReduced && summary.PitReductionPercentage > 0m
+                ? Math.Max(0m, 1m - summary.PitReductionPercentage / 100m)
+                : 1m;
+            var labelSuffix = summary.IsPitReduced && summary.PitReductionPercentage > 0m
+                ? $" (đã giảm {summary.PitReductionPercentage:0.##}% theo NQ 43/2026 & NĐ 398/2026)"
+                : string.Empty;
+            ws.Cell(row, 1).Value = $"4. Thuế Thu nhập cá nhân (TNCN) phải nộp theo tỷ lệ kê khai ({settlementRate:0.##}%){labelSuffix}";
+            ws.Range(row, 1, row, 3).Merge();
+            ws.Cell(row, 1).Style.Font.Bold = true;
+            ws.Cell(row, 1).Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Center;
+            ws.Cell(row, 4).FormulaA1 = $"ROUND(D{profitRow} * {settlementRateDec.ToString(CultureInfo.InvariantCulture)} * {netFactor.ToString(CultureInfo.InvariantCulture)}, 0)";
+            ws.Cell(row, 4).Style.Font.Bold = true;
+            ws.Cell(row, 4).Style.NumberFormat.Format = NumberFormatVnd;
+            FormatTotalRow(ws.Range(row, 1, row, 4));
+        }
 
         // Khối chữ ký
         RenderSignatureBlock(ws, ref row, 4);
@@ -821,7 +1248,10 @@ public class TaxExportService : ITaxExportService
         List<Order> orders,
         List<ExpenseVoucher> deductibleExpenses,
         Tenant? tenant,
-        Branch? branch)
+        Branch? branch,
+        decimal openingQty = 0m,
+        decimal openingAmount = 0m,
+        IReadOnlyDictionary<Guid, decimal>? productCostByProductId = null)
     {
         var ws = workbook.Worksheets.Add("S2d-HKD");
         ws.Column(1).Width = 14;
@@ -903,9 +1333,9 @@ public class TaxExportService : ITaxExportService
         ws.Cell(row, 8).Value = 0m;
         ws.Cell(row, 9).Value = 0m;
         ws.Cell(row, 10).Value = 0m;
-        ws.Cell(row, 11).Value = 5000m; // Tồn kho đầu kỳ ước tính
+        ws.Cell(row, 11).Value = openingQty;
         ws.Cell(row, 11).Style.NumberFormat.Format = "#,##0";
-        ws.Cell(row, 12).Value = 150000000m;
+        ws.Cell(row, 12).Value = openingAmount;
         ws.Cell(row, 12).Style.NumberFormat.Format = NumberFormatVnd;
         FormatDataRow(ws.Range(row, 1, row, 12));
         int initRow = row;
@@ -943,16 +1373,21 @@ public class TaxExportService : ITaxExportService
             row++;
         }
 
-        // 2. Xuất kho bán lẻ POS (Tính theo Giá vốn CostPriceAtSale thay vì Giá bán lẻ)
+        // 2. Xuất kho bán lẻ POS (chỉ tính theo Giá vốn gốc thực tế, không ước tính 70%)
         foreach (var o in orders)
         {
             var localDate = ToVietnamTime(o.CreatedAt);
             var rawOutQty = o.Details?.Sum(d => d.Qty) ?? 0m;
             var outQty = rawOutQty > 0m ? rawOutQty : 1m;
-            var netOrderRev = Math.Max(0m, o.TotalAmount - o.DiscountAmount);
             var outCost = o.Details != null && o.Details.Count > 0
-                ? o.Details.Sum(d => d.CostPriceAtSale > 0 ? d.CostPriceAtSale * d.Qty : d.UnitPrice * d.Qty * 0.7m)
-                : Math.Round(netOrderRev * 0.7m, 0, MidpointRounding.AwayFromZero);
+                ? o.Details.Sum(d =>
+                {
+                    var cost = d.CostPriceAtSale > 0m
+                        ? d.CostPriceAtSale
+                        : (productCostByProductId != null && productCostByProductId.TryGetValue(d.ProductId, out var catCost) ? catCost : 0m);
+                    return cost * d.Qty;
+                })
+                : 0m;
             var unitCost = outQty > 0m ? Math.Round(outCost / outQty, 0, MidpointRounding.AwayFromZero) : outCost;
 
             ws.Cell(row, 1).Value = localDate.ToString("dd/MM/yyyy");
@@ -978,24 +1413,46 @@ public class TaxExportService : ITaxExportService
 
         if (row == startTxRow)
         {
-            // Trường hợp không có phát sinh chi tiết
-            ws.Cell(row, 1).Value = DateTime.Now.ToString("dd/MM/yyyy");
-            SetTextCell(ws.Cell(row, 2), "XUAT-KHO");
-            ws.Cell(row, 3).Value = DateTime.Now.ToString("dd/MM/yyyy");
-            ws.Cell(row, 4).Value = "Xuất hàng hóa bán lẻ phục vụ SXKD trong kỳ";
-            ws.Cell(row, 5).Value = "Lô";
-            ws.Cell(row, 6).Value = summary.CogsAmount;
-            ws.Cell(row, 6).Style.NumberFormat.Format = NumberFormatVnd;
-            ws.Cell(row, 7).Value = 0m;
-            ws.Cell(row, 8).Value = 0m;
-            ws.Cell(row, 9).Value = 1m;
-            ws.Cell(row, 9).Style.NumberFormat.Format = "#,##0";
-            ws.Cell(row, 10).Value = summary.CogsAmount;
-            ws.Cell(row, 10).Style.NumberFormat.Format = NumberFormatVnd;
-            ws.Cell(row, 11).FormulaA1 = $"K{row - 1} - I{row}";
-            ws.Cell(row, 11).Style.NumberFormat.Format = "#,##0";
-            ws.Cell(row, 12).FormulaA1 = $"L{row - 1} - J{row}";
-            ws.Cell(row, 12).Style.NumberFormat.Format = NumberFormatVnd;
+            if (summary.CogsAmount > 0m)
+            {
+                ws.Cell(row, 1).Value = DateTime.Now.ToString("dd/MM/yyyy");
+                SetTextCell(ws.Cell(row, 2), "XUAT-KHO");
+                ws.Cell(row, 3).Value = DateTime.Now.ToString("dd/MM/yyyy");
+                ws.Cell(row, 4).Value = "Xuất hàng hóa bán lẻ phục vụ SXKD trong kỳ";
+                ws.Cell(row, 5).Value = "Lô";
+                ws.Cell(row, 6).Value = summary.CogsAmount;
+                ws.Cell(row, 6).Style.NumberFormat.Format = NumberFormatVnd;
+                ws.Cell(row, 7).Value = 0m;
+                ws.Cell(row, 8).Value = 0m;
+                ws.Cell(row, 9).Value = 1m;
+                ws.Cell(row, 9).Style.NumberFormat.Format = "#,##0";
+                ws.Cell(row, 10).Value = summary.CogsAmount;
+                ws.Cell(row, 10).Style.NumberFormat.Format = NumberFormatVnd;
+                ws.Cell(row, 11).FormulaA1 = $"K{row - 1} - I{row}";
+                ws.Cell(row, 11).Style.NumberFormat.Format = "#,##0";
+                ws.Cell(row, 12).FormulaA1 = $"L{row - 1} - J{row}";
+                ws.Cell(row, 12).Style.NumberFormat.Format = NumberFormatVnd;
+            }
+            else
+            {
+                ws.Cell(row, 1).Value = "-";
+                SetTextCell(ws.Cell(row, 2), "-");
+                ws.Cell(row, 3).Value = "-";
+                ws.Cell(row, 4).Value = "Không phát sinh nhập - xuất kho trong kỳ";
+                ws.Cell(row, 5).Value = "-";
+                ws.Cell(row, 6).Value = 0m;
+                ws.Cell(row, 6).Style.NumberFormat.Format = NumberFormatVnd;
+                ws.Cell(row, 7).Value = 0m;
+                ws.Cell(row, 8).Value = 0m;
+                ws.Cell(row, 9).Value = 0m;
+                ws.Cell(row, 9).Style.NumberFormat.Format = "#,##0";
+                ws.Cell(row, 10).Value = 0m;
+                ws.Cell(row, 10).Style.NumberFormat.Format = NumberFormatVnd;
+                ws.Cell(row, 11).FormulaA1 = $"K{row - 1} + G{row} - I{row}";
+                ws.Cell(row, 11).Style.NumberFormat.Format = "#,##0";
+                ws.Cell(row, 12).FormulaA1 = $"L{row - 1} + H{row} - J{row}";
+                ws.Cell(row, 12).Style.NumberFormat.Format = NumberFormatVnd;
+            }
             FormatDataRow(ws.Range(row, 1, row, 12));
             row++;
         }
@@ -1068,7 +1525,9 @@ public class TaxExportService : ITaxExportService
         List<Order> orders,
         List<ExpenseVoucher> deductibleExpenses,
         Tenant? tenant,
-        Branch? branch)
+        Branch? branch,
+        decimal openingCash = 0m,
+        decimal openingBank = 0m)
     {
         var ws = workbook.Worksheets.Add("S2e-HKD");
         ws.Column(1).Width = 18;
@@ -1110,7 +1569,7 @@ public class TaxExportService : ITaxExportService
         ws.Cell(row, 2).Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Center;
         ws.Cell(row, 3).Value = "A. Số dư đầu kỳ Quỹ tiền mặt";
         ws.Cell(row, 3).Style.Font.Bold = true;
-        ws.Cell(row, 4).Value = 20000000m; // Dư tiền mặt đầu kỳ
+        ws.Cell(row, 4).Value = openingCash;
         ws.Cell(row, 4).Style.NumberFormat.Format = NumberFormatVnd;
         ws.Cell(row, 5).Value = 0m;
         ws.Cell(row, 5).Style.NumberFormat.Format = NumberFormatVnd;
@@ -1148,25 +1607,13 @@ public class TaxExportService : ITaxExportService
         }
         else
         {
-            // Fallback nếu chưa có CashbookEntry chi tiết
-            SetTextCell(ws.Cell(row, 1), "THU-TM");
-            ws.Cell(row, 2).Value = DateTime.Now.ToString("dd/MM/yyyy");
+            SetTextCell(ws.Cell(row, 1), "-");
+            ws.Cell(row, 2).Value = "-";
             ws.Cell(row, 2).Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Center;
-            ws.Cell(row, 3).Value = "Thu tiền mặt bán lẻ POS trong kỳ";
-            ws.Cell(row, 4).Value = Math.Round(summary.TaxableRevenueInPeriod * 0.6m, 0); // 60% tiền mặt
-            ws.Cell(row, 4).Style.NumberFormat.Format = NumberFormatVnd;
-            ws.Cell(row, 5).Value = 0m;
-            ws.Cell(row, 5).Style.NumberFormat.Format = NumberFormatVnd;
-            FormatDataRow(ws.Range(row, 1, row, 5));
-            row++;
-
-            SetTextCell(ws.Cell(row, 1), "CHI-TM");
-            ws.Cell(row, 2).Value = DateTime.Now.ToString("dd/MM/yyyy");
-            ws.Cell(row, 2).Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Center;
-            ws.Cell(row, 3).Value = "Chi tiền mặt mua hàng và chi phí vận hành";
+            ws.Cell(row, 3).Value = "Không phát sinh giao dịch trong kỳ";
             ws.Cell(row, 4).Value = 0m;
             ws.Cell(row, 4).Style.NumberFormat.Format = NumberFormatVnd;
-            ws.Cell(row, 5).Value = Math.Round(summary.DeductibleExpensesInPeriod * 0.5m, 0);
+            ws.Cell(row, 5).Value = 0m;
             ws.Cell(row, 5).Style.NumberFormat.Format = NumberFormatVnd;
             FormatDataRow(ws.Range(row, 1, row, 5));
             row++;
@@ -1213,7 +1660,7 @@ public class TaxExportService : ITaxExportService
         ws.Cell(row, 2).Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Center;
         ws.Cell(row, 3).Value = "A. Số dư đầu kỳ Tiền gửi ngân hàng";
         ws.Cell(row, 3).Style.Font.Bold = true;
-        ws.Cell(row, 4).Value = 50000000m; // Dư ngân hàng đầu kỳ
+        ws.Cell(row, 4).Value = openingBank;
         ws.Cell(row, 4).Style.NumberFormat.Format = NumberFormatVnd;
         ws.Cell(row, 5).Value = 0m;
         ws.Cell(row, 5).Style.NumberFormat.Format = NumberFormatVnd;
@@ -1251,25 +1698,13 @@ public class TaxExportService : ITaxExportService
         }
         else
         {
-            // Fallback ngân hàng
-            SetTextCell(ws.Cell(row, 1), "CK-BAN");
-            ws.Cell(row, 2).Value = DateTime.Now.ToString("dd/MM/yyyy");
+            SetTextCell(ws.Cell(row, 1), "-");
+            ws.Cell(row, 2).Value = "-";
             ws.Cell(row, 2).Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Center;
-            ws.Cell(row, 3).Value = "Thu chuyển khoản ngân hàng / Quẹt thẻ / QR POS";
-            ws.Cell(row, 4).Value = Math.Round(summary.TaxableRevenueInPeriod * 0.4m, 0); // 40% chuyển khoản
-            ws.Cell(row, 4).Style.NumberFormat.Format = NumberFormatVnd;
-            ws.Cell(row, 5).Value = 0m;
-            ws.Cell(row, 5).Style.NumberFormat.Format = NumberFormatVnd;
-            FormatDataRow(ws.Range(row, 1, row, 5));
-            row++;
-
-            SetTextCell(ws.Cell(row, 1), "CK-CHI");
-            ws.Cell(row, 2).Value = DateTime.Now.ToString("dd/MM/yyyy");
-            ws.Cell(row, 2).Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Center;
-            ws.Cell(row, 3).Value = "Chuyển khoản thanh toán tiền hàng NCC & chi phí";
+            ws.Cell(row, 3).Value = "Không phát sinh giao dịch trong kỳ";
             ws.Cell(row, 4).Value = 0m;
             ws.Cell(row, 4).Style.NumberFormat.Format = NumberFormatVnd;
-            ws.Cell(row, 5).Value = Math.Round(summary.DeductibleExpensesInPeriod * 0.5m, 0);
+            ws.Cell(row, 5).Value = 0m;
             ws.Cell(row, 5).Style.NumberFormat.Format = NumberFormatVnd;
             FormatDataRow(ws.Range(row, 1, row, 5));
             row++;
@@ -1386,12 +1821,48 @@ public class TaxExportService : ITaxExportService
         int row = 12;
         int startDataRow = row;
 
-        // Tìm chứng từ nộp thuế nếu có
+        // Tìm chứng từ thực nộp thuế NSNN đã phát sinh trong kỳ
         var taxPaidVouchers = deductibleExpenses.Where(v =>
         {
-            var cat = (v.Category ?? string.Empty).ToLowerInvariant();
-            return cat.Contains("thuế") || cat.Contains("tax") || cat.Contains("nsnn") || cat.Contains("kho bạc");
+            var text = $"{v.Category} {v.Note}".ToLowerInvariant();
+            return v.Nature == FinancialNature.TaxPayment ||
+                   text.Contains("thuế") || text.Contains("tax") || text.Contains("nsnn") ||
+                   text.Contains("kho bạc") || text.Contains("môn bài");
         }).ToList();
+
+        (string VoucherCodes, string LatestDate, decimal PaidAmount) SummarizeTaxPayments(Func<ExpenseVoucher, bool> predicate)
+        {
+            var matched = taxPaidVouchers.Where(predicate).ToList();
+            if (matched.Count == 0) return ("-", "-", 0m);
+            var codes = string.Join(", ", matched.Select(v => v.VoucherCode).Where(c => !string.IsNullOrWhiteSpace(c)));
+            var latestDate = ToVietnamTime(matched.Max(v => v.ExpenseDate)).ToString("dd/MM/yyyy");
+            return (string.IsNullOrWhiteSpace(codes) ? "-" : codes, latestDate, matched.Sum(v => v.Amount));
+        }
+
+        static bool IsPitVoucher(ExpenseVoucher v)
+        {
+            var text = $"{v.Category} {v.Note}".ToLowerInvariant();
+            return text.Contains("tncn") || text.Contains("pit") || text.Contains("thu nhập cá nhân");
+        }
+
+        static bool IsVatVoucher(ExpenseVoucher v)
+        {
+            var text = $"{v.Category} {v.Note}".ToLowerInvariant();
+            return text.Contains("gtgt") || text.Contains("vat") || text.Contains("giá trị gia tăng");
+        }
+
+        static bool IsLicenseFeeVoucher(ExpenseVoucher v)
+        {
+            var text = $"{v.Category} {v.Note}".ToLowerInvariant();
+            return text.Contains("môn bài") || text.Contains("license");
+        }
+
+        var vatPaid = SummarizeTaxPayments(v => IsVatVoucher(v) && !IsPitVoucher(v));
+        var pitPaid = SummarizeTaxPayments(v => IsPitVoucher(v));
+        var licensePaid = SummarizeTaxPayments(v => IsLicenseFeeVoucher(v));
+        var deadlineDisplay = summary.FilingDeadlineLocal != default
+            ? $"Chậm nhất {summary.FilingDeadlineLocal:dd/MM/yyyy}"
+            : "Chậm nhất ngày cuối tháng đầu quý sau";
 
         // 1. Thuế GTGT
         ws.Cell(row, 1).Value = 1;
@@ -1399,12 +1870,12 @@ public class TaxExportService : ITaxExportService
         ws.Cell(row, 3).Value = 0m;
         ws.Cell(row, 4).Value = summary.VatAmount;
         ws.Cell(row, 5).FormulaA1 = $"C{row} + D{row}";
-        SetTextCell(ws.Cell(row, 6), "-");
-        ws.Cell(row, 7).Value = "-";
-        ws.Cell(row, 8).Value = 0m;
+        SetTextCell(ws.Cell(row, 6), vatPaid.VoucherCodes);
+        ws.Cell(row, 7).Value = vatPaid.LatestDate;
+        ws.Cell(row, 8).Value = vatPaid.PaidAmount;
         ws.Cell(row, 9).FormulaA1 = $"MAX(0, E{row} - H{row})";
         ws.Cell(row, 10).FormulaA1 = $"MAX(0, H{row} - E{row})";
-        ws.Cell(row, 11).Value = "Chậm nhất ngày cuối tháng đầu quý sau";
+        ws.Cell(row, 11).Value = deadlineDisplay;
         ws.Cell(row, 12).Value = "Thuế GTGT phát sinh trong kỳ";
         FormatDataRow(ws.Range(row, 1, row, 12));
         row++;
@@ -1415,13 +1886,15 @@ public class TaxExportService : ITaxExportService
         ws.Cell(row, 3).Value = 0m;
         ws.Cell(row, 4).Value = summary.PitAmount;
         ws.Cell(row, 5).FormulaA1 = $"C{row} + D{row}";
-        SetTextCell(ws.Cell(row, 6), "-");
-        ws.Cell(row, 7).Value = "-";
-        ws.Cell(row, 8).Value = 0m;
+        SetTextCell(ws.Cell(row, 6), pitPaid.VoucherCodes);
+        ws.Cell(row, 7).Value = pitPaid.LatestDate;
+        ws.Cell(row, 8).Value = pitPaid.PaidAmount;
         ws.Cell(row, 9).FormulaA1 = $"MAX(0, E{row} - H{row})";
         ws.Cell(row, 10).FormulaA1 = $"MAX(0, H{row} - E{row})";
-        ws.Cell(row, 11).Value = "Chậm nhất ngày cuối tháng đầu quý sau";
-        ws.Cell(row, 12).Value = "Thuế TNCN phát sinh trong kỳ";
+        ws.Cell(row, 11).Value = deadlineDisplay;
+        ws.Cell(row, 12).Value = summary.IsPitReduced && summary.PitReductionAmount > 0m
+            ? $"Đã giảm {summary.PitReductionPercentage:0.##}% theo NĐ 398/2026 ({summary.PitReductionAmount:N0}đ)"
+            : "Thuế TNCN phát sinh trong kỳ";
         FormatDataRow(ws.Range(row, 1, row, 12));
         row++;
 
@@ -1505,20 +1978,25 @@ public class TaxExportService : ITaxExportService
         FormatDataRow(ws.Range(row, 1, row, 12));
         row++;
 
-        // 8. Lệ phí môn bài
-        var licenseFee = summary.AnnualAccumulatedRevenue > 500_000_000m ? 1_000_000m : 500_000m;
+        // 8. Lệ phí môn bài — ĐÃ BÃI BỎ TỪ 01/01/2026 theo K7 Đ10 NQ 198/2025/QH15 & K4 Đ6 NĐ 362/2025/NĐ-CP
+        var isLicenseFeeAbolished = summary.Year >= 2026;
+        var licenseFee = isLicenseFeeAbolished
+            ? 0m
+            : (summary.AnnualAccumulatedRevenue > 500_000_000m ? 1_000_000m : 500_000m);
         ws.Cell(row, 1).Value = 8;
         ws.Cell(row, 2).Value = "Lệ phí môn bài";
         ws.Cell(row, 3).Value = 0m;
         ws.Cell(row, 4).Value = licenseFee;
         ws.Cell(row, 5).FormulaA1 = $"C{row} + D{row}";
-        SetTextCell(ws.Cell(row, 6), "-");
-        ws.Cell(row, 7).Value = "-";
-        ws.Cell(row, 8).Value = 0m;
+        SetTextCell(ws.Cell(row, 6), licensePaid.VoucherCodes);
+        ws.Cell(row, 7).Value = licensePaid.LatestDate;
+        ws.Cell(row, 8).Value = licensePaid.PaidAmount;
         ws.Cell(row, 9).FormulaA1 = $"MAX(0, E{row} - H{row})";
         ws.Cell(row, 10).FormulaA1 = $"MAX(0, H{row} - E{row})";
-        ws.Cell(row, 11).Value = "Chậm nhất ngày 30/01 hàng năm";
-        ws.Cell(row, 12).Value = "Lệ phí môn bài hàng năm";
+        ws.Cell(row, 11).Value = isLicenseFeeAbolished ? "Đã bãi bỏ từ 01/01/2026" : "Chậm nhất ngày 30/01 hàng năm";
+        ws.Cell(row, 12).Value = isLicenseFeeAbolished
+            ? "Bãi bỏ theo NQ 198/2025/QH15 & NĐ 362/2025/NĐ-CP (chỉ ghi nhận nếu nộp nợ cũ ≤ 2025)"
+            : "Lệ phí môn bài hàng năm";
         FormatDataRow(ws.Range(row, 1, row, 12));
         int endDataRow = row;
         row++;
@@ -1620,10 +2098,13 @@ public class TaxExportService : ITaxExportService
 
         string[] legalBases =
         {
-            "- Nghị định số 68/2026/NĐ-CP: Quy định chính sách và quản lý thuế đối với hộ kinh doanh.",
-            "- Nghị định số 141/2026/NĐ-CP: Hướng dẫn khung doanh thu và phương pháp tính thuế GTGT & TNCN.",
-            "- Thông tư số 152/2025/TT-BTC: Chế độ kế toán và mẫu biểu sổ sách dành cho hộ kinh doanh (hiệu lực 01/01/2026).",
-            "- Nghị quyết số 204/2025/QH15: Chính sách giảm 20% mức tỷ lệ thuế GTGT cho hộ kinh doanh đến hết 31/12/2026."
+            "- Nghị quyết số 198/2025/QH15 & Nghị định số 362/2025/NĐ-CP: Bãi bỏ thuế khoán và lệ phí môn bài từ 01/01/2026.",
+            "- Nghị định số 68/2026/NĐ-CP & Nghị định số 141/2026/NĐ-CP: Chính sách thuế hộ kinh doanh (ngưỡng 1 tỷ, tạm nộp/quyết toán, Điều 6 chi phí hợp lệ không dùng tiền mặt từ 5 triệu).",
+            "- Nghị quyết số 43/2026/QH16 & Nghị định số 398/2026/NĐ-CP: Giảm 30% thuế TNCN năm 2026-2027 cho hộ kinh doanh có doanh thu năm ≤ 10 tỷ đồng (Mẫu số 01/03).",
+            "- Nghị định số 254/2026/NĐ-CP & Thông tư số 91/2026/TT-BTC: Hóa đơn điện tử khởi tạo từ máy tính tiền (hiệu lực 01/07/2026).",
+            "- Thông tư số 152/2025/TT-BTC (ban hành 31/12/2025): Chế độ kế toán và mẫu biểu sổ sách dành cho hộ kinh doanh (hiệu lực 01/01/2026).",
+            "- Nghị quyết số 204/2025/QH15: Chính sách giảm 20% mức tỷ lệ thuế GTGT cho hộ kinh doanh đến hết 31/12/2026.",
+            "- Luật sửa đổi được Quốc hội thông qua ngày 20/11/2026: Nâng ngưỡng được chọn phương pháp tính thuế tỷ lệ % lên 10 tỷ đồng/năm từ kỳ tính thuế 2027."
         };
 
         foreach (var item in legalBases)
@@ -1821,22 +2302,41 @@ public class TaxExportService : ITaxExportService
         {
             AddSummaryRow(1, "1. Doanh thu hàng hóa chịu thuế suất chuẩn 1%", summary.VatBreakdown.RevenueStandardRate10, "1.0%", summary.VatBreakdown.TaxAmountStandardRate10, "Bán lẻ hàng hóa chuẩn");
             AddSummaryRow(2, "2. Doanh thu hàng hóa giảm 20% thuế GTGT (NQ 204/2025)", summary.VatBreakdown.RevenueReducedRate08, "0.8%", summary.VatBreakdown.TaxAmountReducedRate08, "Giảm 20% mức tỷ lệ GTGT đến 31/12/2026");
-            AddSummaryRow(3, "3. Tổng thuế Giá trị gia tăng (GTGT) phát sinh", summary.TaxableRevenueInPeriod, "-", summary.VatAmount, "GTGT trực tiếp trên doanh thu", true);
+            AddSummaryRow(3, "3. Tổng thuế Giá trị gia tăng (GTGT) phát sinh", summary.TaxableRevenueInPeriod, "-", summary.VatAmount, "GTGT trực tiếp trên toàn bộ doanh thu", true);
 
-            var pitRatePercent = $"{summary.PitRate * 100:0.##}%";
-            AddSummaryRow(4, "4. Thuế Thu nhập cá nhân (TNCN)", summary.HouseholdGroup == HouseholdTaxGroup.Group1_Under1B ? 0m : summary.TaxableRevenueInPeriod, pitRatePercent, summary.PitAmount, "Ngưỡng trừ 1 tỷ chỉ áp dụng một lần cho cả hộ", true);
-            AddSummaryRow(5, "5. TỔNG CỘNG NGHĨA VỤ THUẾ ƯỚC TÍNH", summary.TaxableRevenueInPeriod, "-", summary.TotalTaxAmount, "⚠️ Dữ liệu ước tính, mang tính tham khảo", true);
+            var pitRatePercent = $"{summary.PitRate:0.##}%";
+            var stt = 4;
+            if (summary.IsPitReduced && summary.PitReductionAmount > 0m)
+            {
+                AddSummaryRow(stt++, "4. Thuế TNCN trước giảm 30% (trên phần vượt ngưỡng 1 tỷ)", summary.PitTaxableRevenue, pitRatePercent, summary.PitBeforeReduction, "Ngưỡng trừ 1 tỷ chỉ áp dụng một lần cho cả hộ");
+                AddSummaryRow(stt++, $"5. Giảm {summary.PitReductionPercentage:0.##}% thuế TNCN (NQ 43/2026 & NĐ 398/2026)", null, $"-{summary.PitReductionPercentage:0.##}%", -summary.PitReductionAmount, "Áp dụng cho hộ kinh doanh có doanh thu năm ≤ 10 tỷ (Mẫu số 01)");
+                AddSummaryRow(stt++, "6. Thuế Thu nhập cá nhân (TNCN) thực nộp", summary.PitTaxableRevenue, pitRatePercent, summary.PitAmount, "Số thuế TNCN sau giảm 30%", true);
+            }
+            else
+            {
+                AddSummaryRow(stt++, "4. Thuế Thu nhập cá nhân (TNCN)", summary.HouseholdGroup == HouseholdTaxGroup.Group1_Under1B ? 0m : summary.PitTaxableRevenue, pitRatePercent, summary.PitAmount, "Ngưỡng trừ 1 tỷ chỉ áp dụng một lần cho cả hộ", true);
+            }
+            AddSummaryRow(stt, $"{stt}. TỔNG CỘNG NGHĨA VỤ THUẾ ƯỚC TÍNH", summary.TaxableRevenueInPeriod, "-", summary.TotalTaxAmount, "⚠️ Dữ liệu ước tính, mang tính tham khảo", true);
         }
         else
         {
             AddSummaryRow(1, "1. Tổng doanh thu bán hàng hóa", summary.TaxableRevenueInPeriod, "-", 0m, "Doanh thu thuần tính thuế trong kỳ");
-            AddSummaryRow(2, "2. Thuế GTGT trực tiếp trên doanh thu", summary.TaxableRevenueInPeriod, $"{summary.VatRate * 100:0.##}%", summary.VatAmount, "GTGT trực tiếp theo tỷ lệ %", true);
-            AddSummaryRow(3, "3. Giá vốn hàng bán (COGS)", summary.CogsAmount, "-", 0m, summary.IsCogsEstimated ? "Giá vốn ước tính (Cần cam kết chịu trách nhiệm)" : "Chứng từ hóa đơn hợp lệ");
-            AddSummaryRow(4, "4. Chi phí kinh doanh được trừ (OPEX)", summary.DeductibleExpensesInPeriod, "-", 0m, "Chi phí vận hành có hóa đơn chứng từ");
+            AddSummaryRow(2, "2. Thuế GTGT trực tiếp trên doanh thu", summary.TaxableRevenueInPeriod, $"{summary.VatRate:0.##}%", summary.VatAmount, "GTGT trực tiếp theo tỷ lệ %", true);
+            AddSummaryRow(3, "3. Giá vốn hàng bán hợp lệ (COGS)", summary.CogsAmount, "-", 0m, summary.IsCogsEstimated ? "Chỉ tính phần có chứng từ (không cộng 70% ước tính theo Điều 6 NĐ 68)" : "Chứng từ hóa đơn hợp lệ");
+            var effectiveOpex = (summary.CogsAmount > 0m || summary.OpexAmount > 0m)
+                ? summary.OpexAmount
+                : summary.DeductibleExpensesInPeriod;
+            var totalDeductible = summary.DeductibleExpensesInPeriod > 0m
+                ? summary.DeductibleExpensesInPeriod
+                : (summary.CogsAmount + summary.OpexAmount);
+            AddSummaryRow(4, "4. Chi phí kinh doanh được trừ (OPEX - Điều 6 NĐ 68)", effectiveOpex, "-", 0m, "Đã loại chi tiền mặt ≥ 5 triệu và lương chủ hộ");
 
-            var netProfit = Math.Max(0m, summary.TaxableRevenueInPeriod - summary.CogsAmount - summary.DeductibleExpensesInPeriod);
-            AddSummaryRow(5, "5. Thu nhập chịu thuế TNCN (Doanh thu - Chi phí)", netProfit, "-", 0m, "Lợi nhuận kinh doanh làm căn cứ tính TNCN");
-            AddSummaryRow(6, "6. Thuế Thu nhập cá nhân (TNCN kê khai)", netProfit, $"{summary.PitRate * 100:0.##}%", summary.PitAmount, "Áp mức thuế suất theo khung doanh thu", true);
+            var netProfit = summary.TaxableIncomeYtd > 0m ? summary.TaxableIncomeYtd : Math.Max(0m, summary.TaxableRevenueInPeriod - totalDeductible);
+            AddSummaryRow(5, "5. Thu nhập tính thuế TNCN lũy kế (Doanh thu - Chi phí hợp lệ)", netProfit, "-", 0m, "Lợi nhuận kinh doanh làm căn cứ quyết toán năm");
+            var pitLabel = summary.IsProvisionalPitPeriod
+                ? $"6. Thuế TNCN tạm nộp kỳ này (Khoản 2 Điều 10 NĐ 68{(summary.IsPitReduced ? $" - đã giảm {summary.PitReductionPercentage:0.##}% NĐ 398" : string.Empty)})"
+                : $"6. Thuế TNCN quyết toán kê khai{(summary.IsPitReduced ? $" (đã giảm {summary.PitReductionPercentage:0.##}% NĐ 398)" : string.Empty)}";
+            AddSummaryRow(6, pitLabel, summary.PitTaxableRevenue, $"{summary.PitRate:0.##}%", summary.PitAmount, summary.IsProvisionalPitPeriod ? $"Dự kiến quyết toán năm ({summary.AnnualSettlementPitRate:0.##}%): {summary.EstimatedAnnualSettlementPit:N0}đ" : "Quyết toán năm hạn 31/03 năm sau", true);
             AddSummaryRow(7, "7. TỔNG CỘNG NGHĨA VỤ THUẾ ƯỚC TÍNH", summary.TaxableRevenueInPeriod, "-", summary.TotalTaxAmount, "⚠️ Dữ liệu ước tính, mang tính tham khảo", true);
         }
 
@@ -1859,7 +2359,7 @@ public class TaxExportService : ITaxExportService
     {
         var hkdName = branch?.Name ?? tenant?.Name ?? (string.IsNullOrWhiteSpace(summary.BranchName) ? "HỘ KINH DOANH MT-GRMS" : summary.BranchName);
         var address = branch?.Address ?? tenant?.Address ?? "Địa chỉ kinh doanh";
-        var taxCode = tenant?.TaxCode ?? "0123456789";
+        var taxCode = string.IsNullOrWhiteSpace(tenant?.TaxCode) ? "Chưa cập nhật" : tenant.TaxCode;
 
         // Bên trái: Đơn vị
         ws.Cell("A2").Value = $"Tên HKD / Địa điểm: {hkdName}";
@@ -1878,7 +2378,7 @@ public class TaxExportService : ITaxExportService
         ws.Cell($"{rightColLetter}3").Style.Font.FontSize = 9;
         ws.Cell($"{rightColLetter}3").Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Right;
 
-        ws.Cell($"{rightColLetter}4").Value = "ngày 23/12/2025 của Bộ Tài chính)";
+        ws.Cell($"{rightColLetter}4").Value = "ngày 31/12/2025 của Bộ Tài chính)";
         ws.Cell($"{rightColLetter}4").Style.Font.Italic = true;
         ws.Cell($"{rightColLetter}4").Style.Font.FontSize = 9;
         ws.Cell($"{rightColLetter}4").Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Right;

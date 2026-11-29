@@ -33,7 +33,8 @@ public class HouseholdTaxController : BaseApiController
         [FromQuery] decimal? vatReductionPercentage,
         [FromQuery] decimal? customVatRate,
         [FromQuery] decimal? customPitRate,
-        CancellationToken ct)
+        CancellationToken ct = default,
+        [FromQuery] bool? applyPitReduction = null)
     {
         var filter = new HouseholdTaxFilterDto
         {
@@ -45,6 +46,7 @@ public class HouseholdTaxController : BaseApiController
             Tier2Method = tier2Method ?? "REVENUE_EXCESS",
             ApplyVatReduction2026 = applyVatReduction ?? false,
             VatReductionPercentage = vatReductionPercentage,
+            ApplyPitReduction = applyPitReduction,
             CustomVatRate = customVatRate,
             CustomPitRate = customPitRate
         };
@@ -83,7 +85,8 @@ public class HouseholdTaxController : BaseApiController
         [FromQuery] decimal? vatReductionPercentage,
         [FromQuery] decimal? customVatRate,
         [FromQuery] decimal? customPitRate,
-        CancellationToken ct)
+        CancellationToken ct = default,
+        [FromQuery] bool? applyPitReduction = null)
     {
         var filter = new HouseholdTaxFilterDto
         {
@@ -95,6 +98,7 @@ public class HouseholdTaxController : BaseApiController
             Tier2Method = tier2Method ?? "REVENUE_EXCESS",
             ApplyVatReduction2026 = applyVatReduction ?? false,
             VatReductionPercentage = vatReductionPercentage,
+            ApplyPitReduction = applyPitReduction,
             CustomVatRate = customVatRate,
             CustomPitRate = customPitRate
         };
@@ -166,52 +170,6 @@ public class HouseholdTaxController : BaseApiController
         return Ok(ApiResponse<object>.Ok(new { SnapshotId = id, IsIntegrityValid = isValid }, isValid ? "Chữ ký số hợp lệ, dữ liệu toàn vẹn." : "Cảnh báo: Dữ liệu snapshot có dấu hiệu bị can thiệp trái phép!"));
     }
 
-    [HttpPost("pin/change")]
-    public async Task<ActionResult<ApiResponse<bool>>> ChangePin(
-        [FromBody] ChangeSecurityPinRequest request,
-        CancellationToken ct)
-    {
-        if (request == null)
-        {
-            return BadRequest(ApiResponse<bool>.Fail("BAD_REQUEST", "Dữ liệu yêu cầu đổi mã PIN không hợp lệ."));
-        }
-
-        var userId = User?.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value
-            ?? User?.FindFirst("sub")?.Value
-            ?? User?.FindFirst("id")?.Value;
-
-        if (string.IsNullOrEmpty(userId))
-        {
-            return Unauthorized(ApiResponse<bool>.Fail("UNAUTHORIZED", "Không xác định được danh tính người dùng."));
-        }
-
-        await _taxService.ChangeSecurityPinAsync(userId, request, ct);
-        return Ok(ApiResponse<bool>.Ok(true, "Thiết lập / Đổi mã PIN bảo mật thành công."));
-    }
-
-    [HttpPost("pin/reset")]
-    public async Task<ActionResult<ApiResponse<bool>>> ResetPin(
-        [FromBody] ResetSecurityPinRequest request,
-        CancellationToken ct)
-    {
-        if (request == null)
-        {
-            return BadRequest(ApiResponse<bool>.Fail("BAD_REQUEST", "Dữ liệu yêu cầu khôi phục mã PIN không hợp lệ."));
-        }
-
-        var userId = User?.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value
-            ?? User?.FindFirst("sub")?.Value
-            ?? User?.FindFirst("id")?.Value;
-
-        if (string.IsNullOrEmpty(userId))
-        {
-            return Unauthorized(ApiResponse<bool>.Fail("UNAUTHORIZED", "Không xác định được danh tính người dùng."));
-        }
-
-        await _taxService.ResetSecurityPinAsync(userId, request, ct);
-        return Ok(ApiResponse<bool>.Ok(true, "Khôi phục mã PIN bảo mật thành công."));
-    }
-
     [HttpGet("export-excel")]
     public async Task<IActionResult> ExportExcel(
         [FromQuery] int? year,
@@ -225,23 +183,36 @@ public class HouseholdTaxController : BaseApiController
         [FromQuery] bool? applyVatReduction,
         [FromQuery] decimal? vatReductionPercentage,
         [FromServices] ITaxExportService exportService,
-        CancellationToken ct)
+        CancellationToken ct = default,
+        [FromQuery] decimal? customVatRate = null,
+        [FromQuery] decimal? customPitRate = null,
+        [FromQuery] bool? applyPitReduction = null)
     {
+        var effectivePeriodType = periodType ?? TaxPeriodType.Quarter;
+        var effectivePeriodNumber = effectivePeriodType == TaxPeriodType.Year ? 1 : (periodNumber ?? 1);
         var filter = new HouseholdTaxFilterDto
         {
             Year = year ?? DateTime.UtcNow.Year,
-            PeriodType = periodType ?? TaxPeriodType.Quarter,
-            PeriodNumber = periodNumber ?? 1,
+            PeriodType = effectivePeriodType,
+            PeriodNumber = effectivePeriodNumber,
             BranchId = branchId,
             BookType = bookType,
             CalculationMethod = calculationMethod ?? method ?? TaxCalculationMethod.RevenuePercentage,
             Tier2Method = tier2Method ?? "REVENUE_EXCESS",
             ApplyVatReduction2026 = applyVatReduction ?? false,
-            VatReductionPercentage = vatReductionPercentage
+            VatReductionPercentage = vatReductionPercentage,
+            ApplyPitReduction = applyPitReduction,
+            CustomVatRate = customVatRate,
+            CustomPitRate = customPitRate
         };
 
         var bytes = await exportService.ExportTaxSummaryToExcelAsync(filter, bookType, ct);
-        var pCode = filter.PeriodType == TaxPeriodType.Quarter ? $"Q{filter.PeriodNumber}" : $"T{filter.PeriodNumber}";
+        var pCode = filter.PeriodType switch
+        {
+            TaxPeriodType.Quarter => $"Q{filter.PeriodNumber}",
+            TaxPeriodType.Year => "NAM",
+            _ => $"T{filter.PeriodNumber}",
+        };
         var bookSuffix = bookType.HasValue ? $"_{bookType.Value}" : "_Full152";
         var fileName = $"BaoCaoThue_{filter.Year}_{pCode}{bookSuffix}.xlsx";
 

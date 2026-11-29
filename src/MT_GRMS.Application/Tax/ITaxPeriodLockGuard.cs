@@ -5,8 +5,9 @@ using System.Threading.Tasks;
 namespace MT_GRMS.Application.Tax;
 
 /// <summary>
-/// Cơ chế bảo vệ và kiểm soát tính bất biến của kỳ tính thuế đã chốt.
-/// Chặn các hành vi ghi đè, đảo bút toán hoặc hủy chứng từ khi ngày phát sinh rơi vào kỳ đã khóa sổ.
+/// Kiểm tra trạng thái kỳ tính thuế đã chốt (tham khảo / báo cáo).
+/// Lưu ý: Bản chốt sổ thuế (HouseholdTaxSnapshot) là ảnh chụp bất biến có chữ ký HMAC-SHA256
+/// và hỗ trợ lập tờ khai bổ sung (Supersede), nên KHÔNG khóa cứng hoạt động vận hành cửa hàng.
 /// </summary>
 public interface ITaxPeriodLockGuard
 {
@@ -17,20 +18,15 @@ public interface ITaxPeriodLockGuard
     /// <param name="dateUtc">Mốc thời gian phát sinh chứng từ (UTC).</param>
     /// <param name="branchId">Mã chi nhánh phát sinh chứng từ (tùy chọn).</param>
     /// <param name="cancellationToken">Cancellation token.</param>
-    /// <returns>True nếu kỳ thuế chứa ngày này đã bị chốt sổ; ngược lại False.</returns>
+    /// <returns>True nếu kỳ thuế chứa ngày này đã có bản chốt sổ; ngược lại False.</returns>
     Task<bool> IsPeriodFinalizedAsync(
         DateTime dateUtc,
         Guid? branchId = null,
         CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Xác thực kỳ tính thuế chứa mốc thời gian (UTC) vẫn đang mở.
-    /// Ném BusinessException("TAX_PERIOD_FINALIZED", ...) nếu kỳ thuế đã bị chốt và khóa sổ.
+    /// Không chặn cứng thao tác vận hành khi kỳ thuế đã chốt (no-op để giữ tương thích interface).
     /// </summary>
-    /// <param name="dateUtc">Mốc thời gian phát sinh chứng từ (UTC).</param>
-    /// <param name="actionDescription">Mô tả hành động bị chặn (ví dụ: 'hủy hóa đơn', 'tạo phiếu chi').</param>
-    /// <param name="branchId">Mã chi nhánh phát sinh chứng từ (tùy chọn).</param>
-    /// <param name="cancellationToken">Cancellation token.</param>
     Task ValidateTaxPeriodUnlockedAsync(
         DateTime dateUtc,
         string actionDescription,

@@ -136,9 +136,9 @@ public class TaxPeriodLockGuardTests
     }
 
     [Fact]
-    public async Task ValidateTaxPeriodUnlockedAsync_WhenLocked_ThrowsBusinessExceptionWithVietnameseMessage()
+    public async Task ValidateTaxPeriodUnlockedAsync_WhenPeriodFinalized_DoesNotBlockOperations()
     {
-        // Arrange
+        // Arrange: Finalized snapshots are immutable reference records; store operations remain unblocked
         _snapshots.Add(new HouseholdTaxSnapshot
         {
             Year = 2026,
@@ -149,14 +149,9 @@ public class TaxPeriodLockGuardTests
 
         var dateInMarch = new DateTime(2026, 3, 20, 10, 0, 0, DateTimeKind.Utc);
 
-        // Act & Assert
-        var ex = await Assert.ThrowsAsync<BusinessException>(() =>
-            _guard.ValidateTaxPeriodUnlockedAsync(dateInMarch, "hủy hóa đơn bán lẻ"));
-
-        Assert.Equal("TAX_PERIOD_FINALIZED", ex.ErrorCode);
-        Assert.Contains("Tháng 3/2026", ex.Message);
-        Assert.Contains("hủy hóa đơn bán lẻ", ex.Message);
-        Assert.Contains("điều chỉnh ở kỳ tiếp theo", ex.Message);
+        // Act & Assert: IsPeriodFinalizedAsync still detects the snapshot, while ValidateTaxPeriodUnlockedAsync does not block
+        Assert.True(await _guard.IsPeriodFinalizedAsync(dateInMarch));
+        await _guard.ValidateTaxPeriodUnlockedAsync(dateInMarch, "hủy hóa đơn bán lẻ");
     }
 
     [Fact]

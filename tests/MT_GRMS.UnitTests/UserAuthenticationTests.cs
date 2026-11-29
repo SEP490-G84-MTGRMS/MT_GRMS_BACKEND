@@ -492,15 +492,20 @@ public class UserAuthenticationTests
         {
             ["ASPNETCORE_ENVIRONMENT"] = "Development"
         }).Build();
-        var authService = new AuthService(repo, developmentConfig, emailService: emailService);
+        using var cache = new Microsoft.Extensions.Caching.Memory.MemoryCache(new Microsoft.Extensions.Caching.Memory.MemoryCacheOptions());
+        var otpStore = new MT_GRMS.Infrastructure.Services.RegistrationOtpStore(cache);
+        var authService = new AuthService(repo, developmentConfig, emailService: emailService, registrationOtpStore: otpStore);
         await authService.ForgotPasswordAsync(new ForgotPasswordRequest("owner@mtgrms.vn"));
 
-        Assert.NotNull(user.PasswordResetOtp);
-        Assert.Equal(6, user.PasswordResetOtp.Length);
-        Assert.NotNull(user.OtpExpiry);
-        Assert.True(user.OtpExpiry > DateTime.UtcNow);
+        var storedOtp = await otpStore.GetPasswordResetOtpAsync(user.Id, CancellationToken.None);
+        Assert.NotNull(storedOtp);
+        Assert.NotNull(emailService.LastOtp);
+        Assert.Equal(6, emailService.LastOtp!.Length);
+        Assert.NotEqual(emailService.LastOtp, storedOtp!.OtpHash);
+        Assert.Equal(20, storedOtp.OtpHash.Length);
+        Assert.Equal(AuthService.HashPasswordResetOtp(user.Id, emailService.LastOtp!), storedOtp.OtpHash);
+        Assert.True(storedOtp.ExpiresAtUtc > DateTime.UtcNow);
         Assert.Equal("owner@mtgrms.vn", emailService.LastToEmail);
-        Assert.Equal(user.PasswordResetOtp, emailService.LastOtp);
     }
 
     [Fact]
@@ -521,13 +526,17 @@ public class UserAuthenticationTests
         {
             Id = "usr_verify",
             Username = "user_verify",
-            Email = "verify@mtgrms.vn",
-            PasswordResetOtp = "849201",
-            OtpExpiry = DateTime.UtcNow.AddMinutes(5)
+            Email = "verify@mtgrms.vn"
         };
         await repo.AddAsync(user);
 
-        var authService = new AuthService(repo);
+        using var cache = new Microsoft.Extensions.Caching.Memory.MemoryCache(new Microsoft.Extensions.Caching.Memory.MemoryCacheOptions());
+        var otpStore = new MT_GRMS.Infrastructure.Services.RegistrationOtpStore(cache);
+        await otpStore.SetPasswordResetOtpAsync(
+            new PasswordResetOtpState(user.Id, AuthService.HashPasswordResetOtp("usr_verify", "849201"), DateTime.UtcNow.AddMinutes(5)),
+            CancellationToken.None);
+
+        var authService = new AuthService(repo, registrationOtpStore: otpStore);
         var result = await authService.VerifyOtpAsync(new VerifyOtpRequest("verify@mtgrms.vn", "849201"));
 
         Assert.True(result);
@@ -536,8 +545,10 @@ public class UserAuthenticationTests
         await Assert.ThrowsAsync<ArgumentException>(() =>
             authService.VerifyOtpAsync(new VerifyOtpRequest("verify@mtgrms.vn", "000000")));
 
-        // OTP hết hạn
-        user.OtpExpiry = DateTime.UtcNow.AddMinutes(-1);
+        // OTP hết hạn (tự bị xóa khỏi IMemoryCache)
+        await otpStore.SetPasswordResetOtpAsync(
+            new PasswordResetOtpState(user.Id, AuthService.HashPasswordResetOtp("usr_verify", "849201"), DateTime.UtcNow.AddMinutes(-1)),
+            CancellationToken.None);
         await Assert.ThrowsAsync<ArgumentException>(() =>
             authService.VerifyOtpAsync(new VerifyOtpRequest("verify@mtgrms.vn", "849201")));
     }
@@ -551,17 +562,20 @@ public class UserAuthenticationTests
             Id = "usr_reset",
             Username = "user_reset",
             Email = "reset@mtgrms.vn",
-            PasswordHash = "OldHash",
-            PasswordResetOtp = "123456",
-            OtpExpiry = DateTime.UtcNow.AddMinutes(5)
+            PasswordHash = "OldHash"
         };
         await repo.AddAsync(user);
 
-        var authService = new AuthService(repo);
+        using var cache = new Microsoft.Extensions.Caching.Memory.MemoryCache(new Microsoft.Extensions.Caching.Memory.MemoryCacheOptions());
+        var otpStore = new MT_GRMS.Infrastructure.Services.RegistrationOtpStore(cache);
+        await otpStore.SetPasswordResetOtpAsync(
+            new PasswordResetOtpState(user.Id, AuthService.HashPasswordResetOtp("usr_reset", "123456"), DateTime.UtcNow.AddMinutes(5)),
+            CancellationToken.None);
+
+        var authService = new AuthService(repo, registrationOtpStore: otpStore);
         await authService.ResetPasswordAsync(new ResetPasswordRequest("reset@mtgrms.vn", "123456", "NewSuperPassword@2026"));
 
-        Assert.Null(user.PasswordResetOtp);
-        Assert.Null(user.OtpExpiry);
+        Assert.Null(await otpStore.GetPasswordResetOtpAsync(user.Id, CancellationToken.None));
         Assert.NotEqual("OldHash", user.PasswordHash);
         Assert.True(PasswordHasher.Verify(user.PasswordHash, "NewSuperPassword@2026", out _));
     }
@@ -897,7 +911,9 @@ public class UserAuthenticationTests
     {
         var repo = new FakeUserRepository();
         var mockEmail = new Mock<IEmailService>();
+        string? capturedResetOtp = null;
         mockEmail.Setup(e => e.SendPasswordResetOtpAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .Callback<string, string, string, CancellationToken>((_, _, otp, _) => capturedResetOtp = otp)
             .Returns(Task.CompletedTask);
 
         var user = new User
@@ -911,7 +927,9 @@ public class UserAuthenticationTests
         };
         await repo.AddAsync(user);
 
-        var authService = new AuthService(repo, emailService: mockEmail.Object);
+        using var cache = new Microsoft.Extensions.Caching.Memory.MemoryCache(new Microsoft.Extensions.Caching.Memory.MemoryCacheOptions());
+        var otpStore = new MT_GRMS.Infrastructure.Services.RegistrationOtpStore(cache);
+        var authService = new AuthService(repo, emailService: mockEmail.Object, registrationOtpStore: otpStore);
 
         // 1. ForgotPassword empty email throws ArgumentException
         await Assert.ThrowsAsync<ArgumentException>(() =>
@@ -921,11 +939,14 @@ public class UserAuthenticationTests
         await Assert.ThrowsAsync<KeyNotFoundException>(() =>
             authService.ForgotPasswordAsync(new ForgotPasswordRequest("unknown@mtgrms.vn")));
 
-        // 3. Valid ForgotPassword sets OTP
+        // 3. Valid ForgotPassword sets hashed OTP in IMemoryCache (not plaintext)
         await authService.ForgotPasswordAsync(new ForgotPasswordRequest("forgot@mtgrms.vn"));
-        Assert.NotNull(user.PasswordResetOtp);
-        Assert.NotNull(user.OtpExpiry);
-        var validOtp = user.PasswordResetOtp!;
+        var storedResetOtp = await otpStore.GetPasswordResetOtpAsync(user.Id, CancellationToken.None);
+        Assert.NotNull(storedResetOtp);
+        Assert.NotNull(capturedResetOtp);
+        Assert.NotEqual(capturedResetOtp, storedResetOtp!.OtpHash);
+        Assert.True(storedResetOtp.ExpiresAtUtc > DateTime.UtcNow);
+        var validOtp = capturedResetOtp!;
 
         // 4. VerifyOtp wrong OTP throws ArgumentException
         await Assert.ThrowsAsync<ArgumentException>(() =>
@@ -939,11 +960,26 @@ public class UserAuthenticationTests
         await Assert.ThrowsAsync<ArgumentException>(() =>
             authService.ResetPasswordAsync(new ResetPasswordRequest("forgot@mtgrms.vn", validOtp, "123")));
 
-        // 7. ResetPassword valid succeeds and clears OTP
+        // 7. ResetPassword valid succeeds and clears OTP from cache
         await authService.ResetPasswordAsync(new ResetPasswordRequest("forgot@mtgrms.vn", validOtp, "BrandNewPass@123"));
-        Assert.Null(user.PasswordResetOtp);
-        Assert.Null(user.OtpExpiry);
+        Assert.Null(await otpStore.GetPasswordResetOtpAsync(user.Id, CancellationToken.None));
         Assert.True(PasswordHasher.Verify(user.PasswordHash, "BrandNewPass@123", out _));
+
+        // 8. Exceeding 5 wrong OTP attempts invalidates OTP, and weak 8-char password is rejected
+        await authService.ForgotPasswordAsync(new ForgotPasswordRequest("forgot@mtgrms.vn"));
+        var secondOtp = capturedResetOtp!;
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            authService.ResetPasswordAsync(new ResetPasswordRequest("forgot@mtgrms.vn", secondOtp, "12345678")));
+
+        for (var i = 0; i < 4; i++)
+        {
+            await Assert.ThrowsAsync<ArgumentException>(() =>
+                authService.VerifyOtpAsync(new VerifyOtpRequest("forgot@mtgrms.vn", "999999")));
+        }
+        var exceeded = await Assert.ThrowsAsync<ArgumentException>(() =>
+            authService.VerifyOtpAsync(new VerifyOtpRequest("forgot@mtgrms.vn", "999999")));
+        Assert.Contains("OTP_ATTEMPTS_EXCEEDED", exceeded.Message);
+        Assert.Null(await otpStore.GetPasswordResetOtpAsync(user.Id, CancellationToken.None));
     }
 
     [Fact]
@@ -1076,25 +1112,35 @@ public class UserAuthenticationTests
         await Assert.ThrowsAsync<KeyNotFoundException>(() =>
             authService.VerifyOtpAsync(new VerifyOtpRequest("unknown@test.com", "123456")));
 
+        using var cache = new Microsoft.Extensions.Caching.Memory.MemoryCache(new Microsoft.Extensions.Caching.Memory.MemoryCacheOptions());
+        var otpStore = new MT_GRMS.Infrastructure.Services.RegistrationOtpStore(cache);
+        var authServiceWithCache = new AuthService(repo, registrationOtpStore: otpStore);
+
         // 3. User without OTP requested
-        var userNoOtp = new User { Id = "u1", Username = "user1", Email = "user1@test.com", PasswordResetOtp = null };
+        var userNoOtp = new User { Id = "u1", Username = "user1", Email = "user1@test.com" };
         await repo.AddAsync(userNoOtp);
         var exNoOtp = await Assert.ThrowsAsync<ArgumentException>(() =>
-            authService.VerifyOtpAsync(new VerifyOtpRequest("user1@test.com", "123456")));
+            authServiceWithCache.VerifyOtpAsync(new VerifyOtpRequest("user1@test.com", "123456")));
         Assert.Contains("chưa được yêu cầu", exNoOtp.Message);
 
-        // 4. Expired OTP
-        var userExpired = new User { Id = "u2", Username = "user2", Email = "user2@test.com", PasswordResetOtp = "123456", OtpExpiry = DateTime.UtcNow.AddMinutes(-5) };
+        // 4. Expired OTP (auto-evicted from IMemoryCache)
+        var userExpired = new User { Id = "u2", Username = "user2", Email = "user2@test.com" };
         await repo.AddAsync(userExpired);
+        await otpStore.SetPasswordResetOtpAsync(
+            new PasswordResetOtpState("u2", AuthService.HashPasswordResetOtp("u2", "123456"), DateTime.UtcNow.AddMinutes(-5)),
+            CancellationToken.None);
         var exExpired = await Assert.ThrowsAsync<ArgumentException>(() =>
-            authService.VerifyOtpAsync(new VerifyOtpRequest("user2@test.com", "123456")));
+            authServiceWithCache.VerifyOtpAsync(new VerifyOtpRequest("user2@test.com", "123456")));
         Assert.Contains("hết hạn", exExpired.Message);
 
         // 5. Wrong OTP
-        var userValid = new User { Id = "u3", Username = "user3", Email = "user3@test.com", PasswordResetOtp = "123456", OtpExpiry = DateTime.UtcNow.AddMinutes(5) };
+        var userValid = new User { Id = "u3", Username = "user3", Email = "user3@test.com" };
         await repo.AddAsync(userValid);
+        await otpStore.SetPasswordResetOtpAsync(
+            new PasswordResetOtpState("u3", AuthService.HashPasswordResetOtp("u3", "123456"), DateTime.UtcNow.AddMinutes(5)),
+            CancellationToken.None);
         var exWrong = await Assert.ThrowsAsync<ArgumentException>(() =>
-            authService.VerifyOtpAsync(new VerifyOtpRequest("user3@test.com", "654321")));
+            authServiceWithCache.VerifyOtpAsync(new VerifyOtpRequest("user3@test.com", "654321")));
         Assert.Contains("không chính xác", exWrong.Message);
     }
 
@@ -1235,5 +1281,125 @@ public class UserAuthenticationTests
         var exExceeded = await Assert.ThrowsAsync<ArgumentException>(() =>
             authService.VerifyRegistrationOtpAsync(new VerifyRegistrationOtpRequest("attempts@test.com", "000000")));
         Assert.Contains("OTP_ATTEMPTS_EXCEEDED", exExceeded.Message);
+    }
+
+    [Fact]
+    public async Task ChangePasswordAsync_ValidRequest_UpdatesHashRotatesStampAndRevokesOldSession()
+    {
+        var repo = new FakeUserRepository();
+        var user = new User
+        {
+            Id = "owner-change-pwd",
+            Username = "0912345678",
+            Email = "owner@mtgrms.vn",
+            FullName = "Chủ Tiệm",
+            Password = "OldPassword@123",
+            IsTwoFactorEnabled = false
+        };
+        user.TenantUsers.Add(new TenantUser { TenantId = "tenant-01", UserId = user.Id, Role = "STORE_OWNER", IsActive = true });
+        await repo.AddAsync(user);
+
+        var service = CreateAuthService(repo);
+        var initialSession = await service.LoginAsync(new LoginRequest(user.Username, "OldPassword@123", "tenant-01"));
+        var initialStamp = user.SecurityStamp;
+
+        var newSession = await service.ChangePasswordAsync(
+            user.Id,
+            new ChangePasswordRequest("OldPassword@123", "NewPassword@456"));
+
+        Assert.NotEqual(initialStamp, user.SecurityStamp);
+        Assert.NotEqual(initialSession.RefreshToken, newSession.RefreshToken);
+
+        var jwt = new System.IdentityModel.Tokens.Jwt.JwtSecurityTokenHandler().ReadJwtToken(newSession.AccessToken);
+        Assert.Contains(jwt.Claims, c => c.Type == "security_stamp" && c.Value == user.SecurityStamp);
+
+        // Old refresh token from another device is rejected
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+            service.RefreshTokenAsync(new RefreshTokenRequest(initialSession.RefreshToken)));
+
+        // Old password rejected, new password succeeds
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+            service.LoginAsync(new LoginRequest(user.Username, "OldPassword@123", "tenant-01")));
+        var relogin = await service.LoginAsync(new LoginRequest(user.Username, "NewPassword@456", "tenant-01"));
+        Assert.Equal(user.Id, relogin.User.Id);
+    }
+
+    [Fact]
+    public async Task ChangePasswordAsync_InvalidCurrentOrWeakOrSamePassword_ThrowsArgumentExceptionAndKeepsStamp()
+    {
+        var repo = new FakeUserRepository();
+        var user = new User
+        {
+            Id = "owner-change-invalid",
+            Username = "0987654321",
+            Password = "OldPassword@123",
+            IsTwoFactorEnabled = false
+        };
+        user.TenantUsers.Add(new TenantUser { TenantId = "tenant-01", UserId = user.Id, Role = "STORE_OWNER", IsActive = true });
+        await repo.AddAsync(user);
+
+        var service = CreateAuthService(repo);
+        await service.LoginAsync(new LoginRequest(user.Username, "OldPassword@123", "tenant-01"));
+        var originalStamp = user.SecurityStamp;
+
+        var wrongCurrent = await Assert.ThrowsAsync<ArgumentException>(() =>
+            service.ChangePasswordAsync(user.Id, new ChangePasswordRequest("WrongPass@123", "NewPassword@456")));
+        Assert.Contains("INVALID_CURRENT_PASSWORD", wrongCurrent.Message);
+        Assert.Equal(originalStamp, user.SecurityStamp);
+
+        var samePass = await Assert.ThrowsAsync<ArgumentException>(() =>
+            service.ChangePasswordAsync(user.Id, new ChangePasswordRequest("OldPassword@123", "OldPassword@123")));
+        Assert.Contains("PASSWORD_SAME_AS_OLD", samePass.Message);
+        Assert.Equal(originalStamp, user.SecurityStamp);
+
+        var weakPass = await Assert.ThrowsAsync<ArgumentException>(() =>
+            service.ChangePasswordAsync(user.Id, new ChangePasswordRequest("OldPassword@123", "weakpass")));
+        Assert.Contains("WEAK_PASSWORD", weakPass.Message);
+        Assert.Equal(originalStamp, user.SecurityStamp);
+    }
+
+    [Fact]
+    public async Task UpdateProfileAsync_UpdatesFullNameAndPhone_AndRejectsDuplicatePhone()
+    {
+        var repo = new FakeUserRepository();
+        var user1 = new User
+        {
+            Id = "owner-profile-1",
+            Username = "0912345678",
+            FullName = "Chu Cua Hang Cu",
+            Email = "owner1@mtgrms.vn",
+            Phone = "0912345678",
+            NormalizedPhone = "0912345678",
+            Password = "OldPassword@123",
+            IsActive = true
+        };
+        user1.TenantUsers.Add(new TenantUser { TenantId = "tenant-01", UserId = user1.Id, Role = "STORE_OWNER", IsActive = true });
+
+        var user2 = new User
+        {
+            Id = "owner-profile-2",
+            Username = "0988776655",
+            FullName = "Chu Cua Hang 2",
+            Email = "owner2@mtgrms.vn",
+            Phone = "0988776655",
+            NormalizedPhone = "0988776655",
+            Password = "OldPassword@123",
+            IsActive = true
+        };
+        user2.TenantUsers.Add(new TenantUser { TenantId = "tenant-02", UserId = user2.Id, Role = "STORE_OWNER", IsActive = true });
+
+        await repo.AddAsync(user1);
+        await repo.AddAsync(user2);
+
+        var service = CreateAuthService(repo);
+        var updated = await service.UpdateProfileAsync(user1.Id, new UpdateProfileRequest("  Nguyễn Văn Mới  ", "+84933445566"));
+
+        Assert.Equal("Nguyễn Văn Mới", updated.FullName);
+        Assert.Equal("0933445566", updated.Phone);
+        Assert.Equal("0933445566", user1.NormalizedPhone);
+
+        var dupEx = await Assert.ThrowsAsync<ArgumentException>(() =>
+            service.UpdateProfileAsync(user1.Id, new UpdateProfileRequest("Nguyễn Văn Mới", "0988776655")));
+        Assert.Contains("PHONE_EXISTS", dupEx.Message);
     }
 }

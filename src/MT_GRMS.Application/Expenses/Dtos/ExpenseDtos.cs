@@ -67,7 +67,8 @@ public record ExpenseVoucherResponse(
     string? ReferenceCode = null,
     decimal RefundedAmount = 0,
     bool IsSettled = false,
-    DateOnly? DueDate = null
+    DateOnly? DueDate = null,
+    string? BranchName = null
 );
 
 public record ExpenseSummaryResponse(
@@ -82,12 +83,19 @@ public record ExpenseSummaryResponse(
     decimal TaxDeductibleAmount,
     int TaxDeductibleCount,
     decimal NonTaxDeductibleAmount,
-    int NonTaxDeductibleCount
+    int NonTaxDeductibleCount,
+    int OverdueCount = 0
 );
 
 public record ResolveTriageRequest(
     FinancialNature Nature,
     bool IsTaxDeductible,
     string? Category,
-    string ResolutionNote
+    string ResolutionNote,
+    string? ResolutionAction = null,
+    string? ReceiptCategoryCode = null
+);
+
+public record UpdateExpenseTaxDeductibilityRequest(
+    bool IsTaxDeductible
 );
