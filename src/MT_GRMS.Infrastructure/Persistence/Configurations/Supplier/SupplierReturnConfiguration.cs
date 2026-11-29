@@ -14,7 +14,7 @@ public class SupplierReturnConfiguration : IEntityTypeConfiguration<SupplierRetu
 
         builder.Property(x => x.TenantId).HasMaxLength(50).IsRequired();
         builder.Property(x => x.Code).HasMaxLength(50).IsRequired();
-        builder.Property(x => x.GoodsReceiptId).IsRequired();
+        builder.Property(x => x.GoodsReceiptId).IsRequired(false);
         builder.Property(x => x.SupplierId).IsRequired();
         builder.Property(x => x.BranchId).IsRequired();
         builder.Property(x => x.Status).HasMaxLength(50).HasDefaultValue("DRAFT");

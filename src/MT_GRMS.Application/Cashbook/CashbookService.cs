@@ -1118,6 +1118,9 @@ public class CashbookService : ICashbookService
             return new EntryClassification(source, FinancialNature.OtherIncome, CashbookTaxTreatment.TaxableRevenue);
         if (source is "DEBT" or "DEBT_REPAYMENT")
             return new EntryClassification("DEBT_COLLECTION", FinancialNature.OtherIncome, CashbookTaxTreatment.NonTaxableReceipt);
+        if (source is "SUPPLIER_PAYMENT" or "AP_PAYMENT")
+            // Thanh toán AP chỉ tất toán công nợ (BS), không ghi thêm OPEX — NonDeductible + Suspense
+            return new EntryClassification("SUPPLIER_PAYMENT", FinancialNature.Suspense, CashbookTaxTreatment.NonDeductibleExpense);
         if (source is "RETURN_REFUND" or "PREORDER_CANCEL_REFUND")
             return new EntryClassification(source, FinancialNature.OtherIncome, CashbookTaxTreatment.NonTaxableReceipt);
         if (source is "EXPENSE" or "EXPENSE_REVERSAL" or "SALARY" or "SALARY_ADVANCE" or "PAYSLIP")

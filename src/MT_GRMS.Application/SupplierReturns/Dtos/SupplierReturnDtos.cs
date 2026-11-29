@@ -29,7 +29,7 @@ public record SupplierReturnKpiSummaryDto(
 public record SupplierReturnListItemDto(
     Guid Id,
     string Code,
-    Guid GoodsReceiptId,
+    Guid? GoodsReceiptId,
     string GoodsReceiptCode,
     Guid SupplierId,
     string SupplierCode,
@@ -89,7 +89,7 @@ public record SupplierReturnLineDto(
 public record SupplierReturnDetailDto(
     Guid Id,
     string Code,
-    Guid GoodsReceiptId,
+    Guid? GoodsReceiptId,
     string GoodsReceiptCode,
     Guid SupplierId,
     string SupplierCode,
