@@ -123,13 +123,14 @@ public class TaxExportService : ITaxExportService
                     var validSales = g.Where(o =>
                         o.PaymentStatus == "PAID" || o.PaymentStatus == "Paid" ||
                         o.PaymentStatus == "DEBT" || o.PaymentStatus == "Debt").ToList();
-                    var validCodes = validSales.Select(o => o.OrderCode).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                    var returnRows = g.Where(o => o.ReturnedAmount > 0m).ToList();
+                    var returnedCodes = returnRows.Select(o => o.OrderCode).ToHashSet(StringComparer.OrdinalIgnoreCase);
                     decimal returns = 0m;
-                    foreach (var ro in g.Where(o => o.ReturnedAmount > 0m))
+                    foreach (var ro in returnRows)
                     {
                         var originCode = CogsCalculationHelper.ExtractExchangeOriginOrderCode(
                             new Order { OrderCode = ro.OrderCode, Note = ro.Note });
-                        if (!string.IsNullOrEmpty(originCode) && validCodes.Contains(originCode))
+                        if (!string.IsNullOrEmpty(originCode) && returnedCodes.Contains(originCode))
                         {
                             continue;
                         }

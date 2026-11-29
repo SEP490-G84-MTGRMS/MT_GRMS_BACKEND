@@ -1020,7 +1020,19 @@ public class ShiftService : IShiftService
         shift.Status = ShiftState.ForceClosed;
         shift.HandoverStatus = HandoverStatus.CONFIRMED;
         shift.SnapshotLocked = true;
-        shift.CashbookPostingStatus = CashbookPostingStatus.NotPosted;
+        if (_cashbookService != null)
+        {
+            await ShiftCashbookPoster.PostShiftToCashbookAsync(
+                _cashbookService,
+                shift,
+                existingSafe: null,
+                cancellationToken);
+            shift.CashbookPostingStatus = CashbookPostingStatus.Posted;
+        }
+        else
+        {
+            shift.CashbookPostingStatus = CashbookPostingStatus.NotPosted;
+        }
 
         await QueueShiftDiscrepancyAsync(shift, cancellationToken);
         await _unitOfWork.SaveChangesAsync(cancellationToken);

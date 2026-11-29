@@ -146,7 +146,7 @@ public sealed class PendingPaymentExpirationWorker(
                 candidate.Id,
                 new CancelOrderRequest(
                     Reason: $"Tự động hủy đơn chờ chuyển khoản quá {timeoutMinutes} phút",
-                    Note: "Hệ thống tự động hoàn trả tồn kho giữ tạm (PendingPayment timeout).",
+                    Note: "Hệ thống tự động hoàn trả tồn kho giữ tạm do hết thời gian chờ thanh toán.",
                     UserRole: SystemRoles.StoreOwner),
                 token);
 

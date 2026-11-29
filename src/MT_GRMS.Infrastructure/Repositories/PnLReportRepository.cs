@@ -42,12 +42,7 @@ public class PnLReportRepository : IPnLReportRepository
         var discounts = await query.SumAsync(o => (decimal?)o.DiscountAmount, ct) ?? 0m;
         var totalOrders = await query.CountAsync(ct);
 
-        // Doanh thu hàng trả lại từ các đơn hợp lệ (loại đơn hủy và tránh cộng đúp khi DT... và đơn gốc cùng kỳ)
-        var includedOrderCodes = await query
-            .Select(o => o.OrderCode)
-            .ToListAsync(ct);
-        var orderCodeSet = includedOrderCodes.ToHashSet(StringComparer.OrdinalIgnoreCase);
-
+        // Doanh thu hàng trả lại từ các đơn hợp lệ (loại đơn hủy và tránh cộng đúp khi cả DT... lẫn đơn gốc đều ghi ReturnedAmount > 0)
         var returnQuery = _context.Orders.AsNoTracking().AsQueryable();
         if (branchId.HasValue)
         {
@@ -60,12 +55,16 @@ public class PnLReportRepository : IPnLReportRepository
             .Select(o => new { o.OrderCode, o.Note, o.ReturnedAmount })
             .ToListAsync(ct);
 
+        var returnedOrderCodes = returnOrders
+            .Select(o => o.OrderCode)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
         decimal salesReturns = 0m;
         foreach (var ro in returnOrders)
         {
             var originCode = CogsCalculationHelper.ExtractExchangeOriginOrderCode(
                 new Order { OrderCode = ro.OrderCode, Note = ro.Note });
-            if (!string.IsNullOrEmpty(originCode) && orderCodeSet.Contains(originCode))
+            if (!string.IsNullOrEmpty(originCode) && returnedOrderCodes.Contains(originCode))
             {
                 continue;
             }
@@ -468,6 +467,10 @@ public class PnLReportRepository : IPnLReportRepository
         DateTime GetEffectiveExpenseDate(ExpenseVoucher e) => e.ExpenseDate;
 
         var orderCodeSet = orders.Select(o => o.OrderCode).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var returnedOrderCodeSet = orders
+            .Where(o => o.ReturnedAmount > 0m)
+            .Select(o => o.OrderCode)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
         var ordersByDay = orders.GroupBy(o => ToReportDate(o.CreatedAt)).ToDictionary(g => g.Key, g => g.ToList());
         var expensesByDay = expenses.GroupBy(e => ToReportDate(GetEffectiveExpenseDate(e))).ToDictionary(g => g.Key, g => g.Sum(x => x.Amount));
         var manualRevByDay = manualRevenues
@@ -520,8 +523,9 @@ public class PnLReportRepository : IPnLReportRepository
                     }
 
                     var originCode = CogsCalculationHelper.ExtractExchangeOriginOrderCode(order);
+                    var isDuplicateRevenueReturn = !string.IsNullOrEmpty(originCode) && returnedOrderCodeSet.Contains(originCode);
                     var isDuplicateReturnRecord = !string.IsNullOrEmpty(originCode) && orderCodeSet.Contains(originCode);
-                    if (!isDuplicateReturnRecord && order.ReturnedAmount > 0m)
+                    if (!isDuplicateRevenueReturn && order.ReturnedAmount > 0m)
                     {
                         dayReturns += order.ReturnedAmount;
                     }
