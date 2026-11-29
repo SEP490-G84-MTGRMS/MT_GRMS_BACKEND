@@ -386,7 +386,7 @@ public class P0ContainmentSliceAuthorizationTests
         Assert.NotNull(submitAction);
         var submitAuth = submitAction.GetCustomAttribute<AuthorizeAttribute>();
         Assert.NotNull(submitAuth);
-        Assert.Equal("StoreOwnerOnly", submitAuth.Policy);
+        Assert.Equal("TenantOwnerOrAssignedBranchStaff", submitAuth.Policy);
 
         var reviewAction = stocktakeType.GetMethod("Review");
         Assert.NotNull(reviewAction);

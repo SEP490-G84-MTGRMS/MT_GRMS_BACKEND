@@ -28,7 +28,6 @@ public class CashbookService : ICashbookService
     private readonly IRepository<Branch>? _branchRepo;
     private readonly IHouseholdTaxRepository? _taxRepository;
     private readonly NotificationOutbox? _notificationOutbox;
-    private readonly ITaxPeriodLockGuard? _taxPeriodLockGuard;
 
     public CashbookService(
         ICashbookRepository cashbookRepo,
@@ -53,7 +52,7 @@ public class CashbookService : ICashbookService
         _expenseVoucherRepo = expenseVoucherRepo;
         _taxRepository = taxRepository;
         _notificationOutbox = notificationOutbox;
-        _taxPeriodLockGuard = taxPeriodLockGuard;
+        _ = taxPeriodLockGuard;
     }
 
     public async Task<ShiftResponse> OpenShiftAsync(OpenShiftRequest request, CancellationToken ct = default)
@@ -325,6 +324,24 @@ public class CashbookService : ICashbookService
         var party = counterparty?.Trim().ToLowerInvariant();
         var isGuid = Guid.TryParse(kw, out var searchGuid);
 
+        var matchedVoucherIds = new HashSet<Guid>();
+        var matchedVoucherRefs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (!string.IsNullOrEmpty(kw) && _expenseVoucherRepo != null)
+        {
+            var linkedVouchers = await _expenseVoucherRepo.FindAsync(v =>
+                v.VoucherCode.ToLower().Contains(kw) ||
+                (v.ReferenceCode != null && v.ReferenceCode.ToLower().Contains(kw)),
+                ct);
+            foreach (var v in linkedVouchers)
+            {
+                matchedVoucherIds.Add(v.Id);
+                if (!string.IsNullOrWhiteSpace(v.ReferenceCode))
+                {
+                    matchedVoucherRefs.Add(v.ReferenceCode.Trim().ToLowerInvariant());
+                }
+            }
+        }
+
         var entries = await _cashbookRepo.FindAsync(e =>
             (!accountId.HasValue || e.AccountId == accountId.Value) &&
             (!branchId.HasValue || e.BranchId == branchId.Value || (e.AccountType == FinanceAccountType.Bank && e.BranchId == null)) &&
@@ -338,19 +355,44 @@ public class CashbookService : ICashbookService
              e.Description.ToLower().Contains(kw) ||
              e.ReferenceCode.ToLower().Contains(kw) ||
              e.EntryCode.ToLower().Contains(kw) ||
-             (isGuid && e.SourceId == searchGuid)),
+             (isGuid && e.SourceId == searchGuid) ||
+             (e.SourceId.HasValue && matchedVoucherIds.Contains(e.SourceId.Value)) ||
+             (e.ReferenceCode != "" && matchedVoucherRefs.Contains(e.ReferenceCode.ToLower()))),
             ct);
 
-        var entryIds = entries.Where(e => e.SourceType != "COMPENSATING").Select(e => e.Id).ToArray();
+        var entryIds = entries
+            .Where(e => e.SourceType != "COMPENSATING" && e.SourceType != "EXPENSE_REVERSAL")
+            .Select(e => e.Id)
+            .ToArray();
         var voidedIds = entryIds.Length > 0
             ? (await _cashbookRepo.FindAsync(e => e.SourceType == "COMPENSATING" && e.SourceId.HasValue
                 && entryIds.Contains(e.SourceId.Value), ct)).Select(e => e.SourceId!.Value).ToHashSet()
             : new HashSet<Guid>();
+        var expenseSourceIds = entries
+            .Where(e => string.Equals(e.SourceType, "EXPENSE", StringComparison.OrdinalIgnoreCase) && e.SourceId.HasValue)
+            .Select(e => e.SourceId!.Value)
+            .Distinct()
+            .ToArray();
+        if (expenseSourceIds.Length > 0)
+        {
+            var reversedExpenseSourceIds = (await _cashbookRepo.FindAsync(
+                e => e.SourceType == "EXPENSE_REVERSAL" && e.SourceId.HasValue && expenseSourceIds.Contains(e.SourceId.Value),
+                ct))
+                .Select(e => e.SourceId!.Value)
+                .ToHashSet();
+            foreach (var expenseEntry in entries.Where(e =>
+                string.Equals(e.SourceType, "EXPENSE", StringComparison.OrdinalIgnoreCase) &&
+                e.SourceId.HasValue &&
+                reversedExpenseSourceIds.Contains(e.SourceId.Value)))
+            {
+                voidedIds.Add(expenseEntry.Id);
+            }
+        }
         var filtered = entries.Where(e => normalizedStatus switch
         {
             "VOIDED" => voidedIds.Contains(e.Id),
-            "COMPENSATING" => e.SourceType == "COMPENSATING",
-            "ACTIVE" => e.SourceType != "COMPENSATING" && !voidedIds.Contains(e.Id),
+            "COMPENSATING" => e.SourceType == "COMPENSATING" || e.SourceType == "EXPENSE_REVERSAL",
+            "ACTIVE" => e.SourceType != "COMPENSATING" && e.SourceType != "EXPENSE_REVERSAL" && !voidedIds.Contains(e.Id),
             _ => true
         }).ToList();
 
@@ -664,12 +706,6 @@ public class CashbookService : ICashbookService
             ? request.Category
             : request.Description.Trim();
 
-        if (_taxPeriodLockGuard != null)
-        {
-            var targetAccount = await _accountRepo.GetByIdAsync(request.AccountId, ct);
-            await _taxPeriodLockGuard.ValidateTaxPeriodUnlockedAsync(DateTime.UtcNow, "tạo phiếu thu sổ quỹ", targetAccount?.BranchId, ct);
-        }
-
         return await ReceiveCashCoreAsync(request.AccountId, request.Amount, "MANUAL", null, refCode, description, classification, ct);
     }
 
@@ -690,11 +726,6 @@ public class CashbookService : ICashbookService
             if (!account.IsActive || account.IsDeleted)
             {
                 throw new BusinessException("ACCOUNT_INACTIVE", "Tài khoản quỹ đã ngừng hoạt động, không thể ghi sổ.");
-            }
-
-            if (_taxPeriodLockGuard != null)
-            {
-                await _taxPeriodLockGuard.ValidateTaxPeriodUnlockedAsync(DateTime.UtcNow, "tạo phiếu chi sổ quỹ", account.BranchId, token);
             }
 
             // Quy tắc Poka-yoke GBR-CSH-03: Chặn âm két tiền mặt
@@ -926,16 +957,6 @@ public class CashbookService : ICashbookService
             var source = sourceFirst ? first : second;
             var destination = sourceFirst ? second : first;
 
-            if (_taxPeriodLockGuard != null)
-            {
-                var nowUtc = DateTime.UtcNow;
-                await _taxPeriodLockGuard.ValidateTaxPeriodUnlockedAsync(nowUtc, "chuyển quỹ nội bộ", source.BranchId, token);
-                if (destination.BranchId != source.BranchId)
-                {
-                    await _taxPeriodLockGuard.ValidateTaxPeriodUnlockedAsync(nowUtc, "chuyển quỹ nội bộ", destination.BranchId, token);
-                }
-            }
-
             var dateStr = DateTime.UtcNow.ToString("yyyyMMdd");
             var rand = Random.Shared.Next(100, 999);
             var note = string.IsNullOrWhiteSpace(request.Note) ? "Chuyển tiền nội bộ" : request.Note.Trim();
@@ -949,23 +970,9 @@ public class CashbookService : ICashbookService
         }, ct);
     }
 
-    private static readonly HashSet<string> NonVoidableSystemSources = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "COMPENSATING",
-        "REVERSAL",
-        "EXPENSE",
-        "EXPENSE_REVERSAL",
-        "DEBT",
-        "DEBT_REPAYMENT",
-        "RETURN_REFUND",
-        "TAX_PAYMENT",
-        "POS_SALE",
-        "POS",
-        "INTERNAL_TRANSFER",
-        "CASH_DROP",
-        "BANK_DEPOSIT",
-        "PAYSLIP",
-    };
+    private static bool IsManualEntry(string? sourceType) =>
+        string.IsNullOrWhiteSpace(sourceType) ||
+        string.Equals(sourceType, "MANUAL", StringComparison.OrdinalIgnoreCase);
 
     public async Task<CashbookEntryResponse> VoidTransactionAsync(Guid entryId, VoidEntryRequest request, CancellationToken ct = default)
     {
@@ -981,22 +988,18 @@ public class CashbookService : ICashbookService
             var origEntry = await _cashbookRepo.GetByIdAsync(entryId, token)
                 ?? throw new NotFoundException($"Không tìm thấy bút toán sổ cái với Id: {entryId}");
 
-            if (_taxPeriodLockGuard != null)
-            {
-                await _taxPeriodLockGuard.ValidateTaxPeriodUnlockedAsync(origEntry.OccurredAtUtc, "gạch bỏ bút toán sổ quỹ", origEntry.BranchId, token);
-            }
-
             if (string.Equals(origEntry.SourceType, "COMPENSATING", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(origEntry.SourceType, "REVERSAL", StringComparison.OrdinalIgnoreCase))
+                string.Equals(origEntry.SourceType, "REVERSAL", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(origEntry.SourceType, "EXPENSE_REVERSAL", StringComparison.OrdinalIgnoreCase))
             {
                 throw new BusinessException("CANNOT_VOID_REVERSAL", "Không thể gạch bỏ bút toán bù trừ/đảo ngược.");
             }
 
-            if (NonVoidableSystemSources.Contains(origEntry.SourceType))
+            if (!IsManualEntry(origEntry.SourceType))
             {
                 throw new BusinessException(
                     "CANNOT_VOID_SYSTEM_ENTRY",
-                    $"Không thể gạch bỏ trực tiếp bút toán hệ thống ({origEntry.SourceType}) tại Sổ quỹ để tránh lệch công nợ/chi phí. Vui lòng hủy từ phân hệ gốc.");
+                    $"Không thể gạch bỏ trực tiếp bút toán hệ thống ({origEntry.SourceType}) tại Sổ quỹ để tránh lệch công nợ/kho/lương/chi phí. Vui lòng xử lý từ phân hệ gốc.");
             }
 
             // Lock account before checking existing compensating entries to prevent TOCTOU double-void
@@ -1111,11 +1114,16 @@ public class CashbookService : ICashbookService
             return new EntryClassification(source, FinancialNature.InternalTransfer, CashbookTaxTreatment.InternalTransfer);
         if (source == "TAX_PAYMENT")
             return new EntryClassification("TAX_PAYMENT", FinancialNature.TaxPayment, CashbookTaxTreatment.TaxPayment);
-        if (source is "POS" or "POS_SALE")
-            return new EntryClassification("POS_SALE", FinancialNature.OtherIncome, CashbookTaxTreatment.TaxableRevenue);
+        if (source is "POS" or "POS_SALE" or "PREORDER_DEPOSIT" or "PREORDER_PICKUP" or "EXCHANGE_EXTRA" or "BUSINESS_DAY_CLOSE")
+            return new EntryClassification(source, FinancialNature.OtherIncome, CashbookTaxTreatment.TaxableRevenue);
         if (source is "DEBT" or "DEBT_REPAYMENT")
             return new EntryClassification("DEBT_COLLECTION", FinancialNature.OtherIncome, CashbookTaxTreatment.NonTaxableReceipt);
-        if (source is "EXPENSE" or "EXPENSE_REVERSAL")
+        if (source is "SUPPLIER_PAYMENT" or "AP_PAYMENT")
+            // Thanh toán AP chỉ tất toán công nợ (BS), không ghi thêm OPEX — NonDeductible + Suspense
+            return new EntryClassification("SUPPLIER_PAYMENT", FinancialNature.Suspense, CashbookTaxTreatment.NonDeductibleExpense);
+        if (source is "RETURN_REFUND" or "PREORDER_CANCEL_REFUND")
+            return new EntryClassification(source, FinancialNature.OtherIncome, CashbookTaxTreatment.NonTaxableReceipt);
+        if (source is "EXPENSE" or "EXPENSE_REVERSAL" or "SALARY" or "SALARY_ADVANCE" or "PAYSLIP")
             return new EntryClassification(source, FinancialNature.OperatingExpense, CashbookTaxTreatment.DeductibleExpense);
         return new EntryClassification("REVIEW_REQUIRED", FinancialNature.Suspense, CashbookTaxTreatment.ReviewRequired,
             $"Chưa có quy tắc phân loại tự động cho nguồn {sourceType}/{entryType}");

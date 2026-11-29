@@ -352,9 +352,9 @@ public class BranchProductExcelService : IBranchProductExcelService
                     rowResult.ProductId = assigned.ProductId.ToString();
 
                     if (!TryParseDecimal(priceRaw, out var price) || price <= 0m)
-                    {
-                        throw new BusinessException(
-                            "INVALID_PRICE",
+                        {
+                            throw new BusinessException(
+                                "INVALID_PRICE",
                             "Giá bán không hợp lệ (phải là số > 0).");
                     }
 

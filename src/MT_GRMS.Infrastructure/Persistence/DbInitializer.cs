@@ -44,6 +44,7 @@ public static class DbInitializer
         await context.Database.ExecuteSqlRawAsync(Migrations.AddProductImageUrlsJson.UpSql);
         await context.Database.ExecuteSqlRawAsync(Migrations.AddBranchProductProcessedPrice.UpSql);
         await context.Database.ExecuteSqlRawAsync(Migrations.AddSupplierPoModificationRules.UpSql);
+        await context.Database.ExecuteSqlRawAsync(Migrations.MakeSupplierReturnGoodsReceiptNullable.UpSql);
 
         await EnsureMissingModelSchemaAsync(context, logger);
         await SyncMissingColumnsAsync(context, logger);
@@ -798,20 +799,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS ""IX_OutboxMessages_TenantId_IdempotencyKey""
                 SET ""NormalizedEmail"" = LOWER(TRIM(""Email""))
                 WHERE ""NormalizedEmail"" = '' AND ""Email"" IS NOT NULL AND TRIM(""Email"") <> '';
 
-                CREATE TABLE IF NOT EXISTS ""RegistrationOtpChallenges"" (
-                    ""Key"" character varying(120) NOT NULL PRIMARY KEY,
-                    ""NormalizedEmail"" character varying(100) NOT NULL,
-                    ""OtpHash"" character varying(64) NOT NULL,
-                    ""Intent"" character varying(20) NOT NULL,
-                    ""RequestFingerprint"" character varying(64) NOT NULL,
-                    ""State"" character varying(20) NOT NULL,
-                    ""ReservedByIdempotencyKey"" character varying(120) NULL,
-                    ""ExpiresAtUtc"" timestamp with time zone NOT NULL,
-                    ""FailedAttempts"" integer NOT NULL DEFAULT 0,
-                    ""CreatedAtUtc"" timestamp with time zone NOT NULL DEFAULT (NOW() AT TIME ZONE 'UTC'),
-                    ""UpdatedAtUtc"" timestamp with time zone NOT NULL DEFAULT (NOW() AT TIME ZONE 'UTC')
-                );
-                CREATE INDEX IF NOT EXISTS ""IX_RegistrationOtpChallenges_NormalizedEmail_State"" ON ""RegistrationOtpChallenges"" (""NormalizedEmail"", ""State"");
+                DROP TABLE IF EXISTS ""RegistrationOtpChallenges"";
 
                 CREATE TABLE IF NOT EXISTS ""WalletTransactions"" (
                     ""Id"" character varying(50) NOT NULL PRIMARY KEY,
@@ -1610,7 +1598,7 @@ END $$;
                             ""IsDeleted"" boolean NOT NULL DEFAULT false,
                             ""CreatedBy"" uuid
                         );
-                        CREATE UNIQUE INDEX IF NOT EXISTS ""IX_ShiftConfigs_TenantID_BranchID_ShiftCode""
+                        CREATE UNIQUE INDEX IF NOT EXISTS ""IX_ShiftConfigs_TenantID_BranchID_ShiftCode"" 
                         ON ""ShiftConfigs"" (""TenantID"", ""BranchID"", ""ShiftCode"") WHERE ""IsDeleted"" = false;
                     ");
                 }
@@ -1650,9 +1638,9 @@ END $$;
                             ""IsDeleted"" boolean NOT NULL DEFAULT false,
                             ""CreatedBy"" uuid
                         );
-                        CREATE UNIQUE INDEX IF NOT EXISTS ""IX_Employees_TenantID_CitizenId""
+                        CREATE UNIQUE INDEX IF NOT EXISTS ""IX_Employees_TenantID_CitizenId"" 
                         ON ""Employees"" (""TenantID"", ""CitizenId"") WHERE ""IsDeleted"" = false;
-                        CREATE UNIQUE INDEX IF NOT EXISTS ""IX_Employees_TenantID_EmployeeCode""
+                        CREATE UNIQUE INDEX IF NOT EXISTS ""IX_Employees_TenantID_EmployeeCode"" 
                         ON ""Employees"" (""TenantID"", ""EmployeeCode"") WHERE ""IsDeleted"" = false;
                     ");
                 }
@@ -1786,7 +1774,7 @@ END $$;
                             ""IsDeleted"" boolean NOT NULL DEFAULT false,
                             ""CreatedBy"" uuid
                         );
-                        CREATE INDEX IF NOT EXISTS ""IX_EmployeeSchedules_TenantId_BranchID_WorkDate""
+                        CREATE INDEX IF NOT EXISTS ""IX_EmployeeSchedules_TenantId_BranchID_WorkDate"" 
                         ON ""EmployeeSchedules"" (""TenantId"", ""BranchID"", ""WorkDate"");
                     ");
                 }
@@ -1893,6 +1881,7 @@ END $$;
                     await context.Database.ExecuteSqlRawAsync(Migrations.AddProductImageUrlsJson.UpSql);
                     await context.Database.ExecuteSqlRawAsync(Migrations.AddBranchProductProcessedPrice.UpSql);
                     await context.Database.ExecuteSqlRawAsync(Migrations.AddSupplierPoModificationRules.UpSql);
+                    await context.Database.ExecuteSqlRawAsync(Migrations.MakeSupplierReturnGoodsReceiptNullable.UpSql);
                 }
                 catch (Exception ex)
                 {
@@ -1989,9 +1978,9 @@ END $$;
             }
 
             await transaction.CommitAsync();
-        }
-        catch (Exception ex)
-        {
+            }
+            catch (Exception ex)
+            {
             throw new InvalidOperationException("MERGE_SCHEMA_FAILED: Không thể chuyển dữ liệu chốt ca, tài khoản thanh toán hoặc chính sách chấm công cũ.", ex);
         }
     }

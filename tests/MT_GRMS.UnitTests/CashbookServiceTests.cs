@@ -611,7 +611,7 @@ public class CashbookServiceTests
     }
 
     [Fact]
-    public async Task TaxPeriodLockGuard_BlocksReceiptPaymentTransferAndVoidWhenFinalized()
+    public async Task FinalizedTaxPeriod_DoesNotBlockReceiptPaymentTransferOrVoid()
     {
         var branchId = Guid.NewGuid();
         var acc1 = new FinanceAccount
@@ -633,7 +633,7 @@ public class CashbookServiceTests
         _cashbookRepo.Accounts.AddRange(new[] { acc1, acc2 });
         _cashbookRepo.Items.Add(manualEntry);
 
-        var guardedService = new CashbookService(
+        var service = new CashbookService(
             _cashbookRepo,
             _accountRepo,
             _shiftRepo,
@@ -642,19 +642,15 @@ public class CashbookServiceTests
             _unitOfWork,
             taxPeriodLockGuard: new AlwaysLockedTaxGuard());
 
-        var exReceipt = await Assert.ThrowsAsync<BusinessException>(() =>
-            guardedService.CreateReceiptAsync(new CreateReceiptRequest(acc1.Id, 50_000m, "Nạp vốn", "Nạp vốn đầu kỳ", "PT-1", "OWNER_DEPOSIT", CashbookTaxTreatment.NonTaxableReceipt)));
-        var exPayment = await Assert.ThrowsAsync<BusinessException>(() =>
-            guardedService.CreatePaymentAsync(new CreatePaymentRequest(acc1.Id, 50_000m, "Rút vốn", "Rút vốn chủ", "PC-1", "OWNER_DRAW", CashbookTaxTreatment.NonDeductibleExpense)));
-        var exTransfer = await Assert.ThrowsAsync<BusinessException>(() =>
-            guardedService.TransferFundsAsync(new TransferFundRequest(acc1.Id, acc2.Id, 50_000m, "Chuyển quỹ")));
-        var exVoid = await Assert.ThrowsAsync<BusinessException>(() =>
-            guardedService.VoidTransactionAsync(manualEntry.Id, new VoidEntryRequest("Hủy sai")));
+        var receipt = await service.CreateReceiptAsync(new CreateReceiptRequest(acc1.Id, 50_000m, "Nạp vốn", "Nạp vốn đầu kỳ", "PT-1", "OWNER_DEPOSIT", CashbookTaxTreatment.NonTaxableReceipt));
+        var payment = await service.CreatePaymentAsync(new CreatePaymentRequest(acc1.Id, 50_000m, "Rút vốn", "Rút vốn chủ", "PC-1", "OWNER_DRAW", CashbookTaxTreatment.NonDeductibleExpense));
+        var transfer = await service.TransferFundsAsync(new TransferFundRequest(acc1.Id, acc2.Id, 50_000m, "Chuyển quỹ"));
+        var voidEntry = await service.VoidTransactionAsync(manualEntry.Id, new VoidEntryRequest("Hủy sai"));
 
-        Assert.Equal("TAX_PERIOD_FINALIZED", exReceipt.ErrorCode);
-        Assert.Equal("TAX_PERIOD_FINALIZED", exPayment.ErrorCode);
-        Assert.Equal("TAX_PERIOD_FINALIZED", exTransfer.ErrorCode);
-        Assert.Equal("TAX_PERIOD_FINALIZED", exVoid.ErrorCode);
+        Assert.Equal(50_000m, receipt.Amount);
+        Assert.Equal(50_000m, payment.Amount);
+        Assert.Equal(50_000m, transfer.Payment.Amount);
+        Assert.Equal("COMPENSATING", voidEntry.SourceType);
     }
 
     [Fact]
@@ -696,5 +692,161 @@ public class CashbookServiceTests
 
         Assert.Equal(FinancialNature.OperatingExpense, entry.FinancialNature);
         Assert.Equal(CashbookTaxTreatment.NonDeductibleExpense, entry.TaxTreatment);
+    }
+
+    [Fact]
+    public async Task GetEntriesPageAsync_WhenExpenseReversedFromExpenseModule_MarksOriginalVoidedAndBlocksDirectCashbookVoid()
+    {
+        var expenseRepo = new FakeGenericRepository<ExpenseVoucher>();
+        var branchId = Guid.NewGuid();
+        var till = new FinanceAccount
+        {
+            Id = Guid.NewGuid(),
+            BranchId = branchId,
+            AccountType = FinanceAccountType.Till,
+            AccountName = "Két quầy",
+            CurrentBalance = 1_000_000m,
+            IsActive = true
+        };
+        _accountRepo.Items.Add(till);
+        _cashbookRepo.Accounts.Add(till);
+
+        var voucher = new ExpenseVoucher
+        {
+            Id = Guid.NewGuid(),
+            BranchId = branchId,
+            VoucherCode = "EXP-2026-99",
+            Category = "Tiền điện",
+            BeneficiaryName = "EVN",
+            Amount = 300_000m,
+            ExpenseDate = DateTime.UtcNow,
+            Nature = FinancialNature.OperatingExpense,
+            IsTaxDeductible = true,
+            Status = ExpenseVoucherStatus.Paid,
+            PaymentSourceAccountId = till.Id,
+            PaymentSourceType = FinanceAccountType.Till
+        };
+        expenseRepo.Items.Add(voucher);
+
+        var serviceWithExpenses = new CashbookService(
+            _cashbookRepo,
+            _accountRepo,
+            _shiftRepo,
+            _auditHashService,
+            _tenantContext,
+            _unitOfWork,
+            expenseVoucherRepo: expenseRepo);
+
+        var expenseEntry = await serviceWithExpenses.DisburseCashAsync(
+            till.Id, FinanceAccountType.Till, voucher.Amount, "EXPENSE", voucher.Id, voucher.VoucherCode, "Chi điện");
+        Assert.Equal(700_000m, till.CurrentBalance);
+
+        // Direct void from Cashbook must be blocked; reversal must originate from Service Expenses module
+        var ex = await Assert.ThrowsAsync<BusinessException>(() =>
+            serviceWithExpenses.VoidTransactionAsync(expenseEntry.Id, new VoidEntryRequest("Thử đảo trực tiếp từ sổ quỹ")));
+        Assert.Equal("CANNOT_VOID_SYSTEM_ENTRY", ex.ErrorCode);
+
+        // When Service Expenses reverses the voucher and posts EXPENSE_REVERSAL to Cashbook:
+        await serviceWithExpenses.ReceiveCashAsync(
+            till.Id, FinanceAccountType.Till, voucher.Amount, "EXPENSE_REVERSAL", voucher.Id, "REV-" + voucher.VoucherCode, "Hoàn tiền từ FE-07");
+        Assert.Equal(1_000_000m, till.CurrentBalance);
+
+        // Cashbook reflects original EXPENSE as IsVoided and EXPENSE_REVERSAL as COMPENSATING
+        var voidedPage = await serviceWithExpenses.GetEntriesPageAsync(
+            till.Id, branchId, null, null, 1, 20, status: "VOIDED");
+        var voidedItem = Assert.Single(voidedPage.Items);
+        Assert.Equal(expenseEntry.Id, voidedItem.Id);
+        Assert.True(voidedItem.IsVoided);
+
+        var compPage = await serviceWithExpenses.GetEntriesPageAsync(
+            till.Id, branchId, null, null, 1, 20, status: "COMPENSATING");
+        var compItem = Assert.Single(compPage.Items);
+        Assert.Equal("EXPENSE_REVERSAL", compItem.SourceType);
+
+        var activePage = await serviceWithExpenses.GetEntriesPageAsync(
+            till.Id, branchId, null, null, 1, 20, status: "ACTIVE");
+        Assert.Empty(activePage.Items);
+    }
+
+    [Theory]
+    [InlineData("EXPENSE")]
+    [InlineData("SALARY")]
+    [InlineData("SALARY_ADVANCE")]
+    [InlineData("PREORDER_DEPOSIT")]
+    [InlineData("BUSINESS_DAY_CLOSE")]
+    [InlineData("POS_SALE")]
+    [InlineData("TAX_PAYMENT")]
+    public async Task VoidTransactionAsync_NonManualSystemSources_ThrowsCannotVoidSystemEntry(string sourceType)
+    {
+        var till = new FinanceAccount
+        {
+            Id = Guid.NewGuid(),
+            BranchId = Guid.NewGuid(),
+            AccountType = FinanceAccountType.Till,
+            AccountName = "Két quầy",
+            CurrentBalance = 1_000_000m,
+            IsActive = true
+        };
+        _accountRepo.Items.Add(till);
+        _cashbookRepo.Accounts.Add(till);
+
+        var sysEntry = new CashbookEntry
+        {
+            Id = Guid.NewGuid(),
+            AccountId = till.Id,
+            BranchId = till.BranchId,
+            SourceType = sourceType,
+            EntryType = CashbookEntryType.Payment,
+            Amount = 100_000m,
+            OccurredAtUtc = DateTime.UtcNow,
+            AuditHash = "H-SYS"
+        };
+        _cashbookRepo.Items.Add(sysEntry);
+
+        var ex = await Assert.ThrowsAsync<BusinessException>(() =>
+            _service.VoidTransactionAsync(sysEntry.Id, new VoidEntryRequest("Thử đảo nguồn hệ thống")));
+        Assert.Equal("CANNOT_VOID_SYSTEM_ENTRY", ex.ErrorCode);
+    }
+
+    [Fact]
+    public async Task AutomaticClassification_MapsSalaryPreorderEodAndRefundCleanly_WithoutReviewRequired()
+    {
+        var till = new FinanceAccount
+        {
+            Id = Guid.NewGuid(),
+            BranchId = Guid.NewGuid(),
+            AccountType = FinanceAccountType.Till,
+            AccountName = "Két quầy",
+            CurrentBalance = 5_000_000m,
+            IsActive = true
+        };
+        _accountRepo.Items.Add(till);
+        _cashbookRepo.Accounts.Add(till);
+
+        var salaryEntry = await _service.DisburseCashAsync(
+            till.Id, FinanceAccountType.Till, 500_000m, "SALARY", Guid.NewGuid(), "SAL-01", "Trả lương");
+        var advanceEntry = await _service.DisburseCashAsync(
+            till.Id, FinanceAccountType.Till, 200_000m, "SALARY_ADVANCE", Guid.NewGuid(), "ADV-01", "Tạm ứng");
+        var refundEntry = await _service.DisburseCashAsync(
+            till.Id, FinanceAccountType.Till, 150_000m, "RETURN_REFUND", Guid.NewGuid(), "RET-01", "Hoàn tiền trả hàng");
+        var preorderEntry = await _service.ReceiveCashAsync(
+            till.Id, FinanceAccountType.Till, 300_000m, "PREORDER_DEPOSIT", Guid.NewGuid(), "PO-DEP-01", "Thu cọc");
+        var eodEntry = await _service.ReceiveCashAsync(
+            till.Id, FinanceAccountType.Till, 1_000_000m, "BUSINESS_DAY_CLOSE", Guid.NewGuid(), "EOD-01", "Chốt doanh thu ngày");
+
+        Assert.Equal(FinancialNature.OperatingExpense, salaryEntry.FinancialNature);
+        Assert.Equal(CashbookTaxTreatment.DeductibleExpense, salaryEntry.TaxTreatment);
+
+        Assert.Equal(FinancialNature.OperatingExpense, advanceEntry.FinancialNature);
+        Assert.Equal(CashbookTaxTreatment.DeductibleExpense, advanceEntry.TaxTreatment);
+
+        Assert.Equal(FinancialNature.OtherIncome, refundEntry.FinancialNature);
+        Assert.Equal(CashbookTaxTreatment.NonTaxableReceipt, refundEntry.TaxTreatment);
+
+        Assert.Equal(FinancialNature.OtherIncome, preorderEntry.FinancialNature);
+        Assert.Equal(CashbookTaxTreatment.TaxableRevenue, preorderEntry.TaxTreatment);
+
+        Assert.Equal(FinancialNature.OtherIncome, eodEntry.FinancialNature);
+        Assert.Equal(CashbookTaxTreatment.TaxableRevenue, eodEntry.TaxTreatment);
     }
 }

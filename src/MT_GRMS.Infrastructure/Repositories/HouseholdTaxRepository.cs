@@ -444,50 +444,78 @@ public class HouseholdTaxRepository : IHouseholdTaxRepository
     {
         var result = new List<AccountingBookEntryDto>();
 
-        // Truy vấn đơn hàng bán lẻ trong kỳ (Include Details để phục vụ tính số lượng xuất kho S2d)
-        var orderQuery = _context.Orders.Include(o => o.Details).AsQueryable();
-        if (branchId.HasValue)
+        var needsOrders = !bookType.HasValue || bookType.Value is
+            AccountingBookType.S1a_RevenueGroup1 or
+            AccountingBookType.S2a_RevenueGroup2 or
+            AccountingBookType.S2b_RevenueDeclaration or
+            AccountingBookType.S2c_RevenueAndExpense or
+            AccountingBookType.S2d_MaterialsAndGoods;
+
+        var needsManualRevenue = !bookType.HasValue || bookType.Value is
+            AccountingBookType.S1a_RevenueGroup1 or
+            AccountingBookType.S2a_RevenueGroup2 or
+            AccountingBookType.S2b_RevenueDeclaration or
+            AccountingBookType.S2c_RevenueAndExpense;
+
+        var needsVouchers = !bookType.HasValue || bookType.Value is
+            AccountingBookType.S2c_RevenueAndExpense or
+            AccountingBookType.S2d_MaterialsAndGoods or
+            AccountingBookType.S2e_CashAndBank or
+            AccountingBookType.S3a_TaxObligation;
+
+        var orders = new List<Domain.Entities.Sales.Order>();
+        if (needsOrders)
         {
-            orderQuery = orderQuery.Where(o => o.BranchId == branchId.Value);
+            var orderQuery = _context.Orders.AsNoTracking().Include(o => o.Details).AsQueryable();
+            if (branchId.HasValue)
+            {
+                orderQuery = orderQuery.Where(o => o.BranchId == branchId.Value);
+            }
+            orderQuery = orderQuery.Where(o => o.CreatedAt >= fromDateUtc && o.CreatedAt < toDateUtc && (o.PaymentStatus == "PAID" || o.PaymentStatus == "Paid" || o.PaymentStatus == "DEBT" || o.PaymentStatus == "Debt") && o.Status != "Cancelled");
+
+            orders = await orderQuery
+                .OrderBy(o => o.CreatedAt)
+                .ToListAsync(cancellationToken);
         }
-        orderQuery = orderQuery.Where(o => o.CreatedAt >= fromDateUtc && o.CreatedAt < toDateUtc && (o.PaymentStatus == "PAID" || o.PaymentStatus == "Paid" || o.PaymentStatus == "DEBT" || o.PaymentStatus == "Debt") && o.Status != "Cancelled");
 
-        var orders = await orderQuery
-            .OrderBy(o => o.CreatedAt)
-            .ToListAsync(cancellationToken);
-
-        // Truy vấn phiếu thu thủ công / bút toán bù trừ chịu thuế ngoài POS để khớp 100% với tờ khai 01/CNKD
-        var manualRevenueQuery = _context.CashbookEntries.AsNoTracking().Where(e =>
-            e.OccurredAtUtc >= fromDateUtc &&
-            e.OccurredAtUtc < toDateUtc &&
-            (e.SourceType == "MANUAL" || e.SourceType == "COMPENSATING") &&
-            e.TaxTreatment == CashbookTaxTreatment.TaxableRevenue);
-        if (branchId.HasValue)
+        var manualTaxableEntries = new List<CashbookEntry>();
+        if (needsManualRevenue)
         {
-            manualRevenueQuery = manualRevenueQuery.Where(e => e.BranchId == branchId.Value);
+            var manualRevenueQuery = _context.CashbookEntries.AsNoTracking().Where(e =>
+                e.OccurredAtUtc >= fromDateUtc &&
+                e.OccurredAtUtc < toDateUtc &&
+                (e.SourceType == "MANUAL" || e.SourceType == "COMPENSATING") &&
+                e.TaxTreatment == CashbookTaxTreatment.TaxableRevenue);
+            if (branchId.HasValue)
+            {
+                manualRevenueQuery = manualRevenueQuery.Where(e => e.BranchId == branchId.Value);
+            }
+            manualTaxableEntries = await manualRevenueQuery
+                .OrderBy(e => e.OccurredAtUtc)
+                .ToListAsync(cancellationToken);
         }
-        var manualTaxableEntries = await manualRevenueQuery
-            .OrderBy(e => e.OccurredAtUtc)
-            .ToListAsync(cancellationToken);
 
-        // Truy vấn phiếu chi trong kỳ (loại trừ vốn chủ sở hữu)
-        var voucherQuery = _context.ExpenseVouchers.AsQueryable();
-        if (branchId.HasValue)
+        var vouchers = new List<ExpenseVoucher>();
+        if (needsVouchers)
         {
-            voucherQuery = voucherQuery.Where(v => v.BranchId == branchId.Value);
-        }
-        voucherQuery = voucherQuery.Where(v =>
-            v.ExpenseDate >= fromDateUtc &&
-            v.ExpenseDate <= toDateUtc &&
-            (v.Status == ExpenseVoucherStatus.Paid || v.Status == ExpenseVoucherStatus.Approved));
+            var voucherQuery = _context.ExpenseVouchers.AsNoTracking().AsQueryable();
+            if (branchId.HasValue)
+            {
+                voucherQuery = voucherQuery.Where(v => v.BranchId == branchId.Value);
+            }
+            voucherQuery = voucherQuery.Where(v =>
+                v.ExpenseDate >= fromDateUtc &&
+                v.ExpenseDate <= toDateUtc &&
+                (v.Status == ExpenseVoucherStatus.Paid || v.Status == ExpenseVoucherStatus.Approved));
 
-        var vouchers = await voucherQuery
-            .Where(v => !v.Category.ToLower().Contains("capital") &&
-                        !v.Category.ToLower().Contains("equity") &&
-                        !v.Category.ToLower().Contains("vốn") &&
-                        !v.Category.ToLower().Contains("rút vốn"))
-            .OrderBy(v => v.ExpenseDate)
-            .ToListAsync(cancellationToken);
+            vouchers = await voucherQuery
+                .Where(v => !v.Category.ToLower().Contains("capital") &&
+                            !v.Category.ToLower().Contains("equity") &&
+                            !v.Category.ToLower().Contains("vốn") &&
+                            !v.Category.ToLower().Contains("rút vốn"))
+                .OrderBy(v => v.ExpenseDate)
+                .ToListAsync(cancellationToken);
+        }
 
         // 1. Phân loại theo Nhóm 1 (Dưới 1 tỷ): Dùng mẫu S1a-HKD
         if ((!bookType.HasValue && group == HouseholdTaxGroup.Group1_Under1B) || bookType == AccountingBookType.S1a_RevenueGroup1)
@@ -730,11 +758,29 @@ public class HouseholdTaxRepository : IHouseholdTaxRepository
                 };
             }));
 
-            // 2. Xuất kho bán lẻ POS
+            // 2. Xuất kho bán lẻ POS (chỉ tính theo giá gốc thực tế, không ước tính 70%)
+            var missingS2dCostProductIds = orders
+                .SelectMany(o => o.Details)
+                .Where(d => d.CostPriceAtSale <= 0m)
+                .Select(d => d.ProductId)
+                .Distinct()
+                .ToList();
+            var s2dProductCostDict = missingS2dCostProductIds.Count > 0
+                ? await _context.Products.AsNoTracking()
+                    .Where(p => missingS2dCostProductIds.Contains(p.Id))
+                    .ToDictionaryAsync(p => p.Id, p => p.CostPrice ?? 0m, cancellationToken)
+                : new Dictionary<Guid, decimal>();
+
             result.AddRange(orders.Select(o =>
             {
                 var outQuantity = o.Details.Sum(d => d.Qty);
-                var outAmount = o.Details.Sum(d => d.CostPriceAtSale > 0 ? d.CostPriceAtSale * d.Qty : (d.UnitPrice * d.Qty * 0.7m));
+                var outAmount = o.Details.Sum(d =>
+                {
+                    var unitCost = d.CostPriceAtSale > 0m
+                        ? d.CostPriceAtSale
+                        : s2dProductCostDict.GetValueOrDefault(d.ProductId, 0m);
+                    return unitCost * d.Qty;
+                });
                 var unitPrice = outQuantity > 0 ? outAmount / outQuantity : 0m;
 
                 return new AccountingBookEntryDto
@@ -783,40 +829,28 @@ public class HouseholdTaxRepository : IHouseholdTaxRepository
         // S2e-HKD: Sổ chi tiết tiền (tiền mặt và tiền gửi ngân hàng - Đọc trực tiếp CashbookEntries)
         if ((!bookType.HasValue && (method == TaxCalculationMethod.DeclarationBased || group == HouseholdTaxGroup.Group4_Over50B)) || bookType == AccountingBookType.S2e_CashAndBank)
         {
-            // Truy vấn số dư đầu kỳ trước fromDateUtc
-            var priorCashbookQuery = _context.CashbookEntries.AsQueryable();
+            // Truy vấn số dư đầu kỳ trước fromDateUtc bằng 1 truy vấn gộp thay vì 4 roundtrip
+            var priorCashbookQuery = _context.CashbookEntries.AsNoTracking().AsQueryable();
             if (branchId.HasValue)
             {
                 priorCashbookQuery = priorCashbookQuery.Where(c => c.BranchId == branchId.Value || (c.AccountType == FinanceAccountType.Bank && c.BranchId == null));
             }
-            priorCashbookQuery = priorCashbookQuery.Where(c => c.OccurredAtUtc < fromDateUtc);
+            var priorGrouped = await priorCashbookQuery
+                .Where(c => c.OccurredAtUtc < fromDateUtc)
+                .GroupBy(c => new { IsBank = c.AccountType == FinanceAccountType.Bank, c.EntryType })
+                .Select(g => new { g.Key.IsBank, g.Key.EntryType, Total = g.Sum(x => x.Amount) })
+                .ToListAsync(cancellationToken);
 
-            var openingCashReceipts = await priorCashbookQuery
-                .Where(c => c.AccountType == FinanceAccountType.Till || c.AccountType == FinanceAccountType.Safe)
-                .Where(c => c.EntryType == CashbookEntryType.Receipt)
-                .SumAsync(c => (decimal?)c.Amount, cancellationToken) ?? 0m;
-
-            var openingCashPayments = await priorCashbookQuery
-                .Where(c => c.AccountType == FinanceAccountType.Till || c.AccountType == FinanceAccountType.Safe)
-                .Where(c => c.EntryType == CashbookEntryType.Payment)
-                .SumAsync(c => (decimal?)c.Amount, cancellationToken) ?? 0m;
-
+            var openingCashReceipts = priorGrouped.Where(x => !x.IsBank && x.EntryType == CashbookEntryType.Receipt).Sum(x => x.Total);
+            var openingCashPayments = priorGrouped.Where(x => !x.IsBank && x.EntryType == CashbookEntryType.Payment).Sum(x => x.Total);
             var openingCash = openingCashReceipts - openingCashPayments;
 
-            var openingBankReceipts = await priorCashbookQuery
-                .Where(c => c.AccountType == FinanceAccountType.Bank)
-                .Where(c => c.EntryType == CashbookEntryType.Receipt)
-                .SumAsync(c => (decimal?)c.Amount, cancellationToken) ?? 0m;
-
-            var openingBankPayments = await priorCashbookQuery
-                .Where(c => c.AccountType == FinanceAccountType.Bank)
-                .Where(c => c.EntryType == CashbookEntryType.Payment)
-                .SumAsync(c => (decimal?)c.Amount, cancellationToken) ?? 0m;
-
+            var openingBankReceipts = priorGrouped.Where(x => x.IsBank && x.EntryType == CashbookEntryType.Receipt).Sum(x => x.Total);
+            var openingBankPayments = priorGrouped.Where(x => x.IsBank && x.EntryType == CashbookEntryType.Payment).Sum(x => x.Total);
             var openingBank = openingBankReceipts - openingBankPayments;
 
             // Truy vấn phát sinh trong kỳ
-            var cashbookQuery = _context.CashbookEntries.AsQueryable();
+            var cashbookQuery = _context.CashbookEntries.AsNoTracking().AsQueryable();
             if (branchId.HasValue)
             {
                 cashbookQuery = cashbookQuery.Where(c => c.BranchId == branchId.Value || (c.AccountType == FinanceAccountType.Bank && c.BranchId == null));

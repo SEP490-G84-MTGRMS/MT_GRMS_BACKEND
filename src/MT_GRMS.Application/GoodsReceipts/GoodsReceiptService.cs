@@ -757,9 +757,10 @@ public class GoodsReceiptService : IGoodsReceiptService
     }
 
     /// <summary>
-    /// Chỉ cho phép nhập kho từ ngày giao PO trở đi (so theo lịch VN UTC+7) (GRN-04).
+    /// Cho phép tạo/xác nhận phiếu nhập trước ngày giao PO (NV/CH đều nhập sớm được).
+    /// Đổi false nếu muốn khóa lại rule GRN-04 (chỉ từ ngày giao trở đi, lịch VN UTC+7).
     /// </summary>
-    private static readonly bool AllowReceiveBeforeDeliveryDate = false;
+    private static readonly bool AllowReceiveBeforeDeliveryDate = true;
 
     /// <summary>Đơn vị nhập: DeliveryUoM / snapshot PO → ProductUnit IsPurchaseUnit → BaseUnit.</summary>
     private static string ResolveInboundUnit(string? deliveryUoM, string? purchaseUnitSnapshot, Product? product)

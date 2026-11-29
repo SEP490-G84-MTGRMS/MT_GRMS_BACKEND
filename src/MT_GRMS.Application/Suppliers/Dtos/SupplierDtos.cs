@@ -212,6 +212,10 @@ public class RecordAPTransactionCommand
     /// <summary>CASH | BANK_TRANSFER | OTHER</summary>
     public string? PaymentMethod { get; set; }
     public string? ReferenceNo { get; set; }
+    /// <summary>Bắt buộc khi PaymentVoucher + CASH/BANK_TRANSFER — tài khoản quỹ xuất chi.</summary>
+    public Guid? PaymentSourceAccountId { get; set; }
+    /// <summary>Till | Safe | Bank — khớp FinanceAccountType.</summary>
+    public FinanceAccountType? PaymentSourceType { get; set; }
 }
 
 public class SupplierDeliveryConfigDto

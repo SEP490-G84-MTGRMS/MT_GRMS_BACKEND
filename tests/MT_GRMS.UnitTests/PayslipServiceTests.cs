@@ -104,6 +104,21 @@ public class PayslipServiceTests
             return Task.FromResult(Payslips.Count(p => p.PeriodMonth == periodMonth && !p.IsDeleted));
         }
 
+        public Task<int> GetMaxSequenceByPeriodMonthAsync(string periodMonth, CancellationToken ct = default)
+        {
+            var max = Payslips
+                .Where(p => p.PeriodMonth == periodMonth)
+                .Select(p =>
+                {
+                    if (string.IsNullOrWhiteSpace(p.PayslipCode)) return 0;
+                    var idx = p.PayslipCode.LastIndexOf('-');
+                    return idx >= 0 && int.TryParse(p.PayslipCode.AsSpan(idx + 1), out var seq) ? seq : 0;
+                })
+                .DefaultIfEmpty(0)
+                .Max();
+            return Task.FromResult(max);
+        }
+
         public Task AddAsync(Payslip payslip, CancellationToken ct = default)
         {
             Payslips.Add(payslip);
@@ -1914,5 +1929,118 @@ public class PayslipServiceTests
         Assert.Equal(0, response.SuccessCount);
         Assert.Single(response.Errors);
         Assert.Contains("Bank connection down", response.Errors[0]);
+    }
+
+    [Fact]
+    public async Task GenerateMonthlyPayrollAsync_AfterSoftDeletedPayslip_UsesNextMaxSequenceWithoutCollision()
+    {
+        var (service, payslipRepo, empRepo, schedRepo, _, _, _) = CreateService();
+        var branchId = Guid.NewGuid();
+
+        var empDeleted = new Employee { Id = Guid.NewGuid(), BranchId = branchId, FullName = "Deleted Emp", SalaryType = SalaryType.Monthly, BaseRate = 8_000_000m, Status = EmployeeStatus.Active };
+        var empExisting = new Employee { Id = Guid.NewGuid(), BranchId = branchId, FullName = "Existing Emp", SalaryType = SalaryType.Monthly, BaseRate = 8_000_000m, Status = EmployeeStatus.Active };
+        var empNew = new Employee { Id = Guid.NewGuid(), BranchId = branchId, FullName = "New Emp", SalaryType = SalaryType.Monthly, BaseRate = 8_000_000m, Status = EmployeeStatus.Active };
+        empRepo.Employees.AddRange(new[] { empExisting, empNew });
+
+        // PL-2611-0001 was soft-deleted, PL-2611-0002 is still active
+        payslipRepo.Payslips.Add(new Payslip
+        {
+            Id = Guid.NewGuid(),
+            TenantId = "tenant-01",
+            BranchId = branchId,
+            EmployeeId = empDeleted.Id,
+            PayslipCode = "PL-2611-0001",
+            PeriodMonth = "2026-11",
+            Status = PayslipStatus.Unpaid,
+            IsDeleted = true
+        });
+        payslipRepo.Payslips.Add(new Payslip
+        {
+            Id = Guid.NewGuid(),
+            TenantId = "tenant-01",
+            BranchId = branchId,
+            EmployeeId = empExisting.Id,
+            Employee = empExisting,
+            PayslipCode = "PL-2611-0002",
+            PeriodMonth = "2026-11",
+            Status = PayslipStatus.Unpaid
+        });
+
+        schedRepo.Schedules.Add(new EmployeeSchedule
+        {
+            Id = Guid.NewGuid(),
+            EmployeeId = empExisting.Id,
+            BranchId = branchId,
+            WorkDate = new DateTime(2026, 11, 5, 0, 0, 0, DateTimeKind.Utc),
+            PlannedStartTime = TimeSpan.FromHours(8),
+            PlannedEndTime = TimeSpan.FromHours(16),
+            ActualWorkHours = 8m,
+            Status = ScheduleStatus.Completed
+        });
+        schedRepo.Schedules.Add(new EmployeeSchedule
+        {
+            Id = Guid.NewGuid(),
+            EmployeeId = empNew.Id,
+            BranchId = branchId,
+            WorkDate = new DateTime(2026, 11, 6, 0, 0, 0, DateTimeKind.Utc),
+            PlannedStartTime = TimeSpan.FromHours(8),
+            PlannedEndTime = TimeSpan.FromHours(16),
+            ActualWorkHours = 8m,
+            Status = ScheduleStatus.Completed
+        });
+
+        var result = await service.GenerateMonthlyPayrollAsync(new GeneratePayrollBatchRequest("2026-11", branchId));
+
+        var newPayslip = result.Single(p => p.EmployeeId == empNew.Id);
+        Assert.Matches(@"^PL-2611-[0-9A-F]{6}-0003$", newPayslip.PayslipCode);
+        Assert.Equal(2, result.Select(p => p.PayslipCode).Distinct().Count());
+    }
+
+    [Fact]
+    public async Task GenerateMonthlyPayrollAsync_DifferentTenantsSamePeriod_GenerateDistinctPayslipCodes()
+    {
+        var (serviceA, _, empRepoA, schedRepoA, _, tenantA, _) = CreateService();
+        tenantA.CurrentTenantId = "0195c8e2-aaaa-7000-8000-000000007a3f";
+        var branchA = Guid.NewGuid();
+        var empA = new Employee { Id = Guid.NewGuid(), BranchId = branchA, FullName = "Tenant A Emp", SalaryType = SalaryType.Monthly, BaseRate = 8_000_000m, Status = EmployeeStatus.Active };
+        empRepoA.Employees.Add(empA);
+        schedRepoA.Schedules.Add(new EmployeeSchedule
+        {
+            Id = Guid.NewGuid(),
+            EmployeeId = empA.Id,
+            BranchId = branchA,
+            WorkDate = new DateTime(2026, 11, 5, 0, 0, 0, DateTimeKind.Utc),
+            PlannedStartTime = TimeSpan.FromHours(8),
+            PlannedEndTime = TimeSpan.FromHours(16),
+            ActualWorkHours = 8m,
+            Status = ScheduleStatus.Completed
+        });
+
+        var (serviceB, _, empRepoB, schedRepoB, _, tenantB, _) = CreateService();
+        tenantB.CurrentTenantId = "0195c8e2-bbbb-7000-8000-000000009b12";
+        var branchB = Guid.NewGuid();
+        var empB = new Employee { Id = Guid.NewGuid(), BranchId = branchB, FullName = "Tenant B Emp", SalaryType = SalaryType.Monthly, BaseRate = 8_000_000m, Status = EmployeeStatus.Active };
+        empRepoB.Employees.Add(empB);
+        schedRepoB.Schedules.Add(new EmployeeSchedule
+        {
+            Id = Guid.NewGuid(),
+            EmployeeId = empB.Id,
+            BranchId = branchB,
+            WorkDate = new DateTime(2026, 11, 5, 0, 0, 0, DateTimeKind.Utc),
+            PlannedStartTime = TimeSpan.FromHours(8),
+            PlannedEndTime = TimeSpan.FromHours(16),
+            ActualWorkHours = 8m,
+            Status = ScheduleStatus.Completed
+        });
+
+        var resA = await serviceA.GenerateMonthlyPayrollAsync(new GeneratePayrollBatchRequest("2026-11", branchA));
+        var resB = await serviceB.GenerateMonthlyPayrollAsync(new GeneratePayrollBatchRequest("2026-11", branchB));
+
+        var codeA = Assert.Single(resA).PayslipCode;
+        var codeB = Assert.Single(resB).PayslipCode;
+
+        Assert.Matches(@"^PL-2611-[0-9A-F]{6}-0001$", codeA);
+        Assert.Matches(@"^PL-2611-[0-9A-F]{6}-0001$", codeB);
+        Assert.NotEqual(codeA, codeB);
     }
 }

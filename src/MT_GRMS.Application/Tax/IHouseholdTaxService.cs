@@ -13,8 +13,6 @@ public interface IHouseholdTaxService
     Task<bool> VerifySnapshotIntegrityAsync(Guid snapshotId, CancellationToken cancellationToken = default);
     Task<HouseholdTaxDeclarationPreviewDto> GetDeclarationPreviewAsync(HouseholdTaxFilterDto filter, CancellationToken cancellationToken = default);
     Task<TaxDeclarationXmlResult> ExportDeclarationXmlAsync(Guid snapshotId, CancellationToken cancellationToken = default);
-    Task ChangeSecurityPinAsync(string userId, ChangeSecurityPinRequest request, CancellationToken cancellationToken = default);
-    Task ResetSecurityPinAsync(string userId, ResetSecurityPinRequest request, CancellationToken cancellationToken = default);
 }
 
 

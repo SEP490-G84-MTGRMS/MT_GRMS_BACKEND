@@ -499,6 +499,60 @@ public class TransferServiceTests
     }
 
     [Fact]
+    public async Task ReceiveTransferAsync_WithExistingDestLotAndDamagedItems_ComputesWeightedCostOnlyOverGoodQuantity()
+    {
+        var expiry = new DateTime(2027, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var sourceStock = _stocksRepo.Items.Single(s => s.BranchId == _fromBranchId && s.ProductId == _productId);
+        sourceStock.QuantityOnHand = 200m;
+        sourceStock.LandedCostPerUnit = 10_000m;
+
+        // Existing destination lot: 50 good units at 11,200 VND
+        _stocksRepo.Items.Add(new BranchStock
+        {
+            Id = Guid.NewGuid(),
+            TenantId = "tenant-001",
+            BranchId = _toBranchId,
+            ProductId = _productId,
+            SupplierId = sourceStock.SupplierId,
+            BatchCode = "BATCH-01",
+            ExpiryDate = expiry,
+            QuantityOnHand = 50m,
+            QuantityQuarantined = 0m,
+            LandedCostPerUnit = 11_200m
+        });
+
+        var createRequest = new CreateTransferRequest(
+            _fromBranchId,
+            _toBranchId,
+            DispatchNow: true,
+            ExpectedDeliveryDate: null,
+            Note: null,
+            Items: new List<TransferLineRequest>
+            {
+                new(_productId, 100m, "Hộp", "BATCH-01", expiry, 10_000m)
+            });
+        var created = await _service.CreateTransferAsync(createRequest, CancellationToken.None);
+        created = await SubmitAndDispatchAsync(created.Id);
+        var detailId = created.Items[0].Id;
+
+        // Receive 90 good, 5 damaged, 5 missing in transit
+        var receiveRequest = new ReceiveTransferRequest(
+            Note: "5 hộp hỏng, 5 hộp mất dọc đường",
+            Items: new List<ReceiveTransferLineRequest>
+            {
+                new(detailId, ReceivedQuantity: 90m, DamagedQuantity: 5m, DiscrepancyReason: "Bẹp rách khi vận chuyển")
+            });
+
+        await _service.ReceiveTransferAsync(created.Id, receiveRequest, CancellationToken.None);
+
+        var destStock = _stocksRepo.Items.Single(s => s.BranchId == _toBranchId && s.ProductId == _productId);
+        Assert.Equal(145m, destStock.QuantityOnHand);
+        Assert.Equal(5m, destStock.QuantityQuarantined);
+        // Weighted average ONLY over sellable units: (50 * 11,200 + 90 * 10,000) / (50 + 90) = 10,428.5714
+        Assert.Equal(10_428.5714m, destStock.LandedCostPerUnit);
+    }
+
+    [Fact]
     public async Task ReceiveTransferAsync_DamageWithoutReason_ThrowsInvalidOperationException()
     {
         // Arrange

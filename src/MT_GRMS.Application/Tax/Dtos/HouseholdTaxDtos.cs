@@ -287,7 +287,6 @@ public class CreateTaxSnapshotRequest
     public TaxCalculationMethod CalculationMethod { get; set; } = TaxCalculationMethod.RevenuePercentage;
     public string? Tier2Method { get; set; } // "REVENUE_EXCESS" | "PROFIT_15"
     public string? VatOption { get; set; } = "PRUDENT_YTD"; // "PRUDENT_YTD" | "QUARTER_ONLY"
-    public string SecurityPin { get; set; } = string.Empty;
     public bool ApplyVatReduction2026 { get; set; } = false;
     public decimal? VatReductionPercentage { get; set; }
     public bool? ApplyPitReduction { get; set; }
@@ -343,24 +342,4 @@ public class HouseholdTaxSnapshotDto
     public int RevisionNumber { get; set; } = 0;
     public Guid? SupersededSnapshotId { get; set; }
     public string? RectificationReason { get; set; }
-}
-
-/// <summary>
-/// DTO yêu cầu thiết lập / đổi mã PIN bảo mật của chủ hộ kinh doanh.
-/// </summary>
-public class ChangeSecurityPinRequest
-{
-    public string? CurrentPassword { get; set; }
-    public string? CurrentPin { get; set; }
-    public string NewPin { get; set; } = string.Empty;
-}
-
-/// <summary>
-/// DTO yêu cầu khôi phục mã PIN bảo mật khi quên (xác thực qua mật khẩu đăng nhập).
-/// </summary>
-public class ResetSecurityPinRequest
-{
-    public string? UserId { get; set; }
-    public string Password { get; set; } = string.Empty;
-    public string NewPin { get; set; } = string.Empty;
 }

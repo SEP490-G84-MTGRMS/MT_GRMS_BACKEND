@@ -34,7 +34,7 @@ public class EmailService : IEmailService
             subject: "[THViet] Mã xác thực OTP khôi phục mật khẩu tài khoản",
             description: "Hệ thống nhận được yêu cầu khôi phục mật khẩu cho tài khoản liên kết với địa chỉ email này trên nền tảng THViet. Vui lòng sử dụng mã xác thực OTP dưới đây để hoàn tất:",
             otpCode: otpCode,
-            validityMinutes: 10,
+            validityMinutes: 5,
             cancellationToken: cancellationToken);
     }
 

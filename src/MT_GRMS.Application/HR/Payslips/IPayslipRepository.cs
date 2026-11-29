@@ -14,4 +14,6 @@ public interface IPayslipRepository
     void Update(Payslip payslip);
     void Delete(Payslip payslip);
     Task<int> GetCountByPeriodMonthAsync(string periodMonth, CancellationToken cancellationToken = default);
+    Task<int> GetMaxSequenceByPeriodMonthAsync(string periodMonth, CancellationToken cancellationToken = default)
+        => GetCountByPeriodMonthAsync(periodMonth, cancellationToken);
 }

@@ -37,42 +37,17 @@ public class WalletService : IWalletService
             throw new KeyNotFoundException("Không tìm thấy thông tin gian hàng.");
         }
 
-        var orderCode = Guid.NewGuid().ToString("N")[..16].ToUpperInvariant();
-        var transferContent = $"WAL {orderCode}";
+        var fixedCode = GetTenantTopupCode(tenant);
+        var transferContent = $"WAL {fixedCode}";
+        var orderCode = $"FIXED-{DateTimeOffset.UtcNow.ToUnixTimeSeconds()}";
 
-        var platformSetting = await _context.PlatformSettings.AsNoTracking().FirstOrDefaultAsync(cancellationToken);
-        var bankCode = !string.IsNullOrWhiteSpace(platformSetting?.MasterBankCode)
-            ? platformSetting.MasterBankCode
-            : (!string.IsNullOrWhiteSpace(_sepaySettings.BankCode) ? _sepaySettings.BankCode : "MBBank");
-        var bankName = !string.IsNullOrWhiteSpace(platformSetting?.MasterBankName)
-            ? platformSetting.MasterBankName
-            : (!string.IsNullOrWhiteSpace(_sepaySettings.BankName) ? _sepaySettings.BankName : "MB Bank (Ngân hàng Quân Đội)");
-        var accountNumber = !string.IsNullOrWhiteSpace(platformSetting?.MasterAccountNumber)
-            ? platformSetting.MasterAccountNumber
-            : (!string.IsNullOrWhiteSpace(_sepaySettings.AccountNumber) ? _sepaySettings.AccountNumber : "190065228888");
-        var accountName = !string.IsNullOrWhiteSpace(platformSetting?.MasterAccountName)
-            ? platformSetting.MasterAccountName
-            : (!string.IsNullOrWhiteSpace(_sepaySettings.AccountName) ? _sepaySettings.AccountName : "CONG TY TNHH PHAN MEM MT-GRMS");
+        var bankCode = !string.IsNullOrWhiteSpace(_sepaySettings.BankCode) ? _sepaySettings.BankCode : "TPBank";
+        var bankName = !string.IsNullOrWhiteSpace(_sepaySettings.BankName) ? _sepaySettings.BankName : "TP Bank (Ngân hàng Tiền Phong)";
+        var accountNumber = !string.IsNullOrWhiteSpace(_sepaySettings.AccountNumber) ? _sepaySettings.AccountNumber : "00000809637";
+        var accountName = !string.IsNullOrWhiteSpace(_sepaySettings.AccountName) ? _sepaySettings.AccountName : "NGUYEN LONG NHAT";
 
         var qrUrl = $"https://qr.sepay.vn/img?acc={accountNumber}&bank={bankCode}&amount={(long)request.Amount}&des={Uri.EscapeDataString(transferContent)}";
-        var expiresAt = DateTime.UtcNow.AddMinutes(15);
-
-        var order = new WalletTransaction
-        {
-            TenantId = tenant.Id,
-            TransactionCode = $"WAL-ORDER-{orderCode}",
-            OrderCode = orderCode,
-            Type = "TOPUP",
-            Amount = request.Amount,
-            RequestedAmount = request.Amount,
-            TransferContent = transferContent,
-            TopupDetails = JsonSerializer.Serialize(new { bankCode, bankName, accountNumber, accountName, qrUrl }),
-            Status = "PENDING",
-            ExpiresAt = expiresAt
-        };
-
-        _context.WalletTransactions.Add(order);
-        await _context.SaveChangesAsync(cancellationToken);
+        var expiresAt = DateTime.UtcNow.AddYears(10);
 
         return new TopupOrderResponse(
             OrderCode: orderCode,
@@ -96,6 +71,25 @@ public class WalletService : IWalletService
         if (tenant == null)
         {
             return null;
+        }
+
+        if (orderCode.StartsWith("FIXED-", StringComparison.OrdinalIgnoreCase)
+            && long.TryParse(orderCode[6..], out var sinceUnix))
+        {
+            var sinceUtc = DateTimeOffset.FromUnixTimeSeconds(sinceUnix).UtcDateTime;
+            var latestSuccess = await _context.WalletTransactions.AsNoTracking()
+                .Where(t => t.TenantId == tenant.Id && t.Type == "TOPUP" && t.Status == "SUCCESS"
+                    && (t.CompletedAt ?? t.CreatedAt) >= sinceUtc)
+                .OrderByDescending(t => t.CompletedAt ?? t.CreatedAt)
+                .FirstOrDefaultAsync(cancellationToken);
+
+            return new TopupOrderStatusResponse(
+                OrderCode: orderCode,
+                Status: latestSuccess != null ? "COMPLETED" : "PENDING",
+                Amount: latestSuccess?.Amount ?? 0,
+                NewBalance: tenant.WalletBalance,
+                CompletedAt: latestSuccess?.CompletedAt
+            );
         }
 
         var order = await _context.WalletTransactions.AsNoTracking()
@@ -248,20 +242,70 @@ public class WalletService : IWalletService
                 existing.OrderCode ?? existing.ReconciliationOrderCode, existing.TenantId, existing.Amount);
         }
 
-        var match = Regex.Match(payload.Content ?? string.Empty,
-            @"\bWAL\s*([0-9A-Za-z_-]+)", RegexOptions.IgnoreCase);
-        var code = match.Groups[1].Value.ToUpperInvariant();
-        var transferContent = $"WAL {code}";
-        var order = await _context.WalletTransactions
-            .SingleOrDefaultAsync(t => t.Type == "TOPUP" && t.OrderCode != null
-                && (t.OrderCode == code || t.TransferContent == transferContent), cancellationToken);
-        var tenant = order == null
-            ? await _context.Tenants.SingleOrDefaultAsync(t => t.Code.ToUpper() == code && code != "", cancellationToken)
-            : await _context.Tenants.FindAsync(new object[] { order.TenantId }, cancellationToken);
+        var walMatch = Regex.Match(payload.Content ?? string.Empty,
+            @"\bWAL[\s\-_]*([0-9A-Za-z][0-9A-Za-z\-_]*)", RegexOptions.IgnoreCase);
+        var rawCode = walMatch.Groups[1].Value.ToUpperInvariant();
+        var normalizedCode = NormalizeAlphaNumeric(rawCode);
+        var transferContent = $"WAL {rawCode}";
+
+        // 1. Ưu tiên khớp mã nạp cố định của gian hàng (đã chuẩn hóa bỏ dấu gạch/khoảng trắng để an toàn qua Napas247)
+        Tenant? tenant = null;
+        if (!string.IsNullOrEmpty(normalizedCode))
+        {
+            tenant = await _context.Tenants.SingleOrDefaultAsync(
+                t => t.Code != "" && (t.Code.ToUpper() == rawCode
+                    || t.Code.Replace("-", "").Replace("_", "").ToUpper() == normalizedCode),
+                cancellationToken);
+
+            if (tenant == null)
+            {
+                var emptyCodeTenants = await _context.Tenants
+                    .Where(t => t.Code == "")
+                    .ToListAsync(cancellationToken);
+                tenant = emptyCodeTenants.SingleOrDefault(t => GetTenantTopupCode(t) == normalizedCode);
+            }
+        }
+
+        // 2. Hỗ trợ đơn nạp cũ theo OrderCode (tương thích ngược)
+        WalletTransaction? order = null;
+        if (tenant == null && !string.IsNullOrEmpty(rawCode))
+        {
+            order = await _context.WalletTransactions
+                .SingleOrDefaultAsync(t => t.Type == "TOPUP" && t.OrderCode != null
+                    && (t.OrderCode == rawCode || t.OrderCode == normalizedCode || t.TransferContent == transferContent),
+                    cancellationToken);
+            if (order != null)
+            {
+                tenant = await _context.Tenants.FindAsync(new object[] { order.TenantId }, cancellationToken);
+            }
+        }
+
+        // 3. Dự phòng trường hợp khách tự gõ mã có dấu '-' và ngân hàng tách thành khoảng trắng (VD: "WAL MD RETAIL 01")
+        if (tenant == null && order == null && walMatch.Success)
+        {
+            var afterWal = (payload.Content ?? string.Empty)[(walMatch.Index + 3)..];
+            var compactAfterWal = NormalizeAlphaNumeric(afterWal);
+            if (compactAfterWal.Length >= 4)
+            {
+                var allTenants = await _context.Tenants.ToListAsync(cancellationToken);
+                var matchedCandidates = allTenants
+                    .Select(t => (Tenant: t, TopupCode: GetTenantTopupCode(t)))
+                    .Where(x => x.TopupCode.Length >= 4 && compactAfterWal.StartsWith(x.TopupCode, StringComparison.Ordinal))
+                    .OrderByDescending(x => x.TopupCode.Length)
+                    .ToList();
+
+                if (matchedCandidates.Count == 1
+                    || (matchedCandidates.Count > 1 && matchedCandidates[0].TopupCode.Length > matchedCandidates[1].TopupCode.Length))
+                {
+                    tenant = matchedCandidates[0].Tenant;
+                }
+            }
+        }
+
         if (tenant == null)
         {
             return new SepayWebhookResult(false, "Không xác định được gian hàng từ nội dung chuyển khoản.",
-                code, null, payload.TransferAmount);
+                !string.IsNullOrEmpty(normalizedCode) ? normalizedCode : rawCode, null, payload.TransferAmount);
         }
 
         var needsReview = order != null && order.Status != "PENDING" && order.Status != "EXPIRED";
@@ -348,6 +392,26 @@ public class WalletService : IWalletService
         _context.WalletTransactions.Add(walletTx);
         await _context.SaveChangesAsync(cancellationToken);
     }
+
+    private static string GetTenantTopupCode(Tenant tenant)
+    {
+        if (!string.IsNullOrWhiteSpace(tenant.Code))
+        {
+            var cleanCode = NormalizeAlphaNumeric(tenant.Code);
+            if (!string.IsNullOrEmpty(cleanCode))
+            {
+                return cleanCode;
+            }
+        }
+
+        var normalizedId = NormalizeAlphaNumeric(tenant.Id);
+        return normalizedId.Length > 16 ? normalizedId[..16] : normalizedId;
+    }
+
+    private static string NormalizeAlphaNumeric(string? value)
+        => string.IsNullOrWhiteSpace(value)
+            ? string.Empty
+            : Regex.Replace(value, @"[^0-9A-Za-z]", string.Empty).ToUpperInvariant();
 
     private async Task<Tenant?> ResolveTenantAsync(string tenantId, CancellationToken cancellationToken)
     {

@@ -129,7 +129,8 @@ public class TrialOnboardingIntegrationTests
     {
         var dbName = Guid.NewGuid().ToString();
         using var db = CreateDbContext(dbName);
-        var otpStore = new RegistrationOtpStore(db);
+        using var cache = new Microsoft.Extensions.Caching.Memory.MemoryCache(new Microsoft.Extensions.Caching.Memory.MemoryCacheOptions());
+        var otpStore = new RegistrationOtpStore(cache);
         var devConfig = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
             ["ASPNETCORE_ENVIRONMENT"] = "Development",
@@ -173,13 +174,14 @@ public class TrialOnboardingIntegrationTests
     {
         var dbName = Guid.NewGuid().ToString();
         using var seedDb = CreateDbContext(dbName);
-        var seedOtpStore = new RegistrationOtpStore(seedDb);
+        using var cache = new Microsoft.Extensions.Caching.Memory.MemoryCache(new Microsoft.Extensions.Caching.Memory.MemoryCacheOptions());
+        var sharedOtpStore = new RegistrationOtpStore(cache);
         var devConfig = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
             ["ASPNETCORE_ENVIRONMENT"] = "Development",
             ["Jwt:Key"] = "TrialTestSigningKey_Explicit_0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
         }).Build();
-        var seederAuth = new AuthService(new UserRepository(seedDb), devConfig, registrationOtpStore: seedOtpStore);
+        var seederAuth = new AuthService(new UserRepository(seedDb), devConfig, registrationOtpStore: sharedOtpStore);
         var otp = await seederAuth.SendRegistrationOtpAsync(new SendRegistrationOtpRequest(
             "0982223344", "Tạp Hóa Song Song", "Chủ Song Song", "parallel@mtgrms.vn", StartTrial: false));
 
@@ -190,8 +192,8 @@ public class TrialOnboardingIntegrationTests
 
         using var db1 = CreateDbContext(dbName);
         using var db2 = CreateDbContext(dbName);
-        var auth1 = new AuthService(new UserRepository(db1), devConfig, registrationOtpStore: new RegistrationOtpStore(db1));
-        var auth2 = new AuthService(new UserRepository(db2), devConfig, registrationOtpStore: new RegistrationOtpStore(db2));
+        var auth1 = new AuthService(new UserRepository(db1), devConfig, registrationOtpStore: sharedOtpStore);
+        var auth2 = new AuthService(new UserRepository(db2), devConfig, registrationOtpStore: sharedOtpStore);
 
         var task1 = auth1.RegisterTenantAsync(req);
         var task2 = auth2.RegisterTenantAsync(req);

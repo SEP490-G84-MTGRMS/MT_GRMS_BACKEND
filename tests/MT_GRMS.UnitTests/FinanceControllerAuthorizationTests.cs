@@ -115,19 +115,19 @@ public class FinanceControllerAuthorizationTests
     }
 
     [Fact]
-    public void HouseholdTaxController_And_PinEndpoints_RequireCanonicalStoreOwner()
+    public void HouseholdTaxController_RequiresCanonicalStoreOwner_AndRemovesPinEndpoints()
     {
         var authAttr = typeof(HouseholdTaxController).GetCustomAttribute<AuthorizeAttribute>();
         Assert.NotNull(authAttr);
         Assert.Equal(SystemRoles.StoreOwner, authAttr!.Roles);
 
-        var changePinMethod = typeof(HouseholdTaxController).GetMethod(nameof(HouseholdTaxController.ChangePin));
-        Assert.NotNull(changePinMethod);
-        Assert.Null(changePinMethod!.GetCustomAttribute<AllowAnonymousAttribute>());
+        var createSnapshotMethod = typeof(HouseholdTaxController).GetMethod(nameof(HouseholdTaxController.CreateSnapshot));
+        Assert.NotNull(createSnapshotMethod);
+        Assert.Null(createSnapshotMethod!.GetCustomAttribute<AllowAnonymousAttribute>());
+        Assert.NotNull(createSnapshotMethod.GetCustomAttribute<MT_GRMS.Api.Filters.RequireIdempotencyAttribute>());
 
-        var resetPinMethod = typeof(HouseholdTaxController).GetMethod(nameof(HouseholdTaxController.ResetPin));
-        Assert.NotNull(resetPinMethod);
-        Assert.Null(resetPinMethod!.GetCustomAttribute<AllowAnonymousAttribute>());
+        Assert.Null(typeof(HouseholdTaxController).GetMethod("ChangePin"));
+        Assert.Null(typeof(HouseholdTaxController).GetMethod("ResetPin"));
     }
 
     private static string GetControllerSourcePath()
