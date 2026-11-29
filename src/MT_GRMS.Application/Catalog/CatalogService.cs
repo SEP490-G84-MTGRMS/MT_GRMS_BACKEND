@@ -188,9 +188,15 @@ public class CatalogService : ICatalogService
             throw new ArgumentException("Thuế suất VAT phải nằm trong khoảng 0% đến 100%.");
         }
 
-        if (request.NearExpiryThresholdDays.HasValue && request.NearExpiryThresholdDays.Value < 0)
+        if (request.NearExpiryThresholdDays.HasValue && (request.NearExpiryThresholdDays.Value < 1 || request.NearExpiryThresholdDays.Value > 3650))
         {
-            throw new ArgumentException("Số ngày cảnh báo cận hạn không được âm.");
+            throw new ArgumentException("Số ngày cảnh báo cận hạn phải nằm trong khoảng từ 1 đến 3650 ngày.");
+        }
+
+        if (request.AllowRepack && request.ProcessedSellingPricePerKg.HasValue &&
+            (request.ProcessedSellingPricePerKg.Value <= 0 || request.ProcessedSellingPricePerKg.Value > MaxAllowedPrice))
+        {
+            throw new ArgumentException("Giá khi đóng khay (đ/kg) phải lớn hơn 0 và không vượt quá 1.000.000.000 đ.");
         }
 
         if (!string.IsNullOrWhiteSpace(request.Status) && !Enum.TryParse<ProductStatus>(request.Status.Trim(), true, out _))
@@ -374,9 +380,15 @@ public class CatalogService : ICatalogService
             throw new ArgumentException("Thuế suất VAT phải nằm trong khoảng 0% đến 100%.");
         }
 
-        if (request.NearExpiryThresholdDays.HasValue && request.NearExpiryThresholdDays.Value < 0)
+        if (request.NearExpiryThresholdDays.HasValue && (request.NearExpiryThresholdDays.Value < 1 || request.NearExpiryThresholdDays.Value > 3650))
         {
-            throw new ArgumentException("Số ngày cảnh báo cận hạn không được âm.");
+            throw new ArgumentException("Số ngày cảnh báo cận hạn phải nằm trong khoảng từ 1 đến 3650 ngày.");
+        }
+
+        if (request.AllowRepack && request.ProcessedSellingPricePerKg.HasValue &&
+            (request.ProcessedSellingPricePerKg.Value <= 0 || request.ProcessedSellingPricePerKg.Value > MaxAllowedPrice))
+        {
+            throw new ArgumentException("Giá khi đóng khay (đ/kg) phải lớn hơn 0 và không vượt quá 1.000.000.000 đ.");
         }
 
         if (!string.IsNullOrWhiteSpace(request.Status) && !Enum.TryParse<ProductStatus>(request.Status.Trim(), true, out _))

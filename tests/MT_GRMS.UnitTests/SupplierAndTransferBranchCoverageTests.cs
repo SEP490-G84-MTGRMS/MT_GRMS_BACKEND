@@ -219,7 +219,8 @@ public class SupplierAndTransferBranchCoverageTests
         {
             Name = "Supplier Goods Only",
             SupplierType = SupplierType.Goods,
-            Phone = "0987654321"
+            Phone = "0987654321",
+            Email = "goods@supplier.vn"
         };
 
         var ex1 = await Assert.ThrowsAsync<BusinessException>(() =>
@@ -234,7 +235,8 @@ public class SupplierAndTransferBranchCoverageTests
         {
             Name = "Supplier Service Only",
             SupplierType = SupplierType.Service,
-            Phone = "0987654321"
+            Phone = "0987654321",
+            Email = "service@supplier.vn"
         };
 
         var ex2 = await Assert.ThrowsAsync<BusinessException>(() =>

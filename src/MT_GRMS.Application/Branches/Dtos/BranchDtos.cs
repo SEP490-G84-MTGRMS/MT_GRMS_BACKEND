@@ -41,7 +41,7 @@ public class CreateBranchRequest
 {
     public string BranchCode { get; set; } = string.Empty;
     public string Name { get; set; } = string.Empty;
-    public string Address { get; set; } = string.Empty;
+    public string? Address { get; set; }
     public string? Phone { get; set; }
     public string? Email { get; set; }
     public string? ManagerName { get; set; }
@@ -52,7 +52,7 @@ public class CreateBranchRequest
     public CreateBranchRequest(
         string branchCode,
         string name,
-        string address,
+        string? address = null,
         string? phone = null,
         string? managerName = null,
         bool isHeadquarter = false,
@@ -71,7 +71,7 @@ public class CreateBranchRequest
 public class UpdateBranchRequest
 {
     public string Name { get; set; } = string.Empty;
-    public string Address { get; set; } = string.Empty;
+    public string? Address { get; set; }
     public string? Phone { get; set; }
     public string? Email { get; set; }
     public string? ManagerName { get; set; }
@@ -81,7 +81,7 @@ public class UpdateBranchRequest
 
     public UpdateBranchRequest(
         string name,
-        string address,
+        string? address = null,
         string? phone = null,
         string? managerName = null,
         bool isHeadquarter = false,

@@ -460,18 +460,12 @@ public class ShiftService : IShiftService
 
         if (request.Status == HandoverStatus.CONFIRMED
             && shift.CashbookPostingStatus != CashbookPostingStatus.Posted
-            && shift.DroppedToSafeAmount > 0
             && _cashbookService != null)
         {
-            var safe = await _cashbookService.GetOrCreateSafeAsync(shift.BranchId, cancellationToken);
-            await _cashbookService.ReceiveCashAsync(
-                safe.Id,
-                FinanceAccountType.Safe,
-                shift.DroppedToSafeAmount,
-                "CASH_DROP",
-                shift.Id,
-                $"HANDOVER-{shift.Id:N}",
-                $"Nhận tiền bàn giao cuối ca '{shift.ShiftCode}'",
+            await ShiftCashbookPoster.PostShiftToCashbookAsync(
+                _cashbookService,
+                shift,
+                existingSafe: null,
                 cancellationToken);
             shift.CashbookPostingStatus = CashbookPostingStatus.Posted;
         }

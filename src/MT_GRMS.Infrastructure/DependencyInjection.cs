@@ -140,12 +140,14 @@ public static class DependencyInjection
         services.AddScoped<ISupplierOrderExcelGenerator, SupplierOrderExcelGenerator>();
         services.AddScoped<ISupplierProductExcelService, Services.SupplierProductExcelService>();
         services.AddScoped<IBranchProductExcelService, Services.BranchProductExcelService>();
+        services.AddScoped<MT_GRMS.Application.Inventory.SupplierVisits.ISupplierDirectVisitService, Services.SupplierDirectVisitService>();
         services.AddScoped<ISupplierOrderEmailSender, SmtpSupplierOrderEmailSender>();
         services.AddScoped<ISupplierDispatchPackageService, SupplierDispatchPackageService>();
         services.AddHostedService<SupplierOrderDispatchWorker>();
         services.AddHostedService<BusinessNotificationWorker>();
         services.AddHostedService<ExpenseReminderWorker>();
         services.AddHostedService<OperationalReminderWorker>();
+        services.AddHostedService<PendingPaymentExpirationWorker>();
 
         // Cấu hình SePay & Dịch vụ Ví gian hàng
         services.Configure<MT_GRMS.Application.Common.SePaySettings>(configuration.GetSection(MT_GRMS.Application.Common.SePaySettings.SectionName));

@@ -301,6 +301,10 @@ public class OrdersControllerTests
         var order = CreateTestOrder(id);
 
         _mockOrderService
+            .Setup(s => s.GetOrderByIdAsync(id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(order);
+
+        _mockOrderService
             .Setup(s => s.ConfirmOrderPaymentAsync(id, It.IsAny<CancellationToken>()))
             .ReturnsAsync(order);
         var resOk = await _controller.ConfirmOrderPayment(id, CancellationToken.None);

@@ -22,12 +22,11 @@ public class CreateSupplierCommandValidator : AbstractValidator<CreateSupplierCo
         RuleFor(x => x.Status)
             .IsInEnum().WithMessage("Trạng thái nhà cung cấp không hợp lệ.");
 
-        When(x => !string.IsNullOrWhiteSpace(x.Email), () =>
-        {
-            RuleFor(x => x.Email)
-                .EmailAddress().WithMessage("Địa chỉ email không hợp lệ.")
-                .MaximumLength(150).WithMessage("Email tối đa 150 ký tự.");
-        });
+        RuleFor(x => x.Email)
+            .NotEmpty().WithMessage("Email không được để trống.")
+            .Must(x => !string.IsNullOrWhiteSpace(x)).WithMessage("Email không được chỉ chứa khoảng trắng.")
+            .EmailAddress().WithMessage("Địa chỉ email không hợp lệ.")
+            .MaximumLength(150).WithMessage("Email tối đa 150 ký tự.");
 
         When(x => !string.IsNullOrWhiteSpace(x.TaxCode), () =>
         {
@@ -81,12 +80,11 @@ public class UpdateBasicSupplierCommandValidator : AbstractValidator<UpdateBasic
                 .MaximumLength(300).WithMessage("Địa chỉ không vượt quá 300 ký tự.");
         });
 
-        When(x => !string.IsNullOrWhiteSpace(x.Email), () =>
-        {
-            RuleFor(x => x.Email)
-                .EmailAddress().WithMessage("Địa chỉ email không hợp lệ.")
-                .MaximumLength(150).WithMessage("Email tối đa 150 ký tự.");
-        });
+        RuleFor(x => x.Email)
+            .NotEmpty().WithMessage("Email không được để trống.")
+            .Must(x => !string.IsNullOrWhiteSpace(x)).WithMessage("Email không được chỉ chứa khoảng trắng.")
+            .EmailAddress().WithMessage("Địa chỉ email không hợp lệ.")
+            .MaximumLength(150).WithMessage("Email tối đa 150 ký tự.");
 
         When(x => !string.IsNullOrWhiteSpace(x.Notes), () =>
         {
@@ -161,12 +159,11 @@ public class UpdateSupplierCommandValidator : AbstractValidator<UpdateSupplierCo
                 .IsInEnum().WithMessage("Trạng thái nhà cung cấp không hợp lệ.");
         });
 
-        When(x => !string.IsNullOrWhiteSpace(x.Email), () =>
-        {
-            RuleFor(x => x.Email)
-                .EmailAddress().WithMessage("Địa chỉ email không hợp lệ.")
-                .MaximumLength(150).WithMessage("Email tối đa 150 ký tự.");
-        });
+        RuleFor(x => x.Email)
+            .NotEmpty().WithMessage("Email không được để trống.")
+            .Must(x => !string.IsNullOrWhiteSpace(x)).WithMessage("Email không được chỉ chứa khoảng trắng.")
+            .EmailAddress().WithMessage("Địa chỉ email không hợp lệ.")
+            .MaximumLength(150).WithMessage("Email tối đa 150 ký tự.");
 
         RuleFor(x => x.PaymentTermDays)
             .GreaterThanOrEqualTo(0).WithMessage("Hạn thanh toán nợ phải lớn hơn hoặc bằng 0.");
@@ -208,6 +205,37 @@ public class RecordAPTransactionCommandValidator : AbstractValidator<RecordAPTra
 
         RuleFor(x => x.Description)
             .MaximumLength(500).WithMessage("Diễn giải tối đa 500 ký tự.");
+
+        // Thanh toán CASH/BANK_TRANSFER phải chọn tài khoản quỹ để sinh phiếu chi sổ quỹ
+        When(x =>
+                x.DocType == APDocType.PaymentVoucher &&
+                x.Direction == -1 &&
+                !string.IsNullOrWhiteSpace(x.PaymentMethod) &&
+                (x.PaymentMethod.Trim().Equals("CASH", StringComparison.OrdinalIgnoreCase) ||
+                 x.PaymentMethod.Trim().Equals("BANK_TRANSFER", StringComparison.OrdinalIgnoreCase)),
+            () =>
+            {
+                RuleFor(x => x.PaymentSourceAccountId)
+                    .NotEmpty()
+                    .WithMessage("Vui lòng chọn tài khoản quỹ nguồn để xuất chi thanh toán NCC.");
+
+                RuleFor(x => x.PaymentSourceType)
+                    .NotNull()
+                    .WithMessage("Loại tài khoản quỹ nguồn không được để trống.");
+
+                RuleFor(x => x)
+                    .Must(x =>
+                    {
+                        var method = x.PaymentMethod!.Trim().ToUpperInvariant();
+                        var type = x.PaymentSourceType!.Value;
+                        if (method == "CASH")
+                            return type is FinanceAccountType.Till or FinanceAccountType.Safe;
+                        if (method == "BANK_TRANSFER")
+                            return type == FinanceAccountType.Bank;
+                        return true;
+                    })
+                    .WithMessage("Hình thức thanh toán không khớp loại tài khoản quỹ (CASH → Till/Safe, BANK_TRANSFER → Bank).");
+            });
     }
 }
 
