@@ -103,13 +103,24 @@ public class PaymentsControllerTests
         var resBranchNotFound = await controller.GetPublicQrConfig(TenantId, Guid.NewGuid(), null, CancellationToken.None);
         Assert.IsType<NotFoundObjectResult>(resBranchNotFound);
 
-        // 3. Config exists -> Success
-        PaymentTestSupport.AddTenant(context, TenantId, enabled: true);
+        // 3. Config exists with SePay enabled -> Success (SEPAY_AUTO)
+        var tenant = PaymentTestSupport.AddTenant(context, TenantId, enabled: true);
         var bank = PaymentTestSupport.AddBank(context, TenantId, "0987654321");
+        bank.SepayConnectionStatus = "Connected";
         await context.SaveChangesAsync();
 
-        var resSuccess = await controller.GetPublicQrConfig(TenantId, bank.BranchId, null, CancellationToken.None);
-        Assert.IsType<OkObjectResult>(resSuccess);
+        var resSuccess = Assert.IsType<OkObjectResult>(await controller.GetPublicQrConfig(TenantId, bank.BranchId, null, CancellationToken.None));
+        var autoJson = System.Text.Json.JsonSerializer.Serialize(resSuccess.Value);
+        Assert.Contains("\"verificationMode\":\"SEPAY_AUTO\"", autoJson);
+
+        // 4. Tenant disabled SePay / Bank in manual mode -> Still returns 200 with MANUAL mode
+        tenant.IsSepayEnabled = false;
+        bank.SepayConnectionStatus = "NotConfigured";
+        await context.SaveChangesAsync();
+
+        var resManual = Assert.IsType<OkObjectResult>(await controller.GetPublicQrConfig(TenantId, bank.BranchId, null, CancellationToken.None));
+        var manualJson = System.Text.Json.JsonSerializer.Serialize(resManual.Value);
+        Assert.Contains("\"verificationMode\":\"MANUAL\"", manualJson);
     }
 
     [Fact]

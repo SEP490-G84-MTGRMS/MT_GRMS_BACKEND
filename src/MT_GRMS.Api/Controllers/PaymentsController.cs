@@ -129,21 +129,26 @@ public class PaymentsController : BaseApiController
             });
         }
 
-        if (tenant?.IsSepayEnabled != true || bank == null)
+        if (bank == null)
         {
             return NotFound(new
             {
                 success = false,
-                message = "Cửa hàng chưa cấu hình tài khoản thanh toán SePay/VietQR.",
+                message = "Cửa hàng chưa cấu hình tài khoản ngân hàng nhận VietQR.",
                 tenantId = resolvedTenantId,
                 tenantPrefix,
                 bankCode = "",
                 bankName = "",
                 bankAccountNumber = "",
                 bankAccountName = "",
-                isActive = false
+                isActive = false,
+                isSepayEnabled = false,
+                verificationMode = "MANUAL"
             });
         }
+
+        var isSepayAuto = tenant?.IsSepayEnabled == true
+            && string.Equals(bank.SepayConnectionStatus, "Connected", StringComparison.OrdinalIgnoreCase);
 
         return Ok(new
         {
@@ -156,7 +161,9 @@ public class PaymentsController : BaseApiController
             bankName = bank.BankName,
             bankAccountNumber = bank.AccountNumber,
             bankAccountName = bank.AccountHolderName,
-            isActive = true
+            isActive = true,
+            isSepayEnabled = isSepayAuto,
+            verificationMode = isSepayAuto ? "SEPAY_AUTO" : "MANUAL"
         });
     }
 

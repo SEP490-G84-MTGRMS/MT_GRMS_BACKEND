@@ -183,7 +183,11 @@ public class OrdersController : BaseApiController
 
         var isOwnerOrAdmin = User.IsInRole("STORE_OWNER") || User.IsInRole("StoreOwner")
             || User.IsInRole("ADMIN") || User.IsInRole("Admin");
-        if (!isOwnerOrAdmin)
+        var isUnpaidPendingPayment = string.Equals(order.Status, "PendingPayment", StringComparison.OrdinalIgnoreCase)
+            && order.DepositAmount <= 0m
+            && !string.Equals(order.PaymentStatus, "PAID", StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(order.PaymentStatus, "PARTIALLY_PAID", StringComparison.OrdinalIgnoreCase);
+        if (!isOwnerOrAdmin && !isUnpaidPendingPayment)
         {
             return Forbid();
         }
@@ -339,6 +343,16 @@ public class OrdersController : BaseApiController
     [HttpPost("{id:guid}/confirm-payment")]
     public async Task<IActionResult> ConfirmOrderPayment([FromRoute] Guid id, CancellationToken cancellationToken)
     {
+        var existingOrder = await _orderService.GetOrderByIdAsync(id, cancellationToken);
+        if (existingOrder == null)
+        {
+            return NotFound(new { message = $"Không tìm thấy đơn hàng với ID '{id}'." });
+        }
+
+        var scope = new TenantBranchScope(_tenantContext.CurrentTenantId, existingOrder.BranchId);
+        var authResult = await _authorizationService.AuthorizeAsync(User, scope, "TenantOwnerOrAssignedBranchStaff");
+        if (!authResult.Succeeded) return Forbid();
+
         try
         {
             var response = await _orderService.ConfirmOrderPaymentAsync(id, cancellationToken);
