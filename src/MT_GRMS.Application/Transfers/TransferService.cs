@@ -437,12 +437,15 @@ public sealed class TransferService(
                 }
                 else
                 {
-                    var prevQty = Math.Max(0m, destStock.QuantityOnHand);
-                    var nextQty = prevQty + receivedTotal;
-                    if (nextQty > 0 && line.UnitPrice > 0)
+                    // Compute moving weighted average ONLY over sellable (non-damaged) quantity
+                    // so damaged items entering quarantine do not distort sellable unit cost.
+                    var prevSellableQty = Math.Max(0m, destStock.QuantityOnHand - destStock.QuantityQuarantined);
+                    var goodReceivedQty = input.ReceivedQuantity;
+                    var nextWeightedQty = prevSellableQty + goodReceivedQty;
+                    if (goodReceivedQty > 0 && nextWeightedQty > 0 && line.UnitPrice > 0)
                     {
                         destStock.LandedCostPerUnit = Math.Round(
-                            ((prevQty * destStock.LandedCostPerUnit) + (receivedTotal * line.UnitPrice)) / nextQty,
+                            ((prevSellableQty * destStock.LandedCostPerUnit) + (goodReceivedQty * line.UnitPrice)) / nextWeightedQty,
                             4,
                             MidpointRounding.AwayFromZero);
                     }

@@ -1,6 +1,13 @@
-﻿using MT_GRMS.Application.Reports;
+﻿using Microsoft.EntityFrameworkCore;
+using MT_GRMS.Application.Reports;
 using MT_GRMS.Application.Reports.Dtos;
 using MT_GRMS.Application.Common;
+using MT_GRMS.Domain.Entities.Catalog;
+using MT_GRMS.Domain.Entities.Inventory;
+using MT_GRMS.Domain.Entities.Sales;
+using MT_GRMS.Domain.Enums;
+using MT_GRMS.Infrastructure.Persistence;
+using MT_GRMS.Infrastructure.Repositories;
 using Xunit;
 
 namespace MT_GRMS.UnitTests;
@@ -258,5 +265,103 @@ public class PnLReportServiceTests
         var request = new PnLFilterRequest(null, new DateTime(2026, 10, 1), new DateTime(2026, 10, 2));
 
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() => service.GetPnLSummaryAsync(request));
+    }
+
+    [Fact]
+    public async Task PnLReportRepository_WhenCostMissing_DoesNotEstimate70Pct_AndShrinkageIncludesTransferMissingLoss()
+    {
+        var tenant = new OwnerTenantContext { CurrentTenantId = "tenant-pnl-real-cost" };
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseInMemoryDatabase($"PnLRealCost_{Guid.NewGuid()}")
+            .Options;
+        using var db = new AppDbContext(options, tenant);
+        var branchId = Guid.NewGuid();
+        var productId = Guid.NewGuid();
+        var now = new DateTime(2026, 11, 15, 5, 0, 0, DateTimeKind.Utc);
+
+        db.Products.Add(new Product
+        {
+            Id = productId,
+            TenantId = tenant.CurrentTenantId,
+            ProductCode = "SP-NOCOST",
+            Name = "Hàng chưa nhập giá gốc",
+            CostPrice = null,
+            SellingPrice = 100_000m
+        });
+
+        var order = new Order
+        {
+            Id = Guid.NewGuid(),
+            TenantId = tenant.CurrentTenantId,
+            BranchId = branchId,
+            OrderCode = "HD-NOCOST-01",
+            TotalAmount = 1_000_000m,
+            FinalAmount = 1_000_000m,
+            PaymentStatus = "PAID",
+            Status = "Completed",
+            CreatedAt = now
+        };
+        order.Details.Add(new OrderDetail
+        {
+            Id = Guid.NewGuid(),
+            OrderId = order.Id,
+            ProductId = productId,
+            ProductName = "Hàng chưa nhập giá gốc",
+            Qty = 10m,
+            UnitPrice = 100_000m,
+            ActualPrice = 100_000m,
+            CostPriceAtSale = 0m
+        });
+        db.Orders.Add(order);
+
+        // Completed inter-branch transfer with 100 sent, 90 good received, 5 damaged (quarantined), 5 missing in transit
+        var transfer = new Transfer
+        {
+            Id = Guid.NewGuid(),
+            TenantId = tenant.CurrentTenantId,
+            TransferCode = "TRF-LOSS-01",
+            FromBranchId = Guid.NewGuid(),
+            ToBranchId = branchId,
+            Status = TransferStatus.Completed,
+            CompletionResult = TransferCompletionResult.ReceivedWithDiscrepancy,
+            HasDiscrepancy = true,
+            ReceivedAt = now,
+            Details = new List<TransferDetail>
+            {
+                new()
+                {
+                    Id = Guid.NewGuid(),
+                    TenantId = tenant.CurrentTenantId,
+                    ProductId = productId,
+                    SentQuantity = 100m,
+                    ReceivedQuantity = 90m,
+                    DamagedQuantity = 5m,
+                    UnitPrice = 10_000m
+                }
+            }
+        };
+        db.Transfers.Add(transfer);
+        await db.SaveChangesAsync();
+
+        var repo = new PnLReportRepository(db);
+        var from = now.AddDays(-1);
+        var to = now.AddDays(1);
+
+        // 1. Missing cost -> 0 VND COGS (NO 70% estimation!) with clear warning
+        var cogs = await repo.GetCogsAsync(branchId, from, to);
+        Assert.Equal(0m, cogs.TotalCogs);
+        Assert.Equal("MISSING_COST", cogs.Source);
+        Assert.Equal(0m, cogs.EstimatedPercentage);
+        Assert.Contains("không ước tính 70%", cogs.WarningNotice);
+
+        var trend = await repo.GetDailyTrendAsync(branchId, from, to);
+        Assert.Equal(0m, trend.Sum(x => x.Cogs));
+
+        var topProducts = await repo.GetTopProductsAsync(branchId, from, to, 5);
+        Assert.Equal(0m, Assert.Single(topProducts).Cogs);
+
+        // 2. Shrinkage loss automatically includes 5 missing-in-transit units * 10,000 = 50,000 VND (without double-counting 5 damaged units)
+        var shrinkage = await repo.GetShrinkageLossAsync(branchId, from, to);
+        Assert.Equal(50_000m, shrinkage);
     }
 }

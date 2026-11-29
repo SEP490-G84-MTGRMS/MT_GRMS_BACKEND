@@ -15,15 +15,6 @@ namespace MT_GRMS.IntegrationTests;
 
 public class HouseholdTaxDatabaseIntegrationTests
 {
-    private sealed class AcceptingPinService : IPinVerificationService
-    {
-        public Task<PinVerificationResult> VerifyStoreOwnerPinAsync(string userId, string inputPin, CancellationToken ct = default) =>
-            Task.FromResult(new PinVerificationResult(true));
-        public Task SetStoreOwnerPinAsync(string userId, string newPin, CancellationToken ct = default) => Task.CompletedTask;
-        public Task ChangeSecurityPinAsync(string userId, ChangeSecurityPinRequest request, CancellationToken ct = default) => Task.CompletedTask;
-        public Task ResetSecurityPinAsync(string userId, ResetSecurityPinRequest request, CancellationToken ct = default) => Task.CompletedTask;
-    }
-
     private class FakeTenantContext : ITenantContext
     {
         public string CurrentTenantId { get; set; } = "tenant-tax-01";
@@ -47,7 +38,6 @@ public class HouseholdTaxDatabaseIntegrationTests
                 new RevenuePercentageTaxStrategy(),
                 new DeclarationBasedTaxStrategy()
             }),
-            new AcceptingPinService(),
             null,
             null,
             new FakeTenantContext());
@@ -57,7 +47,6 @@ public class HouseholdTaxDatabaseIntegrationTests
         CreateTaxSnapshotRequest request,
         string actor)
     {
-        request.SecurityPin = "123456";
         return service.FinalizeTaxSnapshotAsync(request, actor, "owner-user-id");
     }
 

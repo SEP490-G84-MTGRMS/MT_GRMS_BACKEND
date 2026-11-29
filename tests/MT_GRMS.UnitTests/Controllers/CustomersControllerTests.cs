@@ -23,6 +23,7 @@ public class CustomersControllerTests
     {
         _mockTenant = new Mock<ITenantContext>();
         _mockTenant.SetupGet(t => t.CurrentTenantId).Returns(TenantId);
+        _mockTenant.SetupGet(t => t.CurrentRole).Returns("STORE_OWNER");
     }
 
     private AppDbContext CreateDbContext()
@@ -279,5 +280,62 @@ public class CustomersControllerTests
         Assert.Equal(300_000m, apiRes.Data?.TotalDebtAR);
         Assert.Equal(1, apiRes.Data?.DebtorCount);
         Assert.Equal(150, apiRes.Data?.TotalLoyaltyPoints);
+    }
+
+    [Fact]
+    public async Task GetCustomers_AndGetCustomerById_AsStaff_HidesArDebtData()
+    {
+        using var context = CreateDbContext();
+        var customerId = Guid.NewGuid();
+        context.Customers.Add(new Customer
+        {
+            Id = customerId,
+            TenantId = TenantId,
+            CustomerCode = "KH-DEBT-01",
+            Name = "Khach Co No",
+            Phone = "0908887776",
+            MembershipTier = "Gold",
+            TotalDebt = 750_000m,
+            RewardPoints = 120
+        });
+        context.Orders.Add(new Order
+        {
+            Id = Guid.NewGuid(),
+            TenantId = TenantId,
+            BranchId = Guid.NewGuid(),
+            CustomerId = customerId,
+            OrderCode = "DH-NO-01",
+            OrderDate = DateTime.UtcNow,
+            Status = "Completed",
+            PaymentMethod = "DEBT",
+            PaymentStatus = "UNPAID",
+            TotalAmount = 750_000m,
+            FinalAmount = 750_000m
+        });
+        await context.SaveChangesAsync();
+
+        _mockTenant.SetupGet(t => t.CurrentRole).Returns("STAFF");
+        var controller = new CustomersController(context, _mockTenant.Object);
+
+        // List endpoint: STAFF sees customer profile & loyalty points, but AR debt fields are hidden and debtStatus filter is ignored
+        var listRes = await controller.GetCustomers(null, null, "NO_DEBT", CancellationToken.None);
+        var listOk = Assert.IsType<OkObjectResult>(listRes.Result);
+        var listApi = Assert.IsType<ApiResponse<List<CustomerResponse>>>(listOk.Value);
+        var listed = Assert.Single(listApi.Data!);
+        Assert.Equal("KH-DEBT-01", listed.CustomerCode);
+        Assert.Equal(120, listed.LoyaltyPoints);
+        Assert.Equal(0m, listed.CurrentDebtAR);
+        Assert.Equal(0, listed.DebtOrderCount);
+        Assert.Equal(0m, listed.TotalDebtPurchased);
+
+        // Detail endpoint: STAFF gets zero AR debt and empty invoices/payments
+        var detailRes = await controller.GetCustomerById(customerId, CancellationToken.None);
+        var detailOk = Assert.IsType<OkObjectResult>(detailRes.Result);
+        var detailApi = Assert.IsType<ApiResponse<CustomerResponse>>(detailOk.Value);
+        Assert.NotNull(detailApi.Data);
+        Assert.Equal(0m, detailApi.Data!.CurrentDebtAR);
+        Assert.Empty(detailApi.Data.Invoices!);
+        Assert.Empty(detailApi.Data.Payments!);
+        Assert.Equal(120, detailApi.Data.LoyaltyPoints);
     }
 }

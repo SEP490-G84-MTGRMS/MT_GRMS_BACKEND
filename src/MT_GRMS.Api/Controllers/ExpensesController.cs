@@ -79,6 +79,20 @@ public class ExpensesController : BaseApiController
         return Ok(ApiResponse<ExpenseVoucherResponse>.Ok(result));
     }
 
+    [HttpPatch("{id:guid}/tax-deductible")]
+    [Authorize(Roles = SystemRoles.StoreOwner)]
+    public async Task<ActionResult<ApiResponse<ExpenseVoucherResponse>>> UpdateTaxDeductibility(
+        [FromRoute] Guid id,
+        [FromBody] UpdateExpenseTaxDeductibilityRequest request,
+        CancellationToken ct)
+    {
+        var result = await _expenseService.UpdateTaxDeductibilityAsync(id, request.IsTaxDeductible, ct);
+        var message = result.IsTaxDeductible
+            ? "Đã chuyển khoản chi sang danh sách hợp lệ trừ thuế."
+            : "Đã chuyển khoản chi sang danh sách loại trừ thuế.";
+        return Ok(ApiResponse<ExpenseVoucherResponse>.Ok(result, message));
+    }
+
     [HttpGet]
     public async Task<ActionResult<ApiResponse<List<ExpenseVoucherResponse>>>> GetExpenses(
         [FromQuery] Guid? branchId,
@@ -90,10 +104,14 @@ public class ExpensesController : BaseApiController
         [FromQuery] string? keyword = null,
         [FromQuery] string? category = null,
         [FromQuery] string? status = null,
-        [FromQuery] string? quickStatus = null)
+        [FromQuery] string? quickStatus = null,
+        [FromQuery] bool? isTaxDeductible = null)
     {
-        var paged = await _expenseService.GetExpensesPageAsync(
-            branchId, fromDate, toDate, page, pageSize, keyword, category, status, quickStatus, ct);
+        var paged = isTaxDeductible.HasValue
+            ? await _expenseService.GetExpensesPageAsync(
+                branchId, fromDate, toDate, page, pageSize, keyword, category, status, quickStatus, isTaxDeductible, ct)
+            : await _expenseService.GetExpensesPageAsync(
+                branchId, fromDate, toDate, page, pageSize, keyword, category, status, quickStatus, ct);
         return Ok(new ExpensesPagedResponse
         {
             Success = true,

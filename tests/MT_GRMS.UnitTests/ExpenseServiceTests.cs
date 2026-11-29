@@ -99,6 +99,26 @@ public class ExpenseServiceTests
         public Task<bool> ProcessCashDropAsync(CashDropRequest request, CancellationToken ct = default) => throw new NotImplementedException();
         public decimal ReceivedAmount { get; private set; }
         public string? LastReceivedReferenceCode { get; private set; }
+        public int ManualReceiptCalls { get; private set; }
+        public string? LastManualReceiptCategoryCode { get; private set; }
+        public int ManualPaymentCalls { get; private set; }
+        public string? LastManualPaymentCategoryCode { get; private set; }
+
+        public Task<CashbookEntryResponse> CreateReceiptAsync(CreateReceiptRequest request, CancellationToken ct = default)
+        {
+            ManualReceiptCalls++;
+            LastManualReceiptCategoryCode = request.CategoryCode;
+            ReceivedAmount += request.Amount;
+            return Task.FromResult(new CashbookEntryResponse(Guid.NewGuid(), "CB-MREC", request.AccountId, "Bank", null, "Receipt", request.Amount, request.Amount, "MANUAL", null, request.ReferenceCode ?? "", "", request.Description ?? "", DateTime.UtcNow));
+        }
+
+        public Task<CashbookEntryResponse> CreatePaymentAsync(CreatePaymentRequest request, CancellationToken ct = default)
+        {
+            ManualPaymentCalls++;
+            LastManualPaymentCategoryCode = request.CategoryCode;
+            DisbursedAmount += request.Amount;
+            return Task.FromResult(new CashbookEntryResponse(Guid.NewGuid(), "CB-MPAY", request.AccountId, "Bank", null, "Payment", request.Amount, 0m, "MANUAL", null, request.ReferenceCode ?? "", "", request.Description ?? "", DateTime.UtcNow));
+        }
 
         public Task<CashbookEntryResponse> ReceiveCashAsync(Guid accountId, FinanceAccountType accountType, decimal amount, string sourceType, Guid? sourceId, string referenceCode, string description, CancellationToken ct = default)
         {
@@ -156,10 +176,10 @@ public class ExpenseServiceTests
     }
 
     [Fact]
-    public async Task CreateExpenseAsync_WhenAmountOverT1Threshold_ShouldBePendingApproval()
+    public async Task CreateExpenseAsync_WhenOwnerCreatesLargeOrBankExpense_AutoApprovesImmediately()
     {
         var branchId = Guid.NewGuid();
-        var request = new CreateExpenseRequest(
+        var largeRequest = new CreateExpenseRequest(
             branchId,
             "Công ty Sửa chữa Điện",
             "Bảo trì thiết bị",
@@ -172,18 +192,7 @@ public class ExpenseServiceTests
             null,
             "Sửa tủ mát trưng bày"
         );
-
-        var response = await _service.CreateExpenseAsync(request);
-
-        Assert.Equal(ExpenseVoucherStatus.PendingApproval.ToString(), response.Status);
-        Assert.Null(response.ApprovedAtUtc);
-    }
-
-    [Fact]
-    public async Task CreateExpenseAsync_WhenPaymentSourceIsBank_ShouldBePendingApprovalRegardlessOfAmount()
-    {
-        var branchId = Guid.NewGuid();
-        var request = new CreateExpenseRequest(
+        var bankRequest = new CreateExpenseRequest(
             branchId,
             "VNPT Internet",
             "Tiện ích viễn thông",
@@ -197,87 +206,112 @@ public class ExpenseServiceTests
             "Cước mạng tháng này"
         );
 
-        var response = await _service.CreateExpenseAsync(request);
+        var largeRes = await _service.CreateExpenseAsync(largeRequest);
+        var bankRes = await _service.CreateExpenseAsync(bankRequest);
 
-        Assert.Equal(ExpenseVoucherStatus.PendingApproval.ToString(), response.Status);
+        Assert.Equal(ExpenseVoucherStatus.Approved.ToString(), largeRes.Status);
+        Assert.NotNull(largeRes.ApprovedAtUtc);
+        Assert.Equal(ExpenseVoucherStatus.Approved.ToString(), bankRes.Status);
+        Assert.NotNull(bankRes.ApprovedAtUtc);
     }
 
     [Fact]
-    public async Task CreateExpenseAsync_WhenSplitAcrossSameVendorExceedsT1_ShouldRequireApproval()
+    public async Task CreateExpenseAsync_WhenNatureIsSuspense_EntersUnresolvedTriageInbox()
     {
-        var branchId = Guid.NewGuid();
-        _expenseRepo.SameVendorDailySum = 300_000m;
-
         var request = new CreateExpenseRequest(
-            branchId,
-            "Đại lý Nước đá",
-            "Vật tư vận hành",
-            250_000m,
-            FinanceAccountType.Till,
             Guid.NewGuid(),
-            false,
-            null,
-            null,
-            null,
-            "Mua thêm đá viên lần 2"
-        );
-
-        var response = await _service.CreateExpenseAsync(request);
-
-        Assert.Equal(ExpenseVoucherStatus.PendingApproval.ToString(), response.Status);
-        Assert.Contains("vượt ngưỡng tự duyệt", response.SuspiciousReason);
-    }
-
-    [Fact]
-    public async Task CreateExpenseAsync_WhenFrequencyPatternDetected_ShouldFlagSuspiciousSplit()
-    {
-        var branchId = Guid.NewGuid();
-        _expenseRepo.RecentVouchersCount = 2;
-
-        var request = new CreateExpenseRequest(
-            branchId,
-            "Cửa hàng Đồ gỗ",
-            "Trang trí cửa hàng",
+            "Chưa rõ đối tượng",
+            "Khoản chi chưa phân loại",
             350_000m,
-            FinanceAccountType.Till,
+            FinanceAccountType.Bank,
             Guid.NewGuid(),
             false,
             null,
             null,
             null,
-            "Mua kệ gỗ đợt 3"
+            "Giao dịch cần phân loại",
+            Nature: FinancialNature.Suspense
         );
 
         var response = await _service.CreateExpenseAsync(request);
 
-        Assert.True(response.IsFlaggedAsSuspiciousSplit);
-        Assert.Equal(ExpenseVoucherStatus.PendingApproval.ToString(), response.Status);
-        Assert.Contains("mẫu hình tạo nhiều phiếu chi", response.SuspiciousReason);
+        Assert.Equal(ExpenseVoucherStatus.Unresolved.ToString(), response.Status);
+        Assert.Equal(FinancialNature.Suspense, response.Nature);
     }
 
     [Fact]
-    public async Task CreateExpenseAsync_WhenDailyCumulativeLimitExceeded_ShouldRequireApproval()
+    public async Task ResolveTriageAsync_SepayBankOut_AndBankIn_AndDismissPersonal_BehaveAccurately()
     {
-        var branchId = Guid.NewGuid();
-        _expenseRepo.DailyExpenseSum = 19_800_000m;
+        var bankAccountId = Guid.NewGuid();
+        var outVoucher = new ExpenseVoucher
+        {
+            Id = Guid.NewGuid(),
+            VoucherCode = "BANK-OUT-9001",
+            ReferenceCode = "SEPAY-OUT-9001",
+            BeneficiaryName = "MBBank",
+            Category = "Chuyển khoản ngân hàng (Tiền RA) - Chờ phân loại",
+            Amount = 6_000_000m,
+            Status = ExpenseVoucherStatus.Unresolved,
+            Nature = FinancialNature.Suspense,
+            PaymentSourceType = FinanceAccountType.Bank,
+            PaymentSourceAccountId = bankAccountId,
+            ExpenseDate = DateTime.UtcNow
+        };
+        var inVoucher = new ExpenseVoucher
+        {
+            Id = Guid.NewGuid(),
+            VoucherCode = "BANK-IN-9002",
+            ReferenceCode = "SEPAY-IN-9002",
+            BeneficiaryName = "MBBank",
+            Category = "Chuyển khoản ngân hàng (Tiền VÀO) - Chờ phân loại",
+            Amount = 1_500_000m,
+            Status = ExpenseVoucherStatus.Unresolved,
+            Nature = FinancialNature.Suspense,
+            PaymentSourceType = FinanceAccountType.Bank,
+            PaymentSourceAccountId = bankAccountId,
+            ExpenseDate = DateTime.UtcNow
+        };
+        var personalVoucher = new ExpenseVoucher
+        {
+            Id = Guid.NewGuid(),
+            VoucherCode = "BANK-OUT-9003",
+            ReferenceCode = "SEPAY-OUT-9003",
+            BeneficiaryName = "MBBank",
+            Category = "Chuyển khoản ngân hàng (Tiền RA) - Chờ phân loại",
+            Amount = 2_000_000m,
+            Status = ExpenseVoucherStatus.Unresolved,
+            Nature = FinancialNature.Suspense,
+            PaymentSourceType = FinanceAccountType.Bank,
+            PaymentSourceAccountId = bankAccountId,
+            ExpenseDate = DateTime.UtcNow
+        };
+        _expenseRepo.Items.AddRange(new[] { outVoucher, inVoucher, personalVoucher });
 
-        var request = new CreateExpenseRequest(
-            branchId,
-            "Đơn vị vệ sinh",
-            "Dịch vụ vệ sinh",
-            300_000m,
-            FinanceAccountType.Till,
-            Guid.NewGuid(),
-            false,
-            null,
-            null,
-            null,
-            "Dọn dẹp kho"
-        );
+        // 1. Bank OUT classified as Operating Expense -> Paid + disbursed from Bank Cashbook + tax deductible (Bank >= 5M)
+        var resolvedOut = await _service.ResolveTriageAsync(outVoucher.Id, new ResolveTriageRequest(
+            FinancialNature.OperatingExpense, true, "Thuê mặt bằng", "Tiền thuê tháng 11"));
+        Assert.Equal(ExpenseVoucherStatus.Paid.ToString(), resolvedOut.Status);
+        Assert.True(resolvedOut.IsTaxDeductible);
+        Assert.Equal(6_000_000m, _cashbookService.DisbursedAmount);
 
-        var response = await _service.CreateExpenseAsync(request);
+        // 2. Bank IN classified as OFF_POS_SALE -> Paid (OtherIncome) + taxable manual receipt in Cashbook
+        var resolvedIn = await _service.ResolveTriageAsync(inVoucher.Id, new ResolveTriageRequest(
+            FinancialNature.OtherIncome, true, "Thu bán sỉ ngoài POS", "Khách chuyển khoản mua sỉ",
+            ResolutionAction: "CLASSIFY", ReceiptCategoryCode: "OFF_POS_SALE"));
+        Assert.Equal(ExpenseVoucherStatus.Paid.ToString(), resolvedIn.Status);
+        Assert.Equal(FinancialNature.OtherIncome, resolvedIn.Nature);
+        Assert.Equal(1, _cashbookService.ManualReceiptCalls);
+        Assert.Equal("OFF_POS_SALE", _cashbookService.LastManualReceiptCategoryCode);
 
-        Assert.Equal(ExpenseVoucherStatus.PendingApproval.ToString(), response.Status);
+        // 3. Personal bank transfer dismissed -> Cancelled, ZERO impact on Cashbook
+        var disbursedBefore = _cashbookService.DisbursedAmount;
+        var receiptsBefore = _cashbookService.ManualReceiptCalls;
+        var dismissed = await _service.ResolveTriageAsync(personalVoucher.Id, new ResolveTriageRequest(
+            FinancialNature.Suspense, false, null, "Chuyển tiền cho người thân",
+            ResolutionAction: "DISMISS_PERSONAL"));
+        Assert.Equal(ExpenseVoucherStatus.Cancelled.ToString(), dismissed.Status);
+        Assert.Equal(disbursedBefore, _cashbookService.DisbursedAmount);
+        Assert.Equal(receiptsBefore, _cashbookService.ManualReceiptCalls);
     }
 
     [Fact]

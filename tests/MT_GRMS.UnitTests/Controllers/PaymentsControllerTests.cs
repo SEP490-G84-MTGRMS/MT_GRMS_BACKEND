@@ -1096,6 +1096,67 @@ public class PaymentsControllerTests
         Assert.Equal("header-tenant-99", tenant);
     }
 
+    [Fact]
+    public async Task HandleSePayWebhook_OutgoingAndUnmatchedIncomingBankTransfers_QueueToTriageInboxIdempotently()
+    {
+        using var context = CreateDbContext();
+        PaymentTestSupport.AddTenant(context, TenantId, enabled: true, secret: "SECRET_TRIAGE_123");
+        var bank = PaymentTestSupport.AddBank(context, TenantId, "88889999");
+        await context.SaveChangesAsync();
+
+        var controller = CreateController(context);
+        var httpCtx = CreateContext();
+        httpCtx.HttpContext.Request.Headers["Authorization"] = "Apikey SECRET_TRIAGE_123";
+        controller.ControllerContext = httpCtx;
+
+        // 1. Outgoing bank transfer (e.g. rent payment) -> queues SEPAY-OUT to Triage Inbox
+        var outPayload = new SePayWebhookPayload
+        {
+            Id = 77001,
+            Gateway = "MBBank",
+            AccountNumber = "88889999",
+            TransferType = "out",
+            TransferAmount = 6_000_000m,
+            TransactionContent = "CHUYEN TIEN THUE MAT BANG THANG 11",
+            ReferenceNumber = "FT-OUT-77001"
+        };
+        var outRes = Assert.IsType<OkObjectResult>(await controller.HandleSePayWebhook(outPayload, CancellationToken.None));
+        var outJson = PaymentTestSupport.Json(outRes);
+        Assert.True(outJson.GetProperty("queuedToTriage").GetBoolean());
+        Assert.Equal("OUT", outJson.GetProperty("direction").GetString());
+
+        // Replay of same outgoing webhook -> idempotent, no duplicate voucher
+        var outReplay = Assert.IsType<OkObjectResult>(await controller.HandleSePayWebhook(outPayload, CancellationToken.None));
+        Assert.True(PaymentTestSupport.Json(outReplay).GetProperty("isIdempotentReplay").GetBoolean());
+
+        // 2. Unmatched incoming bank transfer (no matching POS order) -> queues SEPAY-IN to Triage Inbox
+        var inPayload = new SePayWebhookPayload
+        {
+            Id = 77002,
+            Gateway = "MBBank",
+            AccountNumber = "88889999",
+            TransferType = "in",
+            TransferAmount = 1_200_000m,
+            TransactionContent = "NGUYEN VAN A CHUYEN TIEN",
+            ReferenceNumber = "FT-IN-77002"
+        };
+        var inRes = Assert.IsType<OkObjectResult>(await controller.HandleSePayWebhook(inPayload, CancellationToken.None));
+        var inJson = PaymentTestSupport.Json(inRes);
+        Assert.True(inJson.GetProperty("queuedToTriage").GetBoolean());
+        Assert.Equal("IN", inJson.GetProperty("direction").GetString());
+
+        var triageVouchers = await context.ExpenseVouchers.IgnoreQueryFilters()
+            .Where(v => v.TenantId == TenantId && v.Status == ExpenseVoucherStatus.Unresolved && v.Nature == FinancialNature.Suspense)
+            .OrderBy(v => v.VoucherCode)
+            .ToListAsync();
+        Assert.Equal(2, triageVouchers.Count);
+        Assert.Equal("SEPAY-IN-77002", triageVouchers[0].ReferenceCode);
+        Assert.Equal(1_200_000m, triageVouchers[0].Amount);
+        Assert.Equal(bank.Id, triageVouchers[0].PaymentSourceAccountId);
+        Assert.Equal("SEPAY-OUT-77001", triageVouchers[1].ReferenceCode);
+        Assert.Equal(6_000_000m, triageVouchers[1].Amount);
+    }
+
     private class MockHttpMessageHandler : System.Net.Http.HttpMessageHandler
     {
         private readonly Func<System.Net.Http.HttpRequestMessage, System.Net.Http.HttpResponseMessage> _responseFactory;

@@ -29,8 +29,6 @@ public class HouseholdTaxService : IHouseholdTaxService
 
     private readonly ITaxCalculationStrategyFactory _strategyFactory;
 
-    private readonly Security.IPinVerificationService? _pinService;
-
     private readonly Security.ITaxSnapshotSignatureService _signatureService;
     private readonly TaxPolicy _taxPolicy;
     private readonly Common.ITenantContext _tenantContext;
@@ -53,7 +51,7 @@ public class HouseholdTaxService : IHouseholdTaxService
 
             new DeclarationBasedTaxStrategy()
 
-        }), null, null, null, tenantContext, unitOfWork)
+        }), null, null, tenantContext, unitOfWork)
 
     {
 
@@ -62,7 +60,6 @@ public class HouseholdTaxService : IHouseholdTaxService
     public HouseholdTaxService(
         IHouseholdTaxRepository repository,
         ITaxCalculationStrategyFactory strategyFactory,
-        Security.IPinVerificationService? pinService = null,
         Security.ITaxSnapshotSignatureService? signatureService = null,
         IConfiguration? configuration = null,
         Common.ITenantContext? tenantContext = null,
@@ -71,7 +68,6 @@ public class HouseholdTaxService : IHouseholdTaxService
     {
         _repository = repository;
         _strategyFactory = strategyFactory;
-        _pinService = pinService;
         _signatureService = signatureService ?? new Security.TaxSnapshotSignatureService();
         _taxPolicy = TaxPolicy.Load(configuration);
         _tenantContext = tenantContext ?? throw new ArgumentNullException(nameof(tenantContext));
@@ -662,7 +658,7 @@ public class HouseholdTaxService : IHouseholdTaxService
         var vatRate = activeSnapshot?.VatRate ?? summary.VatRate;
         var pitRate = activeSnapshot?.PitRate ?? summary.PitRate;
         var calcMethod = summary.CalculationMethod;
-        var revisionNumber = activeSnapshot?.RevisionNumber ?? 1;
+        var revisionNumber = activeSnapshot?.RevisionNumber ?? 0;
 
         var periodLabel = filter.PeriodType switch
         {
@@ -704,8 +700,8 @@ public class HouseholdTaxService : IHouseholdTaxService
             PeriodNumber = filter.PeriodNumber,
             PeriodLabel = periodLabel,
             FilingDeadlineLocal = summary.FilingDeadlineLocal,
-            IsFirstDeclaration = revisionNumber <= 1,
-            IsSupplementaryDeclaration = revisionNumber > 1,
+            IsFirstDeclaration = revisionNumber == 0,
+            IsSupplementaryDeclaration = revisionNumber > 0,
             Taxpayer = profile,
             Lines = new List<TaxDeclarationLineDto>
             {
@@ -837,9 +833,20 @@ public class HouseholdTaxService : IHouseholdTaxService
 
         var (fromDateUtc, toDateUtc, _) = GetDateRangesForPeriod(year, periodType, periodNumber);
 
-        var annualAccumulatedRevenue = await _repository.GetAnnualAccumulatedRevenueAsync(year, toDateUtc, cancellationToken);
-
-        var (group, _, _) = DetermineHouseholdGroup(annualAccumulatedRevenue, year);
+        HouseholdTaxGroup group;
+        if (bookType is AccountingBookType.S2b_RevenueDeclaration
+            or AccountingBookType.S2c_RevenueAndExpense
+            or AccountingBookType.S2d_MaterialsAndGoods
+            or AccountingBookType.S2e_CashAndBank
+            or AccountingBookType.S3a_TaxObligation)
+        {
+            group = HouseholdTaxGroup.Group3_3BTo50B;
+        }
+        else
+        {
+            var annualAccumulatedRevenue = await _repository.GetAnnualAccumulatedRevenueAsync(year, toDateUtc, cancellationToken);
+            (group, _, _) = DetermineHouseholdGroup(annualAccumulatedRevenue, year);
+        }
 
         var calcMethod = (group == HouseholdTaxGroup.Group3_3BTo50B ||
                           group == HouseholdTaxGroup.Group4_Over50B ||
@@ -887,27 +894,9 @@ public class HouseholdTaxService : IHouseholdTaxService
         ValidateTaxPeriod(request.Year, request.PeriodType, request.PeriodNumber);
         ValidateTaxRates(request.CustomVatRate, request.CustomPitRate, request.VatReductionPercentage);
 
-        // 1. Xác thực bảo mật mã PIN chủ hộ NGOÀI transaction chốt kỳ
-        // để FailedPinAttempts & PinLockedUntilUtc được commit độc lập, không bị rollback khi ném INVALID_PIN.
         if (string.IsNullOrWhiteSpace(userId))
         {
             throw new BusinessException("USER_ID_REQUIRED", "Không xác định được chủ cửa hàng thực hiện chốt kỳ tính thuế.");
-        }
-
-        if (_pinService == null)
-        {
-            throw new BusinessException("PIN_SERVICE_UNAVAILABLE", "Không thể chốt kỳ khi dịch vụ xác thực lại không khả dụng.");
-        }
-
-        if (string.IsNullOrWhiteSpace(request.SecurityPin))
-        {
-            throw new BusinessException("PIN_REQUIRED", "Yêu cầu mã PIN bảo mật của chủ cửa hàng để chốt kỳ tính thuế.");
-        }
-
-        var pinResult = await _pinService.VerifyStoreOwnerPinAsync(userId, request.SecurityPin, cancellationToken);
-        if (!pinResult.IsSuccess)
-        {
-            throw new BusinessException(pinResult.ErrorCode ?? "INVALID_PIN", pinResult.ErrorMessage ?? "Mã PIN xác thực chốt kỳ không chính xác.");
         }
 
         if (_unitOfWork == null)
@@ -1618,28 +1607,6 @@ public class HouseholdTaxService : IHouseholdTaxService
             "Nhóm 4 (Doanh thu năm trên 50 tỷ đồng - Bắt buộc Kê khai)",
             false
         );
-    }
-
-    public async Task ChangeSecurityPinAsync(string userId, ChangeSecurityPinRequest request, CancellationToken cancellationToken = default)
-    {
-        RequireOwner();
-        if (_pinService == null)
-        {
-            throw new BusinessException("PIN_SERVICE_UNAVAILABLE", "Dịch vụ xác thực mã PIN không khả dụng.");
-        }
-
-        await _pinService.ChangeSecurityPinAsync(userId, request, cancellationToken);
-    }
-
-    public async Task ResetSecurityPinAsync(string userId, ResetSecurityPinRequest request, CancellationToken cancellationToken = default)
-    {
-        RequireOwner();
-        if (_pinService == null)
-        {
-            throw new BusinessException("PIN_SERVICE_UNAVAILABLE", "Dịch vụ xác thực mã PIN không khả dụng.");
-        }
-
-        await _pinService.ResetSecurityPinAsync(userId, request, cancellationToken);
     }
 
     public static TimeZoneInfo GetVietnamTimeZone()

@@ -546,37 +546,10 @@ public class PaymentsController : BaseApiController
         // LỚP 4A: Trích xuất Tiền tố Cửa hàng (Tenant Prefix) & Mã đơn hàng từ nội dung chuyển khoản (VD: "AN02_HD1005", "HD1005")
         string content = payload.TransactionContent ?? "";
         var (extractedPrefix, orderCode) = ExtractTenantPrefixAndOrderCode(content);
+        bool isOutgoingBankTransfer = payload.IsOutgoingTransfer && payload.EffectiveOutgoingAmount > 0m;
+        decimal incomingAmount = payload.EffectiveIncomingAmount;
 
-        // Trường hợp SePay gửi test ping hoặc giao dịch chuyển khoản không gắn mã đơn hàng
-        if (string.IsNullOrEmpty(orderCode))
-        {
-            var isValidKey = await _context.Tenants.AsNoTracking().AnyAsync(t =>
-                !t.IsDeleted && t.IsSepayEnabled && t.SepayWebhookSecret == incomingKey, ct);
-            if (!isValidKey)
-            {
-                var tenants = await _context.Tenants.AsNoTracking().Where(t => !t.IsDeleted && t.IsSepayEnabled).ToListAsync(ct);
-                isValidKey = tenants.Any(t =>
-                {
-                    try { return FixedTimeEquals(incomingKey, DecryptSecret(t.SepayApiKeyEncrypted)); }
-                    catch { return false; }
-                });
-            }
-
-            if (!isValidKey)
-            {
-                _logger.LogWarning("CẢNH BÁO BẢO MẬT: Webhook SePay với Token không hợp lệ: IP={Ip}", clientIp);
-                return Unauthorized(new { success = false, message = "Invalid SePay Token" });
-            }
-
-            _logger.LogInformation("[SePay Webhook] Tiếp nhận test webhook thành công với Token hợp lệ từ IP={Ip}.", clientIp);
-            return Ok(new
-            {
-                success = true,
-                message = "Đã tiếp nhận Webhook SePay thành công (Test ping hợp lệ)."
-            });
-        }
-
-        // Webhook không có TenantContext: xác thực cửa hàng bằng token trước khi truy vấn đơn.
+        // Xác thực cửa hàng bằng token trước khi truy vấn đơn hoặc đưa vào Triage Inbox
         var enabledTenants = await _context.Tenants.AsNoTracking()
             .Where(t => !t.IsDeleted && t.IsSepayEnabled).ToListAsync(ct);
         var authenticatedTenants = enabledTenants.Where(t =>
@@ -585,8 +558,25 @@ public class PaymentsController : BaseApiController
             try { return FixedTimeEquals(incomingKey, DecryptSecret(t.SepayApiKeyEncrypted)); }
             catch (CryptographicException) { return false; }
         }).ToList();
+
         if (authenticatedTenants.Count == 0)
-            return Unauthorized(new { message = "Invalid SePay API Key or Webhook Secret for this store." });
+        {
+            _logger.LogWarning("CẢNH BÁO BẢO MẬT: Webhook SePay với Token không hợp lệ: IP={Ip}", clientIp);
+            return Unauthorized(new { success = false, message = "Invalid SePay API Key or Webhook Secret for this store." });
+        }
+
+        // Trường hợp SePay gửi test ping (không có mã đơn và không có số tiền/STK thực)
+        if (!isOutgoingBankTransfer && string.IsNullOrEmpty(orderCode) &&
+            (incomingAmount <= 0m || string.IsNullOrWhiteSpace(payload.AccountNumber)))
+        {
+            _logger.LogInformation("[SePay Webhook] Tiếp nhận test webhook thành công với Token hợp lệ từ IP={Ip}.", clientIp);
+            return Ok(new
+            {
+                success = true,
+                message = "Đã tiếp nhận Webhook SePay thành công (Test ping hợp lệ)."
+            });
+        }
+
         if (string.IsNullOrWhiteSpace(payload.AccountNumber))
             return BadRequest(new { message = "Webhook không có số tài khoản nhận; cần đối soát thủ công." });
 
@@ -595,7 +585,7 @@ public class PaymentsController : BaseApiController
             .Where(a => authenticatedTenantIds.Contains(a.TenantId) && !a.IsDeleted &&
                 a.AccountType == MT_GRMS.Domain.Enums.FinanceAccountType.Bank &&
                 a.AccountNumber == payload.AccountNumber.Trim())
-            .Select(a => new { a.Id, a.TenantId }).ToListAsync(ct);
+            .Select(a => new { a.Id, a.TenantId, a.BranchId, a.AccountNumber }).ToListAsync(ct);
         if (receivingAccounts.Count == 0)
             return BadRequest(new { message = "Số tài khoản nhận tiền không thuộc cửa hàng đã xác thực." });
         var receivingTenantIds = receivingAccounts.Select(a => a.TenantId).Distinct().ToList();
@@ -603,6 +593,37 @@ public class PaymentsController : BaseApiController
             return Conflict(new { message = "Token và tài khoản nhận tiền khớp nhiều cửa hàng; cần đối soát thủ công." });
         var authenticatedTenant = authenticatedTenants.Single(t => t.Id == receivingTenantIds[0]);
         var receivingAccountIds = receivingAccounts.Select(a => a.Id).ToList();
+        var primaryBankAccount = receivingAccounts[0];
+
+        // Giao dịch TIỀN RA (VD: chủ chuyển khoản thuê mặt bằng, trả tiền hàng hoặc chi cá nhân) -> đẩy Triage Inbox
+        if (isOutgoingBankTransfer)
+        {
+            return await QueueUnmatchedBankTransactionToTriageAsync(
+                authenticatedTenant.Id,
+                primaryBankAccount.Id,
+                primaryBankAccount.BranchId,
+                primaryBankAccount.AccountNumber ?? payload.AccountNumber.Trim(),
+                payload,
+                isOutgoing: true,
+                payload.EffectiveOutgoingAmount,
+                content,
+                ct);
+        }
+
+        // Giao dịch TIỀN VÀO không chứa mã đơn hàng -> đẩy Triage Inbox chờ chủ phân loại
+        if (string.IsNullOrEmpty(orderCode))
+        {
+            return await QueueUnmatchedBankTransactionToTriageAsync(
+                authenticatedTenant.Id,
+                primaryBankAccount.Id,
+                primaryBankAccount.BranchId,
+                primaryBankAccount.AccountNumber ?? payload.AccountNumber.Trim(),
+                payload,
+                isOutgoing: false,
+                incomingAmount,
+                content,
+                ct);
+        }
 
         if (!string.IsNullOrEmpty(extractedPrefix) &&
             !string.Equals(extractedPrefix, GetTenantPrefix(authenticatedTenant.Id), StringComparison.OrdinalIgnoreCase))
@@ -632,6 +653,21 @@ public class PaymentsController : BaseApiController
 
         if (order == null)
         {
+            // Giao dịch tiền VÀO ngân hàng cửa hàng nhưng không khớp đơn POS nào -> đẩy Triage Inbox
+            if (incomingAmount > 0m)
+            {
+                return await QueueUnmatchedBankTransactionToTriageAsync(
+                    authenticatedTenant.Id,
+                    primaryBankAccount.Id,
+                    primaryBankAccount.BranchId,
+                    primaryBankAccount.AccountNumber ?? payload.AccountNumber.Trim(),
+                    payload,
+                    isOutgoing: false,
+                    incomingAmount,
+                    content,
+                    ct);
+            }
+
             _logger.LogWarning("Đơn hàng '{OrderCode}' (Prefix='{Prefix}') không tồn tại trong hệ thống.", orderCode, extractedPrefix);
             return Ok(new
             {
@@ -713,7 +749,7 @@ public class PaymentsController : BaseApiController
 
         // LỚP 3 (THEN CHỐT): Double-Check 2 chiều - Gọi ngược lại SePay API bằng khóa đã giải mã AES-256
         bool verifiedBySePay = false;
-        decimal verifiedAmountIn = payload.AmountIn;
+        decimal verifiedAmountIn = incomingAmount;
 
         bool isLocalDemoOrMockKey = string.IsNullOrEmpty(decryptedApiKey) ||
                                     decryptedApiKey.StartsWith("mock_", StringComparison.OrdinalIgnoreCase) ||
@@ -740,7 +776,7 @@ public class PaymentsController : BaseApiController
                 using var client = _httpClientFactory.CreateClient();
                 client.Timeout = TimeSpan.FromSeconds(8);
                 var verifiedId = await SePayTestMode.VerifyIncomingPaymentAsync(
-                    client, decryptedApiKey, payload.ReferenceNumber.Trim(), expectedAccountNumber.Trim(), payload.AmountIn,
+                    client, decryptedApiKey, payload.ReferenceNumber.Trim(), expectedAccountNumber.Trim(), incomingAmount,
                     ledgerContent =>
                     {
                         var (_, ledgerCode) = ExtractTenantPrefixAndOrderCode(ledgerContent);
@@ -912,7 +948,7 @@ public class PaymentsController : BaseApiController
         var previousHash = await _context.CashbookEntries.AsNoTracking()
             .Where(e => e.TenantId == order.TenantId && e.AccountId == bankAccount.Id)
             .OrderByDescending(e => e.OccurredAtUtc).ThenByDescending(e => e.Id)
-            .Select(e => e.AuditHash).FirstOrDefaultAsync(ct) ?? string.Empty;
+            .Select(e => e.AuditHash).FirstOrDefaultAsync(ct) ?? "GENESIS_HASH";
 
         var entryDescription = isFullPayment
             ? $"SePay thanh toán đơn {order.OrderCode}"
@@ -1275,6 +1311,98 @@ public class PaymentsController : BaseApiController
         return User.IsInRole("STORE_OWNER") || User.IsInRole("ADMIN");
     }
 
+    private async Task<IActionResult> QueueUnmatchedBankTransactionToTriageAsync(
+        string tenantId,
+        Guid bankAccountId,
+        Guid? branchId,
+        string accountNumber,
+        SePayWebhookPayload payload,
+        bool isOutgoing,
+        decimal amount,
+        string content,
+        CancellationToken ct)
+    {
+        var direction = isOutgoing ? "OUT" : "IN";
+        var txKey = payload.Id > 0
+            ? payload.Id.ToString()
+            : (!string.IsNullOrWhiteSpace(payload.ReferenceNumber) ? payload.ReferenceNumber.Trim() : Guid.NewGuid().ToString("N")[..10]);
+        var referenceCode = $"SEPAY-{direction}-{txKey}";
+        var voucherCode = $"BANK-{direction}-{txKey}";
+
+        var alreadyQueued = await _context.ExpenseVouchers
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .AnyAsync(v => v.TenantId == tenantId && v.ReferenceCode == referenceCode && !v.IsDeleted, ct);
+        if (alreadyQueued)
+        {
+            return Ok(new
+            {
+                success = true,
+                isIdempotentReplay = true,
+                queuedToTriage = true,
+                direction,
+                voucherCode
+            });
+        }
+
+        _tenantContext.SetContext(tenantId, Guid.Empty, branchId);
+
+        var directionLabel = isOutgoing ? "TIỀN RA" : "TIỀN VÀO";
+        var cleanContent = string.IsNullOrWhiteSpace(content) ? "(Không có nội dung)" : content.Trim();
+        var voucher = new ExpenseVoucher
+        {
+            Id = Guid.NewGuid(),
+            TenantId = tenantId,
+            BranchId = branchId,
+            VoucherCode = voucherCode,
+            ReferenceCode = referenceCode,
+            BeneficiaryName = string.IsNullOrWhiteSpace(payload.Gateway) ? "Ngân hàng (SePay)" : payload.Gateway.Trim(),
+            Category = isOutgoing
+                ? "Chuyển khoản ngân hàng (Tiền RA) - Chờ phân loại"
+                : "Chuyển khoản ngân hàng (Tiền VÀO) - Chờ phân loại",
+            Amount = amount,
+            Status = ExpenseVoucherStatus.Unresolved,
+            Nature = FinancialNature.Suspense,
+            PaymentSourceType = FinanceAccountType.Bank,
+            PaymentSourceAccountId = bankAccountId,
+            IsTaxDeductible = false,
+            ExpenseDate = payload.ParsedTransactionDate,
+            Note = $"[SEPAY {directionLabel}] STK {accountNumber} | Nội dung: {cleanContent} | Mã GD: {payload.ReferenceNumber ?? txKey}",
+            SuspiciousReason = isOutgoing
+                ? "Giao dịch tiền RA từ ngân hàng qua SePay — chờ chủ phân loại (Chi phí cửa hàng / Rút vốn / Bỏ qua nếu là giao dịch cá nhân)."
+                : "Giao dịch tiền VÀO ngân hàng không khớp mã đơn POS — chờ chủ phân loại (Thu ngoài POS / Nạp vốn / Bỏ qua nếu là tiền cá nhân).",
+            CreatedAt = DateTime.UtcNow,
+            UpdatedAt = DateTime.UtcNow
+        };
+
+        await _context.ExpenseVouchers.AddAsync(voucher, ct);
+        await _context.SaveChangesAsync(ct);
+
+        try
+        {
+            await _notificationService.NotifyTenantOwnersAsync(
+                tenantId,
+                "BANK_TRIAGE_REQUIRED",
+                $"[Triage Ngân hàng] Giao dịch {directionLabel} {amount:N0} đ chưa rõ nguồn",
+                $"STK {accountNumber}: \"{cleanContent}\". Vào Sổ quỹ -> Hộp phân loại (Triage) để phân loại vào sổ cửa hàng hoặc bỏ qua nếu là giao dịch cá nhân.",
+                "/store-owner/cashbook",
+                ct);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Không thể gửi thông báo Triage ngân hàng cho {VoucherCode}", voucherCode);
+        }
+
+        return Ok(new
+        {
+            success = true,
+            queuedToTriage = true,
+            direction,
+            voucherCode,
+            message = $"Đã chuyển giao dịch ngân hàng ({directionLabel}) {amount:N0} đ vào Hộp phân loại (Triage Inbox)."
+        });
+    }
+
     private string? GetAuthenticatedTenantId()
     {
         var tenantId = User.FindFirst("tenant_id")?.Value ?? User.FindFirst("TenantId")?.Value;
@@ -1327,14 +1455,44 @@ public class SePayWebhookPayload
     [JsonPropertyName("accountNumber")]
     public string? AccountNumber { get; set; }
 
+    [JsonPropertyName("transferType")]
+    public string? TransferType { get; set; }
+
     [JsonPropertyName("amountIn")]
     public decimal AmountIn { get; set; }
 
+    private decimal? _transferAmount;
+
     [JsonPropertyName("transferAmount")]
-    public decimal? TransferAmount { set { if (value.HasValue && value.Value > 0 && AmountIn == 0) AmountIn = value.Value; } }
+    public decimal? TransferAmount
+    {
+        get => _transferAmount;
+        set => _transferAmount = value;
+    }
 
     [JsonPropertyName("amountOut")]
     public decimal AmountOut { get; set; }
+
+    [JsonIgnore]
+    public bool IsOutgoingTransfer =>
+        string.Equals(TransferType?.Trim(), "out", StringComparison.OrdinalIgnoreCase) ||
+        (AmountOut > 0m && AmountIn <= 0m && !string.Equals(TransferType?.Trim(), "in", StringComparison.OrdinalIgnoreCase));
+
+    [JsonIgnore]
+    public decimal EffectiveOutgoingAmount =>
+        AmountOut > 0m
+            ? AmountOut
+            : (string.Equals(TransferType?.Trim(), "out", StringComparison.OrdinalIgnoreCase) && _transferAmount.HasValue && _transferAmount.Value > 0m
+                ? _transferAmount.Value
+                : 0m);
+
+    [JsonIgnore]
+    public decimal EffectiveIncomingAmount =>
+        IsOutgoingTransfer
+            ? 0m
+            : (AmountIn > 0m
+                ? AmountIn
+                : (_transferAmount.HasValue && _transferAmount.Value > 0m ? _transferAmount.Value : 0m));
 
     [JsonPropertyName("accumulated")]
     public decimal? Accumulated { get; set; }

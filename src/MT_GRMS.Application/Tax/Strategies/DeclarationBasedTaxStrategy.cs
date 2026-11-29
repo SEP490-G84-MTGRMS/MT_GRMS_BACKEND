@@ -87,7 +87,7 @@ public class DeclarationBasedTaxStrategy : ITaxCalculationStrategy
         var taxableIncomeYtd = Math.Max(0, ytdRevenue - ytdExpenses);
 
         var settlementPitRate = context.CustomPitRate ?? (context.Group == HouseholdTaxGroup.Group4_Over50B ? 20.0m
-            : (context.Group == HouseholdTaxGroup.Group3_3BTo50B || ytdRevenue > 3_000_000_000m ? 17.0m : DeclarationDefaultPitRate));
+            : (context.Group == HouseholdTaxGroup.Group3_3BTo50B || ytdRevenue > context.MethodSwitchRevenueThreshold ? 17.0m : DeclarationDefaultPitRate));
 
         var isPitReduced = context.ApplyPitReduction
             && ytdRevenue <= context.PitReductionMaxRevenue

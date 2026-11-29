@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Configuration;
 using MT_GRMS.Application.Cashbook;
+using MT_GRMS.Application.Cashbook.Dtos;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Application.Common.Interfaces;
 using MT_GRMS.Application.Expenses.Dtos;
@@ -16,7 +17,6 @@ public class ExpenseService : IExpenseService
     private readonly ICashbookService _cashbookService;
     private readonly ITenantContext _tenantContext;
     private readonly IUnitOfWork _unitOfWork;
-    private readonly Tax.ITaxPeriodLockGuard? _taxPeriodLockGuard;
     private readonly ICloudinaryService? _cloudinaryService;
     private readonly NotificationOutbox? _notificationOutbox;
     private readonly Tax.TaxPolicy _taxPolicy;
@@ -100,7 +100,7 @@ public class ExpenseService : IExpenseService
         _cashbookService = cashbookService;
         _tenantContext = tenantContext;
         _unitOfWork = unitOfWork;
-        _taxPeriodLockGuard = taxPeriodLockGuard;
+        _ = taxPeriodLockGuard;
         _cloudinaryService = cloudinaryService;
         _notificationOutbox = notificationOutbox;
         _taxPolicy = Tax.TaxPolicy.Load(configuration);
@@ -156,10 +156,6 @@ public class ExpenseService : IExpenseService
             ? NormalizeDateToUtc(request.ExpenseDate.Value, isEndOfDay: false)
             : DateTime.UtcNow;
 
-        if (_taxPeriodLockGuard != null)
-        {
-            await _taxPeriodLockGuard.ValidateTaxPeriodUnlockedAsync(expenseDate, "tạo phiếu chi", request.BranchId, ct);
-        }
         var voucherCode = $"EXP-{DateTime.UtcNow:yyyyMMddHHmmssfff}-{Random.Shared.Next(100, 999)}";
         var resolvedEvidenceUrl = await CloudinaryDataUrlHelper.ResolveImageUrlAsync(
             _cloudinaryService,
@@ -198,81 +194,23 @@ public class ExpenseService : IExpenseService
             Status = ExpenseVoucherStatus.Draft
         };
 
-        // Thuật toán Anti-Splitting Engine (REQ-EXP-02) & Trần ca C1
-        var isSuspicious = false;
-        var suspiciousReasons = new List<string>();
-        var requiresApproval = false;
-        var isOverShiftCap = false;
-
-        if (request.BranchId.HasValue)
-        {
-            var branchId = request.BranchId.Value;
-            var vnDayStartUtc = DateTime.UtcNow.AddHours(7).Date.AddHours(-7);
-
-            // 0. Kiểm tra trần ca chi vặt C1 (500.000đ)
-            if (request.Nature == FinancialNature.OperatingExpense && request.Amount <= T1_AutoApprovalThreshold)
-            {
-                var shiftSum = await _expenseRepo.GetShiftExpenseSumAsync(branchId, vnDayStartUtc, ct);
-                if (shiftSum + request.Amount > C1_ShiftCapLimit)
-                {
-                    isOverShiftCap = true;
-                    isSuspicious = true;
-                    suspiciousReasons.Add($"Tổng chi trong ca ({shiftSum + request.Amount:N0}đ) vượt trần ca cho phép ({C1_ShiftCapLimit:N0}đ). Đã chuyển vào Triage Inbox chờ chủ duyệt.");
-                }
-            }
-
-            // 1. Gộp theo đối tượng/hạng mục trong ngày
-            var sameVendorSum = await _expenseRepo.GetSameVendorDailySumAsync(branchId, request.BeneficiaryName, request.Category, DateTime.UtcNow, ct);
-            if (sameVendorSum + request.Amount > T1_AutoApprovalThreshold)
-            {
-                isSuspicious = true;
-                requiresApproval = true;
-                suspiciousReasons.Add($"Tổng chi cùng đối tượng '{request.BeneficiaryName}' trong ngày vượt ngưỡng tự duyệt ({sameVendorSum + request.Amount:N0}đ > {T1_AutoApprovalThreshold:N0}đ).");
-            }
-
-            // 2. Mẫu hình tần suất: >= 3 phiếu trong 60 phút có giá trị >= 60% T1 (300.000đ)
-            var currentUserId = _tenantContext.CurrentUserId;
-            var recentCount = await _expenseRepo.GetRecentVouchersCountAsync(branchId, currentUserId, DateTime.UtcNow.AddMinutes(-60), T1_AutoApprovalThreshold * 0.6m, ct);
-            if (recentCount >= 2 && request.Amount >= T1_AutoApprovalThreshold * 0.6m)
-            {
-                isSuspicious = true;
-                requiresApproval = true;
-                suspiciousReasons.Add("Phát hiện mẫu hình tạo nhiều phiếu chi giá trị lớn trong 60 phút (nghi vấn chia nhỏ hóa đơn né duyệt).");
-            }
-
-            // 3. Hạn mức lũy kế ngày C2
-            var dailySum = await _expenseRepo.GetDailyExpenseSumAsync(branchId, DateTime.UtcNow, ct);
-            if (dailySum + request.Amount > C2_DailyCumulativeLimit)
-            {
-                requiresApproval = true;
-            }
-        }
-
-        voucher.IsFlaggedAsSuspiciousSplit = isSuspicious;
-        voucher.SuspiciousReason = suspiciousReasons.Count > 0 ? string.Join(" | ", suspiciousReasons) : null;
-
-        // Quyết định trạng thái phê duyệt ban đầu
-        if (request.Nature == FinancialNature.Suspense || isOverShiftCap)
+        // Quyết định trạng thái phê duyệt ban đầu:
+        // - Mục chưa rõ bản chất (Suspense) luôn vào Triage Inbox (Unresolved) để chủ phân loại.
+        // - Khi chính Chủ cửa hàng (STORE_OWNER) tự tạo phiếu chi rõ bản chất -> tự động duyệt luôn (Approved),
+        //   không bắt chủ tự duyệt lại phiếu do chính mình tạo.
+        if (request.Nature == FinancialNature.Suspense)
         {
             voucher.Status = ExpenseVoucherStatus.Unresolved;
-            if (request.Nature == FinancialNature.Suspense && string.IsNullOrWhiteSpace(voucher.SuspiciousReason))
-            {
-                voucher.SuspiciousReason = "Phiếu mục không rõ - chờ chủ phân loại.";
-            }
-        }
-        else if (request.Amount > T1_AutoApprovalThreshold || requiresApproval || request.PaymentSourceType == FinanceAccountType.Bank)
-        {
-            voucher.Status = ExpenseVoucherStatus.PendingApproval;
+            voucher.SuspiciousReason = "Phiếu mục không rõ - chờ chủ phân loại trong Triage Inbox.";
         }
         else
         {
             voucher.Status = ExpenseVoucherStatus.Approved;
+            voucher.ApprovedByUserId = _tenantContext.CurrentUserId != Guid.Empty ? _tenantContext.CurrentUserId : Guid.NewGuid();
             voucher.ApprovedAtUtc = DateTime.UtcNow;
         }
 
         await _expenseRepo.AddAsync(voucher, ct);
-        if (voucher.Status == ExpenseVoucherStatus.PendingApproval)
-            await QueueNotificationAsync(voucher, BusinessNotificationTypes.ExpenseApprovalRequired, "Phiếu chi cần duyệt", ct);
         await _unitOfWork.SaveChangesAsync(ct);
 
         return await MapVoucherWithBranchNameAsync(voucher, ct);
@@ -285,11 +223,6 @@ public class ExpenseService : IExpenseService
 
         var voucher = await _expenseRepo.GetByIdAsync(request.ExpenseId, ct)
             ?? throw new NotFoundException("Không tìm thấy phiếu chi.");
-
-        if (_taxPeriodLockGuard != null)
-        {
-            await _taxPeriodLockGuard.ValidateTaxPeriodUnlockedAsync(voucher.ExpenseDate, "phê duyệt phiếu chi", voucher.BranchId, ct);
-        }
 
         // Idempotent: Nếu đã duyệt hoặc đã thanh toán thành công thì không báo lỗi 422
         if (voucher.Status == ExpenseVoucherStatus.Approved || voucher.Status == ExpenseVoucherStatus.Paid)
@@ -333,11 +266,6 @@ public class ExpenseService : IExpenseService
         var voucher = await _expenseRepo.GetByIdAsync(request.ExpenseId, ct)
             ?? throw new NotFoundException("Không tìm thấy phiếu chi.");
 
-        if (_taxPeriodLockGuard != null)
-        {
-            await _taxPeriodLockGuard.ValidateTaxPeriodUnlockedAsync(voucher.ExpenseDate, "từ chối phê duyệt phiếu chi", voucher.BranchId, ct);
-        }
-
         if (voucher.Status != ExpenseVoucherStatus.PendingApproval &&
             voucher.Status != ExpenseVoucherStatus.Draft &&
             voucher.Status != ExpenseVoucherStatus.Unresolved)
@@ -363,11 +291,6 @@ public class ExpenseService : IExpenseService
         {
             var voucher = await _expenseRepo.GetByIdAsync(request.ExpenseId, token)
                 ?? throw new NotFoundException("Không tìm thấy phiếu chi.");
-
-            if (_taxPeriodLockGuard != null)
-            {
-                await _taxPeriodLockGuard.ValidateTaxPeriodUnlockedAsync(voucher.ExpenseDate, "hủy phiếu chi", voucher.BranchId, token);
-            }
 
             if (string.IsNullOrWhiteSpace(request.Reason))
             {
@@ -431,11 +354,6 @@ public class ExpenseService : IExpenseService
         {
             var voucher = await _expenseRepo.GetByIdAsync(request.ExpenseId, token)
                 ?? throw new NotFoundException("Không tìm thấy phiếu chi.");
-
-            if (_taxPeriodLockGuard != null)
-            {
-                await _taxPeriodLockGuard.ValidateTaxPeriodUnlockedAsync(voucher.ExpenseDate, "chi tiền cho phiếu chi", voucher.BranchId, token);
-            }
 
             // Idempotent: Nếu đã xuất quỹ thành công từ trước thì trả về luôn không thực hiện trừ quỹ kép
             if (voucher.Status == ExpenseVoucherStatus.Paid)
@@ -541,7 +459,7 @@ public class ExpenseService : IExpenseService
         return paged.Items.ToList();
     }
 
-    public async Task<PagedResult<ExpenseVoucherResponse>> GetExpensesPageAsync(
+    public Task<PagedResult<ExpenseVoucherResponse>> GetExpensesPageAsync(
         Guid? branchId,
         DateTime? fromDate,
         DateTime? toDate,
@@ -551,6 +469,20 @@ public class ExpenseService : IExpenseService
         string? category = null,
         string? status = null,
         string? quickStatus = null,
+        CancellationToken ct = default)
+        => GetExpensesPageAsync(branchId, fromDate, toDate, page, pageSize, keyword, category, status, quickStatus, isTaxDeductible: null, ct);
+
+    public async Task<PagedResult<ExpenseVoucherResponse>> GetExpensesPageAsync(
+        Guid? branchId,
+        DateTime? fromDate,
+        DateTime? toDate,
+        int page,
+        int pageSize,
+        string? keyword,
+        string? category,
+        string? status,
+        string? quickStatus,
+        bool? isTaxDeductible,
         CancellationToken ct = default)
     {
         RequireOwner();
@@ -565,7 +497,9 @@ public class ExpenseService : IExpenseService
             (!toUtc.HasValue || e.ExpenseDate <= toUtc.Value) &&
             e.Nature != FinancialNature.TaxPayment &&
             e.Nature != FinancialNature.OwnerDraw &&
-            e.Nature != FinancialNature.InternalTransfer, ct);
+            e.Nature != FinancialNature.InternalTransfer &&
+            e.Nature != FinancialNature.OtherIncome &&
+            !(e.Status == ExpenseVoucherStatus.Unresolved && e.Nature == FinancialNature.Suspense && e.ReferenceCode != null && e.ReferenceCode.StartsWith("SEPAY-")), ct);
 
         IEnumerable<ExpenseVoucher> query = vouchers;
 
@@ -635,6 +569,11 @@ public class ExpenseService : IExpenseService
             }
         }
 
+        if (isTaxDeductible.HasValue)
+        {
+            query = query.Where(v => v.IsTaxDeductible == isTaxDeductible.Value);
+        }
+
         var ordered = query.OrderByDescending(e => e.CreatedAt).ToList();
         var pageEntities = ordered
             .Skip((safePage - 1) * safePageSize)
@@ -666,7 +605,9 @@ public class ExpenseService : IExpenseService
             (!toUtc.HasValue || e.ExpenseDate <= toUtc.Value) &&
             e.Nature != FinancialNature.TaxPayment &&
             e.Nature != FinancialNature.OwnerDraw &&
-            e.Nature != FinancialNature.InternalTransfer, ct);
+            e.Nature != FinancialNature.InternalTransfer &&
+            e.Nature != FinancialNature.OtherIncome &&
+            !(e.Status == ExpenseVoucherStatus.Unresolved && e.Nature == FinancialNature.Suspense && e.ReferenceCode != null && e.ReferenceCode.StartsWith("SEPAY-")), ct);
 
         var activeVouchers = vouchers
             .Where(v => v.Status != ExpenseVoucherStatus.Cancelled && v.Status != ExpenseVoucherStatus.Reversed)
@@ -723,35 +664,187 @@ public class ExpenseService : IExpenseService
     {
         RequireOwner();
         ValidateFinancialManagementRole("xử lý mục tài chính trong Triage Inbox");
-        EnsureNatureInScope(request.Nature);
-
-        var voucher = await _expenseRepo.GetByIdAsync(voucherId, ct)
-            ?? throw new NotFoundException("Không tìm thấy phiếu chi/mục cần xử lý trong Triage Inbox.");
-
-        if (_taxPeriodLockGuard != null)
+        if (string.IsNullOrWhiteSpace(request.ResolutionNote))
         {
-            await _taxPeriodLockGuard.ValidateTaxPeriodUnlockedAsync(voucher.ExpenseDate, "xử lý mục tài chính trong Triage Inbox", voucher.BranchId, ct);
+            throw new BusinessException("REASON_REQUIRED", "Bắt buộc nhập ghi chú giải trình khi xử lý Triage.");
         }
 
-        if (voucher.Status != ExpenseVoucherStatus.Unresolved && voucher.Nature != FinancialNature.Suspense)
+        var noteText = request.ResolutionNote.Trim();
+        var isDismissPersonal = string.Equals(request.ResolutionAction, "DISMISS_PERSONAL", StringComparison.OrdinalIgnoreCase);
+
+        if (!isDismissPersonal)
         {
-            throw new BusinessException("INVALID_STATUS", "Phiếu này không ở trạng thái Chờ xử lý (Unresolved).");
+            EnsureNatureInScope(request.Nature);
         }
 
-        voucher.Nature = request.Nature;
-        voucher.IsTaxDeductible = request.IsTaxDeductible;
-        if (!string.IsNullOrWhiteSpace(request.Category))
+        return await _unitOfWork.ExecuteInTransactionAsync(async token =>
         {
-            voucher.Category = request.Category.Trim();
+            var voucher = await _expenseRepo.GetByIdAsync(voucherId, token)
+                ?? throw new NotFoundException("Không tìm thấy phiếu chi/mục cần xử lý trong Triage Inbox.");
+
+            if (voucher.Status != ExpenseVoucherStatus.Unresolved && voucher.Nature != FinancialNature.Suspense)
+            {
+                throw new BusinessException("INVALID_STATUS", "Phiếu này không ở trạng thái Chờ xử lý (Unresolved).");
+            }
+
+            var approverId = _tenantContext.CurrentUserId != Guid.Empty ? _tenantContext.CurrentUserId : Guid.NewGuid();
+            var isSepayOut = !string.IsNullOrWhiteSpace(voucher.ReferenceCode) &&
+                             voucher.ReferenceCode.StartsWith("SEPAY-OUT-", StringComparison.OrdinalIgnoreCase);
+            var isSepayIn = !string.IsNullOrWhiteSpace(voucher.ReferenceCode) &&
+                            voucher.ReferenceCode.StartsWith("SEPAY-IN-", StringComparison.OrdinalIgnoreCase);
+
+            if (isDismissPersonal)
+            {
+                voucher.IsTaxDeductible = false;
+                voucher.Status = ExpenseVoucherStatus.Cancelled;
+                voucher.ApprovedByUserId = approverId;
+                voucher.ApprovedAtUtc = DateTime.UtcNow;
+                voucher.Note = string.IsNullOrWhiteSpace(voucher.Note)
+                    ? $"[TRIAGE BỎ QUA - GIAO DỊCH CÁ NHÂN]: {noteText}"
+                    : $"{voucher.Note} | [TRIAGE BỎ QUA - GIAO DỊCH CÁ NHÂN]: {noteText}";
+
+                await _unitOfWork.SaveChangesAsync(token);
+                return await MapVoucherWithBranchNameAsync(voucher, token);
+            }
+
+            if (!string.IsNullOrWhiteSpace(request.Category))
+            {
+                voucher.Category = request.Category.Trim();
+            }
+
+            if (isSepayIn)
+            {
+                var receiptCategoryCode = string.IsNullOrWhiteSpace(request.ReceiptCategoryCode)
+                    ? "OWNER_DEPOSIT"
+                    : request.ReceiptCategoryCode.Trim().ToUpperInvariant();
+                var taxTreatment = receiptCategoryCode switch
+                {
+                    "OFF_POS_SALE" => CashbookTaxTreatment.TaxableRevenue,
+                    "BANK_INTEREST" or "OWNER_DEPOSIT" or "INTERNAL_REIMBURSEMENT" => CashbookTaxTreatment.NonTaxableReceipt,
+                    _ => request.IsTaxDeductible ? CashbookTaxTreatment.TaxableRevenue : CashbookTaxTreatment.NonTaxableReceipt
+                };
+
+                if (voucher.PaymentSourceAccountId.HasValue)
+                {
+                    await _cashbookService.CreateReceiptAsync(
+                        new CreateReceiptRequest(
+                            voucher.PaymentSourceAccountId.Value,
+                            voucher.Amount,
+                            voucher.Category,
+                            $"[SePay Triage] {noteText}",
+                            voucher.VoucherCode,
+                            receiptCategoryCode,
+                            taxTreatment),
+                        token);
+                }
+
+                voucher.Nature = FinancialNature.OtherIncome;
+                voucher.IsTaxDeductible = false;
+                voucher.Status = ExpenseVoucherStatus.Paid;
+                voucher.ApprovedByUserId = approverId;
+                voucher.ApprovedAtUtc = DateTime.UtcNow;
+                voucher.PaidAtUtc = voucher.ExpenseDate;
+                voucher.Note = string.IsNullOrWhiteSpace(voucher.Note)
+                    ? $"[TRIAGE TIỀN VÀO -> {receiptCategoryCode}]: {noteText}"
+                    : $"{voucher.Note} | [TRIAGE TIỀN VÀO -> {receiptCategoryCode}]: {noteText}";
+
+                await _unitOfWork.SaveChangesAsync(token);
+                return await MapVoucherWithBranchNameAsync(voucher, token);
+            }
+
+            voucher.Nature = request.Nature;
+            voucher.IsTaxDeductible = EvaluateTaxDeductibility(
+                request.IsTaxDeductible,
+                request.Nature,
+                voucher.Amount,
+                voucher.PaymentSourceType,
+                voucher.Category,
+                voucher.BeneficiaryName,
+                $"{voucher.Note} {noteText}");
+            voucher.ApprovedByUserId = approverId;
+            voucher.ApprovedAtUtc = DateTime.UtcNow;
+
+            if (isSepayOut)
+            {
+                if (voucher.PaymentSourceAccountId.HasValue)
+                {
+                    if (voucher.Nature == FinancialNature.OwnerDraw)
+                    {
+                        await _cashbookService.CreatePaymentAsync(
+                            new CreatePaymentRequest(
+                                voucher.PaymentSourceAccountId.Value,
+                                voucher.Amount,
+                                voucher.Category,
+                                $"[SePay Triage - Rút vốn] {noteText}",
+                                voucher.VoucherCode,
+                                "OWNER_DRAW",
+                                CashbookTaxTreatment.NonDeductibleExpense),
+                            token);
+                    }
+                    else
+                    {
+                        await _cashbookService.DisburseCashAsync(
+                            voucher.PaymentSourceAccountId.Value,
+                            FinanceAccountType.Bank,
+                            voucher.Amount,
+                            "EXPENSE",
+                            voucher.Id,
+                            voucher.VoucherCode,
+                            $"[SePay Triage] {voucher.Category} - {noteText}",
+                            token);
+                    }
+                }
+
+                voucher.Status = ExpenseVoucherStatus.Paid;
+                voucher.PaidAtUtc = voucher.ExpenseDate;
+                voucher.Note = string.IsNullOrWhiteSpace(voucher.Note)
+                    ? $"[TRIAGE TIỀN RA -> {voucher.Nature}]: {noteText}"
+                    : $"{voucher.Note} | [TRIAGE TIỀN RA -> {voucher.Nature}]: {noteText}";
+            }
+            else
+            {
+                voucher.Status = ExpenseVoucherStatus.Approved;
+                voucher.Note = string.IsNullOrWhiteSpace(voucher.Note)
+                    ? $"[TRIAGE ĐÃ XỬ LÝ]: {noteText}"
+                    : $"{voucher.Note} | [TRIAGE ĐÃ XỬ LÝ]: {noteText}";
+            }
+
+            await _unitOfWork.SaveChangesAsync(token);
+            return await MapVoucherWithBranchNameAsync(voucher, token);
+        }, ct);
+    }
+
+    public async Task<ExpenseVoucherResponse> UpdateTaxDeductibilityAsync(
+        Guid expenseId,
+        bool isTaxDeductible,
+        CancellationToken ct = default)
+    {
+        RequireOwner();
+        ValidateFinancialManagementRole("cập nhật phân loại chi phí trừ thuế");
+
+        var voucher = await _expenseRepo.GetByIdAsync(expenseId, ct)
+            ?? throw new NotFoundException("Không tìm thấy phiếu chi phí.");
+
+        if (isTaxDeductible)
+        {
+            if (voucher.Nature != FinancialNature.OperatingExpense)
+            {
+                throw new BusinessException(
+                    "NON_OPERATING_EXPENSE",
+                    "Khoản chi rút vốn hoặc nộp thuế không thuộc chi phí sản xuất kinh doanh được trừ.");
+            }
+
+            if (voucher.Status == ExpenseVoucherStatus.Paid &&
+                voucher.Amount >= _taxPolicy.EffectiveCashlessExpenseThreshold &&
+                voucher.PaymentSourceType != FinanceAccountType.Bank)
+            {
+                throw new BusinessException(
+                    "CASH_OVER_5M_NOT_DEDUCTIBLE",
+                    "Khoản chi từ 5.000.000 đ trở lên đã thanh toán bằng tiền mặt không đủ điều kiện trừ thuế theo Điều 6 Nghị định 68/2026/NĐ-CP.");
+            }
         }
 
-        voucher.Status = ExpenseVoucherStatus.Approved;
-        voucher.ApprovedByUserId = _tenantContext.CurrentUserId != Guid.Empty ? _tenantContext.CurrentUserId : Guid.NewGuid();
-        voucher.ApprovedAtUtc = DateTime.UtcNow;
-        voucher.Note = string.IsNullOrWhiteSpace(voucher.Note)
-            ? $"[TRIAGE ĐÃ XỬ LÝ]: {request.ResolutionNote.Trim()}"
-            : $"{voucher.Note} | [TRIAGE ĐÃ XỬ LÝ]: {request.ResolutionNote.Trim()}";
-
+        voucher.IsTaxDeductible = isTaxDeductible;
         await _unitOfWork.SaveChangesAsync(ct);
         return await MapVoucherWithBranchNameAsync(voucher, ct);
     }

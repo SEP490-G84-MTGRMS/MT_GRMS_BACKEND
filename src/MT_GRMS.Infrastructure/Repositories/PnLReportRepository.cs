@@ -125,8 +125,8 @@ public class PnLReportRepository : IPnLReportRepository
                     hasCost = true;
                 }
 
-                decimal fefoUnitCost = hasCost ? itemCost : item.UnitPrice * 0.70m;
-                decimal weightedUnitCost = fefoUnitCost;
+                decimal fefoUnitCost = hasCost ? itemCost : 0m;
+                decimal weightedUnitCost = 0m;
 
                 if (weightedCostByProduct.TryGetValue(item.ProductId, out var grnAvgCost) && grnAvgCost > 0)
                 {
@@ -136,16 +136,15 @@ public class PnLReportRepository : IPnLReportRepository
                 {
                     weightedUnitCost = catCost;
                 }
+                else if (hasCost)
+                {
+                    weightedUnitCost = itemCost;
+                }
 
                 if (hasCost)
                 {
                     actualCogs += item.Quantity * itemCost;
                     itemsWithCost++;
-                }
-                else
-                {
-                    // Ưu tiên 3: Fallback ước tính 70% giá bán nếu hoàn toàn chưa có giá vốn
-                    actualCogs += item.Quantity * item.UnitPrice * 0.70m;
                 }
 
                 fefoSpecificRawCogs += item.Quantity * fefoUnitCost;
@@ -168,26 +167,6 @@ public class PnLReportRepository : IPnLReportRepository
             return new CogsAggregation(0m, "ACTUAL", 0m, null, 0m, 0m);
         }
 
-        if (itemsWithCost == 0)
-        {
-            // Hoàn toàn ước tính 70% doanh thu thuần (đồng nhất với HouseholdTaxRepository.GetPeriodCogsAsync)
-            var gross = orders.Sum(o => o.TotalAmount);
-            var discounts = orders.Sum(o => o.DiscountAmount);
-            var netRev = Math.Max(0, gross - discounts - salesReturns);
-            decimal totalCogs = orders.Any(o => o.Details.Any()) && salesReturns == 0 && discounts == 0
-                ? orders.Sum(o => o.Details.Sum(i => i.Quantity * i.UnitPrice * 0.70m))
-                : Math.Round(netRev * 0.70m, 0, MidpointRounding.AwayFromZero);
-
-            return new CogsAggregation(
-                totalCogs,
-                "ESTIMATED_70_PCT",
-                70m,
-                "Chưa thiết lập giá vốn cho sản phẩm trong kỳ. Giá vốn đang được ước tính 70% doanh thu theo chuẩn ngành F&B/Tạp hóa bán lẻ.",
-                totalCogs,
-                totalCogs
-            );
-        }
-
         // Trừ giá vốn hàng trả lại theo tỷ lệ giá vốn thực tế trên doanh thu gộp (đồng nhất 100% với S2c-HKD FE-19)
         var totalGrossRevenue = orders.Sum(o => o.TotalAmount);
         decimal returnCogs = 0m;
@@ -195,23 +174,43 @@ public class PnLReportRepository : IPnLReportRepository
         decimal returnFefoCogs = 0m;
         if (totalGrossRevenue > 0 && salesReturns > 0)
         {
-            var cogsRatio = actualCogs / totalGrossRevenue;
-            returnCogs = Math.Round(salesReturns * cogsRatio, 0, MidpointRounding.AwayFromZero);
-            returnWeightedCogs = Math.Round(salesReturns * (weightedAvgRawCogs / totalGrossRevenue), 0, MidpointRounding.AwayFromZero);
-            returnFefoCogs = Math.Round(salesReturns * (fefoSpecificRawCogs / totalGrossRevenue), 0, MidpointRounding.AwayFromZero);
+            if (actualCogs > 0)
+            {
+                returnCogs = Math.Round(salesReturns * (actualCogs / totalGrossRevenue), 0, MidpointRounding.AwayFromZero);
+            }
+            if (weightedAvgRawCogs > 0)
+            {
+                returnWeightedCogs = Math.Round(salesReturns * (weightedAvgRawCogs / totalGrossRevenue), 0, MidpointRounding.AwayFromZero);
+            }
+            if (fefoSpecificRawCogs > 0)
+            {
+                returnFefoCogs = Math.Round(salesReturns * (fefoSpecificRawCogs / totalGrossRevenue), 0, MidpointRounding.AwayFromZero);
+            }
         }
 
         var finalCogs = Math.Max(0, actualCogs - returnCogs);
         var finalWeightedCogs = Math.Max(0, weightedAvgRawCogs - returnWeightedCogs);
         var finalFefoCogs = Math.Max(0, fefoSpecificRawCogs - returnFefoCogs);
 
+        if (itemsWithCost == 0)
+        {
+            return new CogsAggregation(
+                0m,
+                "MISSING_COST",
+                0m,
+                "Chưa thiết lập giá vốn gốc cho sản phẩm trong kỳ. Hệ thống chỉ tính theo giá gốc thực tế (không ước tính 70%), vui lòng bổ sung giá nhập.",
+                finalWeightedCogs,
+                0m
+            );
+        }
+
         if (itemsWithCost < totalItemsCount)
         {
             return new CogsAggregation(
                 finalCogs,
                 "MIXED",
-                Math.Round((decimal)(totalItemsCount - itemsWithCost) / totalItemsCount * 70m, 1),
-                $"Có {totalItemsCount - itemsWithCost}/{totalItemsCount} mặt hàng chưa khai báo giá vốn (được ước lượng 70% giá bán).",
+                0m,
+                $"Có {totalItemsCount - itemsWithCost}/{totalItemsCount} mặt hàng chưa khai báo giá gốc (ghi nhận 0đ giá vốn theo quy tắc giá gốc thực tế, vui lòng bổ sung giá nhập).",
                 finalWeightedCogs,
                 finalFefoCogs
             );
@@ -297,7 +296,7 @@ public class PnLReportRepository : IPnLReportRepository
                     var lineRev = Math.Max(0m, (unitSell * itemQty) - item.DiscountAmount);
                     var unitCost = item.CostPriceAtSale > 0
                         ? item.CostPriceAtSale
-                        : (prodInfo != null && prodInfo.CostPrice > 0 ? prodInfo.CostPrice : unitSell * 0.70m);
+                        : (prodInfo != null && prodInfo.CostPrice > 0 ? prodInfo.CostPrice : 0m);
 
                     qty += itemQty;
                     rev += lineRev;
@@ -399,10 +398,6 @@ public class PnLReportRepository : IPnLReportRepository
                         {
                             itemCost = cost;
                         }
-                        else
-                        {
-                            itemCost = item.UnitPrice * 0.70m;
-                        }
 
                         dayCogs += item.Quantity * itemCost;
                     }
@@ -449,15 +444,38 @@ public class PnLReportRepository : IPnLReportRepository
                         (s.ReviewedAt ?? s.UpdatedAt ?? s.StartedAt) <= toDate)
             .ToListAsync(ct);
 
-        if (approvedStocktakes.Count == 0)
+        // Also include in-transit missing items from completed inter-branch transfers (Sent - Received - Damaged).
+        // Damaged items are intentionally excluded here because they enter QuantityQuarantined at the receiving branch
+        // and are only recognized as loss if subsequently written off via Stocktake (preventing double-counting).
+        var transferQuery = _context.Transfers
+            .AsNoTracking()
+            .Include(t => t.Details)
+            .Where(t => !t.IsDeleted &&
+                        t.Status == TransferStatus.Completed &&
+                        t.CompletionResult == TransferCompletionResult.ReceivedWithDiscrepancy &&
+                        t.ReceivedAt.HasValue &&
+                        t.ReceivedAt.Value >= fromDate &&
+                        t.ReceivedAt.Value <= toDate);
+
+        if (branchId.HasValue)
+        {
+            transferQuery = transferQuery.Where(t => t.ToBranchId == branchId.Value);
+        }
+
+        var discrepancyTransfers = await transferQuery.ToListAsync(ct);
+
+        if (approvedStocktakes.Count == 0 && discrepancyTransfers.Count == 0)
         {
             return 0m;
         }
 
-        var allLines = approvedStocktakes.SelectMany(s => s.Lines).Where(l => !l.IsDeleted).ToList();
-        var missingCostProductIds = allLines
+        var allStocktakeLines = approvedStocktakes.SelectMany(s => s.Lines).Where(l => !l.IsDeleted).ToList();
+        var allTransferLines = discrepancyTransfers.SelectMany(t => t.Details).Where(l => !l.IsDeleted).ToList();
+
+        var missingCostProductIds = allStocktakeLines
             .Where(l => l.UnitCost <= 0m)
             .Select(l => l.ProductId)
+            .Concat(allTransferLines.Where(l => l.UnitPrice <= 0m).Select(l => l.ProductId))
             .Distinct()
             .ToList();
 
@@ -468,7 +486,7 @@ public class PnLReportRepository : IPnLReportRepository
             : new Dictionary<Guid, decimal>();
 
         decimal totalLoss = 0m;
-        foreach (var line in allLines)
+        foreach (var line in allStocktakeLines)
         {
             var missingQty = line.VarianceQty < 0 ? Math.Abs(line.VarianceQty) : 0m;
             var damagedWriteOffQty = line.DamagedQty > 0 && (string.IsNullOrWhiteSpace(line.DamagedAction) || string.Equals(line.DamagedAction, "WRITE_OFF", StringComparison.OrdinalIgnoreCase))
@@ -484,6 +502,17 @@ public class PnLReportRepository : IPnLReportRepository
                 ? line.UnitCost
                 : productCostDict.GetValueOrDefault(line.ProductId, 0m);
             totalLoss += totalLossQty * unitCost;
+        }
+
+        foreach (var line in allTransferLines)
+        {
+            var inTransitMissingQty = Math.Max(0m, line.SentQuantity - line.ReceivedQuantity - line.DamagedQuantity);
+            if (inTransitMissingQty <= 0m) continue;
+
+            var unitCost = line.UnitPrice > 0m
+                ? line.UnitPrice
+                : productCostDict.GetValueOrDefault(line.ProductId, 0m);
+            totalLoss += inTransitMissingQty * unitCost;
         }
 
         return Math.Round(totalLoss, 0, MidpointRounding.AwayFromZero);

@@ -32,7 +32,6 @@ public class OrderService : IOrderService
     private readonly PosShifts.IShiftService? _shiftService;
     private readonly Promotions.IPromotionRepository? _promotionRepository;
     private readonly ITenantContext? _tenantContext;
-    private readonly Tax.ITaxPeriodLockGuard? _taxPeriodLockGuard;
     private readonly Notifications.INotificationService? _notificationService;
     private readonly Notifications.NotificationOutbox? _notificationOutbox;
     private readonly IStocktakeRepository? _stocktakeRepository;
@@ -66,7 +65,7 @@ public class OrderService : IOrderService
         _promotionRepository = promotionRepository;
         _tenantContext = tenantContext;
         _shiftService = shiftService;
-        _taxPeriodLockGuard = taxPeriodLockGuard;
+        _ = taxPeriodLockGuard;
         _notificationService = notificationService;
         _notificationOutbox = notificationOutbox;
         _stocktakeRepository = stocktakeRepository;
@@ -625,11 +624,21 @@ public class OrderService : IOrderService
         decimal changeAmount = 0m;
         string paymentStatus = "PAID";
 
+        bool isWalkIn = customer == null
+            || string.Equals(customer.CustomerCode, "KHACHLE", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(customer.Name?.Trim(), "Khách lẻ", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(customer.Name?.Trim(), "Khách hàng lẻ", StringComparison.OrdinalIgnoreCase);
+
         if (paymentMethodUpper == "CREDIT" || paymentMethodUpper == "DEBT")
         {
             if (customer == null)
             {
                 throw new InvalidOperationException("Bán nợ (ghi sổ) bắt buộc phải chọn thông tin khách hàng.");
+            }
+
+            if (isWalkIn)
+            {
+                throw new BusinessException("WALKIN_DEBT_NOT_ALLOWED", "Không thể bán nợ (ghi sổ) cho khách lẻ (KHACHLE).");
             }
 
             var roleUpper = (_tenantContext?.CurrentRole ?? string.Empty).Trim().ToUpperInvariant();
@@ -666,11 +675,6 @@ public class OrderService : IOrderService
         }
 
         // 7. Tích điểm thưởng cho khách hàng (Khách lẻ KHÔNG tích điểm, tuân thủ cấu hình LoyaltySetting)
-        bool isWalkIn = customer == null
-            || string.Equals(customer.CustomerCode, "KHACHLE", StringComparison.OrdinalIgnoreCase)
-            || string.Equals(customer.Name?.Trim(), "Khách lẻ", StringComparison.OrdinalIgnoreCase)
-            || string.Equals(customer.Name?.Trim(), "Khách hàng lẻ", StringComparison.OrdinalIgnoreCase);
-
         bool isLoyaltyEnabled = true;
         if (!isWalkIn && customer != null)
         {
@@ -1739,15 +1743,6 @@ public class OrderService : IOrderService
             throw new InvalidOperationException($"Đơn hàng '{order.OrderCode}' đã bị hủy trước đó.");
         }
 
-        if (_taxPeriodLockGuard != null)
-        {
-            await _taxPeriodLockGuard.ValidateTaxPeriodUnlockedAsync(
-                order.CreatedAt,
-                "hủy hóa đơn bán lẻ",
-                order.BranchId,
-                cancellationToken);
-        }
-
         if (_tenantContext != null)
         {
             var role = (_tenantContext.CurrentRole ?? string.Empty).Trim().ToUpperInvariant();
@@ -2290,7 +2285,14 @@ public class OrderService : IOrderService
             {
                 if (!IsOwnerCaller())
                     throw new UnauthorizedAccessException("Chỉ Chủ cửa hàng mới có quyền ghi nợ phần chênh lệch đổi/trả.");
-                customer!.TotalDebt += netAmount;
+                if (customer == null
+                    || string.Equals(customer.CustomerCode, "KHACHLE", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(customer.Name?.Trim(), "Khách lẻ", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(customer.Name?.Trim(), "Khách hàng lẻ", StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new BusinessException("WALKIN_DEBT_NOT_ALLOWED", "Không thể ghi nợ chênh lệch đổi/trả cho khách lẻ (KHACHLE).");
+                }
+                customer.TotalDebt += netAmount;
                 customer.LastDebtIncurredAtUtc = DateTime.UtcNow;
                 customer.UpdatedAt = DateTime.UtcNow;
                 paymentStatus = "DEBT";
