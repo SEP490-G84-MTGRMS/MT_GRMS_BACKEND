@@ -21,6 +21,12 @@ public record SupplierVisitEligibilityDto(
     IReadOnlyList<SupplierVisitSupplierOptionDto> Suppliers
 );
 
+public record SupplierVisitUnitOptionDto(
+    string UnitName,
+    decimal ConversionRate,
+    bool IsBaseUnit
+);
+
 public record SupplierVisitRestockCandidateDto(
     Guid ProductId,
     string ProductCode,
@@ -36,7 +42,8 @@ public record SupplierVisitRestockCandidateDto(
     Guid? DefaultReturnBranchStockId = null,
     string? DefaultReturnBatchCode = null,
     DateTime? DefaultReturnExpiryDate = null,
-    decimal MaxReturnableQty = 0m
+    decimal MaxReturnableQty = 0m,
+    IReadOnlyList<SupplierVisitUnitOptionDto>? UnitOptions = null
 );
 
 public record SupplierVisitNearExpiryBatchDto(
@@ -53,7 +60,8 @@ public record SupplierVisitNearExpiryBatchDto(
     decimal MaxReturnableQty,
     decimal LandedCostPerUnit,
     decimal AgreedUnitPrice,
-    bool HasMultipleSuppliers
+    bool HasMultipleSuppliers,
+    IReadOnlyList<SupplierVisitUnitOptionDto>? UnitOptions = null
 );
 
 public record SupplierVisitScopeDto(
@@ -133,7 +141,8 @@ public record SupplierVisitPreviewRowDto(
     decimal RestockAmount,
     decimal NetLinePayable,
     string? Note,
-    IReadOnlyList<string> Messages
+    IReadOnlyList<string> Messages,
+    IReadOnlyList<SupplierVisitUnitOptionDto>? UnitOptions = null
 );
 
 public record SupplierVisitFinancialSummaryDto(

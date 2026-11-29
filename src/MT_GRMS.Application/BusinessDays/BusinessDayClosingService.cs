@@ -220,9 +220,14 @@ public class BusinessDayClosingService : IBusinessDayClosingService
                 await _cashbook.ReceiveCashAsync(safe.Id, FinanceAccountType.Safe, cashToPost, "BUSINESS_DAY_CLOSE", closing.Id, reference + "-CASH", "Thu doanh thu tiền mặt chưa kết toán của ngày nghiệp vụ", cancellationToken);
             foreach (var shift in shifts)
             {
-                if (shift.CashbookPostingStatus != CashbookPostingStatus.Posted && shift.DroppedToSafeAmount > 0)
-                    await _cashbook.ReceiveCashAsync(safe.Id, FinanceAccountType.Safe, shift.DroppedToSafeAmount,
-                        "CASH_DROP", shift.Id, $"HANDOVER-{shift.Id:N}", "Nhận tiền bàn giao cuối ca", cancellationToken);
+                if (shift.CashbookPostingStatus != CashbookPostingStatus.Posted)
+                {
+                    await ShiftCashbookPoster.PostShiftToCashbookAsync(
+                        _cashbook,
+                        shift,
+                        existingSafe: safe,
+                        cancellationToken);
+                }
 
                 // Phiếu cũ có thể đã xác nhận trước khi chức năng ghi nhận két sắt được bổ sung.
                 foreach (var movement in shift.CashMovements.Where(m => IsCashDrop(m) && m.IsConfirmedByOwner && m.PostedAtUtc == null))

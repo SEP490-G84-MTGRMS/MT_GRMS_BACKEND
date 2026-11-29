@@ -1110,7 +1110,7 @@ public class CashbookService : ICashbookService
     private static EntryClassification InferClassification(string sourceType, CashbookEntryType entryType)
     {
         var source = sourceType.ToUpperInvariant();
-        if (source is "INTERNAL_TRANSFER" or "CASH_DROP" or "BANK_DEPOSIT")
+        if (source is "INTERNAL_TRANSFER" or "CASH_DROP" or "BANK_DEPOSIT" or "SHIFT_OPENING_FLOAT" or "SHIFT_CASH_IN")
             return new EntryClassification(source, FinancialNature.InternalTransfer, CashbookTaxTreatment.InternalTransfer);
         if (source == "TAX_PAYMENT")
             return new EntryClassification("TAX_PAYMENT", FinancialNature.TaxPayment, CashbookTaxTreatment.TaxPayment);
@@ -1121,8 +1121,11 @@ public class CashbookService : ICashbookService
         if (source is "SUPPLIER_PAYMENT" or "AP_PAYMENT")
             // Thanh toán AP chỉ tất toán công nợ (BS), không ghi thêm OPEX — NonDeductible + Suspense
             return new EntryClassification("SUPPLIER_PAYMENT", FinancialNature.Suspense, CashbookTaxTreatment.NonDeductibleExpense);
-        if (source is "RETURN_REFUND" or "PREORDER_CANCEL_REFUND")
+        if (source is "RETURN_REFUND" or "PREORDER_CANCEL_REFUND" or "ADJUSTMENT")
             return new EntryClassification(source, FinancialNature.OtherIncome, CashbookTaxTreatment.NonTaxableReceipt);
+        if (source == "SHIFT_EXPENSE")
+            return new EntryClassification(source, FinancialNature.OperatingExpense, CashbookTaxTreatment.NonDeductibleExpense,
+                "Chi lặt vặt từ két quầy trong ca POS");
         if (source is "EXPENSE" or "EXPENSE_REVERSAL" or "SALARY" or "SALARY_ADVANCE" or "PAYSLIP")
             return new EntryClassification(source, FinancialNature.OperatingExpense, CashbookTaxTreatment.DeductibleExpense);
         return new EntryClassification("REVIEW_REQUIRED", FinancialNature.Suspense, CashbookTaxTreatment.ReviewRequired,

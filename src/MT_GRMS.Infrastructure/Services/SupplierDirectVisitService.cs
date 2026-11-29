@@ -148,7 +148,8 @@ public class SupplierDirectVisitService : ISupplierDirectVisitService
                 defaultReturnStock?.Id,
                 defaultReturnStock?.BatchCode,
                 defaultReturnStock?.ExpiryDate,
-                defaultMaxReturn);
+                defaultMaxReturn,
+                scopeData.UnitOptionsByProduct.GetValueOrDefault(product.Id));
 
             if (isLow)
                 lowStock.Add(dto);
@@ -192,7 +193,8 @@ public class SupplierDirectVisitService : ISupplierDirectVisitService
                 maxReturnable,
                 stock.LandedCostPerUnit,
                 agreedPrice,
-                hasMultiSuppliers);
+                hasMultiSuppliers,
+                scopeData.UnitOptionsByProduct.GetValueOrDefault(product.Id));
 
             if (stock.ExpiryDate.HasValue && daysLeft <= thresholdDays)
                 nearExpiry.Add(batchDto);
@@ -653,6 +655,7 @@ public class SupplierDirectVisitService : ISupplierDirectVisitService
 
             // 1. Trừ tồn lô cũ trước (nếu có ReturnQty > 0 trên bất kỳ dòng nào) để bảo toàn số kiểm tra liveReturnable
             var oldUnitCostSnapshotByStockId = trackedStocks.ToDictionary(s => s.Id, s => s.LandedCostPerUnit);
+            var oldExpirySnapshotByStockId = trackedStocks.ToDictionary(s => s.Id, s => s.ExpiryDate);
             var returnRows = activeRows.Where(r => r.ReturnQty > 0).ToList();
             foreach (var row in returnRows)
             {
@@ -668,7 +671,7 @@ public class SupplierDirectVisitService : ISupplierDirectVisitService
                         $"Lô {row.OldBatchCode ?? row.ProductCode} chỉ còn {liveReturnable:0.###} {row.BaseUnit} khả dụng, không đủ thu hồi {row.ReturnQty:0.###}.");
                 }
 
-                oldStock.QuantityOnHand -= row.ReturnQty;
+                oldStock.QuantityOnHand = Math.Max(0m, Math.Round(oldStock.QuantityOnHand - row.ReturnQty, 3));
                 oldStock.UpdatedAt = nowUtc;
             }
 
@@ -715,28 +718,145 @@ public class SupplierDirectVisitService : ISupplierDirectVisitService
                     CreatedAt = nowUtc
                 };
 
-                // 2a. Mọi dòng có RestockQty > 0
+                // 2a. Xử lý hàng đổi bù trước (Cách B — an toàn FEFO):
+                // - Nếu lô cũ đã thu hồi hết sạch (không còn tồn, không còn giữ chỗ/cách ly/đóng khay): cập nhật thẳng HSD + cộng SL đổi bù ngay trên đúng lô cũ, không tạo lô mới.
+                // - Nếu lô cũ vẫn còn dư hàng date cũ trên kệ: giữ nguyên lô cũ để bảo toàn FEFO và tách lô mới BAT-EX-... cho phần đổi bù.
+                var inPlaceExchangedStockByRow = new Dictionary<int, BranchStock>();
+                foreach (var row in activeRows.Where(r => r.ExchangeReceivedQty > 0))
+                {
+                    var productId = row.ProductId!.Value;
+                    var oldStock = trackedStocks.FirstOrDefault(s => s.Id == row.BranchStockId)
+                        ?? throw new BusinessException("OLD_BATCH_NOT_FOUND", $"Không tìm thấy lô cũ {row.OldBatchCode} để đối chiếu giá vốn.");
+
+                    var oldUnitCost = oldUnitCostSnapshotByStockId.GetValueOrDefault(oldStock.Id, oldStock.LandedCostPerUnit);
+                    var preservedCapital = (row.ReturnQty * oldUnitCost) + row.ExchangeFeeOrDiff;
+                    var newUnitLandedCost = Math.Max(0m, Math.Round(preservedCapital / row.ExchangeReceivedQty, 4));
+
+                    DateTime? newExp = row.HasBatches && row.ExchangeNewExpiryDate.HasValue
+                        ? (row.ExchangeNewExpiryDate.Value.Kind == DateTimeKind.Unspecified
+                            ? DateTime.SpecifyKind(row.ExchangeNewExpiryDate.Value.Date, DateTimeKind.Utc)
+                            : row.ExchangeNewExpiryDate.Value)
+                        : null;
+
+                    var pkgWeight = activePackagesByStock.GetValueOrDefault(oldStock.Id, 0m);
+                    var canUpdateOldBatchInPlace = !row.HasBatches
+                        || (oldStock.QuantityOnHand <= 0.0001m
+                            && oldStock.QuantityReserved <= 0.0001m
+                            && oldStock.QuantityQuarantined <= 0.0001m
+                            && pkgWeight <= 0.0001m);
+
+                    string? appliedBatchCode;
+                    BranchStock replacementStock;
+
+                    if (!row.HasBatches)
+                    {
+                        replacementStock = oldStock;
+                        var prevRemain = Math.Max(0m, oldStock.QuantityOnHand);
+                        var nextQty = prevRemain + row.ExchangeReceivedQty;
+                        replacementStock.LandedCostPerUnit = nextQty > 0
+                            ? Math.Round(((prevRemain * replacementStock.LandedCostPerUnit) + (row.ExchangeReceivedQty * newUnitLandedCost)) / nextQty, 4)
+                            : newUnitLandedCost;
+                        replacementStock.QuantityOnHand = nextQty;
+                        replacementStock.SupplierId ??= supplier.Id;
+                        replacementStock.UpdatedAt = nowUtc;
+                        appliedBatchCode = null;
+                    }
+                    else if (canUpdateOldBatchInPlace)
+                    {
+                        replacementStock = oldStock;
+                        replacementStock.QuantityOnHand = Math.Round(oldStock.QuantityOnHand + row.ExchangeReceivedQty, 3);
+                        replacementStock.ExpiryDate = newExp;
+                        replacementStock.LandedCostPerUnit = newUnitLandedCost;
+                        replacementStock.SupplierId ??= supplier.Id;
+                        replacementStock.Status = "Active";
+                        replacementStock.UpdatedAt = nowUtc;
+                        appliedBatchCode = replacementStock.BatchCode;
+                        inPlaceExchangedStockByRow[row.RowNumber] = replacementStock;
+                    }
+                    else
+                    {
+                        appliedBatchCode = GenerateDistinctBatchCode("BAT-EX", row.ProductCode, nowUtc, usedBatchCodes);
+                        replacementStock = new BranchStock
+                        {
+                            Id = Guid.NewGuid(),
+                            TenantId = tenantId,
+                            BranchId = branch.Id,
+                            ProductId = productId,
+                            SupplierId = supplier.Id,
+                            BatchCode = appliedBatchCode,
+                            ExpiryDate = newExp,
+                            QuantityOnHand = row.ExchangeReceivedQty,
+                            QuantityReserved = 0m,
+                            QuantityQuarantined = 0m,
+                            LandedCostPerUnit = newUnitLandedCost,
+                            Status = "Active",
+                            CreatedAt = nowUtc
+                        };
+                        await _db.BranchStocks.AddAsync(replacementStock, ct);
+                        trackedStocks.Add(replacementStock);
+                    }
+
+                    createdReceipt.Lines.Add(new GoodsReceiptLine
+                    {
+                        Id = Guid.NewGuid(),
+                        TenantId = tenantId,
+                        GoodsReceiptId = createdReceipt.Id,
+                        ProductId = productId,
+                        PurchaseOrderDetailId = null,
+                        BranchStockId = replacementStock.Id,
+                        OrderedQty = row.ExchangeReceivedQty,
+                        DeliveredQty = row.ExchangeReceivedQty,
+                        AcceptedQty = row.ExchangeReceivedQty,
+                        RejectedQty = 0m,
+                        UnitPrice = 0m,
+                        LineAmount = 0m,
+                        BatchCode = appliedBatchCode,
+                        ExpiryDate = newExp,
+                        DiscountAllocated = 0m,
+                        VatAllocated = 0m,
+                        PurchaseUnitCost = newUnitLandedCost,
+                        QualityStatus = "ACCEPTED",
+                        Note = $"[EXCHANGE_IN] Hàng đổi bù cho lô {row.OldBatchCode ?? "—"}",
+                        CreatedAt = nowUtc
+                    });
+                }
+
+                // 2b. Mọi dòng có RestockQty > 0
                 foreach (var row in activeRows.Where(r => r.RestockQty > 0))
                 {
                     var productId = row.ProductId!.Value;
-                    string? batchCode = null;
-                    DateTime? expiryDate = null;
+                    DateTime? expiryDate = row.HasBatches && row.NewExpiryDate.HasValue
+                        ? (row.NewExpiryDate.Value.Kind == DateTimeKind.Unspecified
+                            ? DateTime.SpecifyKind(row.NewExpiryDate.Value.Date, DateTimeKind.Utc)
+                            : row.NewExpiryDate.Value)
+                        : null;
 
-                    if (row.HasBatches)
+                    BranchStock? targetStock = null;
+                    string? batchCode = null;
+
+                    if (!row.HasBatches)
+                    {
+                        targetStock = trackedStocks.FirstOrDefault(s => s.ProductId == productId && string.IsNullOrEmpty(s.BatchCode) && s.SupplierId == supplier.Id)
+                            ?? trackedStocks.FirstOrDefault(s => s.ProductId == productId && string.IsNullOrEmpty(s.BatchCode));
+                    }
+                    else if (inPlaceExchangedStockByRow.TryGetValue(row.RowNumber, out var refreshedBatch)
+                             && refreshedBatch.ExpiryDate.HasValue
+                             && expiryDate.HasValue
+                             && refreshedBatch.ExpiryDate.Value.Date == expiryDate.Value.Date)
+                    {
+                        // Cùng dòng vừa đổi hết lô cũ + nhập thêm cùng HSD hàng nhận -> cộng gộp trực tiếp vào đúng lô đó
+                        targetStock = refreshedBatch;
+                        batchCode = refreshedBatch.BatchCode;
+                    }
+                    else
                     {
                         batchCode = GenerateDistinctBatchCode("BAT-DR", row.ProductCode, nowUtc, usedBatchCodes);
-                        expiryDate = row.NewExpiryDate;
                     }
-
-                    var targetStock = row.HasBatches
-                        ? null
-                        : trackedStocks.FirstOrDefault(s => s.ProductId == productId && string.IsNullOrEmpty(s.BatchCode) && s.SupplierId == supplier.Id)
-                          ?? trackedStocks.FirstOrDefault(s => s.ProductId == productId && string.IsNullOrEmpty(s.BatchCode));
 
                     if (targetStock != null)
                     {
                         var prevQty = Math.Max(0m, targetStock.QuantityOnHand);
-                        var nextQty = prevQty + row.RestockQty;
+                        var nextQty = Math.Round(prevQty + row.RestockQty, 3);
                         targetStock.LandedCostPerUnit = nextQty > 0
                             ? Math.Round(((prevQty * targetStock.LandedCostPerUnit) + (row.RestockQty * row.ImportUnitPrice)) / nextQty, 4)
                             : row.ImportUnitPrice;
@@ -788,82 +908,6 @@ public class SupplierDirectVisitService : ISupplierDirectVisitService
                         PurchaseUnitCost = row.ImportUnitPrice,
                         QualityStatus = "ACCEPTED",
                         Note = row.Note,
-                        CreatedAt = nowUtc
-                    });
-                }
-
-                // 2b. Mọi dòng có ExchangeReceivedQty > 0
-                foreach (var row in activeRows.Where(r => r.ExchangeReceivedQty > 0))
-                {
-                    var productId = row.ProductId!.Value;
-                    var oldStock = trackedStocks.FirstOrDefault(s => s.Id == row.BranchStockId)
-                        ?? throw new BusinessException("OLD_BATCH_NOT_FOUND", $"Không tìm thấy lô cũ {row.OldBatchCode} để đối chiếu giá vốn.");
-
-                    var oldUnitCost = oldUnitCostSnapshotByStockId.GetValueOrDefault(oldStock.Id, oldStock.LandedCostPerUnit);
-                    var preservedCapital = (row.ReturnQty * oldUnitCost) + row.ExchangeFeeOrDiff;
-                    var newUnitLandedCost = Math.Max(0m, Math.Round(preservedCapital / row.ExchangeReceivedQty, 4));
-
-                    string? newBatchCode = row.HasBatches
-                        ? GenerateDistinctBatchCode("BAT-EX", row.ProductCode, nowUtc, usedBatchCodes)
-                        : null;
-                    DateTime? newExp = row.HasBatches ? row.ExchangeNewExpiryDate : null;
-
-                    BranchStock replacementStock;
-                    if (!row.HasBatches)
-                    {
-                        replacementStock = oldStock;
-                        var prevRemain = Math.Max(0m, oldStock.QuantityOnHand);
-                        var nextQty = prevRemain + row.ExchangeReceivedQty;
-                        replacementStock.LandedCostPerUnit = nextQty > 0
-                            ? Math.Round(((prevRemain * replacementStock.LandedCostPerUnit) + (row.ExchangeReceivedQty * newUnitLandedCost)) / nextQty, 4)
-                            : newUnitLandedCost;
-                        replacementStock.QuantityOnHand = nextQty;
-                        replacementStock.SupplierId ??= supplier.Id;
-                        replacementStock.UpdatedAt = nowUtc;
-                    }
-                    else
-                    {
-                        replacementStock = new BranchStock
-                        {
-                            Id = Guid.NewGuid(),
-                            TenantId = tenantId,
-                            BranchId = branch.Id,
-                            ProductId = productId,
-                            SupplierId = supplier.Id,
-                            BatchCode = newBatchCode,
-                            ExpiryDate = newExp,
-                            QuantityOnHand = row.ExchangeReceivedQty,
-                            QuantityReserved = 0m,
-                            QuantityQuarantined = 0m,
-                            LandedCostPerUnit = newUnitLandedCost,
-                            Status = "Active",
-                            CreatedAt = nowUtc
-                        };
-                        await _db.BranchStocks.AddAsync(replacementStock, ct);
-                        trackedStocks.Add(replacementStock);
-                    }
-
-                    createdReceipt.Lines.Add(new GoodsReceiptLine
-                    {
-                        Id = Guid.NewGuid(),
-                        TenantId = tenantId,
-                        GoodsReceiptId = createdReceipt.Id,
-                        ProductId = productId,
-                        PurchaseOrderDetailId = null,
-                        BranchStockId = replacementStock.Id,
-                        OrderedQty = row.ExchangeReceivedQty,
-                        DeliveredQty = row.ExchangeReceivedQty,
-                        AcceptedQty = row.ExchangeReceivedQty,
-                        RejectedQty = 0m,
-                        UnitPrice = 0m,
-                        LineAmount = 0m,
-                        BatchCode = newBatchCode,
-                        ExpiryDate = newExp,
-                        DiscountAllocated = 0m,
-                        VatAllocated = 0m,
-                        PurchaseUnitCost = newUnitLandedCost,
-                        QualityStatus = "ACCEPTED",
-                        Note = $"[EXCHANGE_IN] Hàng đổi bù cho lô {row.OldBatchCode ?? "—"}",
                         CreatedAt = nowUtc
                     });
                 }
@@ -920,7 +964,7 @@ public class SupplierDirectVisitService : ISupplierDirectVisitService
                         GoodsReceiptLineId = origGrnLine?.Id,
                         BranchStockId = oldStock.Id,
                         BatchCode = oldStock.BatchCode,
-                        ExpiryDate = oldStock.ExpiryDate,
+                        ExpiryDate = oldExpirySnapshotByStockId.GetValueOrDefault(oldStock.Id, oldStock.ExpiryDate),
                         RequestedQty = row.ReturnQty,
                         SupplierAcceptedQty = row.ReturnQty,
                         ApprovedQty = row.ReturnQty,
@@ -1354,7 +1398,8 @@ public class SupplierDirectVisitService : ISupplierDirectVisitService
                 restockAmt,
                 netLine,
                 string.IsNullOrWhiteSpace(cleanNote) ? null : cleanNote,
-                messages));
+                messages,
+                product != null ? scopeData.UnitOptionsByProduct.GetValueOrDefault(product.Id) : null));
         }
 
         if (validActiveLines == 0 && globalErrors.Count == 0 && previewRows.All(r => r.Level != "ERROR"))
@@ -1437,6 +1482,7 @@ public class SupplierDirectVisitService : ISupplierDirectVisitService
         Dictionary<Guid, Product> ProductsById,
         Dictionary<Guid, Product> AllowedProducts,
         Dictionary<Guid, decimal> AgreedUnitPriceByProduct,
+        Dictionary<Guid, IReadOnlyList<SupplierVisitUnitOptionDto>> UnitOptionsByProduct,
         Dictionary<Guid, decimal> AvailableByProduct,
         List<BranchStock> SupplierStocks,
         Dictionary<Guid, decimal> MaxReturnableByStockId,
@@ -1470,6 +1516,7 @@ public class SupplierDirectVisitService : ISupplierDirectVisitService
 
         var allowedProductIds = new HashSet<Guid>();
         var agreedPriceByProduct = new Dictionary<Guid, decimal>();
+        var primarySupplierProductByProduct = new Dictionary<Guid, SupplierProduct>();
         var supplierSetsByProduct = new Dictionary<Guid, HashSet<Guid>>();
 
         void TrackProductSupplier(Guid productId, Guid supId)
@@ -1489,6 +1536,7 @@ public class SupplierDirectVisitService : ISupplierDirectVisitService
             if (sp.SupplierId == supplierId)
             {
                 allowedProductIds.Add(sp.ProductId);
+                primarySupplierProductByProduct.TryAdd(sp.ProductId, sp);
                 if (sp.AgreedWholesalePrice.HasValue && sp.AgreedWholesalePrice.Value > 0)
                 {
                     var rate = sp.ConversionRate > 0 ? sp.ConversionRate : 1m;
@@ -1527,10 +1575,17 @@ public class SupplierDirectVisitService : ISupplierDirectVisitService
 
         var products = await _db.Products
             .AsNoTracking()
+            .Include(p => p.Units)
             .Where(p => p.TenantId == tenantId && !p.IsDeleted && p.Status == ProductStatus.Active && allowedProductIds.Contains(p.Id))
             .ToListAsync(cancellationToken);
 
         var productsById = products.ToDictionary(p => p.Id);
+        var unitOptionsByProduct = products.ToDictionary(
+            p => p.Id,
+            p => (IReadOnlyList<SupplierVisitUnitOptionDto>)BuildUnitOptions(
+                p,
+                primarySupplierProductByProduct.GetValueOrDefault(p.Id))
+        );
         var availableByProduct = new Dictionary<Guid, decimal>();
         var maxReturnableByStockId = new Dictionary<Guid, decimal>();
         var todayVn = DateTime.UtcNow.AddHours(7).Date;
@@ -1563,6 +1618,7 @@ public class SupplierDirectVisitService : ISupplierDirectVisitService
             productsById,
             productsById,
             agreedPriceByProduct,
+            unitOptionsByProduct,
             availableByProduct,
             supplierStocks,
             maxReturnableByStockId,
@@ -1637,6 +1693,49 @@ public class SupplierDirectVisitService : ISupplierDirectVisitService
         }
         usedCodes.Add(candidate);
         return candidate;
+    }
+
+    private static List<SupplierVisitUnitOptionDto> BuildUnitOptions(Product product, SupplierProduct? supplierProduct)
+    {
+        var baseUnit = string.IsNullOrWhiteSpace(product.BaseUnit) ? "Cái" : product.BaseUnit.Trim();
+        var options = new List<SupplierVisitUnitOptionDto>
+        {
+            new(baseUnit, 1m, true)
+        };
+        var extraByName = new Dictionary<string, SupplierVisitUnitOptionDto>(StringComparer.OrdinalIgnoreCase);
+
+        if (product.Units != null)
+        {
+            foreach (var unit in product.Units.Where(u => !u.IsDeleted && !string.IsNullOrWhiteSpace(u.UnitName) && u.ConversionRate > 0m))
+            {
+                var name = unit.UnitName.Trim();
+                if (string.Equals(name, baseUnit, StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                if (!extraByName.TryGetValue(name, out var existing) || unit.ConversionRate > existing.ConversionRate)
+                {
+                    extraByName[name] = new SupplierVisitUnitOptionDto(name, unit.ConversionRate, false);
+                }
+            }
+        }
+
+        var deliveryUnit = supplierProduct?.DeliveryUoM?.Trim();
+        var deliveryRate = supplierProduct?.ConversionRate > 0 ? supplierProduct.ConversionRate : 1m;
+        if (!string.IsNullOrWhiteSpace(deliveryUnit) &&
+            !string.Equals(deliveryUnit, baseUnit, StringComparison.OrdinalIgnoreCase))
+        {
+            if (!extraByName.TryGetValue(deliveryUnit, out var existing))
+            {
+                extraByName[deliveryUnit] = new SupplierVisitUnitOptionDto(deliveryUnit, deliveryRate, false);
+            }
+            else if (deliveryRate > 1m && existing.ConversionRate <= 1m)
+            {
+                extraByName[deliveryUnit] = new SupplierVisitUnitOptionDto(deliveryUnit, deliveryRate, false);
+            }
+        }
+
+        options.AddRange(extraByName.Values.OrderBy(u => u.ConversionRate).ThenBy(u => u.UnitName));
+        return options;
     }
 
     private static string NormalizePaymentMethod(string? raw)
