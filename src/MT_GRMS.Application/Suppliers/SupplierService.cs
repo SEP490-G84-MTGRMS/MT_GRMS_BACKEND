@@ -1,3 +1,4 @@
+using MT_GRMS.Application.Cashbook;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Application.Suppliers.Dtos;
 using MT_GRMS.Application.Suppliers.Validators;
@@ -14,15 +15,18 @@ public class SupplierService : ISupplierService
     private readonly ISupplierRepository _supplierRepository;
     private readonly IUnitOfWork _unitOfWork;
     private readonly ITenantContext _tenantContext;
+    private readonly ICashbookService? _cashbookService;
 
     public SupplierService(
         ISupplierRepository supplierRepository,
         IUnitOfWork unitOfWork,
-        ITenantContext tenantContext)
+        ITenantContext tenantContext,
+        ICashbookService? cashbookService = null)
     {
         _supplierRepository = supplierRepository;
         _unitOfWork = unitOfWork;
         _tenantContext = tenantContext;
+        _cashbookService = cashbookService;
     }
 
     public async Task<PagedResult<SupplierSummaryDto>> GetSuppliersAsync(SupplierQueryFilter filter, CancellationToken cancellationToken = default)
@@ -729,67 +733,105 @@ public class SupplierService : ISupplierService
             }
         }
 
-        var supplier = await _supplierRepository.GetByIdAsync(command.SupplierId, cancellationToken);
-        if (supplier == null)
+        return await _unitOfWork.ExecuteInTransactionAsync(async token =>
         {
-            throw new NotFoundException("Nhà cung cấp", command.SupplierId);
-        }
-
-        // v1: không cho trả vượt dư nợ (PaymentVoucher giảm nợ)
-        if (command.Direction == -1 && command.DocType == APDocType.PaymentVoucher)
-        {
-            if (supplier.CurrentDebt <= 0)
+            var supplier = await _supplierRepository.GetByIdAsync(command.SupplierId, token);
+            if (supplier == null)
             {
-                throw new BusinessException("AP_NO_DEBT", "Nhà cung cấp không còn dư nợ để thanh toán.");
+                throw new NotFoundException("Nhà cung cấp", command.SupplierId);
             }
 
-            if (command.Amount > supplier.CurrentDebt)
+            // v1: không cho trả vượt dư nợ (PaymentVoucher giảm nợ)
+            if (command.Direction == -1 && command.DocType == APDocType.PaymentVoucher)
             {
-                throw new BusinessException(
-                    "AP_OVERPAY",
-                    $"Số tiền thanh toán ({command.Amount:N0}) vượt dư nợ hiện tại ({supplier.CurrentDebt:N0}).");
+                if (supplier.CurrentDebt <= 0)
+                {
+                    throw new BusinessException("AP_NO_DEBT", "Nhà cung cấp không còn dư nợ để thanh toán.");
+                }
+
+                if (command.Amount > supplier.CurrentDebt)
+                {
+                    throw new BusinessException(
+                        "AP_OVERPAY",
+                        $"Số tiền thanh toán ({command.Amount:N0}) vượt dư nợ hiện tại ({supplier.CurrentDebt:N0}).");
+                }
             }
-        }
 
-        var docNo = command.DocNo?.Trim() ?? string.Empty;
-        if (command.DocType == APDocType.PaymentVoucher && string.IsNullOrWhiteSpace(docNo))
-        {
-            docNo = await GeneratePaymentDocNoAsync(cancellationToken);
-        }
+            var docNo = command.DocNo?.Trim() ?? string.Empty;
+            if (command.DocType == APDocType.PaymentVoucher && string.IsNullOrWhiteSpace(docNo))
+            {
+                docNo = await GeneratePaymentDocNoAsync(token);
+            }
 
-        var paymentMethod = string.IsNullOrWhiteSpace(command.PaymentMethod)
-            ? null
-            : command.PaymentMethod.Trim().ToUpperInvariant();
+            var paymentMethod = string.IsNullOrWhiteSpace(command.PaymentMethod)
+                ? null
+                : command.PaymentMethod.Trim().ToUpperInvariant();
 
-        // Tính toán biến động công nợ (+1: Tăng nợ, -1: Giảm nợ)
-        decimal delta = command.Direction == 1 ? command.Amount : -command.Amount;
-        decimal newDebt = supplier.CurrentDebt + delta;
+            // Tính toán biến động công nợ (+1: Tăng nợ, -1: Giảm nợ)
+            decimal delta = command.Direction == 1 ? command.Amount : -command.Amount;
+            decimal newDebt = supplier.CurrentDebt + delta;
 
-        var ledger = new SupplierAPLedger
-        {
-            SupplierId = command.SupplierId,
-            TransactionDate = command.TransactionDate ?? DateTime.UtcNow,
-            DocType = command.DocType,
-            DocNo = docNo,
-            Description = command.Description,
-            Amount = command.Amount,
-            Direction = command.Direction,
-            BalanceAfter = newDebt,
-            CreatedByName = string.IsNullOrWhiteSpace(command.CreatedByName) ? "Hệ thống" : command.CreatedByName,
-            IdempotencyKey = command.IdempotencyKey,
-            PaymentMethod = paymentMethod,
-            ReferenceNo = string.IsNullOrWhiteSpace(command.ReferenceNo) ? null : command.ReferenceNo.Trim()
-        };
+            var ledger = new SupplierAPLedger
+            {
+                SupplierId = command.SupplierId,
+                TransactionDate = command.TransactionDate ?? DateTime.UtcNow,
+                DocType = command.DocType,
+                DocNo = docNo,
+                Description = command.Description,
+                Amount = command.Amount,
+                Direction = command.Direction,
+                BalanceAfter = newDebt,
+                CreatedByName = string.IsNullOrWhiteSpace(command.CreatedByName) ? "Hệ thống" : command.CreatedByName,
+                IdempotencyKey = command.IdempotencyKey,
+                PaymentMethod = paymentMethod,
+                ReferenceNo = string.IsNullOrWhiteSpace(command.ReferenceNo) ? null : command.ReferenceNo.Trim()
+            };
 
-        supplier.CurrentDebt = newDebt;
+            supplier.CurrentDebt = newDebt;
 
-        await _supplierRepository.AddLedgerAsync(ledger, cancellationToken);
-        var updatedAging = await ComputeAgingForSupplierAsync(supplier, ledger, cancellationToken);
-        supplier.OverdueDebt = updatedAging.TotalOverdue;
-        _supplierRepository.Update(supplier);
-        await _unitOfWork.SaveChangesAsync(cancellationToken);
+            await _supplierRepository.AddLedgerAsync(ledger, token);
+            var updatedAging = await ComputeAgingForSupplierAsync(supplier, ledger, token);
+            supplier.OverdueDebt = updatedAging.TotalOverdue;
+            _supplierRepository.Update(supplier);
+            await _unitOfWork.SaveChangesAsync(token);
 
-        return MapLedgerDto(ledger);
+            // Thanh toán tiền mặt / chuyển khoản → phiếu chi sổ quỹ (đồng bộ /cashbook)
+            var shouldPostCashbook =
+                command.DocType == APDocType.PaymentVoucher &&
+                command.Direction == -1 &&
+                command.PaymentSourceAccountId.HasValue &&
+                command.PaymentSourceType.HasValue &&
+                paymentMethod is "CASH" or "BANK_TRANSFER";
+
+            if (shouldPostCashbook)
+            {
+                if (_cashbookService == null)
+                {
+                    throw new BusinessException(
+                        "CASHBOOK_UNAVAILABLE",
+                        "Không thể ghi phiếu chi sổ quỹ vì dịch vụ quỹ chưa sẵn sàng. Vui lòng thử lại.");
+                }
+
+                var desc = string.IsNullOrWhiteSpace(command.Description)
+                    ? $"Thanh toán công nợ NCC {supplier.Name}"
+                    : command.Description.Trim();
+                var reference = string.IsNullOrWhiteSpace(ledger.ReferenceNo)
+                    ? ledger.DocNo
+                    : ledger.ReferenceNo!;
+
+                await _cashbookService.DisburseCashAsync(
+                    command.PaymentSourceAccountId!.Value,
+                    command.PaymentSourceType!.Value,
+                    command.Amount,
+                    "SUPPLIER_PAYMENT",
+                    ledger.Id,
+                    reference,
+                    desc,
+                    token);
+            }
+
+            return MapLedgerDto(ledger);
+        }, cancellationToken);
     }
 
     private async Task<string> GeneratePaymentDocNoAsync(CancellationToken cancellationToken)
@@ -800,22 +842,22 @@ public class SupplierService : ISupplierService
     }
 
     private static SupplierAPLedgerDto MapLedgerDto(SupplierAPLedger ledger) => new()
-    {
-        Id = ledger.Id,
-        SupplierId = ledger.SupplierId,
-        TransactionDate = ledger.TransactionDate,
-        DocType = ledger.DocType,
-        DocNo = ledger.DocNo,
-        Description = ledger.Description,
-        Amount = ledger.Amount,
-        Direction = ledger.Direction,
-        BalanceAfter = ledger.BalanceAfter,
-        CreatedByName = ledger.CreatedByName,
-        IdempotencyKey = ledger.IdempotencyKey,
+        {
+            Id = ledger.Id,
+            SupplierId = ledger.SupplierId,
+            TransactionDate = ledger.TransactionDate,
+            DocType = ledger.DocType,
+            DocNo = ledger.DocNo,
+            Description = ledger.Description,
+            Amount = ledger.Amount,
+            Direction = ledger.Direction,
+            BalanceAfter = ledger.BalanceAfter,
+            CreatedByName = ledger.CreatedByName,
+            IdempotencyKey = ledger.IdempotencyKey,
         PaymentMethod = ledger.PaymentMethod,
         ReferenceNo = ledger.ReferenceNo,
-        CreatedAt = ledger.CreatedAt
-    };
+            CreatedAt = ledger.CreatedAt
+        };
 
     public async Task<SupplierApSummaryDto> GetApSummaryAsync(Guid supplierId, CancellationToken cancellationToken = default)
     {
@@ -1232,9 +1274,9 @@ public class SupplierService : ISupplierService
         // Chỉ đồng bộ catalog Active sang BranchProducts khi phân bổ được tạo ở trạng thái Active (SBA-02)
         if (targetStatus == SupplierStatus.Active)
         {
-            foreach (var sup in suppliers)
-            {
-                await SyncActiveSupplierProductsToBranchAsync(sup.Id, command.BranchId, cancellationToken);
+        foreach (var sup in suppliers)
+        {
+            await SyncActiveSupplierProductsToBranchAsync(sup.Id, command.BranchId, cancellationToken);
             }
         }
 

@@ -967,6 +967,9 @@ public class CashbookService : ICashbookService
             return new EntryClassification("POS_SALE", FinancialNature.OtherIncome, CashbookTaxTreatment.TaxableRevenue);
         if (source is "DEBT" or "DEBT_REPAYMENT")
             return new EntryClassification("DEBT_COLLECTION", FinancialNature.OtherIncome, CashbookTaxTreatment.NonTaxableReceipt);
+        if (source is "SUPPLIER_PAYMENT" or "AP_PAYMENT")
+            // Thanh toán AP chỉ tất toán công nợ (BS), không ghi thêm OPEX — NonDeductible + Suspense
+            return new EntryClassification("SUPPLIER_PAYMENT", FinancialNature.Suspense, CashbookTaxTreatment.NonDeductibleExpense);
         return new EntryClassification("REVIEW_REQUIRED", FinancialNature.Suspense, CashbookTaxTreatment.ReviewRequired,
             $"Chưa có quy tắc phân loại tự động cho nguồn {sourceType}/{entryType}");
     }

@@ -206,6 +206,37 @@ public class RecordAPTransactionCommandValidator : AbstractValidator<RecordAPTra
 
         RuleFor(x => x.Description)
             .MaximumLength(500).WithMessage("Diễn giải tối đa 500 ký tự.");
+
+        // Thanh toán CASH/BANK_TRANSFER phải chọn tài khoản quỹ để sinh phiếu chi sổ quỹ
+        When(x =>
+                x.DocType == APDocType.PaymentVoucher &&
+                x.Direction == -1 &&
+                !string.IsNullOrWhiteSpace(x.PaymentMethod) &&
+                (x.PaymentMethod.Trim().Equals("CASH", StringComparison.OrdinalIgnoreCase) ||
+                 x.PaymentMethod.Trim().Equals("BANK_TRANSFER", StringComparison.OrdinalIgnoreCase)),
+            () =>
+            {
+                RuleFor(x => x.PaymentSourceAccountId)
+                    .NotEmpty()
+                    .WithMessage("Vui lòng chọn tài khoản quỹ nguồn để xuất chi thanh toán NCC.");
+
+                RuleFor(x => x.PaymentSourceType)
+                    .NotNull()
+                    .WithMessage("Loại tài khoản quỹ nguồn không được để trống.");
+
+                RuleFor(x => x)
+                    .Must(x =>
+                    {
+                        var method = x.PaymentMethod!.Trim().ToUpperInvariant();
+                        var type = x.PaymentSourceType!.Value;
+                        if (method == "CASH")
+                            return type is FinanceAccountType.Till or FinanceAccountType.Safe;
+                        if (method == "BANK_TRANSFER")
+                            return type == FinanceAccountType.Bank;
+                        return true;
+                    })
+                    .WithMessage("Hình thức thanh toán không khớp loại tài khoản quỹ (CASH → Till/Safe, BANK_TRANSFER → Bank).");
+            });
     }
 }
 
