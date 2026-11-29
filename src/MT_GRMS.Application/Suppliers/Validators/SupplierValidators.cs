@@ -22,12 +22,11 @@ public class CreateSupplierCommandValidator : AbstractValidator<CreateSupplierCo
         RuleFor(x => x.Status)
             .IsInEnum().WithMessage("Trạng thái nhà cung cấp không hợp lệ.");
 
-        When(x => !string.IsNullOrWhiteSpace(x.Email), () =>
-        {
-            RuleFor(x => x.Email)
-                .EmailAddress().WithMessage("Địa chỉ email không hợp lệ.")
-                .MaximumLength(150).WithMessage("Email tối đa 150 ký tự.");
-        });
+        RuleFor(x => x.Email)
+            .NotEmpty().WithMessage("Email không được để trống.")
+            .Must(x => !string.IsNullOrWhiteSpace(x)).WithMessage("Email không được chỉ chứa khoảng trắng.")
+            .EmailAddress().WithMessage("Địa chỉ email không hợp lệ.")
+            .MaximumLength(150).WithMessage("Email tối đa 150 ký tự.");
 
         When(x => !string.IsNullOrWhiteSpace(x.TaxCode), () =>
         {
@@ -81,12 +80,11 @@ public class UpdateBasicSupplierCommandValidator : AbstractValidator<UpdateBasic
                 .MaximumLength(300).WithMessage("Địa chỉ không vượt quá 300 ký tự.");
         });
 
-        When(x => !string.IsNullOrWhiteSpace(x.Email), () =>
-        {
-            RuleFor(x => x.Email)
-                .EmailAddress().WithMessage("Địa chỉ email không hợp lệ.")
-                .MaximumLength(150).WithMessage("Email tối đa 150 ký tự.");
-        });
+        RuleFor(x => x.Email)
+            .NotEmpty().WithMessage("Email không được để trống.")
+            .Must(x => !string.IsNullOrWhiteSpace(x)).WithMessage("Email không được chỉ chứa khoảng trắng.")
+            .EmailAddress().WithMessage("Địa chỉ email không hợp lệ.")
+            .MaximumLength(150).WithMessage("Email tối đa 150 ký tự.");
 
         When(x => !string.IsNullOrWhiteSpace(x.Notes), () =>
         {
@@ -161,12 +159,11 @@ public class UpdateSupplierCommandValidator : AbstractValidator<UpdateSupplierCo
                 .IsInEnum().WithMessage("Trạng thái nhà cung cấp không hợp lệ.");
         });
 
-        When(x => !string.IsNullOrWhiteSpace(x.Email), () =>
-        {
-            RuleFor(x => x.Email)
-                .EmailAddress().WithMessage("Địa chỉ email không hợp lệ.")
-                .MaximumLength(150).WithMessage("Email tối đa 150 ký tự.");
-        });
+        RuleFor(x => x.Email)
+            .NotEmpty().WithMessage("Email không được để trống.")
+            .Must(x => !string.IsNullOrWhiteSpace(x)).WithMessage("Email không được chỉ chứa khoảng trắng.")
+            .EmailAddress().WithMessage("Địa chỉ email không hợp lệ.")
+            .MaximumLength(150).WithMessage("Email tối đa 150 ký tự.");
 
         RuleFor(x => x.PaymentTermDays)
             .GreaterThanOrEqualTo(0).WithMessage("Hạn thanh toán nợ phải lớn hơn hoặc bằng 0.");
