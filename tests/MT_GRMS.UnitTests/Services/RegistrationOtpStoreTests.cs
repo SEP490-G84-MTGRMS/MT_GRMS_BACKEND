@@ -1,10 +1,8 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
-using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Memory;
 using MT_GRMS.Application.Auth;
-using MT_GRMS.Application.Common;
-using MT_GRMS.Infrastructure.Persistence;
 using MT_GRMS.Infrastructure.Services;
 using Xunit;
 
@@ -12,29 +10,11 @@ namespace MT_GRMS.UnitTests.Services;
 
 public class RegistrationOtpStoreTests
 {
-    private class FakeTenantContext : ITenantContext
-    {
-        public string CurrentTenantId { get; set; } = "tenant-01";
-        public Guid CurrentUserId { get; set; } = Guid.NewGuid();
-        public Guid? CurrentBranchId { get; set; } = null;
-        public string CurrentRole { get; set; } = "ADMIN";
-        public void SetContext(string tenantId, Guid userId, Guid? branchId) { }
-        public void SetRole(string? role) { }
-    }
-
-    private static AppDbContext CreateDbContext()
-    {
-        var options = new DbContextOptionsBuilder<AppDbContext>()
-            .UseInMemoryDatabase(databaseName: $"RegOtpDb_{Guid.NewGuid()}")
-            .Options;
-        return new AppDbContext(options, new FakeTenantContext());
-    }
-
     [Fact]
     public async Task RegistrationOtpStore_Lifecycle_InMemory_ShouldWork()
     {
-        using var db = CreateDbContext();
-        var store = new RegistrationOtpStore(db);
+        using var cache = new MemoryCache(new MemoryCacheOptions());
+        var store = new RegistrationOtpStore(cache);
         var cancellationToken = CancellationToken.None;
 
         var email = "register@testmart.vn";
@@ -151,5 +131,38 @@ public class RegistrationOtpStoreTests
 
         await store.RemoveAsync(challengeId4, cancellationToken);
         Assert.Null(await store.GetAsync(challengeId4, "rem@test.com", cancellationToken));
+
+        // 9. Login 2FA OTP lifecycle
+        var loginState = new LoginOtpState("tok-login-1", "usr-1", "SHOP1", "123456", now.AddMinutes(5));
+        await store.SetLoginOtpAsync(loginState, cancellationToken);
+        Assert.Equal("123456", (await store.GetLoginOtpAsync("tok-login-1", cancellationToken))?.OtpCode);
+        Assert.Equal(1, await store.IncrementLoginOtpFailureOrRemoveAsync("tok-login-1", 2, cancellationToken));
+        Assert.Equal(2, await store.IncrementLoginOtpFailureOrRemoveAsync("tok-login-1", 2, cancellationToken));
+        Assert.Null(await store.GetLoginOtpAsync("tok-login-1", cancellationToken));
+
+        // 10. Two-Factor Settings OTP lifecycle (one-time take)
+        var twoFaState = new TwoFactorSettingsOtpState("tok-2fa-1", "usr-1", true, "654321", now.AddMinutes(5));
+        await store.SetTwoFactorSettingsOtpAsync(twoFaState, cancellationToken);
+        var taken = await store.TakeTwoFactorSettingsOtpAsync("tok-2fa-1", cancellationToken);
+        Assert.NotNull(taken);
+        Assert.Equal("654321", taken!.OtpCode);
+        Assert.Null(await store.TakeTwoFactorSettingsOtpAsync("tok-2fa-1", cancellationToken));
+
+        // 11. Password Reset OTP lifecycle (5-minute TTL)
+        var pwdState = new PasswordResetOtpState("usr-pwd-1", "hash-pwd", now.AddMinutes(5));
+        await store.SetPasswordResetOtpAsync(pwdState, cancellationToken);
+        Assert.Equal("hash-pwd", (await store.GetPasswordResetOtpAsync("usr-pwd-1", cancellationToken))?.OtpHash);
+        Assert.Equal(1, await store.IncrementPasswordResetOtpFailureOrRemoveAsync("usr-pwd-1", 2, cancellationToken));
+        Assert.Equal(2, await store.IncrementPasswordResetOtpFailureOrRemoveAsync("usr-pwd-1", 2, cancellationToken));
+        Assert.Null(await store.GetPasswordResetOtpAsync("usr-pwd-1", cancellationToken));
+
+        // 12. OTP Send Rate-Limiting in IMemoryCache
+        var window = TimeSpan.FromMinutes(10);
+        for (var i = 0; i < 5; i++)
+        {
+            Assert.True(store.TryAcquireSendSlot("rate@test.com", 5, window, now.AddSeconds(i)));
+        }
+        Assert.False(store.TryAcquireSendSlot("rate@test.com", 5, window, now.AddMinutes(2)));
+        Assert.True(store.TryAcquireSendSlot("rate@test.com", 5, window, now.AddMinutes(11)));
     }
 }

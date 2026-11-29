@@ -1,243 +1,383 @@
-using System.Collections.Concurrent;
-using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Memory;
 using MT_GRMS.Application.Auth;
-using MT_GRMS.Infrastructure.Persistence;
 
 namespace MT_GRMS.Infrastructure.Services;
 
-public sealed class RegistrationOtpChallenge
+public sealed class RegistrationOtpStore(IMemoryCache cache) : IRegistrationOtpStore
 {
-    public string Key { get; set; } = string.Empty;
-    public string NormalizedEmail { get; set; } = string.Empty;
-    public string OtpHash { get; set; } = string.Empty;
-    public string Intent { get; set; } = "ANY";
-    public string RequestFingerprint { get; set; } = string.Empty;
-    public string State { get; set; } = RegistrationOtpStates.Pending;
-    public string? ReservedByIdempotencyKey { get; set; }
-    public DateTime ExpiresAtUtc { get; set; }
-    public int FailedAttempts { get; set; }
-    public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
-    public DateTime UpdatedAtUtc { get; set; } = DateTime.UtcNow;
-}
+    private readonly object _sync = new();
 
-public sealed class RegistrationOtpStore(AppDbContext db) : IRegistrationOtpStore
-{
-    private static readonly ConcurrentDictionary<string, SemaphoreSlim> InMemoryLocks = new();
+    private static string ChallengeKey(string challengeId) => $"reg-otp:challenge:{challengeId}";
+    private static string EmailKey(string normalizedEmail) => $"reg-otp:email:{normalizedEmail}";
+    private static string LoginOtpKey(string tempToken) => $"login-otp:{tempToken}";
+    private static string TwoFactorSettingsKey(string token) => $"2fa-settings-otp:{token}";
+    private static string PasswordResetKey(string userId) => $"pwd-reset-otp:{userId}";
+    private static string SendRateLimitKey(string identifier) => $"otp-send-rate:{identifier}";
 
-    public async Task CreateAsync(RegistrationOtpState state, CancellationToken cancellationToken)
+    // =========================================================================
+    // 1. Registration OTP
+    // =========================================================================
+
+    public Task CreateAsync(RegistrationOtpState state, CancellationToken cancellationToken)
     {
-        var now = DateTime.UtcNow;
-        if (db.Database.IsRelational())
+        var expiresAt = EnsureUtc(state.ExpiresAtUtc);
+        lock (_sync)
         {
-            await db.Set<RegistrationOtpChallenge>()
-                .Where(x => x.NormalizedEmail == state.NormalizedEmail && x.State != RegistrationOtpStates.Consumed)
-                .ExecuteDeleteAsync(cancellationToken);
-        }
-        else
-        {
-            var existing = await db.Set<RegistrationOtpChallenge>()
-                .Where(x => x.NormalizedEmail == state.NormalizedEmail && x.State != RegistrationOtpStates.Consumed)
-                .ToListAsync(cancellationToken);
-            if (existing.Count > 0)
+            if (cache.TryGetValue(EmailKey(state.NormalizedEmail), out string? oldChallengeId)
+                && !string.IsNullOrWhiteSpace(oldChallengeId)
+                && cache.TryGetValue(ChallengeKey(oldChallengeId), out RegistrationOtpState? oldState)
+                && oldState != null
+                && oldState.State != RegistrationOtpStates.Consumed)
             {
-                db.RemoveRange(existing);
+                cache.Remove(ChallengeKey(oldChallengeId));
+            }
+
+            if (expiresAt <= DateTimeOffset.UtcNow)
+            {
+                cache.Remove(EmailKey(state.NormalizedEmail));
+                return Task.CompletedTask;
+            }
+
+            var options = new MemoryCacheEntryOptions { AbsoluteExpiration = expiresAt };
+            cache.Set(ChallengeKey(state.ChallengeId), state, options);
+            cache.Set(EmailKey(state.NormalizedEmail), state.ChallengeId, options);
+        }
+
+        return Task.CompletedTask;
+    }
+
+    public Task<RegistrationOtpState?> GetAsync(string? challengeId, string normalizedEmail, CancellationToken cancellationToken)
+    {
+        lock (_sync)
+        {
+            if (!string.IsNullOrWhiteSpace(challengeId))
+            {
+                cache.TryGetValue(ChallengeKey(challengeId), out RegistrationOtpState? found);
+                return Task.FromResult(found);
+            }
+
+            if (cache.TryGetValue(EmailKey(normalizedEmail), out string? activeChallengeId)
+                && !string.IsNullOrWhiteSpace(activeChallengeId)
+                && cache.TryGetValue(ChallengeKey(activeChallengeId), out RegistrationOtpState? activeState)
+                && activeState != null
+                && activeState.State != RegistrationOtpStates.Consumed)
+            {
+                return Task.FromResult<RegistrationOtpState?>(activeState);
+            }
+
+            return Task.FromResult<RegistrationOtpState?>(null);
+        }
+    }
+
+    public Task<bool> TryReserveAsync(string challengeId, string idempotencyKey, DateTime utcNow, CancellationToken cancellationToken)
+    {
+        lock (_sync)
+        {
+            if (!cache.TryGetValue(ChallengeKey(challengeId), out RegistrationOtpState? row)
+                || row == null
+                || row.ExpiresAtUtc <= utcNow)
+            {
+                return Task.FromResult(false);
+            }
+
+            if (row.State == RegistrationOtpStates.Pending
+                || (row.State == RegistrationOtpStates.Reserved && row.ReservedByIdempotencyKey == idempotencyKey))
+            {
+                var updated = row with
+                {
+                    State = RegistrationOtpStates.Reserved,
+                    ReservedByIdempotencyKey = idempotencyKey
+                };
+                SetWithExpiration(ChallengeKey(challengeId), updated, row.ExpiresAtUtc);
+                return Task.FromResult(true);
+            }
+
+            return Task.FromResult(false);
+        }
+    }
+
+    public Task ReleaseReservationAsync(string challengeId, string idempotencyKey, DateTime utcNow, CancellationToken cancellationToken)
+    {
+        lock (_sync)
+        {
+            if (cache.TryGetValue(ChallengeKey(challengeId), out RegistrationOtpState? row)
+                && row != null
+                && row.State == RegistrationOtpStates.Reserved
+                && row.ReservedByIdempotencyKey == idempotencyKey
+                && row.ExpiresAtUtc > utcNow)
+            {
+                var updated = row with
+                {
+                    State = RegistrationOtpStates.Pending,
+                    ReservedByIdempotencyKey = null
+                };
+                SetWithExpiration(ChallengeKey(challengeId), updated, row.ExpiresAtUtc);
             }
         }
 
-        db.Add(new RegistrationOtpChallenge
-        {
-            Key = state.ChallengeId,
-            NormalizedEmail = state.NormalizedEmail,
-            OtpHash = state.OtpHash,
-            Intent = state.Intent,
-            RequestFingerprint = state.RequestFingerprint,
-            State = state.State,
-            ReservedByIdempotencyKey = state.ReservedByIdempotencyKey,
-            ExpiresAtUtc = state.ExpiresAtUtc,
-            FailedAttempts = state.FailedAttempts,
-            CreatedAtUtc = now,
-            UpdatedAtUtc = now
-        });
-
-        await db.SaveChangesAsync(cancellationToken);
+        return Task.CompletedTask;
     }
 
-    public async Task<RegistrationOtpState?> GetAsync(string? challengeId, string normalizedEmail, CancellationToken cancellationToken)
+    public Task ConsumeAsync(string challengeId, string idempotencyKey, CancellationToken cancellationToken)
     {
-        RegistrationOtpChallenge? row;
-        if (!string.IsNullOrWhiteSpace(challengeId))
+        lock (_sync)
         {
-            row = await db.Set<RegistrationOtpChallenge>()
-                .AsNoTracking()
-                .SingleOrDefaultAsync(x => x.Key == challengeId, cancellationToken);
-        }
-        else
-        {
-            row = await db.Set<RegistrationOtpChallenge>()
-                .AsNoTracking()
-                .Where(x => x.NormalizedEmail == normalizedEmail && x.State != RegistrationOtpStates.Consumed)
-                .OrderByDescending(x => x.CreatedAtUtc)
-                .FirstOrDefaultAsync(cancellationToken);
+            if (cache.TryGetValue(ChallengeKey(challengeId), out RegistrationOtpState? row)
+                && row != null
+                && row.State == RegistrationOtpStates.Reserved
+                && row.ReservedByIdempotencyKey == idempotencyKey)
+            {
+                var consumed = row with { State = RegistrationOtpStates.Consumed };
+                SetWithExpiration(ChallengeKey(challengeId), consumed, row.ExpiresAtUtc);
+
+                if (cache.TryGetValue(EmailKey(row.NormalizedEmail), out string? activeId)
+                    && string.Equals(activeId, challengeId, StringComparison.Ordinal))
+                {
+                    cache.Remove(EmailKey(row.NormalizedEmail));
+                }
+            }
         }
 
-        return row == null ? null : ToState(row);
+        return Task.CompletedTask;
     }
 
-    public async Task<bool> TryReserveAsync(string challengeId, string idempotencyKey, DateTime utcNow, CancellationToken cancellationToken)
+    public Task<int> IncrementFailureOrRemoveAsync(string challengeId, int maxAttempts, CancellationToken cancellationToken)
     {
-        if (db.Database.IsRelational())
+        lock (_sync)
         {
-            var updated = await db.Set<RegistrationOtpChallenge>()
-                .Where(x => x.Key == challengeId &&
-                            x.ExpiresAtUtc > utcNow &&
-                            (x.State == RegistrationOtpStates.Pending ||
-                             (x.State == RegistrationOtpStates.Reserved && x.ReservedByIdempotencyKey == idempotencyKey)))
-                .ExecuteUpdateAsync(setters => setters
-                    .SetProperty(x => x.State, RegistrationOtpStates.Reserved)
-                    .SetProperty(x => x.ReservedByIdempotencyKey, idempotencyKey)
-                    .SetProperty(x => x.UpdatedAtUtc, utcNow), cancellationToken);
+            if (!cache.TryGetValue(ChallengeKey(challengeId), out RegistrationOtpState? row) || row == null)
+            {
+                return Task.FromResult(maxAttempts);
+            }
 
-            return updated == 1;
+            var next = row.FailedAttempts + 1;
+            if (next >= maxAttempts)
+            {
+                RemoveEntryUnsafe(challengeId, row.NormalizedEmail);
+            }
+            else
+            {
+                SetWithExpiration(ChallengeKey(challengeId), row with { FailedAttempts = next }, row.ExpiresAtUtc);
+            }
+
+            return Task.FromResult(next);
+        }
+    }
+
+    public Task RemoveAsync(string challengeId, CancellationToken cancellationToken)
+    {
+        lock (_sync)
+        {
+            cache.TryGetValue(ChallengeKey(challengeId), out RegistrationOtpState? row);
+            RemoveEntryUnsafe(challengeId, row?.NormalizedEmail);
         }
 
-        var gate = InMemoryLocks.GetOrAdd(challengeId, _ => new SemaphoreSlim(1, 1));
-        await gate.WaitAsync(cancellationToken);
-        try
+        return Task.CompletedTask;
+    }
+
+    // =========================================================================
+    // 2. Login 2FA OTP
+    // =========================================================================
+
+    public Task SetLoginOtpAsync(LoginOtpState state, CancellationToken cancellationToken)
+    {
+        lock (_sync)
         {
-            var row = await db.Set<RegistrationOtpChallenge>().SingleOrDefaultAsync(x => x.Key == challengeId, cancellationToken);
-            if (row == null || row.ExpiresAtUtc <= utcNow)
+            SetWithExpiration(LoginOtpKey(state.TempToken), state, state.ExpiresAtUtc);
+        }
+        return Task.CompletedTask;
+    }
+
+    public Task<LoginOtpState?> GetLoginOtpAsync(string tempToken, CancellationToken cancellationToken)
+    {
+        lock (_sync)
+        {
+            cache.TryGetValue(LoginOtpKey(tempToken), out LoginOtpState? found);
+            return Task.FromResult(found);
+        }
+    }
+
+    public Task<int> IncrementLoginOtpFailureOrRemoveAsync(string tempToken, int maxAttempts, CancellationToken cancellationToken)
+    {
+        lock (_sync)
+        {
+            var key = LoginOtpKey(tempToken);
+            if (!cache.TryGetValue(key, out LoginOtpState? entry) || entry == null)
+            {
+                return Task.FromResult(maxAttempts);
+            }
+
+            var next = entry.FailedAttempts + 1;
+            if (next >= maxAttempts)
+            {
+                cache.Remove(key);
+            }
+            else
+            {
+                SetWithExpiration(key, entry with { FailedAttempts = next }, entry.ExpiresAtUtc);
+            }
+
+            return Task.FromResult(next);
+        }
+    }
+
+    public Task RemoveLoginOtpAsync(string tempToken, CancellationToken cancellationToken)
+    {
+        lock (_sync)
+        {
+            cache.Remove(LoginOtpKey(tempToken));
+        }
+        return Task.CompletedTask;
+    }
+
+    // =========================================================================
+    // 3. Two-Factor Settings OTP
+    // =========================================================================
+
+    public Task SetTwoFactorSettingsOtpAsync(TwoFactorSettingsOtpState state, CancellationToken cancellationToken)
+    {
+        lock (_sync)
+        {
+            SetWithExpiration(TwoFactorSettingsKey(state.Token), state, state.ExpiresAtUtc);
+        }
+        return Task.CompletedTask;
+    }
+
+    public Task<TwoFactorSettingsOtpState?> TakeTwoFactorSettingsOtpAsync(string token, CancellationToken cancellationToken)
+    {
+        lock (_sync)
+        {
+            var key = TwoFactorSettingsKey(token);
+            cache.TryGetValue(key, out TwoFactorSettingsOtpState? entry);
+            if (entry != null)
+            {
+                cache.Remove(key);
+            }
+            return Task.FromResult(entry);
+        }
+    }
+
+    public Task RemoveTwoFactorSettingsOtpAsync(string token, CancellationToken cancellationToken)
+    {
+        lock (_sync)
+        {
+            cache.Remove(TwoFactorSettingsKey(token));
+        }
+        return Task.CompletedTask;
+    }
+
+    // =========================================================================
+    // 4. Password Reset OTP
+    // =========================================================================
+
+    public Task SetPasswordResetOtpAsync(PasswordResetOtpState state, CancellationToken cancellationToken)
+    {
+        lock (_sync)
+        {
+            SetWithExpiration(PasswordResetKey(state.UserId), state, state.ExpiresAtUtc);
+        }
+        return Task.CompletedTask;
+    }
+
+    public Task<PasswordResetOtpState?> GetPasswordResetOtpAsync(string userId, CancellationToken cancellationToken)
+    {
+        lock (_sync)
+        {
+            cache.TryGetValue(PasswordResetKey(userId), out PasswordResetOtpState? entry);
+            return Task.FromResult(entry);
+        }
+    }
+
+    public Task<int> IncrementPasswordResetOtpFailureOrRemoveAsync(string userId, int maxAttempts, CancellationToken cancellationToken)
+    {
+        lock (_sync)
+        {
+            var key = PasswordResetKey(userId);
+            if (!cache.TryGetValue(key, out PasswordResetOtpState? entry) || entry == null)
+            {
+                return Task.FromResult(maxAttempts);
+            }
+
+            var next = entry.FailedAttempts + 1;
+            if (next >= maxAttempts)
+            {
+                cache.Remove(key);
+            }
+            else
+            {
+                SetWithExpiration(key, entry with { FailedAttempts = next }, entry.ExpiresAtUtc);
+            }
+
+            return Task.FromResult(next);
+        }
+    }
+
+    public Task RemovePasswordResetOtpAsync(string userId, CancellationToken cancellationToken)
+    {
+        lock (_sync)
+        {
+            cache.Remove(PasswordResetKey(userId));
+        }
+        return Task.CompletedTask;
+    }
+
+    // =========================================================================
+    // 5. OTP Send Rate-Limiting
+    // =========================================================================
+
+    public bool TryAcquireSendSlot(string identifier, int maxAttempts, TimeSpan window, DateTime utcNow)
+    {
+        lock (_sync)
+        {
+            var key = SendRateLimitKey(identifier);
+            if (!cache.TryGetValue(key, out Queue<DateTime>? queue) || queue == null)
+            {
+                queue = new Queue<DateTime>();
+            }
+
+            while (queue.Count > 0 && utcNow - queue.Peek() > window)
+            {
+                queue.Dequeue();
+            }
+
+            if (queue.Count >= maxAttempts)
+            {
                 return false;
-
-            if (row.State == RegistrationOtpStates.Pending ||
-                (row.State == RegistrationOtpStates.Reserved && row.ReservedByIdempotencyKey == idempotencyKey))
-            {
-                row.State = RegistrationOtpStates.Reserved;
-                row.ReservedByIdempotencyKey = idempotencyKey;
-                row.UpdatedAtUtc = utcNow;
-                await db.SaveChangesAsync(cancellationToken);
-                return true;
             }
 
-            return false;
-        }
-        finally
-        {
-            gate.Release();
+            queue.Enqueue(utcNow);
+            SetWithExpiration(key, queue, utcNow.Add(window));
+            return true;
         }
     }
 
-    public async Task ReleaseReservationAsync(string challengeId, string idempotencyKey, DateTime utcNow, CancellationToken cancellationToken)
+    // =========================================================================
+    // Helpers
+    // =========================================================================
+
+    private void RemoveEntryUnsafe(string challengeId, string? normalizedEmail)
     {
-        if (db.Database.IsRelational())
+        cache.Remove(ChallengeKey(challengeId));
+        if (!string.IsNullOrWhiteSpace(normalizedEmail)
+            && cache.TryGetValue(EmailKey(normalizedEmail), out string? activeId)
+            && string.Equals(activeId, challengeId, StringComparison.Ordinal))
         {
-            await db.Set<RegistrationOtpChallenge>()
-                .Where(x => x.Key == challengeId &&
-                            x.State == RegistrationOtpStates.Reserved &&
-                            x.ReservedByIdempotencyKey == idempotencyKey &&
-                            x.ExpiresAtUtc > utcNow)
-                .ExecuteUpdateAsync(setters => setters
-                    .SetProperty(x => x.State, RegistrationOtpStates.Pending)
-                    .SetProperty(x => x.ReservedByIdempotencyKey, (string?)null)
-                    .SetProperty(x => x.UpdatedAtUtc, utcNow), cancellationToken);
+            cache.Remove(EmailKey(normalizedEmail));
+        }
+    }
+
+    private void SetWithExpiration<T>(string key, T value, DateTime expiresAtUtc)
+    {
+        var expiresAt = EnsureUtc(expiresAtUtc);
+        if (expiresAt <= DateTimeOffset.UtcNow)
+        {
+            cache.Remove(key);
             return;
         }
 
-        var gate = InMemoryLocks.GetOrAdd(challengeId, _ => new SemaphoreSlim(1, 1));
-        await gate.WaitAsync(cancellationToken);
-        try
-        {
-            var row = await db.Set<RegistrationOtpChallenge>().SingleOrDefaultAsync(x => x.Key == challengeId, cancellationToken);
-            if (row != null &&
-                row.State == RegistrationOtpStates.Reserved &&
-                row.ReservedByIdempotencyKey == idempotencyKey &&
-                row.ExpiresAtUtc > utcNow)
-            {
-                row.State = RegistrationOtpStates.Pending;
-                row.ReservedByIdempotencyKey = null;
-                row.UpdatedAtUtc = utcNow;
-                await db.SaveChangesAsync(cancellationToken);
-            }
-        }
-        finally
-        {
-            gate.Release();
-        }
+        cache.Set(key, value, new MemoryCacheEntryOptions { AbsoluteExpiration = expiresAt });
     }
 
-    public async Task ConsumeAsync(string challengeId, string idempotencyKey, CancellationToken cancellationToken)
-    {
-        var now = DateTime.UtcNow;
-        if (db.Database.IsRelational())
-        {
-            await db.Set<RegistrationOtpChallenge>()
-                .Where(x => x.Key == challengeId &&
-                            x.State == RegistrationOtpStates.Reserved &&
-                            x.ReservedByIdempotencyKey == idempotencyKey)
-                .ExecuteUpdateAsync(setters => setters
-                    .SetProperty(x => x.State, RegistrationOtpStates.Consumed)
-                    .SetProperty(x => x.UpdatedAtUtc, now), cancellationToken);
-            return;
-        }
-
-        var gate = InMemoryLocks.GetOrAdd(challengeId, _ => new SemaphoreSlim(1, 1));
-        await gate.WaitAsync(cancellationToken);
-        try
-        {
-            var row = await db.Set<RegistrationOtpChallenge>().SingleOrDefaultAsync(x => x.Key == challengeId, cancellationToken);
-            if (row != null && row.State == RegistrationOtpStates.Reserved && row.ReservedByIdempotencyKey == idempotencyKey)
-            {
-                row.State = RegistrationOtpStates.Consumed;
-                row.UpdatedAtUtc = now;
-                await db.SaveChangesAsync(cancellationToken);
-            }
-        }
-        finally
-        {
-            gate.Release();
-        }
-    }
-
-    public async Task<int> IncrementFailureOrRemoveAsync(string challengeId, int maxAttempts, CancellationToken cancellationToken)
-    {
-        var row = await db.Set<RegistrationOtpChallenge>().SingleOrDefaultAsync(x => x.Key == challengeId, cancellationToken);
-        if (row == null) return maxAttempts;
-
-        row.FailedAttempts += 1;
-        row.UpdatedAtUtc = DateTime.UtcNow;
-        if (row.FailedAttempts >= maxAttempts)
-        {
-            db.Remove(row);
-        }
-
-        await db.SaveChangesAsync(cancellationToken);
-        return row.FailedAttempts;
-    }
-
-    public async Task RemoveAsync(string challengeId, CancellationToken cancellationToken)
-    {
-        if (db.Database.IsRelational())
-        {
-            await db.Set<RegistrationOtpChallenge>().Where(x => x.Key == challengeId).ExecuteDeleteAsync(cancellationToken);
-            return;
-        }
-
-        var row = await db.Set<RegistrationOtpChallenge>().SingleOrDefaultAsync(x => x.Key == challengeId, cancellationToken);
-        if (row != null)
-        {
-            db.Remove(row);
-            await db.SaveChangesAsync(cancellationToken);
-        }
-    }
-
-    private static RegistrationOtpState ToState(RegistrationOtpChallenge row)
-        => new(
-            row.Key,
-            row.NormalizedEmail,
-            row.OtpHash,
-            row.Intent,
-            row.RequestFingerprint,
-            row.State,
-            row.ReservedByIdempotencyKey,
-            row.ExpiresAtUtc,
-            row.FailedAttempts);
+    private static DateTimeOffset EnsureUtc(DateTime dt)
+        => new(dt.Kind == DateTimeKind.Utc ? dt : DateTime.SpecifyKind(dt, DateTimeKind.Utc));
 }

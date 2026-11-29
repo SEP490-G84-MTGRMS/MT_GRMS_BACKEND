@@ -49,7 +49,7 @@ public class WalletServiceTests
     }
 
     [Fact]
-    public async Task CreateTopupOrder_ValidAmount_ReturnsOrderResponseAndPersistsPendingOrder()
+    public async Task CreateTopupOrder_ValidAmount_ReturnsFixedReusableCodeWithoutPendingRow()
     {
         // Arrange
         using var context = CreateInMemoryDbContext();
@@ -69,20 +69,44 @@ public class WalletServiceTests
         // Act
         var result = await service.CreateTopupOrderAsync("tenant-001", new CreateTopupOrderRequest(1000000));
 
-        // Assert
+        // Assert: mã chuyển khoản cố định, không chứa dấu '-' để không bị ngân hàng tách/xóa ký tự
         Assert.NotNull(result);
         Assert.Equal(1000000, result.Amount);
-        Assert.Contains("WAL", result.TransferContent);
+        Assert.Equal("WAL MDRETAIL01", result.TransferContent);
+        Assert.StartsWith("FIXED-", result.OrderCode);
         Assert.Contains("https://qr.sepay.vn/img", result.QrUrl);
+        Assert.Contains("des=WAL%20MDRETAIL01", result.QrUrl);
 
-        var savedOrder = await context.WalletTransactions.SingleAsync(o => o.OrderCode == result.OrderCode);
-        Assert.NotNull(savedOrder);
-        Assert.Equal("PENDING", savedOrder.Status);
-        Assert.Equal("tenant-001", savedOrder.TenantId);
+        // Không sinh bản ghi PENDING rác trong DB khi mới mở modal QR
+        Assert.Empty(await context.WalletTransactions.ToListAsync());
         Assert.Equal("PENDING", (await service.GetTopupOrderStatusAsync("tenant-001", result.OrderCode))!.Status);
         Assert.Null(await service.GetTopupOrderStatusAsync("other-tenant", result.OrderCode));
-        Assert.Empty(await service.GetWalletTransactionsAsync("tenant-001"));
-        Assert.Equal(0, (await service.GetWalletBalanceAsync("tenant-001")).TotalTopup);
+
+        // Chuyển khoản lần 1 với mã cố định -> cộng tiền thành công và polling trả COMPLETED
+        var firstTransfer = await service.ProcessSepayWebhookAsync(new SepayWebhookPayload
+        {
+            Id = 5001,
+            TransferType = "in",
+            TransferAmount = 1000000,
+            Content = "NGUYEN VAN A chuyen tien WAL MDRETAIL01",
+            ReferenceCode = "FT_FIXED_01"
+        });
+        Assert.True(firstTransfer.Success);
+        Assert.Equal(1500000, (await context.Tenants.FindAsync("tenant-001"))!.WalletBalance);
+        Assert.Equal("COMPLETED", (await service.GetTopupOrderStatusAsync("tenant-001", result.OrderCode))!.Status);
+
+        // Chuyển khoản lần 2 dùng lại đúng mã cố định đó -> vẫn cộng tiền bình thường, không rơi vào REVIEW
+        var secondTransfer = await service.ProcessSepayWebhookAsync(new SepayWebhookPayload
+        {
+            Id = 5002,
+            TransferType = "in",
+            TransferAmount = 200000,
+            Content = "WAL MDRETAIL01 nap them",
+            ReferenceCode = "FT_FIXED_02"
+        });
+        Assert.True(secondTransfer.Success);
+        Assert.Equal(1700000, (await context.Tenants.FindAsync("tenant-001"))!.WalletBalance);
+        Assert.Equal(2, (await service.GetWalletTransactionsAsync("tenant-001")).Count);
     }
 
     [Fact]
@@ -451,10 +475,12 @@ public class WalletServiceTests
         Assert.False(resNoTenant.Success);
 
         // Tenant found via candidate code matching Tenant.Code
-        var tenant = new Tenant { Id = "tenant-code-01", Code = "STORE99", WalletBalance = 0 };
-        context.Tenants.Add(tenant);
+        var tenant = new Tenant { Id = "tenant-code-01", Code = "STORE-99", WalletBalance = 0 };
+        var tenantEmptyCode = new Tenant { Id = "tenant-empty-02", Code = "", WalletBalance = 0 };
+        context.Tenants.AddRange(tenant, tenantEmptyCode);
         await context.SaveChangesAsync();
 
+        // 1) Ngân hàng gửi mã chuẩn đã loại bỏ dấu gạch (WAL STORE99)
         var payloadStore = new SepayWebhookPayload
         {
             Id = 2,
@@ -466,6 +492,33 @@ public class WalletServiceTests
         var resStore = await service.ProcessSepayWebhookAsync(payloadStore);
         Assert.True(resStore.Success);
         Assert.Equal("tenant-code-01", resStore.TenantId);
+
+        // 2) Khách tự gõ dấu '-' và ngân hàng biến thành khoảng trắng (WAL STORE 99)
+        var payloadSpaceSplit = new SepayWebhookPayload
+        {
+            Id = 3,
+            TransferType = "in",
+            TransferAmount = 150000,
+            Content = "MBVCB.99812.WAL STORE 99 chuyen khoan",
+            ReferenceCode = "FT_SPACE_SPLIT"
+        };
+        var resSpaceSplit = await service.ProcessSepayWebhookAsync(payloadSpaceSplit);
+        Assert.True(resSpaceSplit.Success);
+        Assert.Equal("tenant-code-01", resSpaceSplit.TenantId);
+
+        // 3) Dự phòng khi Tenant.Code rỗng -> khớp theo mã chuẩn hóa từ Tenant.Id
+        var emptyOrder = await service.CreateTopupOrderAsync("tenant-empty-02", new CreateTopupOrderRequest(100000));
+        Assert.Equal("WAL TENANTEMPTY02", emptyOrder.TransferContent);
+        var resEmptyCode = await service.ProcessSepayWebhookAsync(new SepayWebhookPayload
+        {
+            Id = 4,
+            TransferType = "in",
+            TransferAmount = 100000,
+            Content = emptyOrder.TransferContent,
+            ReferenceCode = "FT_EMPTY_CODE"
+        });
+        Assert.True(resEmptyCode.Success);
+        Assert.Equal("tenant-empty-02", resEmptyCode.TenantId);
     }
 
     [Fact]
