@@ -543,5 +543,78 @@ public class SupplierDirectVisitServiceTests
         var updatedStock = await db.BranchStocks.FirstAsync(s => s.Id == openingStock.Id);
         Assert.Equal(25m, updatedStock.QuantityOnHand);
     }
+
+    [Fact]
+    public async Task Confirm_FullBatchExchange_UpdatesExistingBatchInPlaceWithoutCreatingNewBatch()
+    {
+        var (db, service, branch, supplierA, _, milk, _) = CreateFixture();
+
+        var oldExpiry = DateTime.SpecifyKind(DateTime.UtcNow.AddHours(7).Date.AddDays(5), DateTimeKind.Utc);
+        var newExpiry = DateTime.SpecifyKind(DateTime.UtcNow.AddHours(7).Date.AddDays(120), DateTimeKind.Utc);
+
+        var fullStock = new BranchStock
+        {
+            Id = Guid.NewGuid(),
+            TenantId = TenantId,
+            BranchId = branch.Id,
+            ProductId = milk.Id,
+            SupplierId = supplierA.Id,
+            BatchCode = "BAT-FULL-01",
+            ExpiryDate = oldExpiry,
+            QuantityOnHand = 10m,
+            QuantityReserved = 0m,
+            QuantityQuarantined = 0m,
+            LandedCostPerUnit = 6_000m,
+            Status = "Active"
+        };
+        db.BranchStocks.Add(fullStock);
+        await db.SaveChangesAsync();
+
+        var initialBatchCount = await db.BranchStocks.CountAsync(s => s.ProductId == milk.Id);
+
+        // Thu hồi toàn bộ 10 hộp của BAT-FULL-01, nhận đổi bù 10 hộp + nhập thêm 5 hộp cùng HSD mới
+        var res = await service.ConfirmAsync(new ConfirmSupplierVisitCommand
+        {
+            SupplierId = supplierA.Id,
+            PaymentMethod = "AP",
+            IdempotencyKey = "idem-full-exchange-inplace-01",
+            Lines =
+            [
+                new SupplierVisitLineInputDto
+                {
+                    RowNumber = 1,
+                    LineType = "EXCHANGE",
+                    ProductId = milk.Id,
+                    ProductCode = milk.ProductCode,
+                    BranchStockId = fullStock.Id,
+                    OldBatchCode = fullStock.BatchCode,
+                    RestockQty = 5m,
+                    ImportUnitPrice = 6_000m,
+                    NewExpiryDate = newExpiry,
+                    ReturnQty = 10m,
+                    ExchangeReceivedQty = 10m,
+                    ExchangeNewExpiryDate = newExpiry,
+                    ExchangeFeeOrDiff = 0m
+                }
+            ]
+        });
+
+        Assert.NotNull(res.GoodsReceiptId);
+        Assert.NotNull(res.SupplierReturnId);
+
+        // Không tạo thêm lô mới (số lượng bản ghi BranchStock của SP giữ nguyên)
+        var afterBatchCount = await db.BranchStocks.CountAsync(s => s.ProductId == milk.Id);
+        Assert.Equal(initialBatchCount, afterBatchCount);
+
+        // Đúng lô BAT-FULL-01 được cập nhật HSD mới và tồn = 10 - 10 + 10 + 5 = 15
+        var updatedFull = await db.BranchStocks.FirstAsync(s => s.Id == fullStock.Id);
+        Assert.Equal("BAT-FULL-01", updatedFull.BatchCode);
+        Assert.Equal(newExpiry.Date, updatedFull.ExpiryDate?.Date);
+        Assert.Equal(15m, updatedFull.QuantityOnHand);
+
+        // Chứng từ trả hàng vẫn giữ đúng HSD cũ của lô đã thu hồi
+        var rtvLine = await db.SupplierReturnLines.FirstAsync(l => l.SupplierReturnId == res.SupplierReturnId);
+        Assert.Equal(oldExpiry.Date, rtvLine.ExpiryDate?.Date);
+    }
 }
 

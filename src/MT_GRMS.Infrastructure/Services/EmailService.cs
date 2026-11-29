@@ -1,7 +1,9 @@
+using System.Globalization;
 using System.Net;
 using MailKit.Net.Smtp;
 using MailKit.Security;
 using MimeKit;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Hosting;
@@ -14,12 +16,18 @@ public class EmailService : IEmailService
     private readonly EmailSettings _settings;
     private readonly ILogger<EmailService> _logger;
     private readonly IHostEnvironment _environment;
+    private readonly IConfiguration? _configuration;
 
-    public EmailService(IOptions<EmailSettings> options, ILogger<EmailService> logger, IHostEnvironment environment)
+    public EmailService(
+        IOptions<EmailSettings> options,
+        ILogger<EmailService> logger,
+        IHostEnvironment environment,
+        IConfiguration? configuration = null)
     {
         _settings = options.Value;
         _logger = logger;
         _environment = environment;
+        _configuration = configuration;
     }
 
     public async Task SendPasswordResetOtpAsync(
@@ -70,6 +78,171 @@ public class EmailService : IEmailService
             otpCode: otpCode,
             validityMinutes: 5,
             cancellationToken: cancellationToken);
+    }
+
+    public Task<bool> SendSupplierPaymentNotificationAsync(
+        string toEmail,
+        string supplierName,
+        string docNo,
+        decimal paidAmount,
+        decimal remainingDebt,
+        string paymentMethodLabel,
+        string? referenceNo,
+        string? description,
+        DateTime paidAtUtc,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(toEmail))
+        {
+            return Task.FromResult(false);
+        }
+
+        var (host, port, ssl, user, pass, senderEmail, senderName) = ResolveSmtpConfig();
+        var viCulture = new CultureInfo("vi-VN");
+        var amountFormatted = $"{Math.Round(paidAmount).ToString("#,##0", viCulture)} đ";
+        var remainingFormatted = $"{Math.Round(remainingDebt).ToString("#,##0", viCulture)} đ";
+        var paidAtVn = paidAtUtc.AddHours(7).ToString("HH:mm dd/MM/yyyy");
+        var subject = $"[THViet] Thông báo thanh toán công nợ {amountFormatted} ({docNo})";
+
+        if (string.IsNullOrWhiteSpace(user) || string.IsNullOrWhiteSpace(pass) || string.IsNullOrWhiteSpace(host))
+        {
+            _logger.LogInformation(
+                "[EMAIL-PAYMENT DEV LOG] Chưa cấu hình SMTP. Mô phỏng gửi thông báo thanh toán tới {Email}: {Amount} ({DocNo})",
+                toEmail,
+                amountFormatted,
+                docNo);
+            return Task.FromResult(false);
+        }
+
+        var htmlBody = BuildSupplierPaymentHtmlBody(
+            supplierName: string.IsNullOrWhiteSpace(supplierName) ? "Quý Nhà cung cấp" : supplierName.Trim(),
+            docNo: docNo,
+            amountFormatted: amountFormatted,
+            remainingFormatted: remainingFormatted,
+            paymentMethodLabel: paymentMethodLabel,
+            referenceNo: referenceNo,
+            description: description,
+            paidAtVn: paidAtVn);
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                var message = new MimeMessage();
+                message.From.Add(new MailboxAddress(senderName, senderEmail));
+                message.To.Add(MailboxAddress.Parse(toEmail.Trim()));
+                message.Subject = subject.Replace("\r", string.Empty).Replace("\n", string.Empty);
+                var builder = new BodyBuilder { HtmlBody = htmlBody };
+                message.Body = builder.ToMessageBody();
+
+                using var client = new SmtpClient();
+                var secure = port == 465
+                    ? SecureSocketOptions.SslOnConnect
+                    : (ssl ? SecureSocketOptions.StartTls : SecureSocketOptions.Auto);
+
+                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+                await client.ConnectAsync(host, port, secure, cts.Token);
+                await client.AuthenticateAsync(user, pass, cts.Token);
+                await client.SendAsync(message, cts.Token);
+                await client.DisconnectAsync(true, cts.Token);
+                _logger.LogInformation("[Background SMTP] Đã gửi email thông báo thanh toán NCC tới {Email} ({DocNo}).", toEmail, docNo);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "[Background SMTP] Lỗi khi gửi email thông báo thanh toán NCC tới {Email} ({DocNo}).", toEmail, docNo);
+            }
+        });
+
+        return Task.FromResult(true);
+    }
+
+    private (string Host, int Port, bool UseSsl, string User, string Pass, string SenderEmail, string SenderName) ResolveSmtpConfig()
+    {
+        var hasPrimary = !string.IsNullOrWhiteSpace(_settings.SmtpUser) && !string.IsNullOrWhiteSpace(_settings.SmtpPass);
+        if (hasPrimary)
+        {
+            var primaryUser = _settings.SmtpUser.Trim().Trim('"', '\'');
+            var primarySender = string.IsNullOrWhiteSpace(_settings.SenderEmail)
+                ? primaryUser
+                : _settings.SenderEmail.Trim().Trim('"', '\'');
+            return (
+                _settings.SmtpHost?.Trim().Trim('"', '\'') ?? "smtp.gmail.com",
+                _settings.SmtpPort > 0 ? _settings.SmtpPort : 587,
+                _settings.EnableSsl,
+                primaryUser,
+                _settings.SmtpPass.Trim().Trim('"', '\''),
+                primarySender,
+                string.IsNullOrWhiteSpace(_settings.SenderName) ? "THViet" : _settings.SenderName.Trim()
+            );
+        }
+
+        var host = _configuration?["SMTP_HOST"] ?? _configuration?["Smtp:Host"] ?? string.Empty;
+        var portStr = _configuration?["SMTP_PORT"] ?? _configuration?["Smtp:Port"] ?? "587";
+        var port = int.TryParse(portStr, out var parsedPort) && parsedPort > 0 ? parsedPort : 587;
+        var user = (_configuration?["SMTP_USER"] ?? _configuration?["Smtp:User"] ?? string.Empty).Trim().Trim('"', '\'');
+        var pass = (_configuration?["SMTP_PASSWORD"] ?? _configuration?["Smtp:Password"] ?? string.Empty).Trim().Trim('"', '\'');
+        var from = (_configuration?["SMTP_FROM"] ?? _configuration?["Smtp:From"] ?? user).Trim().Trim('"', '\'');
+        var fromName = (_configuration?["SMTP_FROM_NAME"] ?? _configuration?["Smtp:FromName"] ?? "THViet").Trim();
+        var useSsl = bool.TryParse(_configuration?["SMTP_USE_SSL"] ?? _configuration?["Smtp:UseSsl"], out var sslFlag)
+            ? sslFlag
+            : port == 465;
+
+        return (host.Trim(), port, useSsl, user, pass, from, fromName);
+    }
+
+    private static string BuildSupplierPaymentHtmlBody(
+        string supplierName,
+        string docNo,
+        string amountFormatted,
+        string remainingFormatted,
+        string paymentMethodLabel,
+        string? referenceNo,
+        string? description,
+        string paidAtVn)
+    {
+        var refRow = string.IsNullOrWhiteSpace(referenceNo)
+            ? string.Empty
+            : $"<tr><td style='padding:8px 0;color:#64748b;font-size:13px;'>Mã tham chiếu</td><td style='padding:8px 0;text-align:right;font-weight:600;color:#0f172a;font-size:13px;'>{WebUtility.HtmlEncode(referenceNo.Trim())}</td></tr>";
+        var descRow = string.IsNullOrWhiteSpace(description)
+            ? string.Empty
+            : $"<tr><td style='padding:8px 0;color:#64748b;font-size:13px;'>Nội dung</td><td style='padding:8px 0;text-align:right;color:#334155;font-size:13px;'>{WebUtility.HtmlEncode(description.Trim())}</td></tr>";
+
+        return $@"
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset='utf-8'>
+    <meta name='viewport' content='width=device-width, initial-scale=1.0'>
+    <title>Thông báo thanh toán công nợ</title>
+</head>
+<body style='margin:0;padding:32px 20px;background-color:#f8fafc;font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,Helvetica,Arial,sans-serif;color:#0f172a;line-height:1.5;'>
+    <div style='max-width:540px;margin:0 auto;background:#ffffff;border-radius:12px;border:1px solid #e2e8f0;padding:28px;'>
+        <div style='margin-bottom:20px;'>
+            <span style='font-size:24px;font-weight:900;color:#0F766E;'>TH</span><span style='font-size:24px;font-weight:900;color:#14B8A6;'>Viet</span>
+            <div style='font-size:11px;font-weight:700;color:#64748b;letter-spacing:1.5px;text-transform:uppercase;'>Thông báo thanh toán công nợ</div>
+        </div>
+
+        <p style='margin:0 0 14px 0;font-size:14px;'>Kính gửi <strong>{WebUtility.HtmlEncode(supplierName)}</strong>,</p>
+        <p style='margin:0 0 18px 0;font-size:14px;color:#334155;'>Cửa hàng đã xác nhận thanh toán công nợ cho quý đơn vị với thông tin chi tiết như sau:</p>
+
+        <div style='background:#f0fdf4;border:1px solid #bbf7d0;border-radius:10px;padding:16px 20px;text-align:center;margin-bottom:20px;'>
+            <div style='font-size:12px;color:#166534;font-weight:600;text-transform:uppercase;letter-spacing:0.5px;'>Số tiền đã thanh toán</div>
+            <div style='font-size:28px;font-weight:800;color:#059669;margin-top:4px;'>{WebUtility.HtmlEncode(amountFormatted)}</div>
+        </div>
+
+        <table style='width:100%;border-collapse:collapse;border-top:1px solid #e2e8f0;'>
+            <tr style='border-bottom:1px solid #f1f5f9;'><td style='padding:8px 0;color:#64748b;font-size:13px;'>Mã chứng từ</td><td style='padding:8px 0;text-align:right;font-weight:700;color:#0f172a;font-size:13px;'>{WebUtility.HtmlEncode(docNo)}</td></tr>
+            <tr style='border-bottom:1px solid #f1f5f9;'><td style='padding:8px 0;color:#64748b;font-size:13px;'>Phương thức</td><td style='padding:8px 0;text-align:right;font-weight:600;color:#0f172a;font-size:13px;'>{WebUtility.HtmlEncode(paymentMethodLabel)}</td></tr>
+            <tr style='border-bottom:1px solid #f1f5f9;'><td style='padding:8px 0;color:#64748b;font-size:13px;'>Thời gian</td><td style='padding:8px 0;text-align:right;color:#0f172a;font-size:13px;'>{WebUtility.HtmlEncode(paidAtVn)}</td></tr>
+            {refRow}
+            {descRow}
+            <tr style='border-top:1px solid #e2e8f0;'><td style='padding:10px 0 0;color:#475569;font-size:13px;font-weight:600;'>Dư nợ còn lại</td><td style='padding:10px 0 0;text-align:right;font-weight:700;color:#0f172a;font-size:14px;'>{WebUtility.HtmlEncode(remainingFormatted)}</td></tr>
+        </table>
+
+        <p style='margin:22px 0 0 0;font-size:12px;color:#94a3b8;'>Email được gửi tự động từ hệ thống quản lý bán lẻ THViet. Vui lòng đối soát và phản hồi nếu có sai lệch.</p>
+    </div>
+</body>
+</html>";
     }
 
     private Task<bool> SendOtpEmailInternalAsync(
