@@ -812,6 +812,9 @@ public class PayslipService : IPayslipService
             return;
         }
 
+        var effectiveSourceType = account?.AccountType ?? InferPaymentSourceType(method);
+        var isDeductible = amount < 5_000_000m || effectiveSourceType == FinanceAccountType.Bank;
+
         var voucher = new ExpenseVoucher
         {
             TenantId = _tenantContext.CurrentTenantId,
@@ -822,9 +825,9 @@ public class PayslipService : IPayslipService
             Amount = amount,
             Status = ExpenseVoucherStatus.Paid,
             Nature = FinancialNature.OperatingExpense,
-            PaymentSourceType = account?.AccountType ?? InferPaymentSourceType(method),
+            PaymentSourceType = effectiveSourceType,
             PaymentSourceAccountId = account?.Id,
-            IsTaxDeductible = false,
+            IsTaxDeductible = isDeductible,
             ExpenseDate = paymentTimeUtc,
             PaidAtUtc = paymentTimeUtc,
             ApprovedByUserId = _tenantContext.CurrentUserId,

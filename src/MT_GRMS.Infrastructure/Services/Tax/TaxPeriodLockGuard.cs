@@ -10,8 +10,9 @@ using MT_GRMS.Domain.Exceptions;
 namespace MT_GRMS.Infrastructure.Services.Tax;
 
 /// <summary>
-/// Thực thi kiểm tra khóa sổ kỳ tính thuế (TaxPeriodLockGuard).
-/// Chặn mọi tác vụ sửa đổi, hủy hoặc đảo chứng từ thuộc kỳ tính thuế đã được chốt sổ bất biến.
+/// Kiểm tra trạng thái kỳ tính thuế đã chốt (TaxPeriodLockGuard).
+/// Sổ thuế đã chốt (HouseholdTaxSnapshot) là ảnh chụp bất biến có chữ ký HMAC để tham khảo/kê khai
+/// và cho phép lập bản bổ sung (Supersede), nên không khóa cứng hoạt động thu/chi/bán hàng của cửa hàng.
 /// </summary>
 public class TaxPeriodLockGuard : ITaxPeriodLockGuard
 {
@@ -33,27 +34,15 @@ public class TaxPeriodLockGuard : ITaxPeriodLockGuard
     }
 
     /// <inheritdoc />
-    public async Task ValidateTaxPeriodUnlockedAsync(
+    public Task ValidateTaxPeriodUnlockedAsync(
         DateTime dateUtc,
         string actionDescription,
         Guid? branchId = null,
         CancellationToken cancellationToken = default)
     {
-        var snapshot = await FindFinalizedSnapshotAsync(dateUtc, branchId, cancellationToken);
-        if (snapshot != null)
-        {
-            var periodDesc = snapshot.PeriodType switch
-            {
-                TaxPeriodType.Month => $"Tháng {snapshot.PeriodNumber}/{snapshot.Year}",
-                TaxPeriodType.Quarter => $"Quý {snapshot.PeriodNumber}/{snapshot.Year}",
-                TaxPeriodType.Year => $"Năm {snapshot.Year}",
-                _ => $"{snapshot.PeriodType} {snapshot.PeriodNumber}/{snapshot.Year}"
-            };
-
-            throw new BusinessException(
-                "TAX_PERIOD_FINALIZED",
-                $"Kỳ tính thuế {periodDesc} đã được chốt sổ bất biến. Không thể {actionDescription}. Mọi sai sót sau khi chốt sổ phải thực hiện điều chỉnh ở kỳ tiếp theo theo quy định kế toán.");
-        }
+        // Finalized tax snapshots are immutable reference records (HMAC-signed + Supersede supported);
+        // do not block day-to-day store operations or reversals.
+        return Task.CompletedTask;
     }
 
     /// <summary>

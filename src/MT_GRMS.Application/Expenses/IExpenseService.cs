@@ -23,7 +23,20 @@ public interface IExpenseService
         string? status = null,
         string? quickStatus = null,
         CancellationToken ct = default);
+    Task<PagedResult<ExpenseVoucherResponse>> GetExpensesPageAsync(
+        Guid? branchId,
+        DateTime? fromDate,
+        DateTime? toDate,
+        int page,
+        int pageSize,
+        string? keyword,
+        string? category,
+        string? status,
+        string? quickStatus,
+        bool? isTaxDeductible,
+        CancellationToken ct = default);
     Task<ExpenseSummaryResponse> GetExpenseSummaryAsync(Guid? branchId, DateTime? fromDate, DateTime? toDate, CancellationToken ct = default);
     Task<List<ExpenseVoucherResponse>> GetPendingTriageAsync(Guid? branchId, CancellationToken ct = default);
     Task<ExpenseVoucherResponse> ResolveTriageAsync(Guid voucherId, ResolveTriageRequest request, CancellationToken ct = default);
+    Task<ExpenseVoucherResponse> UpdateTaxDeductibilityAsync(Guid expenseId, bool isTaxDeductible, CancellationToken ct = default);
 }

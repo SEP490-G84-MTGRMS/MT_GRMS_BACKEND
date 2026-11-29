@@ -29,16 +29,19 @@ public class CustomersController : BaseApiController
         [FromQuery] string? search, [FromQuery] string? tier, [FromQuery] string? debtStatus, CancellationToken ct)
     {
         var tenantId = _tenantContext.CurrentTenantId;
+        var isOwner = IsStoreOwner();
         var query = _context.Customers.AsNoTracking().Where(c => c.TenantId == tenantId);
 
         if (!string.IsNullOrWhiteSpace(search))
         {
             var keyword = search.Trim().ToLower();
-            var customerIdsFromDebt = await _context.Orders.AsNoTracking()
-                .Where(o => o.TenantId == tenantId && o.CustomerId.HasValue &&
-                    o.OrderCode.ToLower().Contains(keyword) &&
-                    (o.PaymentMethod == "DEBT" || o.PaymentMethod == "CREDIT"))
-                .Select(o => o.CustomerId!.Value).Distinct().ToListAsync(ct);
+            var customerIdsFromDebt = isOwner
+                ? await _context.Orders.AsNoTracking()
+                    .Where(o => o.TenantId == tenantId && o.CustomerId.HasValue &&
+                        o.OrderCode.ToLower().Contains(keyword) &&
+                        (o.PaymentMethod == "DEBT" || o.PaymentMethod == "CREDIT"))
+                    .Select(o => o.CustomerId!.Value).Distinct().ToListAsync(ct)
+                : new List<Guid>();
             query = query.Where(c => c.Name.ToLower().Contains(keyword) || c.Phone.Contains(keyword) ||
                 c.CustomerCode.ToLower().Contains(keyword) || customerIdsFromDebt.Contains(c.Id));
         }
@@ -51,12 +54,18 @@ public class CustomersController : BaseApiController
             var normalizedTierLower = normalizedTier.ToLower();
             query = query.Where(c => c.MembershipTier.ToLower() == normalizedTierLower);
         }
-        if (debtStatus is not null && debtStatus.Equals("NO_DEBT", StringComparison.OrdinalIgnoreCase))
+        if (isOwner && debtStatus is not null && debtStatus.Equals("NO_DEBT", StringComparison.OrdinalIgnoreCase))
             query = query.Where(c => c.TotalDebt <= 0);
-        else if (debtStatus is not null && !debtStatus.Equals("ALL", StringComparison.OrdinalIgnoreCase))
+        else if (isOwner && debtStatus is not null && !debtStatus.Equals("ALL", StringComparison.OrdinalIgnoreCase))
             query = query.Where(c => c.TotalDebt > 0);
 
         var customers = await query.OrderByDescending(c => c.CreatedAt).ToListAsync(ct);
+        if (!isOwner)
+        {
+            return Ok(ApiResponse<List<CustomerResponse>>.Ok(customers.Select(c =>
+                MapCustomer(c, includeDebt: false)).ToList()));
+        }
+
         var customerIds = customers.Select(c => c.Id).ToList();
         var debtStats = await _context.Orders.AsNoTracking()
             .Where(o => o.TenantId == tenantId && o.CustomerId.HasValue && customerIds.Contains(o.CustomerId.Value)
@@ -74,9 +83,19 @@ public class CustomersController : BaseApiController
     public async Task<ActionResult<ApiResponse<CustomerResponse>>> GetCustomerById(Guid id, CancellationToken ct)
     {
         var tenantId = _tenantContext.CurrentTenantId;
+        var isOwner = IsStoreOwner();
         var customer = await _context.Customers.AsNoTracking()
             .FirstOrDefaultAsync(x => x.Id == id && x.TenantId == tenantId, ct);
         if (customer == null) return NotFound(ApiResponse<object>.Fail("NOT_FOUND", "Khách hàng không tồn tại."));
+
+        if (!isOwner)
+        {
+            return Ok(ApiResponse<CustomerResponse>.Ok(MapCustomer(
+                customer,
+                invoices: new List<CustomerInvoiceSummaryResponse>(),
+                payments: new List<CustomerPaymentSummaryResponse>(),
+                includeDebt: false)));
+        }
 
         var debtOrders = await _context.Orders.AsNoTracking()
             .Where(o => o.CustomerId == id && o.TenantId == tenantId && o.Status == "Completed" && !o.IsDeleted &&
@@ -258,12 +277,17 @@ public class CustomersController : BaseApiController
         ? null
         : System.Text.RegularExpressions.Regex.Replace(value, @"<[^>]*>", string.Empty).Trim();
 
+    private bool IsStoreOwner() =>
+        (User?.IsInRole(SystemRoles.StoreOwner) == true) ||
+        string.Equals((_tenantContext.CurrentRole ?? string.Empty).Trim(), SystemRoles.StoreOwner, StringComparison.OrdinalIgnoreCase);
+
     private static CustomerResponse MapCustomer(Customer c,
         List<CustomerInvoiceSummaryResponse>? invoices = null,
         List<CustomerPaymentSummaryResponse>? payments = null,
         int debtOrderCount = 0,
-        decimal totalDebtPurchased = 0m) => new(
+        decimal totalDebtPurchased = 0m,
+        bool includeDebt = true) => new(
         c.Id, c.CustomerCode, c.Name, c.Phone, c.Email, c.Address, c.MembershipTier,
-        c.RewardPoints, c.TotalSpending, c.TotalDebt, "Active", c.CreatedAt, invoices, payments,
-        debtOrderCount, totalDebtPurchased);
+        c.RewardPoints, c.TotalSpending, includeDebt ? c.TotalDebt : 0m, "Active", c.CreatedAt,
+        invoices, payments, includeDebt ? debtOrderCount : 0, includeDebt ? totalDebtPurchased : 0m);
 }

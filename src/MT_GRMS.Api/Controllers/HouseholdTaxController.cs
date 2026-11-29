@@ -170,52 +170,6 @@ public class HouseholdTaxController : BaseApiController
         return Ok(ApiResponse<object>.Ok(new { SnapshotId = id, IsIntegrityValid = isValid }, isValid ? "Chữ ký số hợp lệ, dữ liệu toàn vẹn." : "Cảnh báo: Dữ liệu snapshot có dấu hiệu bị can thiệp trái phép!"));
     }
 
-    [HttpPost("pin/change")]
-    public async Task<ActionResult<ApiResponse<bool>>> ChangePin(
-        [FromBody] ChangeSecurityPinRequest request,
-        CancellationToken ct)
-    {
-        if (request == null)
-        {
-            return BadRequest(ApiResponse<bool>.Fail("BAD_REQUEST", "Dữ liệu yêu cầu đổi mã PIN không hợp lệ."));
-        }
-
-        var userId = User?.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value
-            ?? User?.FindFirst("sub")?.Value
-            ?? User?.FindFirst("id")?.Value;
-
-        if (string.IsNullOrEmpty(userId))
-        {
-            return Unauthorized(ApiResponse<bool>.Fail("UNAUTHORIZED", "Không xác định được danh tính người dùng."));
-        }
-
-        await _taxService.ChangeSecurityPinAsync(userId, request, ct);
-        return Ok(ApiResponse<bool>.Ok(true, "Thiết lập / Đổi mã PIN bảo mật thành công."));
-    }
-
-    [HttpPost("pin/reset")]
-    public async Task<ActionResult<ApiResponse<bool>>> ResetPin(
-        [FromBody] ResetSecurityPinRequest request,
-        CancellationToken ct)
-    {
-        if (request == null)
-        {
-            return BadRequest(ApiResponse<bool>.Fail("BAD_REQUEST", "Dữ liệu yêu cầu khôi phục mã PIN không hợp lệ."));
-        }
-
-        var userId = User?.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value
-            ?? User?.FindFirst("sub")?.Value
-            ?? User?.FindFirst("id")?.Value;
-
-        if (string.IsNullOrEmpty(userId))
-        {
-            return Unauthorized(ApiResponse<bool>.Fail("UNAUTHORIZED", "Không xác định được danh tính người dùng."));
-        }
-
-        await _taxService.ResetSecurityPinAsync(userId, request, ct);
-        return Ok(ApiResponse<bool>.Ok(true, "Khôi phục mã PIN bảo mật thành công."));
-    }
-
     [HttpGet("export-excel")]
     public async Task<IActionResult> ExportExcel(
         [FromQuery] int? year,

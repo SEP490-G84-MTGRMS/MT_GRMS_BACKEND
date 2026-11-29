@@ -34,15 +34,6 @@ public class HouseholdTaxServiceTests
         public void SetRole(string? role) => CurrentRole = role ?? string.Empty;
     }
 
-    private sealed class AcceptingPinService : IPinVerificationService
-    {
-        public Task<PinVerificationResult> VerifyStoreOwnerPinAsync(string userId, string inputPin, CancellationToken ct = default) =>
-            Task.FromResult(new PinVerificationResult(true));
-        public Task SetStoreOwnerPinAsync(string userId, string newPin, CancellationToken ct = default) => Task.CompletedTask;
-        public Task ChangeSecurityPinAsync(string userId, ChangeSecurityPinRequest request, CancellationToken ct = default) => Task.CompletedTask;
-        public Task ResetSecurityPinAsync(string userId, ResetSecurityPinRequest request, CancellationToken ct = default) => Task.CompletedTask;
-    }
-
     private class FakeHouseholdTaxRepository : IHouseholdTaxRepository
 
     {
@@ -269,29 +260,6 @@ public class HouseholdTaxServiceTests
         }
     }
 
-    private sealed class RecordingPinService : IPinVerificationService
-    {
-        private readonly PinVerificationResult _result;
-        public int VerifyCallCount { get; private set; }
-        public List<string>? CallOrder { get; init; }
-
-        public RecordingPinService(PinVerificationResult result)
-        {
-            _result = result;
-        }
-
-        public Task<PinVerificationResult> VerifyStoreOwnerPinAsync(string userId, string inputPin, CancellationToken ct = default)
-        {
-            VerifyCallCount++;
-            CallOrder?.Add("VerifyPin");
-            return Task.FromResult(_result);
-        }
-
-        public Task SetStoreOwnerPinAsync(string userId, string newPin, CancellationToken ct = default) => Task.CompletedTask;
-        public Task ChangeSecurityPinAsync(string userId, ChangeSecurityPinRequest request, CancellationToken ct = default) => Task.CompletedTask;
-        public Task ResetSecurityPinAsync(string userId, ResetSecurityPinRequest request, CancellationToken ct = default) => Task.CompletedTask;
-    }
-
     private readonly FakeHouseholdTaxRepository _fakeRepo = new();
 
     private readonly HouseholdTaxService _service;
@@ -307,8 +275,7 @@ public class HouseholdTaxServiceTests
     private static HouseholdTaxService CreateService(
         IHouseholdTaxRepository repository,
         IUnitOfWork? unitOfWork = null,
-        ITenantContext? tenantContext = null,
-        IPinVerificationService? pinService = null) =>
+        ITenantContext? tenantContext = null) =>
         new(
             repository,
             new MT_GRMS.Application.Tax.Strategies.TaxCalculationStrategyFactory(new MT_GRMS.Application.Tax.Strategies.ITaxCalculationStrategy[]
@@ -316,7 +283,6 @@ public class HouseholdTaxServiceTests
                 new MT_GRMS.Application.Tax.Strategies.RevenuePercentageTaxStrategy(),
                 new MT_GRMS.Application.Tax.Strategies.DeclarationBasedTaxStrategy()
             }),
-            pinService ?? new AcceptingPinService(),
             null,
             null,
             tenantContext ?? new OwnerTenantContext(),
@@ -327,7 +293,6 @@ public class HouseholdTaxServiceTests
         CreateTaxSnapshotRequest request,
         string actor)
     {
-        request.SecurityPin = "123456";
         return service.FinalizeTaxSnapshotAsync(request, actor, "owner-user-id");
     }
 
@@ -2036,7 +2001,7 @@ public class HouseholdTaxServiceTests
     }
 
     [Fact]
-    public async Task FinalizeTaxSnapshot_WhenPinIsMissing_RejectsReauthentication()
+    public async Task FinalizeTaxSnapshot_WhenUserIdentityIsMissing_RejectsFinalization()
     {
         var request = new CreateTaxSnapshotRequest
         {
@@ -2046,85 +2011,33 @@ public class HouseholdTaxServiceTests
         };
 
         var error = await Assert.ThrowsAsync<BusinessException>(() =>
-            _service.FinalizeTaxSnapshotAsync(request, "owner", "owner-user-id"));
-
-        Assert.Equal("PIN_REQUIRED", error.ErrorCode);
-    }
-
-    [Fact]
-    public async Task FinalizeTaxSnapshot_WhenUserIdentityIsMissing_RejectsReauthentication()
-    {
-        var request = new CreateTaxSnapshotRequest
-        {
-            Year = 2026,
-            PeriodType = TaxPeriodType.Quarter,
-            PeriodNumber = 1,
-            SecurityPin = "123456"
-        };
-
-        var error = await Assert.ThrowsAsync<BusinessException>(() =>
             _service.FinalizeTaxSnapshotAsync(request, "owner"));
 
         Assert.Equal("USER_ID_REQUIRED", error.ErrorCode);
     }
 
     [Fact]
-    public async Task FinalizeTaxSnapshot_WhenPinIsInvalid_VerifiesPinOutsideTransactionSoLockoutIsNotRolledBack()
+    public async Task FinalizeTaxSnapshot_WithoutPin_ExecutesInsideSerializableTransaction()
     {
-        // BUG-074: Wrong PIN must fail BEFORE opening Serializable transaction so FailedPinAttempts / PinLockedUntilUtc commits independently
         var callOrder = new List<string>();
         var unitOfWork = new RecordingUnitOfWork { CallOrder = callOrder };
-        var pinService = new RecordingPinService(new PinVerificationResult(false, "INVALID_PIN", "Mã PIN không chính xác."))
-        {
-            CallOrder = callOrder
-        };
-        var service = CreateService(_fakeRepo, unitOfWork: unitOfWork, pinService: pinService);
+        var service = CreateService(_fakeRepo, unitOfWork: unitOfWork);
 
         var request = new CreateTaxSnapshotRequest
         {
             Year = 2026,
             PeriodType = TaxPeriodType.Quarter,
             PeriodNumber = 1,
-            BranchId = Guid.NewGuid(),
-            SecurityPin = "000000"
-        };
-
-        var error = await Assert.ThrowsAsync<BusinessException>(() =>
-            service.FinalizeTaxSnapshotAsync(request, "owner", "owner-user-id"));
-
-        Assert.Equal("INVALID_PIN", error.ErrorCode);
-        Assert.Equal(1, pinService.VerifyCallCount);
-        Assert.Equal(0, unitOfWork.TransactionExecutionCount);
-        Assert.Equal(new[] { "VerifyPin" }, callOrder);
-        Assert.Null(request.BranchId);
-    }
-
-    [Fact]
-    public async Task FinalizeTaxSnapshot_WhenPinIsValid_VerifiesPinBeforeOpeningTransaction()
-    {
-        var callOrder = new List<string>();
-        var unitOfWork = new RecordingUnitOfWork { CallOrder = callOrder };
-        var pinService = new RecordingPinService(new PinVerificationResult(true))
-        {
-            CallOrder = callOrder
-        };
-        var service = CreateService(_fakeRepo, unitOfWork: unitOfWork, pinService: pinService);
-
-        var request = new CreateTaxSnapshotRequest
-        {
-            Year = 2026,
-            PeriodType = TaxPeriodType.Quarter,
-            PeriodNumber = 1,
-            SecurityPin = "123456"
+            BranchId = Guid.NewGuid()
         };
 
         var snapshot = await service.FinalizeTaxSnapshotAsync(request, "owner", "owner-user-id");
 
         Assert.NotNull(snapshot);
-        Assert.Equal(1, pinService.VerifyCallCount);
+        Assert.Null(request.BranchId);
         Assert.Equal(1, unitOfWork.TransactionExecutionCount);
         Assert.Equal(IsolationLevel.Serializable, unitOfWork.RequestedIsolationLevel);
-        Assert.Equal(new[] { "VerifyPin", "ExecuteInTransaction" }, callOrder);
+        Assert.Equal(new[] { "ExecuteInTransaction" }, callOrder);
     }
 
 }

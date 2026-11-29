@@ -58,7 +58,6 @@ public class TaxLaw2026ReconciliationTests
         return new HouseholdTaxService(
             repo,
             factory,
-            pinService: null,
             signatureService: new TaxSnapshotSignatureService(),
             configuration: configuration,
             tenantContext: new OwnerTenantContext());
@@ -607,5 +606,35 @@ public class TaxLaw2026ReconciliationTests
         Assert.NotNull(deserialized?.Rules);
         var reserialized = JsonSerializer.Serialize(deserialized);
         Assert.DoesNotContain("PitReductionPercentage", reserialized);
+    }
+
+    [Fact]
+    public async Task Golden_2027_DeclarationBased_5B_AnnualSettlement_Uses15PercentRate()
+    {
+        using var db = CreateInMemoryDb();
+        var (tenant, branch, _, _, standardProd, _) = SeedBaseData(db);
+        // 2027 revenue = 5B (within 1B..10B threshold from 2027), documented COGS = 4B -> Taxable profit = 1B
+        db.Orders.Add(CreatePaidOrder(tenant.Id, branch.Id, "DH27-Q1", new DateTime(2027, 2, 10, 5, 0, 0, DateTimeKind.Utc), standardProd, 1250m, 1_000_000m, 800_000m, 0.01m));
+        db.Orders.Add(CreatePaidOrder(tenant.Id, branch.Id, "DH27-Q2", new DateTime(2027, 5, 10, 5, 0, 0, DateTimeKind.Utc), standardProd, 1250m, 1_000_000m, 800_000m, 0.01m));
+        db.Orders.Add(CreatePaidOrder(tenant.Id, branch.Id, "DH27-Q3", new DateTime(2027, 8, 10, 5, 0, 0, DateTimeKind.Utc), standardProd, 1250m, 1_000_000m, 800_000m, 0.01m));
+        db.Orders.Add(CreatePaidOrder(tenant.Id, branch.Id, "DH27-Q4", new DateTime(2027, 11, 10, 5, 0, 0, DateTimeKind.Utc), standardProd, 1250m, 1_000_000m, 800_000m, 0.01m));
+        await db.SaveChangesAsync();
+
+        var service = CreateService(db);
+        var annual = await service.GetTaxSummaryAsync(new HouseholdTaxFilterDto
+        {
+            Year = 2027,
+            PeriodType = TaxPeriodType.Year,
+            PeriodNumber = 1,
+            CalculationMethod = TaxCalculationMethod.DeclarationBased
+        });
+
+        Assert.Equal(10_000_000_000m, annual.EffectiveMethodSwitchThreshold);
+        Assert.Equal(HouseholdTaxGroup.Group2_1BTo3B, annual.HouseholdGroup);
+        Assert.Equal(15.0m, annual.PitRate);
+        Assert.Equal(1_000_000_000m, annual.TaxableIncomeYtd);
+        Assert.Equal(150_000_000m, annual.TaxDueYtdBeforeReduction);
+        Assert.Equal(45_000_000m, annual.PitReductionYtd);
+        Assert.Equal(105_000_000m, annual.TaxDueYtd);
     }
 }

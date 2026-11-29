@@ -209,7 +209,7 @@ public partial class AppDbContext : DbContext
                 names.Contains(p.Metadata.Name) && p.IsModified && !Equals(p.OriginalValue, p.CurrentValue));
 
             if (entry.Entity is User user && Changed(nameof(User.IsAdmin), nameof(User.IsActive),
-                nameof(User.PasswordHash), nameof(User.SecurityPinHash)))
+                nameof(User.PasswordHash)))
                 affected.Add(user.Id);
 
             if (entry.Entity is TenantUser membership && (entry.State == EntityState.Deleted ||

@@ -91,5 +91,11 @@ public record ResolveTriageRequest(
     FinancialNature Nature,
     bool IsTaxDeductible,
     string? Category,
-    string ResolutionNote
+    string ResolutionNote,
+    string? ResolutionAction = null,
+    string? ReceiptCategoryCode = null
+);
+
+public record UpdateExpenseTaxDeductibilityRequest(
+    bool IsTaxDeductible
 );
