@@ -451,6 +451,7 @@ public class SupplierManagementTests
             Name = "Công ty Thực phẩm Fresh Farm",
             SupplierType = SupplierType.Goods,
             Phone = "0901234567",
+            Email = "freshfarm@supplier.vn",
             PaymentTermDays = 30,
             CreditLimit = 50000000
         };
@@ -487,12 +488,63 @@ public class SupplierManagementTests
         {
             Code = "SUP-001",
             Name = "Nhà cung cấp trùng mã",
-            Phone = "0911111111"
+            Phone = "0911111111",
+            Email = "duplicate@supplier.vn"
         };
 
         // ACT & ASSERT
         var ex = await Assert.ThrowsAsync<BusinessException>(() => service.CreateSupplierAsync(cmd));
         Assert.Equal("DUPLICATE_SUPPLIER_CODE", ex.ErrorCode);
+    }
+
+    [Fact]
+    public async Task REQ01_CreateSupplier_EmptyEmail_ThrowsValidationError()
+    {
+        var repo = new FakeSupplierRepository();
+        var uow = new FakeUnitOfWork();
+        var service = new SupplierService(repo, uow, new FakeTenantContext());
+
+        var cmd = new CreateSupplierCommand
+        {
+            Name = "NCC Thiếu Email",
+            Phone = "0912345678",
+            Email = "   "
+        };
+
+        var ex = await Assert.ThrowsAsync<BusinessException>(() => service.CreateSupplierAsync(cmd));
+        Assert.Equal("VALIDATION_ERROR", ex.ErrorCode);
+        Assert.Contains("Email", ex.Message);
+    }
+
+    [Fact]
+    public async Task REQ02_UpdateBasicSupplier_EmptyEmail_ThrowsValidationError()
+    {
+        var repo = new FakeSupplierRepository();
+        var uow = new FakeUnitOfWork();
+        var service = new SupplierService(repo, uow, new FakeTenantContext());
+
+        var suppId = Guid.NewGuid();
+        await repo.AddAsync(new Supplier
+        {
+            Id = suppId,
+            Code = "SUP-EMAIL-01",
+            Name = "NCC Cần Email",
+            Phone = "0912345678",
+            Email = "old@supplier.vn",
+            Status = SupplierStatus.Active
+        });
+
+        var updateCmd = new UpdateBasicSupplierCommand
+        {
+            Name = "NCC Cần Email",
+            Phone = "0912345678",
+            Email = "",
+            Status = SupplierStatus.Active
+        };
+
+        var ex = await Assert.ThrowsAsync<BusinessException>(() => service.UpdateBasicSupplierAsync(suppId, updateCmd));
+        Assert.Equal("VALIDATION_ERROR", ex.ErrorCode);
+        Assert.Contains("Email", ex.Message);
     }
 
     [Fact]
@@ -517,7 +569,8 @@ public class SupplierManagementTests
         {
             Name = "NCC Hàng Khai Anh",
             SupplierType = SupplierType.Both,
-            Phone = "0902222222"
+            Phone = "0902222222",
+            Email = "khaianh@supplier.vn"
         };
 
         // ACT
@@ -560,7 +613,8 @@ public class SupplierManagementTests
         {
             Name = "Công ty Tiện ích Green",
             SupplierType = SupplierType.Goods, // Cố gắng thu hẹp về Goods
-            Phone = "0903333333"
+            Phone = "0903333333",
+            Email = "green@supplier.vn"
         };
 
         // ACT & ASSERT (BR-S07)
@@ -1327,6 +1381,7 @@ public class SupplierManagementTests
         {
             Name = "NCC Active Test",
             Phone = "0912345678",
+            Email = "active@supplier.vn",
             Status = SupplierStatus.Active
         };
 
@@ -1351,6 +1406,7 @@ public class SupplierManagementTests
         {
             Name = "NCC Inactive Test",
             Phone = "0912345679",
+            Email = "inactive@supplier.vn",
             Status = SupplierStatus.Inactive
         };
 
@@ -1398,6 +1454,7 @@ public class SupplierManagementTests
             Name = "Tên Đã Thay Đổi",
             ContactPerson = "Người Mới",
             Phone = "0999888777",
+            Email = "original@supplier.vn",
             Status = SupplierStatus.Inactive
         };
 
@@ -1455,6 +1512,7 @@ public class SupplierManagementTests
         {
             Name = "NCC Moi",
             Phone = "0911111111",
+            Email = "nccmoi@supplier.vn",
             Status = SupplierStatus.Active,
             Address = "Dia Chi Kho Moi 999",
             Notes = "Ghi Chu Nhanh Moi 888"
@@ -1497,6 +1555,7 @@ public class SupplierManagementTests
         {
             Name = "NCC Chuyển Trạng Thái",
             Phone = "0987654321",
+            Email = "toggle@supplier.vn",
             Status = SupplierStatus.Inactive
         });
         Assert.Equal(SupplierStatus.Inactive, res1.Status);
@@ -1506,6 +1565,7 @@ public class SupplierManagementTests
         {
             Name = "NCC Chuyển Trạng Thái",
             Phone = "0987654321",
+            Email = "toggle@supplier.vn",
             Status = SupplierStatus.Active
         });
         Assert.Equal(SupplierStatus.Active, res2.Status);
@@ -1523,6 +1583,7 @@ public class SupplierManagementTests
         {
             Name = "Không Tồn Tại",
             Phone = "0911223344",
+            Email = "notfound@supplier.vn",
             Status = SupplierStatus.Active
         };
 
@@ -1556,6 +1617,7 @@ public class SupplierManagementTests
         {
             Name = "Công ty TNHH Thuế Mẫu Đổi Tên",
             Phone = "0909090909",
+            Email = "thuemau@supplier.vn",
             Status = SupplierStatus.Active,
             TaxCode = "0399887766",
             Address = "77 Võ Văn Tần, Q3, TP.HCM",
@@ -2500,6 +2562,7 @@ public class SupplierManagementTests
         {
             Name = "NCC Narrow Test",
             Phone = "0988111222",
+            Email = "narrow@supplier.vn",
             SupplierType = SupplierType.Service
         };
 
@@ -2519,7 +2582,7 @@ public class SupplierManagementTests
 
         // 1. UpdateSupplierAsync
         await Assert.ThrowsAsync<NotFoundException>(() =>
-            service.UpdateSupplierAsync(nonexistentId, new UpdateSupplierCommand { Name = "X", Phone = "0909" }));
+            service.UpdateSupplierAsync(nonexistentId, new UpdateSupplierCommand { Name = "X", Phone = "0909123456", Email = "x@supplier.vn" }));
 
         // 2. GetByIdAsync returns null
         var notFound = await service.GetByIdAsync(nonexistentId);
