@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using MT_GRMS.Application.Auth;
+using MT_GRMS.Application.Common.Services;
 using MT_GRMS.Application.PurchaseOrders;
 using MT_GRMS.Domain.Entities.Catalog;
 using MT_GRMS.Domain.Entities.Finance;
@@ -2057,6 +2058,80 @@ END $$;
         }
         await db.SaveChangesAsync(ct);
         await SeedDemoReceivingAsync(db, ct);
+        await SeedDemoTaxCashbookAsync(db, ct);
+    }
+
+    private static async Task SeedDemoTaxCashbookAsync(AppDbContext db, CancellationToken ct)
+    {
+        const string tenantId = "thviet-demo-pro-extra";
+        const string openingCode = "DM-TAX-VON";
+        if (await db.CashbookEntries.IgnoreQueryFilters().AnyAsync(e => e.TenantId == tenantId && e.EntryCode == openingCode, ct))
+            return;
+
+        var branchId = await db.Branches.IgnoreQueryFilters()
+            .Where(b => b.TenantId == tenantId && b.IsHeadquarter && b.IsActive && !b.IsDeleted)
+            .Select(b => (Guid?)b.Id).FirstOrDefaultAsync(ct);
+        if (branchId == null)
+            return;
+
+        var account = new FinanceAccount {
+            TenantId = tenantId, BranchId = branchId, AccountName = "Ngân hàng demo - Thu chi bán sỉ",
+            AccountType = FinanceAccountType.Bank
+        };
+        db.FinanceAccounts.Add(account);
+        var applicationServices = db.GetService<IDbContextOptions>().FindExtension<CoreOptionsExtension>()?.ApplicationServiceProvider;
+        var hashService = applicationServices?.GetService(typeof(IAuditHashService)) as IAuditHashService;
+        var lastHash = "GENESIS_HASH";
+        // Work with closed months. If January is the only closed month, use the prior year.
+        var today = OrderMatrixRules.GetVietnamNow().Date;
+        var closingMonth = today.AddDays(1 - today.Day).AddMonths(-1);
+        if (closingMonth.Month == 1)
+            closingMonth = closingMonth.AddMonths(-1);
+        var priorMonths = closingMonth.Month - 1;
+        var monthlyRevenue = Math.Floor(950000000m / priorMonths);
+        var timestampKind = db.Database.IsNpgsql() && db.Model.FindEntityType(typeof(CashbookEntry))!
+            .FindProperty(nameof(CashbookEntry.OccurredAtUtc))!.GetColumnType() == "timestamp without time zone"
+            ? DateTimeKind.Unspecified
+            : DateTimeKind.Utc;
+
+        void AddEntry(DateTime date, string code, CashbookEntryType type, decimal amount, string category,
+            FinancialNature nature, CashbookTaxTreatment treatment, string description, string reference)
+        {
+            account.CurrentBalance += type == CashbookEntryType.Receipt ? amount : -amount;
+            var occurredAt = DateTime.SpecifyKind(date.AddHours(3), timestampKind);
+            var entry = new CashbookEntry {
+                TenantId = tenantId, AccountId = account.Id, AccountType = account.AccountType, BranchId = branchId,
+                EntryCode = code, EntryType = type, Amount = amount, BalanceAfter = account.CurrentBalance,
+                SourceType = "MANUAL", CategoryCode = category, FinancialNature = nature, TaxTreatment = treatment,
+                Description = description, ReferenceCode = reference, OccurredAtUtc = occurredAt, CreatedAt = occurredAt
+            };
+            entry.AuditHash = hashService?.ComputeEntryHash(lastHash, entry) ?? string.Empty;
+            lastHash = entry.AuditHash;
+            db.CashbookEntries.Add(entry);
+        }
+
+        var january = new DateTime(closingMonth.Year, 1, 1);
+        AddEntry(january, openingCode, CashbookEntryType.Receipt, 80000000m, "OWNER_DEPOSIT",
+            FinancialNature.OwnerDeposit, CashbookTaxTreatment.NonTaxableReceipt, "Chủ hộ nộp vốn lưu động đầu năm", "DM-GV-01");
+        for (var month = 1; month <= closingMonth.Month; month++)
+        {
+            var start = january.AddMonths(month - 1);
+            var code = $"DM-TAX-{start:yyyyMM}";
+            var revenue = month == closingMonth.Month ? 250000000m
+                : month == priorMonths ? 950000000m - monthlyRevenue * (priorMonths - 1) : monthlyRevenue;
+            var wholesale = Math.Floor(revenue * 0.6m);
+            AddEntry(start.AddDays(3), code + "-THUE", CashbookEntryType.Payment, 18000000m, "OTHER_PAYMENT",
+                FinancialNature.OperatingExpense, CashbookTaxTreatment.DeductibleExpense, "Chuyển khoản tiền thuê cửa hàng", code + "-HD-MB");
+            AddEntry(start.AddDays(9), code + "-SI", CashbookEntryType.Receipt, wholesale, "OFF_POS_SALE",
+                FinancialNature.OtherIncome, CashbookTaxTreatment.TaxableRevenue, "Thu tiền giao hàng tạp hóa theo hợp đồng bán sỉ ngoài POS", code + "-HD-SI");
+            AddEntry(start.AddDays(19), code + "-GIAO", CashbookEntryType.Payment, 7500000m, "OTHER_PAYMENT",
+                FinancialNature.OperatingExpense, CashbookTaxTreatment.DeductibleExpense, "Chuyển khoản phí vận chuyển và giao hàng", code + "-HD-VC");
+            AddEntry(start.AddDays(25), code + "-DL", CashbookEntryType.Receipt, revenue - wholesale, "OFF_POS_SALE",
+                FinancialNature.OtherIncome, CashbookTaxTreatment.TaxableRevenue, "Thu tiền đơn hàng giao đại lý ngoài POS", code + "-HD-DL");
+        }
+        AddEntry(closingMonth.AddDays(27), "DM-TAX-RUTVON", CashbookEntryType.Payment, 20000000m, "OWNER_DRAW",
+            FinancialNature.OwnerDraw, CashbookTaxTreatment.NonDeductibleExpense, "Chủ hộ rút vốn phục vụ chi tiêu cá nhân", "DM-RV-01");
+        await db.SaveChangesAsync(ct);
     }
 
     private static async Task SeedDemoReceivingAsync(AppDbContext db, CancellationToken ct)
