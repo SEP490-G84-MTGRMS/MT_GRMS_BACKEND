@@ -243,8 +243,8 @@ public sealed class TenantSubscriptionService(AppDbContext context)
                 Id = targetCode == "PRO" ? "plan_pro" : "plan_standard",
                 PlanCode = targetCode,
                 PlanName = targetCode == "PRO" ? "Gói Pro (Chuỗi Cửa Hàng)" : "Gói Thường (Cửa Hàng Độc Lập)",
-                PriceMonthly = targetCode == "PRO" ? 249000.00m : 99000.00m,
-                PriceYearly = targetCode == "PRO" ? 2988000.00m : 1188000.00m,
+                PriceMonthly = targetCode == "PRO" ? 250000.00m : 100000.00m,
+                PriceYearly = targetCode == "PRO" ? 3000000.00m : 1200000.00m,
                 MaxBranches = targetCode == "PRO" ? 2 : 1,
                 MaxStaff = targetCode == "PRO" ? 100 : 1,
                 EnabledModulesJson = targetCode == "PRO"
@@ -290,14 +290,16 @@ public sealed class TenantSubscriptionService(AppDbContext context)
                 || (!preview && (request.ExpectedExpiry != baseDate || !request.RequestId.HasValue || request.RequestId == Guid.Empty)))
                 return UpgradeQuoteChanged();
 
-            var remainingMonths = (baseDate - at.Value).Ticks / (decimal)TimeSpan.FromDays(30).Ticks;
-            var remainingPro = decimal.Round(plan.PriceMonthly * remainingMonths * 1.1m);
+            var remainingDays = (decimal)Math.Max(1, Math.Ceiling((baseDate - at.Value).TotalDays));
+            var remainingMonths = remainingDays / 30m;
+            var remainingPro = RoundToThousand(plan.PriceMonthly * remainingMonths * 1.1m);
             var credit = await GetUpgradeCreditAsync(tenant, at.Value, cancellationToken);
-            var branches = decimal.Round(branchAddonPrice * remainingMonths * 1.1m);
-            var total = Math.Max(0m, remainingPro - credit) + grandTotal + branches;
+            var branches = RoundToThousand(branchAddonPrice * remainingMonths * 1.1m);
+            var termTotal = RoundToThousand(grandTotal);
+            var total = Math.Max(0m, remainingPro - credit) + termTotal + branches;
             if (preview)
                 return Ok(ApiResponse<ProUpgradeQuote>.Ok(new(at.Value, baseDate, newExpiresAt,
-                    remainingPro, credit, grandTotal, branches, total)));
+                    remainingPro, credit, termTotal, branches, total)));
             if (request.ExpectedTotal != total) return UpgradeQuoteChanged();
             grandTotal = total;
         }
@@ -386,6 +388,9 @@ public sealed class TenantSubscriptionService(AppDbContext context)
         return period;
     }
 
+    private static decimal RoundToThousand(decimal amount)
+        => Math.Round(amount / 1000m, 0, MidpointRounding.AwayFromZero) * 1000m;
+
     private async Task<decimal> GetUpgradeCreditAsync(Tenant tenant, DateTime at, CancellationToken cancellationToken)
     {
         var payments = await _context.WalletTransactions.AsNoTracking()
@@ -401,9 +406,11 @@ public sealed class TenantSubscriptionService(AppDbContext context)
             if (period == null || period.Code is not ("STANDARD" or "STAFF") || period.End <= period.Start) continue;
             var from = at > period.Start ? at : period.Start;
             var to = expiry < period.End ? expiry : period.End;
-            credit += period.Credit * Math.Max(0, (to - from).Ticks) / (period.End - period.Start).Ticks;
+            var totalDays = Math.Max(1d, Math.Ceiling((period.End - period.Start).TotalDays));
+            var unusedDays = Math.Max(0d, Math.Ceiling((to - from).TotalDays));
+            credit += period.Credit * (decimal)Math.Min(unusedDays, totalDays) / (decimal)totalDays;
         }
-        return decimal.Round(credit);
+        return RoundToThousand(credit);
     }
 
     public async Task<OperationResult> GetSubscriptionOrderHistoryAsync(Actor actor, CancellationToken cancellationToken)

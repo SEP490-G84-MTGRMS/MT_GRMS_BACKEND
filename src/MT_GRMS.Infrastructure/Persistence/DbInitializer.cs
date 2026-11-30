@@ -2222,12 +2222,21 @@ END $$;
 
     private static async Task SeedPlansAsync(AppDbContext db, CancellationToken ct)
     {
-        foreach (var (code, name, monthly, branches, staff) in new[] {
-            ("TRIAL", "Gói Dùng Thử (Trải Nghiệm)", 0m, 1, 5),
-            ("STANDARD", "Gói Thường (Cửa Hàng Độc Lập)", 99000m, 1, 1),
-            ("PRO", "Gói Pro (Chuỗi Cửa Hàng)", 249000m, 2, 100) })
+        foreach (var (code, name, monthly, legacyMonthly, branches, staff) in new[] {
+            ("TRIAL", "Gói Dùng Thử (Trải Nghiệm)", 0m, -1m, 1, 5),
+            ("STANDARD", "Gói Thường (Cửa Hàng Độc Lập)", 100000m, 99000m, 1, 1),
+            ("PRO", "Gói Pro (Chuỗi Cửa Hàng)", 250000m, 249000m, 2, 100) })
         {
-            if (await db.SubscriptionPlans.IgnoreQueryFilters().AnyAsync(p => p.PlanCode == code, ct)) continue;
+            var existing = await db.SubscriptionPlans.IgnoreQueryFilters().FirstOrDefaultAsync(p => p.PlanCode == code, ct);
+            if (existing != null)
+            {
+                if (legacyMonthly > 0m && existing.PriceMonthly == legacyMonthly)
+                {
+                    existing.PriceMonthly = monthly;
+                    existing.PriceYearly = monthly * 12;
+                }
+                continue;
+            }
             db.SubscriptionPlans.Add(new SubscriptionPlan {
                 Id = "plan_" + code.ToLowerInvariant(), PlanCode = code, PlanName = name,
                 PriceMonthly = monthly, PriceYearly = monthly * 12, MaxBranches = branches, MaxStaff = staff,
