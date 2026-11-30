@@ -776,4 +776,75 @@ public class CatalogAndBranchRepositoriesIntegrationTests
             Assert.Equal("SP-002", statusItems[0].ProductCode);
         }
     }
+
+    [Fact]
+    public async Task ProductBarcode_AllowsSameBarcodeAcrossTenants_AndBlocksDuplicateWithinSameTenant()
+    {
+        var dbName = $"MultiTenantBarcodeDb_{Guid.NewGuid()}";
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseInMemoryDatabase(databaseName: dbName)
+            .Options;
+
+        // 1. Verify EF Core model index scopes Barcode uniqueness by (TenantId, Barcode)
+        var tenantA = new TestTenantContext { CurrentTenantId = "tenant-a" };
+        using (var ctxA = new AppDbContext(options, tenantA))
+        {
+            var productEntity = ctxA.Model.FindEntityType(typeof(Product));
+            Assert.NotNull(productEntity);
+            var barcodeIndex = productEntity!.GetIndexes()
+                .FirstOrDefault(i => i.Properties.Any(p => p.Name == nameof(Product.Barcode)));
+            Assert.NotNull(barcodeIndex);
+            Assert.True(barcodeIndex!.IsUnique);
+            Assert.Equal(
+                new[] { nameof(Product.TenantId), nameof(Product.Barcode) },
+                barcodeIndex.Properties.Select(p => p.Name).ToArray());
+
+            var catA = new Category { Id = Guid.NewGuid(), TenantId = "tenant-a", CategoryCode = "CAT-A", Name = "Cat A" };
+            var prodA = new Product
+            {
+                Id = Guid.NewGuid(),
+                TenantId = "tenant-a",
+                CategoryId = catA.Id,
+                ProductCode = "SP000001",
+                Barcode = "123456",
+                Name = "SP Tenant A",
+                BaseUnit = "Cái",
+                SellingPrice = 10_000m
+            };
+            await ctxA.Categories.AddAsync(catA);
+            await ctxA.Products.AddAsync(prodA);
+            await ctxA.SaveChangesAsync();
+
+            var repoA = new ProductRepository(ctxA);
+            // Cùng Tenant A -> chặn trùng barcode 123456
+            Assert.True(await repoA.ExistsByBarcodeAsync("123456"));
+        }
+
+        // 2. Tenant B vẫn tạo được sản phẩm có cùng barcode "123456"
+        var tenantB = new TestTenantContext { CurrentTenantId = "tenant-b" };
+        using (var ctxB = new AppDbContext(options, tenantB))
+        {
+            var repoB = new ProductRepository(ctxB);
+            Assert.False(await repoB.ExistsByBarcodeAsync("123456"));
+
+            var catB = new Category { Id = Guid.NewGuid(), TenantId = "tenant-b", CategoryCode = "CAT-B", Name = "Cat B" };
+            var prodB = new Product
+            {
+                Id = Guid.NewGuid(),
+                TenantId = "tenant-b",
+                CategoryId = catB.Id,
+                ProductCode = "SP000001",
+                Barcode = "123456",
+                Name = "SP Tenant B",
+                BaseUnit = "Cái",
+                SellingPrice = 12_000m
+            };
+            await ctxB.Categories.AddAsync(catB);
+            await ctxB.Products.AddAsync(prodB);
+            await ctxB.SaveChangesAsync();
+
+            // Sau khi Tenant B tạo xong -> nội bộ Tenant B không được tạo trùng nữa
+            Assert.True(await repoB.ExistsByBarcodeAsync("123456"));
+        }
+    }
 }

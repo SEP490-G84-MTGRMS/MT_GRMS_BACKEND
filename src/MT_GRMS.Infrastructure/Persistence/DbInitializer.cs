@@ -1546,7 +1546,8 @@ END $$;
                         DROP INDEX IF EXISTS ""IX_Products_TenantID_ProductCode"";
                         CREATE UNIQUE INDEX IF NOT EXISTS ""IX_Products_TenantID_ProductCode"" ON ""Products"" (""TenantID"", ""ProductCode"") WHERE ""IsDeleted"" = false;
                         DROP INDEX IF EXISTS ""IX_Products_Barcode"";
-                        CREATE UNIQUE INDEX IF NOT EXISTS ""IX_Products_Barcode"" ON ""Products"" (""Barcode"") WHERE ""IsDeleted"" = false AND ""Barcode"" IS NOT NULL;
+                        DROP INDEX IF EXISTS ""IX_Products_TenantID_Barcode"";
+                        CREATE UNIQUE INDEX IF NOT EXISTS ""IX_Products_TenantID_Barcode"" ON ""Products"" (""TenantID"", ""Barcode"") WHERE ""IsDeleted"" = false AND ""Barcode"" IS NOT NULL;
                         CREATE TABLE IF NOT EXISTS ""ProductPriceHistories"" (
                             ""Id"" uuid NOT NULL PRIMARY KEY,
                             ""TenantId"" character varying(50) NOT NULL,
