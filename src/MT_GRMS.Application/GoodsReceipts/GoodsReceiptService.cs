@@ -371,6 +371,12 @@ public class GoodsReceiptService : IGoodsReceiptService
                 throw new BusinessException("REJECTION_REASON_REQUIRED", $"Dòng sản phẩm có {rejectedQty} hàng bị từ chối bắt buộc phải có lý do từ chối.");
             }
 
+            var todayVn = DateTime.UtcNow.AddHours(7).Date;
+            if (l.ManufactureDate.HasValue && l.ManufactureDate.Value.Date > todayVn)
+            {
+                throw new BusinessException("INVALID_MFG_DATE", "Ngày sản xuất (MFG) không được chọn ngày trong tương lai.");
+            }
+
             if (l.ManufactureDate.HasValue && l.ExpiryDate.HasValue
                 && l.ExpiryDate.Value.Date <= l.ManufactureDate.Value.Date)
             {
@@ -544,6 +550,12 @@ public class GoodsReceiptService : IGoodsReceiptService
             {
                 throw new BusinessException("INVALID_QTY", "Số lượng từ chối không được âm.");
             }
+            var todayVn = DateTime.UtcNow.AddHours(7).Date;
+            if (l.ManufactureDate.HasValue && l.ManufactureDate.Value.Date > todayVn)
+            {
+                throw new BusinessException("INVALID_MFG_DATE", "Ngày sản xuất (MFG) không được chọn ngày trong tương lai.");
+            }
+
             if (l.ManufactureDate.HasValue && l.ExpiryDate.HasValue
                 && l.ExpiryDate.Value.Date <= l.ManufactureDate.Value.Date)
             {
