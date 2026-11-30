@@ -139,7 +139,7 @@ internal static class ShiftCashbookPoster
                 "POS_SALE",
                 shift.Id,
                 shift.ShiftCode,
-                $"Doanh thu tiền mặt ca '{shift.ShiftCode}' ({shift.TotalOrdersCount} đơn hàng)",
+                $"Doanh thu tiền mặt ca '{shift.ShiftCode}'",
                 cancellationToken);
             runningBalance += shift.TotalCashSales;
         }

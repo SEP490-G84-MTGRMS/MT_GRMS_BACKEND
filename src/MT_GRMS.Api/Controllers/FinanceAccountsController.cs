@@ -46,7 +46,8 @@ public class FinanceAccountsController : BaseApiController
         if (branchId.HasValue) query = query.Where(x => x.BranchId == branchId || x.BranchId == null);
         var branches = await _db.Branches.AsNoTracking().ToDictionaryAsync(x => x.Id, x => x.Name, ct);
         var accounts = await query.OrderBy(x => x.AccountType).ThenBy(x => x.AccountName).ToListAsync(ct);
-        return Ok(ApiResponse<List<FinanceAccountDto>>.Ok(accounts.Select(x => Map(x, branches)).ToList()));
+        var usedIds = await GetUsedFinanceAccountIdsAsync(accounts, ct);
+        return Ok(ApiResponse<List<FinanceAccountDto>>.Ok(accounts.Select(x => Map(x, branches, usedIds.Contains(x.Id))).ToList()));
     }
 
     [HttpGet("sepay/transactions")]
@@ -276,7 +277,7 @@ public class FinanceAccountsController : BaseApiController
             await _db.SaveChangesAsync(ct);
         }
 
-        return Ok(ApiResponse<FinanceAccountDto>.Ok(Map(account, await BranchNames(ct)), "Đã thêm tài khoản/két quỹ."));
+        return Ok(ApiResponse<FinanceAccountDto>.Ok(Map(account, await BranchNames(ct), hasTransactions: false), "Đã thêm tài khoản/két quỹ."));
     }
 
     [HttpPut("{id:guid}")]
@@ -290,16 +291,27 @@ public class FinanceAccountsController : BaseApiController
         var requestedType = Enum.Parse<FinanceAccountType>(request.AccountType, true);
         if (requestedType != account.AccountType)
             return Conflict(ApiResponse<FinanceAccountDto>.Fail("ACCOUNT_TYPE_IMMUTABLE", "Không thể thay đổi loại tài khoản/két sau khi đã tạo."));
-        if (account.AccountType == FinanceAccountType.Bank &&
-            (!string.Equals(account.BankCode, request.BankCode?.Trim(), StringComparison.OrdinalIgnoreCase) ||
-             account.AccountNumber != NormalizeBankAccountNumber(request.AccountNumber) || account.BranchId != request.BranchId))
-            return Conflict(ApiResponse<FinanceAccountDto>.Fail("BANK_IDENTITY_IMMUTABLE", "Không sửa tài khoản Bank cũ; hãy thêm tài khoản mới để giữ lịch sử."));
-        if (account.ActiveShiftId.HasValue && (!request.IsActive || request.BranchId != account.BranchId))
+
+        var hasTransactions = await HasTransactionsAsync(account, ct);
+        if (hasTransactions)
+            return Conflict(ApiResponse<FinanceAccountDto>.Fail(
+                "FINANCE_ACCOUNT_LOCKED_BY_TRANSACTIONS",
+                "Tài khoản/két quỹ đã phát sinh giao dịch không thể chỉnh sửa."));
+
+        var normalizedNewBankCode = NormalizeBankCode(request.BankCode);
+        var normalizedOldBankCode = NormalizeBankCode(account.BankCode);
+        var normalizedNewAccountNumber = NormalizeBankAccountNumber(request.AccountNumber);
+        var bankIdentityChanged = account.AccountType == FinanceAccountType.Bank &&
+            (!string.Equals(normalizedOldBankCode, normalizedNewBankCode, StringComparison.OrdinalIgnoreCase) ||
+             !string.Equals(account.AccountNumber ?? string.Empty, normalizedNewAccountNumber, StringComparison.Ordinal));
+        var branchChanged = account.BranchId != request.BranchId;
+        if (account.ActiveShiftId.HasValue && (!request.IsActive || branchChanged))
             return Conflict(ApiResponse<FinanceAccountDto>.Fail("FINANCE_ACCOUNT_SHIFT_OPEN", "Không thể ngừng hoặc chuyển chi nhánh két đang có ca POS mở.", 409));
         if (request.IsActive && (account.AccountType == FinanceAccountType.Safe || account.AccountType == FinanceAccountType.Till) && request.BranchId.HasValue &&
             await _db.FinanceAccounts.AnyAsync(x => x.Id != account.Id && x.BranchId == request.BranchId && x.AccountType == account.AccountType && x.IsActive && !x.IsDeleted && x.ActiveShiftId.HasValue, ct))
             return Conflict(ApiResponse<FinanceAccountDto>.Fail("FINANCE_ACCOUNT_SHIFT_OPEN", "Không thể kích hoạt két mới vì két hiện tại của chi nhánh đang có ca POS mở.", 409));
 
+        var previousBranchId = account.BranchId;
         var isActivatingCashFund = request.IsActive
             && (account.AccountType == FinanceAccountType.Safe || account.AccountType == FinanceAccountType.Till)
             && request.BranchId.HasValue;
@@ -317,12 +329,41 @@ public class FinanceAccountsController : BaseApiController
         }
         else
         {
+            await using var tx = _db.Database.IsRelational() ? await _db.Database.BeginTransactionAsync(ct) : null;
             Apply(account, request);
-            if (account.AccountType == FinanceAccountType.Bank && account.IsActive && account.IsDefaultForVietQr && account.BranchId.HasValue)
+            if (account.AccountType == FinanceAccountType.Bank)
             {
-                await DeactivateOtherBankAccountsAsync(account.Id, account.BranchId.Value, ct);
-                var branch = await _db.Branches.FirstAsync(x => x.Id == account.BranchId.Value, ct);
-                branch.CurrentBankFinanceAccountId = account.Id;
+                account.IsActive = request.IsActive;
+                if (bankIdentityChanged)
+                {
+                    // Đổi ngân hàng hoặc số tài khoản → bắt buộc kết nối lại SePay nếu muốn dùng tự động
+                    account.SepayConnectionStatus = "NotConfigured";
+                    account.SepayLastVerifiedAtUtc = null;
+                    account.SepayLastError = null;
+                    await SyncTenantSepayFlagIfNoOtherConnectedAsync(account.TenantId, account.Id, ct);
+                }
+
+                if (branchChanged && previousBranchId.HasValue)
+                {
+                    var oldBranch = await _db.Branches.FirstOrDefaultAsync(x => x.Id == previousBranchId.Value && !x.IsDeleted, ct);
+                    if (oldBranch != null && oldBranch.CurrentBankFinanceAccountId == account.Id)
+                        oldBranch.CurrentBankFinanceAccountId = null;
+                }
+
+                if (account.IsActive && account.BranchId.HasValue)
+                {
+                    account.IsDefaultForVietQr = true;
+                    await DeactivateOtherBankAccountsAsync(account.Id, account.BranchId.Value, ct);
+                    var branch = await _db.Branches.FirstOrDefaultAsync(x => x.Id == account.BranchId.Value && !x.IsDeleted, ct);
+                    if (branch != null) branch.CurrentBankFinanceAccountId = account.Id;
+                }
+                else if (!account.IsActive && account.BranchId.HasValue)
+                {
+                    account.IsDefaultForVietQr = false;
+                    var branch = await _db.Branches.FirstOrDefaultAsync(x => x.Id == account.BranchId.Value && !x.IsDeleted, ct);
+                    if (branch != null && branch.CurrentBankFinanceAccountId == account.Id)
+                        branch.CurrentBankFinanceAccountId = null;
+                }
             }
             else
             {
@@ -330,9 +371,51 @@ public class FinanceAccountsController : BaseApiController
             }
             account.UpdatedAt = DateTime.UtcNow;
             await _db.SaveChangesAsync(ct);
+            if (tx != null) await tx.CommitAsync(ct);
         }
 
-        return Ok(ApiResponse<FinanceAccountDto>.Ok(Map(account, await BranchNames(ct)), "Đã cập nhật tài khoản/két quỹ."));
+        return Ok(ApiResponse<FinanceAccountDto>.Ok(Map(account, await BranchNames(ct), hasTransactions), "Đã cập nhật tài khoản/két quỹ."));
+    }
+
+    [HttpDelete("{id:guid}")]
+    [Authorize(Roles = SystemRoles.StoreOwner)]
+    public async Task<ActionResult<ApiResponse<bool>>> Delete(Guid id, CancellationToken ct)
+    {
+        var account = await _db.FinanceAccounts.FirstOrDefaultAsync(x => x.Id == id && !x.IsDeleted, ct);
+        if (account == null) return NotFound(ApiResponse<bool>.Fail("FINANCE_ACCOUNT_NOT_FOUND", "Không tìm thấy tài khoản/két quỹ."));
+
+        if (await HasTransactionsAsync(account, ct))
+        {
+            return Conflict(ApiResponse<bool>.Fail(
+                "FINANCE_ACCOUNT_HAS_TRANSACTIONS",
+                "Không thể xóa tài khoản/két quỹ đã phát sinh giao dịch, đang có số dư hoặc đang gắn ca POS. Vui lòng chọn Tạm ngưng thay vì xóa.",
+                409));
+        }
+
+        await using var tx = _db.Database.IsRelational() ? await _db.Database.BeginTransactionAsync(ct) : null;
+        account.IsDeleted = true;
+        account.IsActive = false;
+        account.IsDefaultForVietQr = false;
+        account.SepayConnectionStatus = "NotConfigured";
+        account.SepayLastError = null;
+        account.UpdatedAt = DateTime.UtcNow;
+
+        if (account.AccountType == FinanceAccountType.Bank)
+        {
+            var linkedBranches = await _db.Branches
+                .Where(b => b.CurrentBankFinanceAccountId == account.Id)
+                .ToListAsync(ct);
+            foreach (var b in linkedBranches)
+            {
+                b.CurrentBankFinanceAccountId = null;
+            }
+            await SyncTenantSepayFlagIfNoOtherConnectedAsync(account.TenantId, account.Id, ct);
+        }
+
+        await _db.SaveChangesAsync(ct);
+        if (tx != null) await tx.CommitAsync(ct);
+
+        return Ok(ApiResponse<bool>.Ok(true, "Đã xóa tài khoản/két quỹ."));
     }
 
     [HttpPatch("{id:guid}/status")]
@@ -456,21 +539,11 @@ public class FinanceAccountsController : BaseApiController
 
         try
         {
-            var client = _httpClientFactory.CreateClient();
-            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", request.ApiToken.Trim());
-            var accountNumber = account.AccountNumber ?? string.Empty;
-            var testMode = SePayTestMode.IsEnabled(_configuration);
-            var url = testMode ? SePayTestMode.BankAccountsUrl(accountNumber) : "https://my.sepay.vn/userapi/bankaccounts/list?limit=100";
-            using var response = await client.GetAsync(url, ct);
-            if (!response.IsSuccessStatusCode) throw new InvalidOperationException($"SePay trả về HTTP {(int)response.StatusCode}.");
-            using var payload = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
-            if (!(testMode
-                ? SePayTestMode.ContainsAccount(payload.RootElement, accountNumber)
-                : ContainsAccountNumber(payload.RootElement, accountNumber)))
-                throw new InvalidOperationException("Số tài khoản chưa được liên kết trong tài khoản SePay này.");
+            var trimmedToken = request.ApiToken.Trim();
+            await VerifySepayAccountAsync(trimmedToken, account.AccountNumber ?? string.Empty, ct);
             var tenant = await _db.Tenants.FirstOrDefaultAsync(x => x.Id == account.TenantId && !x.IsDeleted, ct);
             if (tenant == null) return NotFound(ApiResponse<SepayConnectionDto>.Fail("TENANT_NOT_FOUND", "Không tìm thấy cửa hàng."));
-            tenant.SepayApiKeyEncrypted = "DP:" + _protector.Protect(request.ApiToken.Trim());
+            tenant.SepayApiKeyEncrypted = "DP:" + _protector.Protect(trimmedToken);
             tenant.SepayWebhookSecret = string.IsNullOrWhiteSpace(tenant.SepayWebhookSecret)
                 ? Convert.ToHexString(Guid.NewGuid().ToByteArray()) : tenant.SepayWebhookSecret;
             tenant.IsSepayEnabled = true;
@@ -511,7 +584,7 @@ public class FinanceAccountsController : BaseApiController
             }
             return Ok(ApiResponse<SepayConnectionDto>.Ok(new("Connected", account.SepayLastVerifiedAtUtc, null, webhookUrl, tenant.SepayWebhookSecret), "Kết nối SePay thành công."));
         }
-        catch (Exception ex) when (ex is HttpRequestException or InvalidOperationException or JsonException)
+        catch (Exception ex) when (ex is HttpRequestException or InvalidOperationException or JsonException or TaskCanceledException)
         {
             account.SepayConnectionStatus = "Error";
             account.SepayLastError = ex.Message.Length > 500 ? ex.Message[..500] : ex.Message;
@@ -568,10 +641,31 @@ public class FinanceAccountsController : BaseApiController
             return BadRequest(ApiResponse<bool>.Fail("SEPAY_TOKEN_REQUIRED", "Tài khoản chưa có cấu hình SePay được lưu. Vui lòng kết nối lại bằng API Token SePay."));
         }
 
+        var storedToken = TryUnprotectSepayToken(tenant.SepayApiKeyEncrypted);
+        if (string.IsNullOrWhiteSpace(storedToken))
+        {
+            return BadRequest(ApiResponse<bool>.Fail("SEPAY_TOKEN_REQUIRED", "Không thể đọc API Token SePay đã lưu. Vui lòng nhập lại API Token để kết nối."));
+        }
+
+        try
+        {
+            await VerifySepayAccountAsync(storedToken, account.AccountNumber ?? string.Empty, ct);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or InvalidOperationException or JsonException or TaskCanceledException)
+        {
+            account.SepayConnectionStatus = "Error";
+            account.SepayLastError = ex.Message.Length > 500 ? ex.Message[..500] : ex.Message;
+            account.UpdatedAt = DateTime.UtcNow;
+            await SyncTenantSepayFlagIfNoOtherConnectedAsync(account.TenantId, account.Id, ct);
+            await _db.SaveChangesAsync(ct);
+            return BadRequest(ApiResponse<bool>.Fail("SEPAY_VERIFICATION_FAILED", $"Không thể bật lại SePay do xác minh thất bại: {account.SepayLastError}"));
+        }
+
         await using var tx = _db.Database.IsRelational() ? await _db.Database.BeginTransactionAsync(ct) : null;
         tenant.IsSepayEnabled = true;
         tenant.UpdatedAt = DateTime.UtcNow;
         account.SepayConnectionStatus = "Connected";
+        account.SepayLastVerifiedAtUtc = DateTime.UtcNow;
         account.SepayLastError = null;
         account.IsActive = true;
         account.IsDefaultForVietQr = true;
@@ -590,7 +684,56 @@ public class FinanceAccountsController : BaseApiController
         await _db.SaveChangesAsync(ct);
         if (tx != null) await tx.CommitAsync(ct);
 
-        return Ok(ApiResponse<bool>.Ok(true, "Đã bật lại chế độ SePay tự động bằng cấu hình đã lưu."));
+        return Ok(ApiResponse<bool>.Ok(true, "Đã xác minh và bật lại chế độ SePay tự động bằng cấu hình đã lưu."));
+    }
+
+    [HttpPost("{id:guid}/sepay/verify")]
+    [Authorize(Roles = SystemRoles.StoreOwner)]
+    public async Task<ActionResult<ApiResponse<SepayConnectionDto>>> VerifySepay(Guid id, CancellationToken ct)
+    {
+        var account = await _db.FinanceAccounts.FirstOrDefaultAsync(x => x.Id == id && !x.IsDeleted, ct);
+        if (account == null || account.AccountType != FinanceAccountType.Bank)
+            return NotFound(ApiResponse<SepayConnectionDto>.Fail("BANK_ACCOUNT_NOT_FOUND", "Không tìm thấy tài khoản ngân hàng."));
+
+        var tenant = await _db.Tenants.FirstOrDefaultAsync(x => x.Id == account.TenantId && !x.IsDeleted, ct);
+        if (tenant == null)
+            return NotFound(ApiResponse<SepayConnectionDto>.Fail("TENANT_NOT_FOUND", "Không tìm thấy cửa hàng."));
+
+        var storedToken = TryUnprotectSepayToken(tenant.SepayApiKeyEncrypted);
+        if (string.IsNullOrWhiteSpace(storedToken))
+        {
+            account.SepayConnectionStatus = "Error";
+            account.SepayLastError = "Chưa có API Token SePay hợp lệ được lưu. Vui lòng kết nối lại bằng API Token.";
+            account.UpdatedAt = DateTime.UtcNow;
+            await SyncTenantSepayFlagIfNoOtherConnectedAsync(account.TenantId, account.Id, ct);
+            await _db.SaveChangesAsync(ct);
+            return BadRequest(ApiResponse<SepayConnectionDto>.Fail("SEPAY_TOKEN_REQUIRED", account.SepayLastError));
+        }
+
+        try
+        {
+            await VerifySepayAccountAsync(storedToken, account.AccountNumber ?? string.Empty, ct);
+            account.SepayConnectionStatus = "Connected";
+            account.SepayLastVerifiedAtUtc = DateTime.UtcNow;
+            account.SepayLastError = null;
+            account.UpdatedAt = DateTime.UtcNow;
+            tenant.IsSepayEnabled = true;
+            await _db.SaveChangesAsync(ct);
+            return Ok(ApiResponse<SepayConnectionDto>.Ok(
+                new("Connected", account.SepayLastVerifiedAtUtc, null, null, tenant.SepayWebhookSecret),
+                "Kết nối SePay đang hoạt động bình thường."));
+        }
+        catch (Exception ex) when (ex is HttpRequestException or InvalidOperationException or JsonException or TaskCanceledException)
+        {
+            account.SepayConnectionStatus = "Error";
+            account.SepayLastError = ex.Message.Length > 500 ? ex.Message[..500] : ex.Message;
+            account.UpdatedAt = DateTime.UtcNow;
+            await SyncTenantSepayFlagIfNoOtherConnectedAsync(account.TenantId, account.Id, ct);
+            await _db.SaveChangesAsync(ct);
+            return BadRequest(ApiResponse<SepayConnectionDto>.Fail(
+                "SEPAY_VERIFICATION_FAILED",
+                $"Kết nối SePay đang bị gián đoạn: {account.SepayLastError}"));
+        }
     }
 
     private async Task<string?> ValidateRequest(SaveFinanceAccountRequest request, Guid? excludeId, CancellationToken ct)
@@ -604,7 +747,7 @@ public class FinanceAccountsController : BaseApiController
             if (!request.BranchId.HasValue || string.IsNullOrWhiteSpace(request.BankCode) || string.IsNullOrWhiteSpace(request.AccountNumber) || string.IsNullOrWhiteSpace(request.AccountHolderName))
                 return "Tài khoản ngân hàng cần đủ chi nhánh, ngân hàng, số tài khoản và chủ tài khoản.";
 
-            var normalizedBankCode = request.BankCode.Trim().ToUpperInvariant();
+            var normalizedBankCode = NormalizeBankCode(request.BankCode);
             var normalizedAccountNumber = NormalizeBankAccountNumber(request.AccountNumber);
             var normalizedHolder = request.AccountHolderName.Trim();
 
@@ -613,13 +756,17 @@ public class FinanceAccountsController : BaseApiController
             if (normalizedHolder.Length < 2 || normalizedHolder.Length > 100)
                 return "Tên chủ tài khoản phải từ 2 đến 100 ký tự.";
 
-            var duplicate = await _db.FinanceAccounts.AsNoTracking()
-                .FirstOrDefaultAsync(x =>
+            // Chỉ báo trùng khi CÙNG ngân hàng VÀ CÙNG số tài khoản (khác ngân hàng được phép trùng số, VD số điện thoại)
+            var existingSameNumber = await _db.FinanceAccounts.AsNoTracking()
+                .Where(x =>
                     x.Id != excludeId &&
                     !x.IsDeleted &&
                     x.AccountType == FinanceAccountType.Bank &&
-                    x.BankCode != null && x.BankCode.ToUpper() == normalizedBankCode &&
-                    x.AccountNumber == normalizedAccountNumber, ct);
+                    x.AccountNumber == normalizedAccountNumber)
+                .Select(x => new { x.Id, x.BankCode, x.BranchId })
+                .ToListAsync(ct);
+            var duplicate = existingSameNumber.FirstOrDefault(x =>
+                string.Equals(NormalizeBankCode(x.BankCode), normalizedBankCode, StringComparison.OrdinalIgnoreCase));
             if (duplicate != null)
             {
                 if (duplicate.BranchId.HasValue && duplicate.BranchId != request.BranchId)
@@ -639,6 +786,13 @@ public class FinanceAccountsController : BaseApiController
         return null;
     }
 
+    private static string NormalizeBankCode(string? bankCode)
+    {
+        if (string.IsNullOrWhiteSpace(bankCode)) return string.Empty;
+        var upper = bankCode.Trim().ToUpperInvariant();
+        return upper == "CTG" ? "ICB" : upper;
+    }
+
     private static string NormalizeBankAccountNumber(string? accountNumber) =>
         string.IsNullOrWhiteSpace(accountNumber)
             ? string.Empty
@@ -651,7 +805,7 @@ public class FinanceAccountsController : BaseApiController
         account.BranchId = request.BranchId;
         if (account.AccountType == FinanceAccountType.Bank)
         {
-            account.BankCode = request.BankCode?.Trim().ToUpperInvariant();
+            account.BankCode = NormalizeBankCode(request.BankCode);
             account.BankName = request.BankName?.Trim();
             account.AccountNumber = NormalizeBankAccountNumber(request.AccountNumber);
             account.AccountHolderName = request.AccountHolderName?.Trim().ToUpperInvariant();
@@ -750,11 +904,145 @@ public class FinanceAccountsController : BaseApiController
         return false;
     }
 
-    private static FinanceAccountDto Map(FinanceAccount x, IReadOnlyDictionary<Guid, string> branches) => new(x.Id, x.BranchId, x.BranchId.HasValue && branches.TryGetValue(x.BranchId.Value, out var name) ? name : "Toàn hệ thống", x.AccountName, x.AccountType.ToString(), x.BankCode, x.BankName, Mask(x.AccountNumber), x.AccountHolderName, x.CurrentBalance, x.IsActive, x.IsDefaultForVietQr, x.SepayConnectionStatus, x.SepayLastVerifiedAtUtc, x.SepayLastError);
+    private async Task<HashSet<Guid>> GetUsedFinanceAccountIdsAsync(IReadOnlyList<FinanceAccount> accounts, CancellationToken ct)
+    {
+        var used = new HashSet<Guid>();
+        if (accounts.Count == 0) return used;
+
+        foreach (var a in accounts)
+        {
+            if (a.CurrentBalance != 0m || a.ActiveShiftId.HasValue)
+                used.Add(a.Id);
+        }
+
+        var ids = accounts.Select(a => a.Id).ToList();
+        var cashbookIds = await _db.CashbookEntries.AsNoTracking()
+            .Where(e => ids.Contains(e.AccountId))
+            .Select(e => e.AccountId)
+            .Distinct()
+            .ToListAsync(ct);
+        foreach (var id in cashbookIds) used.Add(id);
+
+        var paymentTxIds = await _db.PaymentTransactions.AsNoTracking()
+            .Where(tx => tx.FinanceAccountId.HasValue && ids.Contains(tx.FinanceAccountId.Value))
+            .Select(tx => tx.FinanceAccountId!.Value)
+            .Distinct()
+            .ToListAsync(ct);
+        foreach (var id in paymentTxIds) used.Add(id);
+
+        var orderIds = await _db.Orders.AsNoTracking()
+            .Where(o => o.FinanceAccountId.HasValue && ids.Contains(o.FinanceAccountId.Value))
+            .Select(o => o.FinanceAccountId!.Value)
+            .Distinct()
+            .ToListAsync(ct);
+        foreach (var id in orderIds) used.Add(id);
+
+        var shiftTillIds = await _db.ShiftZReports.AsNoTracking()
+            .Where(s => ids.Contains(s.TillId))
+            .Select(s => s.TillId)
+            .Distinct()
+            .ToListAsync(ct);
+        foreach (var id in shiftTillIds) used.Add(id);
+
+        var shiftDestIds = await _db.ShiftZReports.AsNoTracking()
+            .Where(s => s.DestinationFundId.HasValue && ids.Contains(s.DestinationFundId.Value))
+            .Select(s => s.DestinationFundId!.Value)
+            .Distinct()
+            .ToListAsync(ct);
+        foreach (var id in shiftDestIds) used.Add(id);
+
+        return used;
+    }
+
+    private async Task<bool> HasTransactionsAsync(FinanceAccount account, CancellationToken ct)
+    {
+        var used = await GetUsedFinanceAccountIdsAsync(new[] { account }, ct);
+        return used.Contains(account.Id);
+    }
+
+    private async Task SyncTenantSepayFlagIfNoOtherConnectedAsync(string tenantId, Guid excludeAccountId, CancellationToken ct)
+    {
+        var hasOtherSepayBank = await _db.FinanceAccounts.AnyAsync(
+            x => x.Id != excludeAccountId && !x.IsDeleted && x.AccountType == FinanceAccountType.Bank && x.SepayConnectionStatus == "Connected",
+            ct);
+        if (!hasOtherSepayBank)
+        {
+            var tenant = await _db.Tenants.FirstOrDefaultAsync(x => x.Id == tenantId && !x.IsDeleted, ct);
+            if (tenant != null) tenant.IsSepayEnabled = false;
+        }
+    }
+
+    private string? TryUnprotectSepayToken(string? storedValue)
+    {
+        if (string.IsNullOrWhiteSpace(storedValue)) return null;
+        if (storedValue.StartsWith("DP:", StringComparison.Ordinal))
+        {
+            try { return _protector.Unprotect(storedValue[3..]); }
+            catch { return null; }
+        }
+        return storedValue.StartsWith("AES256:", StringComparison.Ordinal) ? null : storedValue.Trim();
+    }
+
+    private async Task VerifySepayAccountAsync(string apiToken, string accountNumber, CancellationToken ct)
+    {
+        var client = _httpClientFactory.CreateClient()
+            ?? throw new InvalidOperationException("Không thể khởi tạo kết nối HTTP tới SePay.");
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", apiToken);
+        var testMode = SePayTestMode.IsEnabled(_configuration);
+        var url = testMode ? SePayTestMode.BankAccountsUrl(accountNumber) : "https://my.sepay.vn/userapi/bankaccounts/list?limit=100";
+        using var response = await client.GetAsync(url, ct);
+        if (!response.IsSuccessStatusCode)
+            throw new InvalidOperationException("Không kết nối được SePay.");
+        using var payload = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
+        if (!(testMode
+            ? SePayTestMode.ContainsAccount(payload.RootElement, accountNumber)
+            : ContainsAccountNumber(payload.RootElement, accountNumber)))
+            throw new InvalidOperationException("Số tài khoản chưa được liên kết trong tài khoản SePay này.");
+    }
+
+    private static FinanceAccountDto Map(FinanceAccount x, IReadOnlyDictionary<Guid, string> branches, bool hasTransactions = false) => new(
+        x.Id,
+        x.BranchId,
+        x.BranchId.HasValue && branches.TryGetValue(x.BranchId.Value, out var name) ? name : "Toàn hệ thống",
+        x.AccountName,
+        x.AccountType.ToString(),
+        x.BankCode,
+        x.BankName,
+        Mask(x.AccountNumber),
+        x.AccountHolderName,
+        x.CurrentBalance,
+        x.IsActive,
+        x.IsDefaultForVietQr,
+        x.SepayConnectionStatus,
+        x.SepayLastVerifiedAtUtc,
+        x.SepayLastError,
+        x.AccountNumber,
+        hasTransactions,
+        !hasTransactions,
+        !hasTransactions);
     private static string? Mask(string? value) => string.IsNullOrWhiteSpace(value) ? value : value.Length <= 4 ? value : $"**** {value[^4..]}";
 }
 
-public record FinanceAccountDto(Guid Id, Guid? BranchId, string BranchName, string AccountName, string AccountType, string? BankCode, string? BankName, string? MaskedAccountNumber, string? AccountHolderName, decimal CurrentBalance, bool IsActive, bool IsDefaultForVietQr, string SepayConnectionStatus, DateTime? SepayLastVerifiedAtUtc, string? SepayLastError);
+public record FinanceAccountDto(
+    Guid Id,
+    Guid? BranchId,
+    string BranchName,
+    string AccountName,
+    string AccountType,
+    string? BankCode,
+    string? BankName,
+    string? MaskedAccountNumber,
+    string? AccountHolderName,
+    decimal CurrentBalance,
+    bool IsActive,
+    bool IsDefaultForVietQr,
+    string SepayConnectionStatus,
+    DateTime? SepayLastVerifiedAtUtc,
+    string? SepayLastError,
+    string? AccountNumber = null,
+    bool HasTransactions = false,
+    bool CanEditIdentity = false,
+    bool CanDelete = false);
 public record SaveFinanceAccountRequest(string AccountName, string AccountType, Guid? BranchId, string? BankCode, string? BankName, string? AccountNumber, string? AccountHolderName, bool IsDefaultForVietQr, bool IsActive = true);
 public record SetFinanceAccountStatusRequest(bool IsActive);
 public record ConnectSepayRequest(string ApiToken);

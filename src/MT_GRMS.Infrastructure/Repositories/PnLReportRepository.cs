@@ -42,22 +42,54 @@ public class PnLReportRepository : IPnLReportRepository
         var discounts = await query.SumAsync(o => (decimal?)o.DiscountAmount, ct) ?? 0m;
         var totalOrders = await query.CountAsync(ct);
 
-        // Doanh thu hàng trả lại từ các bút toán hoàn hàng trong sổ nợ/sổ quỹ
-        var returnQuery = _context.Orders.AsQueryable();
+        // Doanh thu hàng trả lại từ các đơn hợp lệ (loại đơn hủy và tránh cộng đúp khi cả DT... lẫn đơn gốc đều ghi ReturnedAmount > 0)
+        var returnQuery = _context.Orders.AsNoTracking().AsQueryable();
         if (branchId.HasValue)
         {
             returnQuery = returnQuery.Where(o => o.BranchId == branchId.Value);
         }
-        var salesReturns = await returnQuery
-            .Where(o => o.CreatedAt >= fromDate && o.CreatedAt <= toDate)
-            .SumAsync(o => (decimal?)o.ReturnedAmount, ct) ?? 0m;
+        var returnOrders = await returnQuery
+            .Where(o => o.CreatedAt >= fromDate && o.CreatedAt <= toDate &&
+                        o.Status != "Cancelled" &&
+                        o.ReturnedAmount > 0m)
+            .Select(o => new { o.OrderCode, o.Note, o.ReturnedAmount })
+            .ToListAsync(ct);
 
-        return new RevenueAggregation(gross, discounts, salesReturns, totalOrders);
+        var returnedOrderCodes = returnOrders
+            .Select(o => o.OrderCode)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        decimal salesReturns = 0m;
+        foreach (var ro in returnOrders)
+        {
+            var originCode = CogsCalculationHelper.ExtractExchangeOriginOrderCode(
+                new Order { OrderCode = ro.OrderCode, Note = ro.Note });
+            if (!string.IsNullOrEmpty(originCode) && returnedOrderCodes.Contains(originCode))
+            {
+                continue;
+            }
+            salesReturns += ro.ReturnedAmount;
+        }
+
+        // Cộng thêm doanh thu ngoài POS (phiếu thu tay Sổ quỹ gắn nhãn TaxableRevenue) để khớp 100% với Thuế & Sổ S2c
+        var manualRevenueQuery = _context.CashbookEntries.AsNoTracking().Where(e =>
+            e.OccurredAtUtc >= fromDate &&
+            e.OccurredAtUtc <= toDate &&
+            (e.SourceType == "MANUAL" || e.SourceType == "COMPENSATING") &&
+            e.TaxTreatment == CashbookTaxTreatment.TaxableRevenue);
+        if (branchId.HasValue)
+        {
+            manualRevenueQuery = manualRevenueQuery.Where(e => e.BranchId == branchId.Value);
+        }
+        var manualTaxableRevenue = await manualRevenueQuery
+            .SumAsync(e => (decimal?)(e.EntryType == CashbookEntryType.Receipt ? e.Amount : -e.Amount), ct) ?? 0m;
+
+        return new RevenueAggregation(gross + manualTaxableRevenue, discounts, salesReturns, totalOrders);
     }
 
     public async Task<CogsAggregation> GetCogsAsync(Guid? branchId, DateTime fromDate, DateTime toDate, CancellationToken ct = default)
     {
-        var query = _context.Orders.Include(o => o.Details).AsQueryable();
+        var query = _context.Orders.AsNoTracking().Include(o => o.Details).AsQueryable();
 
         if (branchId.HasValue)
         {
@@ -77,120 +109,162 @@ public class PnLReportRepository : IPnLReportRepository
             .Select(p => new { p.Id, CostPrice = p.CostPrice ?? 0m })
             .ToDictionaryAsync(p => p.Id, p => p.CostPrice, ct);
 
-        // Truy vấn giá nhập bình quân gia quyền từ các phiếu nhập kho (GoodsReceiptLines) và lô tồn (BranchStocks)
-        var grnLines = await _context.GoodsReceiptLines
+        // Truy vấn giá nhập bình quân gia quyền theo đơn vị gốc (BaseUnit) đã trừ chiết khấu & cộng VAT đầu vào, lọc đúng chi nhánh
+        var grnQuery = _context.GoodsReceiptLines
+            .AsNoTracking()
             .Include(l => l.GoodsReceipt)
+            .Include(l => l.PurchaseOrderDetail)
+            .Include(l => l.Product)
+                .ThenInclude(p => p!.Units)
             .Where(l => productIds.Contains(l.ProductId) &&
                         l.GoodsReceipt != null &&
                         l.GoodsReceipt.ReceivedAtUtc <= toDate &&
-                        (l.GoodsReceipt.Status == "CONFIRMED" || l.GoodsReceipt.Status == "COMPLETED"))
-            .ToListAsync(ct);
+                        (l.GoodsReceipt.Status == "CONFIRMED" || l.GoodsReceipt.Status == "COMPLETED"));
 
-        var weightedCostByProduct = grnLines
+        if (branchId.HasValue)
+        {
+            grnQuery = grnQuery.Where(l => l.GoodsReceipt!.BranchId == branchId.Value);
+        }
+
+        var grnLines = await grnQuery.ToListAsync(ct);
+
+        var weightedBaseCostByProduct = grnLines
             .GroupBy(l => l.ProductId)
             .ToDictionary(
                 g => g.Key,
                 g =>
                 {
-                    var totalQty = g.Sum(x => x.AcceptedQty > 0 ? x.AcceptedQty : (x.DeliveredQty > 0 ? x.DeliveredQty : x.OrderedQty));
-                    var totalAmt = g.Sum(x => x.LineAmount > 0 ? x.LineAmount : (x.UnitPrice * (x.AcceptedQty > 0 ? x.AcceptedQty : x.OrderedQty)));
-                    return totalQty > 0 ? Math.Round(totalAmt / totalQty, 2, MidpointRounding.AwayFromZero) : 0m;
+                    var totalBaseQty = g.Sum(CogsCalculationHelper.CalculateReceiptBaseQuantity);
+                    var totalNetAmt = g.Sum(CogsCalculationHelper.CalculateNetReceiptLineCost);
+                    return totalBaseQty > 0m ? Math.Round(totalNetAmt / totalBaseQty, 4, MidpointRounding.AwayFromZero) : 0m;
                 }
             );
 
         decimal actualCogs = 0m;
         decimal weightedAvgRawCogs = 0m;
         decimal fefoSpecificRawCogs = 0m;
+        decimal returnCogs = 0m;
+        decimal returnWeightedCogs = 0m;
+        decimal returnFefoCogs = 0m;
+        decimal orphanReturns = 0m;
         int itemsWithCost = 0;
         int totalItemsCount = 0;
 
+        var orderCodeSet = orders.Select(o => o.OrderCode).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
         foreach (var order in orders)
         {
+            decimal orderActualCogs = 0m;
+            decimal orderFefoCogs = 0m;
+            decimal orderWeightedCogs = 0m;
+            decimal orderExplicitRetFefo = 0m;
+            decimal orderExplicitRetWeighted = 0m;
+            bool hasExplicitReturn = false;
+
             foreach (var item in order.Details)
             {
                 totalItemsCount++;
-                decimal itemCost = 0m;
-                bool hasCost = false;
-
-                // Ưu tiên 1: Giá vốn đã chốt cứng tại thời điểm xuất bán (CostPriceAtSale - FEFO / Thực tế đích danh)
-                if (item.CostPriceAtSale > 0)
-                {
-                    itemCost = item.CostPriceAtSale;
-                    hasCost = true;
-                }
-                // Ưu tiên 2: Fallback giá vốn trong danh mục sản phẩm hiện hành (nếu đơn cũ chưa có CostPriceAtSale)
-                else if (productCostDict.TryGetValue(item.ProductId, out var catalogCost) && catalogCost > 0)
-                {
-                    itemCost = catalogCost;
-                    hasCost = true;
-                }
+                var convRate = CogsCalculationHelper.GetEffectiveConversionRate(item);
+                var catalogCost = productCostDict.GetValueOrDefault(item.ProductId, 0m);
+                var (itemCost, hasCost) = CogsCalculationHelper.ResolveEffectiveLineUnitCost(item, catalogCost);
 
                 decimal fefoUnitCost = hasCost ? itemCost : 0m;
-                decimal weightedUnitCost = 0m;
-
-                if (weightedCostByProduct.TryGetValue(item.ProductId, out var grnAvgCost) && grnAvgCost > 0)
+                var grnAvgBaseCost = weightedBaseCostByProduct.GetValueOrDefault(item.ProductId, 0m);
+                decimal weightedUnitCost;
+                if (grnAvgBaseCost > 0m)
                 {
-                    weightedUnitCost = grnAvgCost;
+                    weightedUnitCost = grnAvgBaseCost * convRate;
                 }
-                else if (productCostDict.TryGetValue(item.ProductId, out var catCost) && catCost > 0)
+                else if (catalogCost > 0m)
                 {
-                    weightedUnitCost = catCost;
+                    weightedUnitCost = catalogCost * convRate;
                 }
                 else if (hasCost)
                 {
                     weightedUnitCost = itemCost;
                 }
+                else
+                {
+                    weightedUnitCost = 0m;
+                }
 
                 if (hasCost)
                 {
-                    actualCogs += item.Quantity * itemCost;
+                    orderActualCogs += item.Quantity * itemCost;
                     itemsWithCost++;
                 }
 
-                fefoSpecificRawCogs += item.Quantity * fefoUnitCost;
-                weightedAvgRawCogs += item.Quantity * weightedUnitCost;
+                orderFefoCogs += item.Quantity * fefoUnitCost;
+                orderWeightedCogs += item.Quantity * weightedUnitCost;
+
+                // Phương án B: ưu tiên trừ COGS đích danh theo đúng lô/số lượng thực trả (StockAllocationsJson.ReturnedBase)
+                decimal? effectiveWeightedBase = grnAvgBaseCost > 0m
+                    ? grnAvgBaseCost
+                    : (catalogCost > 0m ? catalogCost : (decimal?)null);
+
+                if (CogsCalculationHelper.TryCalculateExplicitLineReturn(
+                    item,
+                    catalogCost,
+                    effectiveWeightedBase,
+                    out _,
+                    out var lineRetFefo,
+                    out var lineRetWeighted))
+                {
+                    hasExplicitReturn = true;
+                    orderExplicitRetFefo += lineRetFefo;
+                    orderExplicitRetWeighted += lineRetWeighted;
+                }
+            }
+
+            actualCogs += orderActualCogs;
+            fefoSpecificRawCogs += orderFefoCogs;
+            weightedAvgRawCogs += orderWeightedCogs;
+
+            if (hasExplicitReturn)
+            {
+                returnCogs += Math.Min(orderActualCogs, orderExplicitRetFefo);
+                returnFefoCogs += Math.Min(orderFefoCogs, orderExplicitRetFefo);
+                returnWeightedCogs += Math.Min(orderWeightedCogs, orderExplicitRetWeighted);
+            }
+            else if (order.ReturnedAmount > 0m)
+            {
+                var originCode = CogsCalculationHelper.ExtractExchangeOriginOrderCode(order);
+                if (!string.IsNullOrEmpty(originCode) && orderCodeSet.Contains(originCode))
+                {
+                    continue;
+                }
+
+                var orderPostDiscountRev = Math.Max(0m, order.TotalAmount - order.DiscountAmount);
+                if (orderPostDiscountRev > 0m)
+                {
+                    returnCogs += CogsCalculationHelper.CalculateFallbackReturnCogs(order.ReturnedAmount, orderPostDiscountRev, orderActualCogs);
+                    returnFefoCogs += CogsCalculationHelper.CalculateFallbackReturnCogs(order.ReturnedAmount, orderPostDiscountRev, orderFefoCogs);
+                    returnWeightedCogs += CogsCalculationHelper.CalculateFallbackReturnCogs(order.ReturnedAmount, orderPostDiscountRev, orderWeightedCogs);
+                }
+                else
+                {
+                    orphanReturns += order.ReturnedAmount;
+                }
             }
         }
-
-        // Tính hàng trả lại trong kỳ để đối soát đồng nhất 100% với Sổ S2c-HKD (FE-19)
-        var returnQuery = _context.Orders.AsQueryable();
-        if (branchId.HasValue)
-        {
-            returnQuery = returnQuery.Where(o => o.BranchId == branchId.Value);
-        }
-        var salesReturns = await returnQuery
-            .Where(o => o.CreatedAt >= fromDate && o.CreatedAt <= toDate)
-            .SumAsync(o => (decimal?)o.ReturnedAmount, ct) ?? 0m;
 
         if (totalItemsCount == 0 && orders.Count == 0)
         {
             return new CogsAggregation(0m, "ACTUAL", 0m, null, 0m, 0m);
         }
 
-        // Trừ giá vốn hàng trả lại theo tỷ lệ giá vốn thực tế trên doanh thu gộp (đồng nhất 100% với S2c-HKD FE-19)
-        var totalGrossRevenue = orders.Sum(o => o.TotalAmount);
-        decimal returnCogs = 0m;
-        decimal returnWeightedCogs = 0m;
-        decimal returnFefoCogs = 0m;
-        if (totalGrossRevenue > 0 && salesReturns > 0)
+        // Fallback cho các khoản trả hàng phát sinh từ đơn kỳ trước (không thuộc tập đơn bán kỳ này)
+        var totalPostDiscountRevenue = orders.Sum(o => Math.Max(0m, o.TotalAmount - o.DiscountAmount));
+        if (orphanReturns > 0m && totalPostDiscountRevenue > 0m)
         {
-            if (actualCogs > 0)
-            {
-                returnCogs = Math.Round(salesReturns * (actualCogs / totalGrossRevenue), 0, MidpointRounding.AwayFromZero);
-            }
-            if (weightedAvgRawCogs > 0)
-            {
-                returnWeightedCogs = Math.Round(salesReturns * (weightedAvgRawCogs / totalGrossRevenue), 0, MidpointRounding.AwayFromZero);
-            }
-            if (fefoSpecificRawCogs > 0)
-            {
-                returnFefoCogs = Math.Round(salesReturns * (fefoSpecificRawCogs / totalGrossRevenue), 0, MidpointRounding.AwayFromZero);
-            }
+            returnCogs += CogsCalculationHelper.CalculateFallbackReturnCogs(orphanReturns, totalPostDiscountRevenue, actualCogs);
+            returnFefoCogs += CogsCalculationHelper.CalculateFallbackReturnCogs(orphanReturns, totalPostDiscountRevenue, fefoSpecificRawCogs);
+            returnWeightedCogs += CogsCalculationHelper.CalculateFallbackReturnCogs(orphanReturns, totalPostDiscountRevenue, weightedAvgRawCogs);
         }
 
-        var finalCogs = Math.Max(0, actualCogs - returnCogs);
-        var finalWeightedCogs = Math.Max(0, weightedAvgRawCogs - returnWeightedCogs);
-        var finalFefoCogs = Math.Max(0, fefoSpecificRawCogs - returnFefoCogs);
+        var finalCogs = Math.Max(0m, actualCogs - returnCogs);
+        var finalWeightedCogs = Math.Max(0m, weightedAvgRawCogs - returnWeightedCogs);
+        var finalFefoCogs = Math.Max(0m, fefoSpecificRawCogs - returnFefoCogs);
 
         if (itemsWithCost == 0)
         {
@@ -292,15 +366,31 @@ public class PnLReportRepository : IPnLReportRepository
                 foreach (var item in g)
                 {
                     var itemQty = item.Qty;
-                    var unitSell = item.ActualPrice > 0 ? item.ActualPrice : item.UnitPrice;
-                    var lineRev = Math.Max(0m, (unitSell * itemQty) - item.DiscountAmount);
-                    var unitCost = item.CostPriceAtSale > 0
-                        ? item.CostPriceAtSale
-                        : (prodInfo != null && prodInfo.CostPrice > 0 ? prodInfo.CostPrice : 0m);
+                    var convRate = CogsCalculationHelper.GetEffectiveConversionRate(item);
+                    var catalogCost = prodInfo?.CostPrice ?? 0m;
+                    var lineRev = CogsCalculationHelper.CalculateLineNetRevenue(item);
+                    var (unitCost, _) = CogsCalculationHelper.ResolveEffectiveLineUnitCost(item, catalogCost);
+                    var lineCogs = itemQty * unitCost;
 
-                    qty += itemQty;
+                    var netQty = itemQty;
+                    if (CogsCalculationHelper.TryCalculateExplicitLineReturn(
+                        item,
+                        catalogCost,
+                        null,
+                        out var returnedBaseQty,
+                        out var returnedCogs,
+                        out _))
+                    {
+                        var returnedSoldQty = Math.Min(itemQty, returnedBaseQty / convRate);
+                        netQty = Math.Max(0m, itemQty - returnedSoldQty);
+                        var returnedRevRatio = itemQty > 0m ? (returnedSoldQty / itemQty) : 0m;
+                        lineRev = Math.Max(0m, lineRev - Math.Round(lineRev * returnedRevRatio, 2, MidpointRounding.AwayFromZero));
+                        lineCogs = Math.Max(0m, lineCogs - returnedCogs);
+                    }
+
+                    qty += netQty;
                     rev += lineRev;
-                    cogs += itemQty * unitCost;
+                    cogs += lineCogs;
                 }
 
                 var profit = rev - cogs;
@@ -359,16 +449,33 @@ public class PnLReportRepository : IPnLReportRepository
                 !e.Category.ToLower().Contains("rút vốn"))
             .ToListAsync(ct);
 
+        // 3. Gom doanh thu ngoài POS theo ngày (khớp 100% với GetRevenueAsync và S2c-HKD)
+        var manualRevenueQuery = _context.CashbookEntries.AsNoTracking().Where(e =>
+            e.OccurredAtUtc >= fromDate &&
+            e.OccurredAtUtc <= toDate &&
+            (e.SourceType == "MANUAL" || e.SourceType == "COMPENSATING") &&
+            e.TaxTreatment == CashbookTaxTreatment.TaxableRevenue);
+        if (branchId.HasValue) manualRevenueQuery = manualRevenueQuery.Where(e => e.BranchId == branchId.Value);
+        var manualRevenues = await manualRevenueQuery
+            .Select(e => new { e.OccurredAtUtc, e.EntryType, e.Amount })
+            .ToListAsync(ct);
+
         // Chuẩn hóa ngày báo cáo theo múi giờ Việt Nam (UTC+7)
         var vnTz = MT_GRMS.Application.Tax.HouseholdTaxService.GetVietnamTimeZone();
         DateTime ToReportDate(DateTime dt) =>
             (dt.Kind == DateTimeKind.Utc ? TimeZoneInfo.ConvertTimeFromUtc(dt, vnTz) : dt).Date;
         DateTime GetEffectiveExpenseDate(ExpenseVoucher e) => e.ExpenseDate;
 
+        var orderCodeSet = orders.Select(o => o.OrderCode).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var returnedOrderCodeSet = orders
+            .Where(o => o.ReturnedAmount > 0m)
+            .Select(o => o.OrderCode)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
         var ordersByDay = orders.GroupBy(o => ToReportDate(o.CreatedAt)).ToDictionary(g => g.Key, g => g.ToList());
         var expensesByDay = expenses.GroupBy(e => ToReportDate(GetEffectiveExpenseDate(e))).ToDictionary(g => g.Key, g => g.Sum(x => x.Amount));
-        var returnsByDay = orders.Where(o => o.ReturnedAmount > 0)
-            .GroupBy(o => ToReportDate(o.CreatedAt)).ToDictionary(g => g.Key, g => g.Sum(x => x.ReturnedAmount));
+        var manualRevByDay = manualRevenues
+            .GroupBy(e => ToReportDate(e.OccurredAtUtc))
+            .ToDictionary(g => g.Key, g => g.Sum(x => x.EntryType == CashbookEntryType.Receipt ? x.Amount : -x.Amount));
 
         var result = new List<DailyPnLItem>();
         var current = ToReportDate(fromDate);
@@ -376,42 +483,86 @@ public class PnLReportRepository : IPnLReportRepository
 
         while (current <= end)
         {
-            decimal grossRev = 0m;
+            decimal grossRev = manualRevByDay.GetValueOrDefault(current, 0m);
             decimal discounts = 0m;
+            decimal dayReturns = 0m;
             decimal dayCogs = 0m;
+            decimal dayOrphanReturns = 0m;
 
             if (ordersByDay.TryGetValue(current, out var dayOrders))
             {
-                grossRev = dayOrders.Sum(o => o.TotalAmount);
+                grossRev += dayOrders.Sum(o => o.TotalAmount);
                 discounts = dayOrders.Sum(o => o.DiscountAmount);
 
                 foreach (var order in dayOrders)
                 {
+                    decimal orderCogs = 0m;
+                    decimal orderExplicitRetCogs = 0m;
+                    bool hasExplicitReturn = false;
+
                     foreach (var item in order.Details)
                     {
-                        decimal itemCost = 0m;
-                        if (item.CostPriceAtSale > 0)
+                        var catalogCost = productCostDict.GetValueOrDefault(item.ProductId, 0m);
+                        var (itemCost, hasCost) = CogsCalculationHelper.ResolveEffectiveLineUnitCost(item, catalogCost);
+                        if (hasCost)
                         {
-                            itemCost = item.CostPriceAtSale;
-                        }
-                        else if (productCostDict.TryGetValue(item.ProductId, out var cost) && cost > 0)
-                        {
-                            itemCost = cost;
+                            orderCogs += item.Quantity * itemCost;
                         }
 
-                        dayCogs += item.Quantity * itemCost;
+                        if (CogsCalculationHelper.TryCalculateExplicitLineReturn(
+                            item,
+                            catalogCost,
+                            null,
+                            out _,
+                            out var lineRetCogs,
+                            out _))
+                        {
+                            hasExplicitReturn = true;
+                            orderExplicitRetCogs += lineRetCogs;
+                        }
+                    }
+
+                    var originCode = CogsCalculationHelper.ExtractExchangeOriginOrderCode(order);
+                    var isDuplicateRevenueReturn = !string.IsNullOrEmpty(originCode) && returnedOrderCodeSet.Contains(originCode);
+                    var isDuplicateReturnRecord = !string.IsNullOrEmpty(originCode) && orderCodeSet.Contains(originCode);
+                    if (!isDuplicateRevenueReturn && order.ReturnedAmount > 0m)
+                    {
+                        dayReturns += order.ReturnedAmount;
+                    }
+
+                    if (hasExplicitReturn)
+                    {
+                        dayCogs += Math.Max(0m, orderCogs - Math.Min(orderCogs, orderExplicitRetCogs));
+                    }
+                    else if (!isDuplicateReturnRecord && order.ReturnedAmount > 0m)
+                    {
+                        var orderPostDiscountRev = Math.Max(0m, order.TotalAmount - order.DiscountAmount);
+                        if (orderPostDiscountRev > 0m)
+                        {
+                            var orderRetCogs = CogsCalculationHelper.CalculateFallbackReturnCogs(order.ReturnedAmount, orderPostDiscountRev, orderCogs);
+                            dayCogs += Math.Max(0m, orderCogs - orderRetCogs);
+                        }
+                        else
+                        {
+                            dayCogs += orderCogs;
+                            dayOrphanReturns += order.ReturnedAmount;
+                        }
+                    }
+                    else
+                    {
+                        dayCogs += orderCogs;
                     }
                 }
             }
 
-            var dayReturns = returnsByDay.GetValueOrDefault(current, 0m);
-            if (grossRev > 0 && dayReturns > 0)
+            var dayPostDiscountRev = Math.Max(0m, grossRev - discounts);
+            if (dayOrphanReturns > 0m && dayPostDiscountRev > 0m && dayCogs > 0m)
             {
-                var cogsRatio = dayCogs / grossRev;
-                var returnCogs = Math.Round(dayReturns * cogsRatio, 0, MidpointRounding.AwayFromZero);
-                dayCogs = Math.Max(0m, dayCogs - returnCogs);
+                var orphanRetCogs = CogsCalculationHelper.CalculateFallbackReturnCogs(dayOrphanReturns, dayPostDiscountRev, dayCogs);
+                dayCogs = Math.Max(0m, dayCogs - orphanRetCogs);
             }
-            var netRev = Math.Max(0, grossRev - discounts - dayReturns);
+
+            var netRev = Math.Max(0m, grossRev - discounts - dayReturns);
             var dayExp = expensesByDay.GetValueOrDefault(current, 0m);
 
             result.Add(new DailyPnLItem(

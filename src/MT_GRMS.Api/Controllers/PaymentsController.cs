@@ -592,7 +592,22 @@ public class PaymentsController : BaseApiController
             .Where(a => authenticatedTenantIds.Contains(a.TenantId) && !a.IsDeleted &&
                 a.AccountType == MT_GRMS.Domain.Enums.FinanceAccountType.Bank &&
                 a.AccountNumber == payload.AccountNumber.Trim())
-            .Select(a => new { a.Id, a.TenantId, a.BranchId, a.AccountNumber }).ToListAsync(ct);
+            .Select(a => new { a.Id, a.TenantId, a.BranchId, a.AccountNumber, a.BankCode }).ToListAsync(ct);
+        if (receivingAccounts.Count > 1 && !string.IsNullOrWhiteSpace(payload.Gateway))
+        {
+            var gatewayCode = NormalizeBankCode(payload.Gateway);
+            var canonicalGateway = gatewayCode == "CTG" ? "ICB" : gatewayCode;
+            var gatewayMatched = receivingAccounts.Where(a =>
+            {
+                var accCode = (a.BankCode ?? string.Empty).Trim().ToUpperInvariant();
+                if (accCode == "CTG") accCode = "ICB";
+                return !string.IsNullOrEmpty(accCode) && string.Equals(accCode, canonicalGateway, StringComparison.OrdinalIgnoreCase);
+            }).ToList();
+            if (gatewayMatched.Count > 0)
+            {
+                receivingAccounts = gatewayMatched;
+            }
+        }
         if (receivingAccounts.Count == 0)
             return BadRequest(new { message = "Số tài khoản nhận tiền không thuộc cửa hàng đã xác thực." });
         var receivingTenantIds = receivingAccounts.Select(a => a.TenantId).Distinct().ToList();
@@ -890,6 +905,22 @@ public class PaymentsController : BaseApiController
             verifiedBySePay = true;
         }
 
+        // Nếu đơn hàng đã bị hủy (vd quá hạn 5 phút đã hoàn kho), KHÔNG đánh dấu PAID lên đơn hủy
+        // mà đẩy khoản tiền chuyển muộn vào Hộp phân loại giao dịch ngân hàng để Chủ đối soát.
+        if (string.Equals(order.Status, "Cancelled", StringComparison.OrdinalIgnoreCase))
+        {
+            return await QueueUnmatchedBankTransactionToTriageAsync(
+                order.TenantId,
+                bankAccount.Id,
+                order.BranchId,
+                bankAccount.AccountNumber ?? payload.AccountNumber.Trim(),
+                payload,
+                isOutgoing: false,
+                verifiedAmountIn,
+                $"Khách chuyển muộn cho đơn đã hủy {order.OrderCode} | {content}",
+                ct);
+        }
+
         // Khóa sổ Bank và kiểm tra lại idempotency trong cùng transaction với bút toán.
         await using var settlement = await _context.Database.BeginTransactionAsync(ct);
         bankAccount = await _context.FinanceAccounts.FromSqlInterpolated(
@@ -902,6 +933,20 @@ public class PaymentsController : BaseApiController
         await _context.Entry(order).ReloadAsync(ct);
         if (order.PaymentStatus == "PAID" && order.Status == "Completed")
             return Conflict(new { message = "Đơn đã được thanh toán đủ; giao dịch mới cần đối soát thủ công." });
+        if (string.Equals(order.Status, "Cancelled", StringComparison.OrdinalIgnoreCase))
+        {
+            await settlement.RollbackAsync(ct);
+            return await QueueUnmatchedBankTransactionToTriageAsync(
+                order.TenantId,
+                bankAccount.Id,
+                order.BranchId,
+                bankAccount.AccountNumber ?? payload.AccountNumber.Trim(),
+                payload,
+                isOutgoing: false,
+                verifiedAmountIn,
+                $"Khách chuyển muộn cho đơn đã hủy {order.OrderCode} | {content}",
+                ct);
+        }
 
         // LỚP 6: Giao dịch, đơn, sổ Bank và số dư cùng một transaction.
         var paymentTx = new PaymentTransaction

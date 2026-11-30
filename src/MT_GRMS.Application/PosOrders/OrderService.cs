@@ -495,7 +495,7 @@ public class OrderService : IOrderService
                     UnitPrice = resolvedUnitPrice,
                     DiscountAmount = refGiftValue,
                     ActualPrice = 0m,
-                    CostPriceAtSale = (prod.CostPrice ?? 0m) * giftConvRate,
+                    CostPriceAtSale = CalculateAllocatedUnitCost(giftAllocations, prod.CostPrice, giftConvRate),
                     IsGift = true,
                     StockAllocationsJson = JsonSerializer.Serialize(giftAllocations),
                     AppliedVatRate = ResolveEffectiveProductVatRate(prod.VatRate, DateTime.UtcNow, _taxPolicy),
@@ -1298,7 +1298,7 @@ public class OrderService : IOrderService
                         UnitPrice = resolvedUnitPrice,
                         DiscountAmount = refGiftValue,
                         ActualPrice = 0m,
-                        CostPriceAtSale = (prod.CostPrice ?? 0m) * rate,
+                        CostPriceAtSale = CalculateAllocatedUnitCost(giftAllocations, prod.CostPrice, rate),
                         IsGift = true,
                         StockAllocationsJson = JsonSerializer.Serialize(giftAllocations),
                         AppliedVatRate = ResolveEffectiveProductVatRate(prod.VatRate, DateTime.UtcNow, _taxPolicy),
@@ -1345,7 +1345,7 @@ public class OrderService : IOrderService
                     UnitPrice = effectiveUnitPrice,
                     DiscountAmount = itemDiscount,
                     ActualPrice = actualPrice,
-                    CostPriceAtSale = (prod.CostPrice ?? 0m) * rate,
+                    CostPriceAtSale = CalculateAllocatedUnitCost(preOrderAllocationsByItem[itemIndex], prod.CostPrice, rate),
                     IsGift = false,
                     StockAllocationsJson = JsonSerializer.Serialize(preOrderAllocationsByItem[itemIndex]),
                     AppliedVatRate = vatRate,
@@ -1596,7 +1596,9 @@ public class OrderService : IOrderService
         // Đơn mới giữ tồn trong QOH; chỉ xuất vật lý khi bàn giao.
         foreach (var detail in order.Details.Where(d => !string.IsNullOrWhiteSpace(d.StockAllocationsJson)))
         {
-            foreach (var allocation in ReadAllocations(detail))
+            var detailAllocations = ReadAllocations(detail);
+            var stockCostById = new Dictionary<Guid, decimal>();
+            foreach (var allocation in detailAllocations)
             {
                 var stock = await _orderRepository.GetBranchStockByIdAsync(order.BranchId, detail.ProductId, allocation.BranchStockId, cancellationToken)
                     ?? throw new BusinessException("PREORDER_BATCH_NOT_FOUND", "Lô đã giữ cho đơn đặt trước không còn tồn tại.");
@@ -1605,6 +1607,17 @@ public class OrderService : IOrderService
                 stock.QuantityReserved -= allocation.QuantityBase;
                 stock.QuantityOnHand -= allocation.QuantityBase;
                 stock.UpdatedAt = DateTime.UtcNow;
+                stockCostById[stock.Id] = stock.LandedCostPerUnit;
+            }
+
+            if (detailAllocations.Count > 0)
+            {
+                var convRate = detail.ConversionRate > 0m ? detail.ConversionRate : 1m;
+                var fulfilledCost = CalculateAllocatedUnitCost(detailAllocations, detail.Product?.CostPrice, convRate, stockCostById);
+                if (fulfilledCost > 0m)
+                {
+                    detail.CostPriceAtSale = fulfilledCost;
+                }
             }
         }
 
@@ -1836,7 +1849,15 @@ public class OrderService : IOrderService
             string.Equals(order.PaymentMethod, "CREDIT", StringComparison.OrdinalIgnoreCase) ||
             string.Equals(order.PaymentMethod, "DEBT", StringComparison.OrdinalIgnoreCase)
             ? "CANCELLED" : "REFUNDED";
-        order.Note = $"Đã hủy: {request.Reason}. {request.Note} | Trước đó: {order.Note}".Trim();
+        var reasonText = (request.Reason ?? string.Empty).Trim();
+        var noteText = (request.Note ?? string.Empty).Trim();
+        var previousNote = (order.Note ?? string.Empty).Trim();
+        var cancelSummary = string.IsNullOrEmpty(noteText)
+            ? $"Đã hủy: {reasonText}"
+            : $"Đã hủy: {reasonText}. {noteText}";
+        order.Note = string.IsNullOrEmpty(previousNote)
+            ? cancelSummary
+            : $"{cancelSummary} | Trước đó: {previousNote}";
 
         // Hoàn tiền cọc đơn đặt trước từ Két sắt chi nhánh khi Chủ cửa hàng hủy đơn đã cọc (DEF-SC71-001)
         if (isPendingPreOrder && order.DepositAmount > 0 && string.Equals(order.PaymentMethod, "CASH", StringComparison.OrdinalIgnoreCase) && _cashbookService != null)
@@ -2263,7 +2284,7 @@ public class OrderService : IOrderService
                     UnitPrice = item.UnitPrice,
                     DiscountAmount = itemDiscount,
                     ActualPrice = actualPrice,
-                    CostPriceAtSale = (prod.CostPrice ?? 0m) * rate,
+                    CostPriceAtSale = CalculateAllocatedUnitCost(exchangeAllocations[itemIndex], prod.CostPrice, rate),
                     StockAllocationsJson = JsonSerializer.Serialize(exchangeAllocations[itemIndex]),
                     AppliedVatRate = vatRate,
                     VatAmount = vatAmount,
@@ -2425,11 +2446,8 @@ public class OrderService : IOrderService
             d.OrderId = exchangeOrder.Id;
         }
 
-        if (totalReturnAmount > 0 && !originalOrder.OrderCode.StartsWith("DT", StringComparison.OrdinalIgnoreCase))
-        {
-            originalOrder.ReturnedAmount += totalReturnAmount;
-            originalOrder.UpdatedAt = DateTime.UtcNow;
-        }
+        // Chỉ hạch toán ReturnedAmount trên phiếu Đổi/Trả (DT...) đúng ngày phát sinh,
+        // không cộng trùng lên đơn gốc để tránh trừ doanh thu 2 lần trong Dashboard / P&L / Thuế.
 
         await _orderRepository.AddAsync(exchangeOrder, cancellationToken);
         if (damagedReturns.Count > 0)
@@ -2865,6 +2883,33 @@ public class OrderService : IOrderService
         => string.IsNullOrWhiteSpace(detail.StockAllocationsJson)
             ? new List<OrderStockAllocationDto>()
             : JsonSerializer.Deserialize<List<OrderStockAllocationDto>>(detail.StockAllocationsJson, _allocationJsonOptions) ?? new List<OrderStockAllocationDto>();
+
+    private static decimal CalculateAllocatedUnitCost(
+        IReadOnlyList<OrderStockAllocationDto>? allocations,
+        decimal? fallbackBaseCost,
+        decimal conversionRate,
+        IReadOnlyDictionary<Guid, decimal>? stockCostLookup = null)
+    {
+        decimal fallback = fallbackBaseCost ?? 0m;
+        if (allocations == null || allocations.Count == 0)
+            return fallback * conversionRate;
+
+        decimal allocatedBase = allocations.Sum(a => a.QuantityBase);
+        if (allocatedBase <= 0m)
+            return fallback * conversionRate;
+
+        decimal weightedBaseCost = allocations.Sum(a =>
+        {
+            decimal batchCost = stockCostLookup != null
+                && stockCostLookup.TryGetValue(a.BranchStockId, out var latestCost)
+                && latestCost > 0m
+                ? latestCost
+                : (a.CostPerBase > 0m ? a.CostPerBase : fallback);
+            return a.QuantityBase * batchCost;
+        }) / allocatedBase;
+
+        return weightedBaseCost * conversionRate;
+    }
 
     private static decimal SumRawSellable(IReadOnlyList<BranchStock> stocks, IReadOnlyDictionary<Guid, decimal> packageWeights)
         => stocks.Sum(stock => BranchStockAvailability.GetSellableAvailable(stock, packagedWeight: packageWeights.GetValueOrDefault(stock.Id)));

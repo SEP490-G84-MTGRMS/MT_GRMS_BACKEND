@@ -1168,6 +1168,64 @@ public class PaymentsControllerTests
         Assert.Equal(6_000_000m, triageVouchers[1].Amount);
     }
 
+    [Fact]
+    public async Task HandleSePayWebhook_CancelledOrder_QueuesLateTransferToTriageWithoutMarkingPaid()
+    {
+        using var context = CreateDbContext();
+        PaymentTestSupport.AddTenant(context, TenantId, enabled: true, secret: "SECRET_LATE_CANCEL_123");
+        var bank = PaymentTestSupport.AddBank(context, TenantId, "88887777");
+        var cancelledOrder = new Order
+        {
+            Id = Guid.NewGuid(),
+            TenantId = TenantId,
+            BranchId = bank.BranchId!.Value,
+            FinanceAccountId = bank.Id,
+            OrderCode = "HD998877",
+            FinalAmount = 100_000m,
+            TotalAmount = 100_000m,
+            DepositAmount = 0m,
+            PaymentMethod = "VIETQR",
+            PaymentStatus = "CANCELLED",
+            Status = "Cancelled",
+            Note = "Đã hủy: Tự động hủy đơn chờ chuyển khoản quá 5 phút"
+        };
+        context.Orders.Add(cancelledOrder);
+        await context.SaveChangesAsync();
+
+        var controller = CreateController(context);
+        var httpCtx = CreateContext();
+        httpCtx.HttpContext.Request.Headers["Authorization"] = "Apikey SECRET_LATE_CANCEL_123";
+        controller.ControllerContext = httpCtx;
+
+        var latePayload = new SePayWebhookPayload
+        {
+            Id = 77099,
+            Gateway = "MBBank",
+            AccountNumber = "88887777",
+            TransferType = "in",
+            TransferAmount = 100_000m,
+            TransactionContent = "THANH TOAN HD998877",
+            ReferenceNumber = "FT-LATE-77099"
+        };
+
+        var result = Assert.IsType<OkObjectResult>(await controller.HandleSePayWebhook(latePayload, CancellationToken.None));
+        var json = PaymentTestSupport.Json(result);
+        Assert.True(json.GetProperty("queuedToTriage").GetBoolean());
+        Assert.Equal("IN", json.GetProperty("direction").GetString());
+
+        var reloadedOrder = await context.Orders.IgnoreQueryFilters().SingleAsync(o => o.Id == cancelledOrder.Id);
+        Assert.Equal("Cancelled", reloadedOrder.Status);
+        Assert.Equal("CANCELLED", reloadedOrder.PaymentStatus);
+        Assert.Equal(0m, reloadedOrder.DepositAmount);
+
+        var triageVoucher = await context.ExpenseVouchers.IgnoreQueryFilters()
+            .SingleAsync(v => v.TenantId == TenantId && v.ReferenceCode == "SEPAY-IN-77099");
+        Assert.Equal(ExpenseVoucherStatus.Unresolved, triageVoucher.Status);
+        Assert.Equal(FinancialNature.Suspense, triageVoucher.Nature);
+        Assert.Equal(100_000m, triageVoucher.Amount);
+        Assert.Contains("HD998877", triageVoucher.Note);
+    }
+
     private class MockHttpMessageHandler : System.Net.Http.HttpMessageHandler
     {
         private readonly Func<System.Net.Http.HttpRequestMessage, System.Net.Http.HttpResponseMessage> _responseFactory;

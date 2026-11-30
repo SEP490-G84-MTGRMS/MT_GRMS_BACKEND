@@ -44,6 +44,12 @@ public class PosOrderServiceExtendedTests
         _tenantContextMock.Setup(t => t.CurrentRole).Returns("CASHIER");
         _tenantContextMock.Setup(t => t.CurrentBranchId).Returns(_branchId);
 
+        _uowMock.Setup(u => u.ExecuteInTransactionAsync(
+                It.IsAny<Func<CancellationToken, Task<OrderResponse>>>(),
+                It.IsAny<CancellationToken>(),
+                It.IsAny<System.Data.IsolationLevel>()))
+            .Returns((Func<CancellationToken, Task<OrderResponse>> op, CancellationToken ct, System.Data.IsolationLevel _) => op(ct));
+
         _orderRepoMock.Setup(r => r.GetBranchByIdAsync(_branchId, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new Branch { Id = _branchId, TenantId = "tenant-01", Name = "Branch 1", IsActive = true });
 
@@ -366,6 +372,8 @@ public class PosOrderServiceExtendedTests
         };
         _shiftRepoMock.Setup(s => s.GetActiveShiftAsync(_branchId, It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(closingShift);
+        _shiftRepoMock.Setup(s => s.GetByIdAsync(shiftId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(closingShift);
 
         var req = new OrderCreateRequest(
             BranchId: _branchId,
@@ -392,6 +400,8 @@ public class PosOrderServiceExtendedTests
             Status = ShiftState.Open
         };
         _shiftRepoMock.Setup(s => s.GetActiveShiftAsync(_branchId, It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(openShift);
+        _shiftRepoMock.Setup(s => s.GetByIdAsync(shiftId, It.IsAny<CancellationToken>()))
             .ReturnsAsync(openShift);
 
         _shiftServiceMock.Setup(s => s.CheckCashierShiftEligibilityAsync(
@@ -496,7 +506,7 @@ public class PosOrderServiceExtendedTests
     }
 
     [Fact]
-    public async Task ProcessReturnExchangeAsync_SetsValidBusinessDateAndAccumulatesOriginalReturnedAmount()
+    public async Task ProcessReturnExchangeAsync_SetsValidBusinessDateAndRecordsReturnedAmountOnlyOnDtOrder()
     {
         _tenantContextMock.Setup(t => t.CurrentRole).Returns("STORE_OWNER");
         _uowMock.Setup(u => u.ExecuteInTransactionAsync(
@@ -572,7 +582,8 @@ public class PosOrderServiceExtendedTests
         Assert.NotNull(capturedExchangeOrder);
         Assert.NotEqual(default, capturedExchangeOrder!.BusinessDate);
         Assert.True(capturedExchangeOrder.BusinessDate.Year >= 2026);
-        Assert.Equal(10000m, originalOrder.ReturnedAmount);
+        Assert.Equal(10000m, capturedExchangeOrder.ReturnedAmount);
+        Assert.Equal(0m, originalOrder.ReturnedAmount);
         Assert.Contains("[HÀNG TRẢ:", capturedExchangeOrder.Note);
         Assert.Contains("[LÝ DO: Khách đổi ý]", capturedExchangeOrder.Note);
     }
@@ -756,5 +767,207 @@ public class PosOrderServiceExtendedTests
         Assert.Equal("BUSINESS_DAY_CLOSED", ex.ErrorCode);
         Assert.Equal("PendingPickup", preOrder.Status);
         _uowMock.Verify(u => u.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task CreatePosOrder_GiftItem_UsesBatchLandedCostPerUnit_WhenProductCostPriceIsZero()
+    {
+        var giftProductId = Guid.NewGuid();
+        var prod = new Product { Id = _productId, TenantId = "tenant-01", ProductCode = "P01", Name = "Main Item", SellingPrice = 20000m, CostPrice = 0m, BaseUnit = "Lon", IsActive = true };
+        var giftProd = new Product { Id = giftProductId, TenantId = "tenant-01", ProductCode = "G01", Name = "Gift Item", SellingPrice = 10000m, CostPrice = 0m, BaseUnit = "Lon", IsActive = true };
+
+        _orderRepoMock.Setup(r => r.GetProductsByIdsAsync(It.IsAny<IEnumerable<Guid>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new Dictionary<Guid, Product> { { _productId, prod }, { giftProductId, giftProd } });
+        _orderRepoMock.Setup(r => r.GetBranchProductsByProductIdsAsync(_branchId, It.IsAny<IEnumerable<Guid>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new Dictionary<Guid, BranchProduct>
+            {
+                { _productId, new BranchProduct { BranchId = _branchId, ProductId = _productId, Status = "Active" } },
+                { giftProductId, new BranchProduct { BranchId = _branchId, ProductId = giftProductId, Status = "Active" } }
+            });
+        _orderRepoMock.Setup(r => r.GetBranchStocksForProductFefoAsync(_branchId, _productId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<BranchStock> { new() { Id = Guid.NewGuid(), BranchId = _branchId, ProductId = _productId, BatchCode = "LOT-M1", QuantityOnHand = 10m, LandedCostPerUnit = 15000m } });
+        _orderRepoMock.Setup(r => r.GetBranchStocksForProductFefoAsync(_branchId, giftProductId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<BranchStock> { new() { Id = Guid.NewGuid(), BranchId = _branchId, ProductId = giftProductId, BatchCode = "LOT-G1", QuantityOnHand = 10m, LandedCostPerUnit = 7500m } });
+
+        Order? capturedOrder = null;
+        _orderRepoMock.Setup(r => r.AddAsync(It.IsAny<Order>(), It.IsAny<CancellationToken>()))
+            .Callback<Order, CancellationToken>((o, _) => capturedOrder = o)
+            .Returns(Task.CompletedTask);
+
+        var service = CreateService();
+        await service.CreateOrderAsync(new OrderCreateRequest(
+            BranchId: _branchId,
+            CustomerId: null,
+            PaymentMethod: "CASH",
+            Items: new List<OrderItemCreateDto>
+            {
+                new(_productId, 1, 20000m),
+                new(giftProductId, 1, 0m, IsGift: true)
+            },
+            CashTendered: 20000m
+        ));
+
+        Assert.NotNull(capturedOrder);
+        var giftDetail = capturedOrder!.Details.Single(d => d.IsGift);
+        Assert.Equal(7500m, giftDetail.CostPriceAtSale);
+    }
+
+    [Fact]
+    public async Task CreateAndFulfillPreOrder_UsesBatchLandedCostPerUnit_ForItemsAndGifts()
+    {
+        _tenantContextMock.Setup(t => t.CurrentRole).Returns("STORE_OWNER");
+        _uowMock.Setup(u => u.ExecuteInTransactionAsync(
+                It.IsAny<Func<CancellationToken, Task>>(),
+                It.IsAny<CancellationToken>(),
+                It.IsAny<System.Data.IsolationLevel>()))
+            .Returns((Func<CancellationToken, Task> op, CancellationToken ct, System.Data.IsolationLevel _) => op(ct));
+        _uowMock.Setup(u => u.ExecuteInTransactionAsync(
+                It.IsAny<Func<CancellationToken, Task<OrderResponse>>>(),
+                It.IsAny<CancellationToken>(),
+                It.IsAny<System.Data.IsolationLevel>()))
+            .Returns((Func<CancellationToken, Task<OrderResponse>> op, CancellationToken ct, System.Data.IsolationLevel _) => op(ct));
+
+        var giftProductId = Guid.NewGuid();
+        var mainStockId = Guid.NewGuid();
+        var giftStockId = Guid.NewGuid();
+        var prod = new Product { Id = _productId, TenantId = "tenant-01", ProductCode = "P01", Name = "Main Item", SellingPrice = 25000m, CostPrice = 0m, BaseUnit = "Hộp", IsActive = true };
+        var giftProd = new Product { Id = giftProductId, TenantId = "tenant-01", ProductCode = "G01", Name = "Gift Item", SellingPrice = 10000m, CostPrice = 0m, BaseUnit = "Gói", IsActive = true };
+
+        var mainStock = new BranchStock { Id = mainStockId, BranchId = _branchId, ProductId = _productId, BatchCode = "LOT-PO-1", QuantityOnHand = 20m, LandedCostPerUnit = 18000m };
+        var giftStock = new BranchStock { Id = giftStockId, BranchId = _branchId, ProductId = giftProductId, BatchCode = "LOT-PO-G1", QuantityOnHand = 20m, LandedCostPerUnit = 6000m };
+
+        _orderRepoMock.Setup(r => r.GetProductsByIdsAsync(It.IsAny<IEnumerable<Guid>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new Dictionary<Guid, Product> { { _productId, prod }, { giftProductId, giftProd } });
+        _orderRepoMock.Setup(r => r.GetBranchProductsByProductIdsAsync(_branchId, It.IsAny<IEnumerable<Guid>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new Dictionary<Guid, BranchProduct>
+            {
+                { _productId, new BranchProduct { BranchId = _branchId, ProductId = _productId, Status = "Active" } },
+                { giftProductId, new BranchProduct { BranchId = _branchId, ProductId = giftProductId, Status = "Active" } }
+            });
+        _orderRepoMock.Setup(r => r.GetBranchStocksForProductFefoAsync(_branchId, _productId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<BranchStock> { mainStock });
+        _orderRepoMock.Setup(r => r.GetBranchStocksForProductFefoAsync(_branchId, giftProductId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<BranchStock> { giftStock });
+
+        Order? capturedPreOrder = null;
+        _orderRepoMock.Setup(r => r.AddAsync(It.IsAny<Order>(), It.IsAny<CancellationToken>()))
+            .Callback<Order, CancellationToken>((o, _) => capturedPreOrder = o)
+            .Returns(Task.CompletedTask);
+
+        var service = CreateService();
+        await service.CreatePreOrderAsync(new PreOrderCreateRequest(
+            BranchId: _branchId,
+            CustomerId: _customerId,
+            Items: new List<OrderItemCreateDto>
+            {
+                new(_productId, 2, 25000m),
+                new(giftProductId, 1, 0m, IsGift: true)
+            },
+            DepositAmount: 10000m,
+            ExpectedPickupDate: DateTime.UtcNow.AddDays(1),
+            PaymentMethod: "CASH"
+        ));
+
+        Assert.NotNull(capturedPreOrder);
+        var mainDetail = capturedPreOrder!.Details.Single(d => !d.IsGift);
+        var giftDetail = capturedPreOrder.Details.Single(d => d.IsGift);
+        Assert.Equal(18000m, mainDetail.CostPriceAtSale);
+        Assert.Equal(6000m, giftDetail.CostPriceAtSale);
+
+        // Simulate legacy pre-order with CostPriceAtSale = 0m before FulfillPreOrderAsync
+        mainDetail.CostPriceAtSale = 0m;
+        mainStock.LandedCostPerUnit = 19500m;
+        _orderRepoMock.Setup(r => r.GetOrderWithDetailsAsync(capturedPreOrder.Id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(capturedPreOrder);
+        _orderRepoMock.Setup(r => r.GetBranchStockByIdAsync(_branchId, _productId, mainStockId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(mainStock);
+        _orderRepoMock.Setup(r => r.GetBranchStockByIdAsync(_branchId, giftProductId, giftStockId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(giftStock);
+
+        await service.FulfillPreOrderAsync(capturedPreOrder.Id, new PreOrderFulfillRequest("CASH", 40000m));
+        Assert.Equal(19500m, mainDetail.CostPriceAtSale);
+        Assert.Equal(6000m, giftDetail.CostPriceAtSale);
+    }
+
+    [Fact]
+    public async Task ProcessReturnExchangeAsync_NewExchangeItem_UsesBatchLandedCostPerUnit()
+    {
+        _tenantContextMock.Setup(t => t.CurrentRole).Returns("STORE_OWNER");
+        _uowMock.Setup(u => u.ExecuteInTransactionAsync(
+                It.IsAny<Func<CancellationToken, Task<OrderResponse>>>(),
+                It.IsAny<CancellationToken>(),
+                It.IsAny<System.Data.IsolationLevel>()))
+            .Returns((Func<CancellationToken, Task<OrderResponse>> op, CancellationToken ct, System.Data.IsolationLevel _) => op(ct));
+        _shiftRepoMock.Setup(s => s.GetActiveShiftAsync(_branchId, It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((ShiftZReport?)null);
+
+        var originalOrderId = Guid.NewGuid();
+        var detailId = Guid.NewGuid();
+        var batchId = Guid.NewGuid();
+        var newProductId = Guid.NewGuid();
+        var newProd = new Product { Id = newProductId, TenantId = "tenant-01", ProductCode = "N01", Name = "New Exchange Item", SellingPrice = 15000m, CostPrice = 0m, BaseUnit = "Chai", IsActive = true };
+
+        var originalOrder = new Order
+        {
+            Id = originalOrderId,
+            BranchId = _branchId,
+            TenantId = "tenant-01",
+            OrderCode = "HD261125888",
+            Status = "Completed",
+            PaymentMethod = "CASH",
+            FinalAmount = 10000m,
+            ReturnedAmount = 0m,
+            Details = new List<OrderDetail>
+            {
+                new()
+                {
+                    Id = detailId,
+                    OrderId = originalOrderId,
+                    ProductId = _productId,
+                    ProductName = "Old Item",
+                    BatchId = batchId,
+                    BatchCode = "LOT-OLD",
+                    Quantity = 1,
+                    UnitPrice = 10000m,
+                    ActualPrice = 10000m,
+                    TotalLineAmount = 10000m,
+                    UnitName = "Chai",
+                    ConversionRate = 1m
+                }
+            }
+        };
+
+        _orderRepoMock.Setup(r => r.GetOrderWithDetailsAsync(originalOrderId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(originalOrder);
+        _orderRepoMock.Setup(r => r.GetBranchStockByIdAsync(_branchId, _productId, batchId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new BranchStock { Id = batchId, BranchId = _branchId, ProductId = _productId, BatchCode = "LOT-OLD", QuantityOnHand = 5m, Status = "Active" });
+        _orderRepoMock.Setup(r => r.GetProductsByIdsAsync(It.IsAny<IEnumerable<Guid>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new Dictionary<Guid, Product> { { newProductId, newProd } });
+        _orderRepoMock.Setup(r => r.GetBranchProductsByProductIdsAsync(_branchId, It.IsAny<IEnumerable<Guid>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new Dictionary<Guid, BranchProduct>
+            {
+                { newProductId, new BranchProduct { BranchId = _branchId, ProductId = newProductId, Status = "Active" } }
+            });
+        _orderRepoMock.Setup(r => r.GetBranchStocksForProductFefoAsync(_branchId, newProductId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<BranchStock> { new() { Id = Guid.NewGuid(), BranchId = _branchId, ProductId = newProductId, BatchCode = "LOT-NEW", QuantityOnHand = 10m, LandedCostPerUnit = 11200m } });
+
+        Order? capturedExchangeOrder = null;
+        _orderRepoMock.Setup(r => r.AddAsync(It.IsAny<Order>(), It.IsAny<CancellationToken>()))
+            .Callback<Order, CancellationToken>((o, _) => capturedExchangeOrder = o)
+            .Returns(Task.CompletedTask);
+
+        var service = CreateService();
+        await service.ProcessReturnExchangeAsync(originalOrderId, new ReturnExchangeRequest(
+            ReturnedItems: new List<ReturnItemDto> { new(_productId, 1, 10000m, OrderDetailId: detailId) },
+            NewItems: new List<OrderItemCreateDto> { new(newProductId, 1, 15000m) },
+            SettlementMethod: "CASH",
+            CashFundSource: "SAFE"
+        ));
+
+        Assert.NotNull(capturedExchangeOrder);
+        Assert.Equal(10000m, capturedExchangeOrder!.ReturnedAmount);
+        Assert.Equal(0m, originalOrder.ReturnedAmount);
+        var exchangedDetail = Assert.Single(capturedExchangeOrder.Details);
+        Assert.Equal(11200m, exchangedDetail.CostPriceAtSale);
     }
 }

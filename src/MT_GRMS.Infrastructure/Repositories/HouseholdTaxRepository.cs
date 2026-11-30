@@ -46,17 +46,38 @@ public class HouseholdTaxRepository : IHouseholdTaxRepository
         var startOfYearVn = new DateTime(year, 1, 1, 0, 0, 0, DateTimeKind.Unspecified);
         var startOfYearUtc = TimeZoneInfo.ConvertTimeToUtc(startOfYearVn, vnTz);
 
-        var orderGross = await _context.Orders
-            .Where(o => o.CreatedAt >= startOfYearUtc && o.CreatedAt < upToDateUtc && (o.PaymentStatus == "PAID" || o.PaymentStatus == "Paid" || o.PaymentStatus == "DEBT" || o.PaymentStatus == "Debt") && o.Status != "Cancelled")
-            .SumAsync(o => (decimal?)o.TotalAmount, cancellationToken) ?? 0m;
+        var annualOrderQuery = _context.Orders
+            .AsNoTracking()
+            .Where(o => o.CreatedAt >= startOfYearUtc && o.CreatedAt < upToDateUtc &&
+                        (o.PaymentStatus == "PAID" || o.PaymentStatus == "Paid" || o.PaymentStatus == "DEBT" || o.PaymentStatus == "Debt") &&
+                        o.Status != "Cancelled");
 
-        var orderDiscounts = await _context.Orders
-            .Where(o => o.CreatedAt >= startOfYearUtc && o.CreatedAt < upToDateUtc && (o.PaymentStatus == "PAID" || o.PaymentStatus == "Paid" || o.PaymentStatus == "DEBT" || o.PaymentStatus == "Debt") && o.Status != "Cancelled")
-            .SumAsync(o => (decimal?)o.DiscountAmount, cancellationToken) ?? 0m;
+        var orderGross = await annualOrderQuery.SumAsync(o => (decimal?)o.TotalAmount, cancellationToken) ?? 0m;
+        var orderDiscounts = await annualOrderQuery.SumAsync(o => (decimal?)o.DiscountAmount, cancellationToken) ?? 0m;
 
-        var returns = await _context.Orders
-            .Where(o => o.CreatedAt >= startOfYearUtc && o.CreatedAt < upToDateUtc)
-            .SumAsync(o => (decimal?)o.ReturnedAmount, cancellationToken) ?? 0m;
+        var annualReturnRows = await _context.Orders
+            .AsNoTracking()
+            .Where(o => o.CreatedAt >= startOfYearUtc && o.CreatedAt < upToDateUtc &&
+                        o.Status != "Cancelled" &&
+                        o.ReturnedAmount > 0m)
+            .Select(o => new { o.OrderCode, o.Note, o.ReturnedAmount })
+            .ToListAsync(cancellationToken);
+
+        var annualReturnedOrderCodes = annualReturnRows
+            .Select(o => o.OrderCode)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        decimal returns = 0m;
+        foreach (var ro in annualReturnRows)
+        {
+            var originCode = CogsCalculationHelper.ExtractExchangeOriginOrderCode(
+                new Domain.Entities.Sales.Order { OrderCode = ro.OrderCode, Note = ro.Note });
+            if (!string.IsNullOrEmpty(originCode) && annualReturnedOrderCodes.Contains(originCode))
+            {
+                continue;
+            }
+            returns += ro.ReturnedAmount;
+        }
 
         // Manual off-POS revenue is not represented by an Order. Include only
         // entries explicitly classified by the backend and net compensating
@@ -88,15 +109,34 @@ public class HouseholdTaxRepository : IHouseholdTaxRepository
         var gross = await orderQuery.SumAsync(o => (decimal?)o.TotalAmount, cancellationToken) ?? 0m;
         var discounts = await orderQuery.SumAsync(o => (decimal?)o.DiscountAmount, cancellationToken) ?? 0m;
 
-        var returnQuery = _context.Orders.AsQueryable();
+        var returnQuery = _context.Orders.AsNoTracking().AsQueryable();
         if (branchId.HasValue)
         {
             returnQuery = returnQuery.Where(o => o.BranchId == branchId.Value);
         }
 
-        var returns = await returnQuery
-            .Where(o => o.CreatedAt >= fromDateUtc && o.CreatedAt < toDateUtc)
-            .SumAsync(o => (decimal?)o.ReturnedAmount, cancellationToken) ?? 0m;
+        var returnRows = await returnQuery
+            .Where(o => o.CreatedAt >= fromDateUtc && o.CreatedAt < toDateUtc &&
+                        o.Status != "Cancelled" &&
+                        o.ReturnedAmount > 0m)
+            .Select(o => new { o.OrderCode, o.Note, o.ReturnedAmount })
+            .ToListAsync(cancellationToken);
+
+        var periodReturnedOrderCodes = returnRows
+            .Select(o => o.OrderCode)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        decimal returns = 0m;
+        foreach (var ro in returnRows)
+        {
+            var originCode = CogsCalculationHelper.ExtractExchangeOriginOrderCode(
+                new Domain.Entities.Sales.Order { OrderCode = ro.OrderCode, Note = ro.Note });
+            if (!string.IsNullOrEmpty(originCode) && periodReturnedOrderCodes.Contains(originCode))
+            {
+                continue;
+            }
+            returns += ro.ReturnedAmount;
+        }
 
         var manualRevenueQuery = _context.CashbookEntries.Where(e =>
             e.OccurredAtUtc >= fromDateUtc && e.OccurredAtUtc < toDateUtc &&
@@ -147,7 +187,7 @@ public class HouseholdTaxRepository : IHouseholdTaxRepository
     {
         var voucherQuery = _context.ExpenseVouchers.AsNoTracking().Where(v =>
             v.ExpenseDate >= fromDateUtc &&
-            v.ExpenseDate <= toDateUtc &&
+            v.ExpenseDate < toDateUtc &&
             (v.Status == ExpenseVoucherStatus.Paid || v.Status == ExpenseVoucherStatus.Approved) &&
             v.Nature == FinancialNature.OperatingExpense &&
             v.IsTaxDeductible);
@@ -166,7 +206,7 @@ public class HouseholdTaxRepository : IHouseholdTaxRepository
             .Sum(v => v.Amount);
 
         var manualExpenseQuery = _context.CashbookEntries.AsNoTracking().Where(e =>
-            e.OccurredAtUtc >= fromDateUtc && e.OccurredAtUtc <= toDateUtc &&
+            e.OccurredAtUtc >= fromDateUtc && e.OccurredAtUtc < toDateUtc &&
             (e.SourceType == "MANUAL" || e.SourceType == "COMPENSATING") &&
             e.TaxTreatment == CashbookTaxTreatment.DeductibleExpense);
         if (branchId.HasValue)
@@ -196,7 +236,7 @@ public class HouseholdTaxRepository : IHouseholdTaxRepository
 
         var voucherQuery = _context.ExpenseVouchers.AsNoTracking().Where(v =>
             v.ExpenseDate >= fromDateUtc &&
-            v.ExpenseDate <= toDateUtc &&
+            v.ExpenseDate < toDateUtc &&
             (v.Status == ExpenseVoucherStatus.Paid || v.Status == ExpenseVoucherStatus.Approved) &&
             v.Nature == FinancialNature.OperatingExpense &&
             v.IsTaxDeductible);
@@ -222,7 +262,7 @@ public class HouseholdTaxRepository : IHouseholdTaxRepository
 
         var manualQuery = _context.CashbookEntries.AsNoTracking().Where(e =>
             e.OccurredAtUtc >= fromDateUtc &&
-            e.OccurredAtUtc <= toDateUtc &&
+            e.OccurredAtUtc < toDateUtc &&
             (e.SourceType == "MANUAL" || e.SourceType == "COMPENSATING") &&
             e.TaxTreatment == CashbookTaxTreatment.DeductibleExpense &&
             e.EntryType == CashbookEntryType.Payment);
@@ -250,7 +290,7 @@ public class HouseholdTaxRepository : IHouseholdTaxRepository
         var receiptQuery = _context.GoodsReceipts
             .AsNoTracking()
             .Where(g => g.ReceivedAtUtc >= fromDateUtc &&
-                        g.ReceivedAtUtc <= toDateUtc &&
+                        g.ReceivedAtUtc < toDateUtc &&
                         (g.Status == "CONFIRMED" || g.Status == "COMPLETED"));
         if (branchId.HasValue)
         {
@@ -293,7 +333,7 @@ public class HouseholdTaxRepository : IHouseholdTaxRepository
                 GrandTotal = g.GrandTotal,
                 PaymentMethod = g.PaymentMethod,
                 InvoiceNo = g.InvoiceNo,
-                RiskReason = string.Join("; ", reasons)
+                RiskReason = $"{string.Join("; ", reasons)} (cảnh báo tuân thủ — chưa tự động loại khỏi COGS, cần bổ sung chứng từ trước khi quyết toán)"
             });
         }
 
@@ -317,7 +357,7 @@ public class HouseholdTaxRepository : IHouseholdTaxRepository
     {
         var query = _context.ExpenseVouchers.AsNoTracking().Where(v =>
             v.ExpenseDate >= fromDateUtc &&
-            v.ExpenseDate <= toDateUtc &&
+            v.ExpenseDate < toDateUtc &&
             v.Nature == FinancialNature.OperatingExpense &&
             v.IsTaxDeductible &&
             (v.Status == ExpenseVoucherStatus.Paid || v.Status == ExpenseVoucherStatus.Approved));
@@ -373,32 +413,30 @@ public class HouseholdTaxRepository : IHouseholdTaxRepository
             .ToDictionaryAsync(p => p.Id, p => p.CostPrice, cancellationToken);
 
         decimal documentedCogs = 0m;
+        decimal returnCogs = 0m;
+        decimal orphanReturns = 0m;
         decimal estimatedMissingCogsWarning = 0m;
         int totalItemsCount = 0;
         int itemsWithRealCost = 0;
 
+        var orderCodeSet = orders.Select(o => o.OrderCode).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
         foreach (var order in orders)
         {
+            decimal orderDocumentedCogs = 0m;
+            decimal orderExplicitRetCogs = 0m;
+            bool hasExplicitReturn = false;
+
             foreach (var item in order.Items)
             {
                 totalItemsCount++;
-                decimal itemCost = 0m;
-                bool itemHasCost = false;
-                if (item.CostPriceAtSale > 0)
-                {
-                    itemCost = item.CostPriceAtSale;
-                    itemHasCost = true;
-                }
-                else if (productCostDict.TryGetValue(item.ProductId, out var costPrice) && costPrice > 0)
-                {
-                    itemCost = costPrice;
-                    itemHasCost = true;
-                }
+                var catalogCost = productCostDict.GetValueOrDefault(item.ProductId, 0m);
+                var (itemCost, itemHasCost) = CogsCalculationHelper.ResolveEffectiveLineUnitCost(item, catalogCost);
 
                 if (itemHasCost)
                 {
                     itemsWithRealCost++;
-                    documentedCogs += item.Quantity * itemCost;
+                    orderDocumentedCogs += item.Quantity * itemCost;
                 }
                 else
                 {
@@ -406,29 +444,55 @@ public class HouseholdTaxRepository : IHouseholdTaxRepository
                     // chỉ ghi nhận vào cảnh báo nội bộ để chủ hộ bổ sung chứng từ/giá vốn.
                     estimatedMissingCogsWarning += Math.Round(item.Quantity * item.UnitPrice * 0.70m, 0, MidpointRounding.AwayFromZero);
                 }
+
+                // Phương án B: trừ giá vốn đích danh theo đúng lô & số lượng thực trả (StockAllocationsJson.ReturnedBase)
+                if (CogsCalculationHelper.TryCalculateExplicitLineReturn(
+                    item,
+                    catalogCost,
+                    null,
+                    out _,
+                    out var lineRetCogs,
+                    out _))
+                {
+                    hasExplicitReturn = true;
+                    orderExplicitRetCogs += lineRetCogs;
+                }
+            }
+
+            documentedCogs += orderDocumentedCogs;
+
+            if (hasExplicitReturn)
+            {
+                returnCogs += Math.Min(orderDocumentedCogs, orderExplicitRetCogs);
+            }
+            else if (order.ReturnedAmount > 0m)
+            {
+                var originCode = CogsCalculationHelper.ExtractExchangeOriginOrderCode(order);
+                if (!string.IsNullOrEmpty(originCode) && orderCodeSet.Contains(originCode))
+                {
+                    continue;
+                }
+
+                var orderPostDiscountRev = Math.Max(0m, order.TotalAmount - order.DiscountAmount);
+                if (orderPostDiscountRev > 0m)
+                {
+                    returnCogs += CogsCalculationHelper.CalculateFallbackReturnCogs(order.ReturnedAmount, orderPostDiscountRev, orderDocumentedCogs);
+                }
+                else
+                {
+                    orphanReturns += order.ReturnedAmount;
+                }
             }
         }
 
-        // Tính hàng trả lại trong kỳ
-        var returnQuery = _context.Orders.AsQueryable();
-        if (branchId.HasValue)
+        // Fallback cho đơn trả hàng phát sinh từ đơn gốc ở kỳ trước (mẫu số là doanh thu sau chiết khấu)
+        var totalPostDiscountRevenue = orders.Sum(o => Math.Max(0m, o.TotalAmount - o.DiscountAmount));
+        if (orphanReturns > 0m && totalPostDiscountRevenue > 0m && documentedCogs > 0m)
         {
-            returnQuery = returnQuery.Where(o => o.BranchId == branchId.Value);
-        }
-        var salesReturns = await returnQuery
-            .Where(o => o.CreatedAt >= fromDateUtc && o.CreatedAt < toDateUtc)
-            .SumAsync(o => (decimal?)o.ReturnedAmount, cancellationToken) ?? 0m;
-
-        // Trừ giá vốn hàng trả lại theo tỷ lệ giá vốn thực tế trên doanh thu
-        var totalGrossRevenue = orders.Sum(o => o.TotalAmount);
-        decimal returnCogs = 0m;
-        if (totalGrossRevenue > 0 && salesReturns > 0 && documentedCogs > 0)
-        {
-            var cogsRatio = documentedCogs / totalGrossRevenue;
-            returnCogs = Math.Round(salesReturns * cogsRatio, 0, MidpointRounding.AwayFromZero);
+            returnCogs += CogsCalculationHelper.CalculateFallbackReturnCogs(orphanReturns, totalPostDiscountRevenue, documentedCogs);
         }
 
-        var finalCogs = Math.Max(0, documentedCogs - returnCogs);
+        var finalCogs = Math.Max(0m, documentedCogs - returnCogs);
         var hasMissingCostItems = totalItemsCount > 0 && itemsWithRealCost < totalItemsCount;
         return (finalCogs, hasMissingCostItems, estimatedMissingCogsWarning);
     }
@@ -505,7 +569,7 @@ public class HouseholdTaxRepository : IHouseholdTaxRepository
             }
             voucherQuery = voucherQuery.Where(v =>
                 v.ExpenseDate >= fromDateUtc &&
-                v.ExpenseDate <= toDateUtc &&
+                v.ExpenseDate < toDateUtc &&
                 (v.Status == ExpenseVoucherStatus.Paid || v.Status == ExpenseVoucherStatus.Approved));
 
             vouchers = await voucherQuery
@@ -674,9 +738,15 @@ public class HouseholdTaxRepository : IHouseholdTaxRepository
             var cogs = await GetPeriodCogsAsync(fromDateUtc, toDateUtc, branchId, cancellationToken);
             if (cogs.TotalCogs > 0)
             {
+                var vnTz = HouseholdTaxService.GetVietnamTimeZone();
+                var utcStart = fromDateUtc.Kind == DateTimeKind.Utc
+                    ? fromDateUtc
+                    : DateTime.SpecifyKind(fromDateUtc, DateTimeKind.Utc);
+                var periodStartVn = TimeZoneInfo.ConvertTimeFromUtc(utcStart, vnTz);
+
                 result.Add(new AccountingBookEntryDto
                 {
-                    VoucherNumber = $"COGS-{fromDateUtc:yyyyMM}",
+                    VoucherNumber = $"COGS-{periodStartVn:yyyyMM}",
                     VoucherDate = toDateUtc.AddSeconds(-1),
                     Description = cogs.IsEstimated
                         ? "Giá vốn hàng bán thực tế có chứng từ trong kỳ (lưu ý: còn mặt hàng thiếu giá vốn chưa được trừ)"
@@ -710,55 +780,54 @@ public class HouseholdTaxRepository : IHouseholdTaxRepository
             }));
         }
 
-        // S2d-HKD: Sổ chi tiết vật liệu, dụng cụ, sản phẩm, hàng hóa (Nhập - Xuất - Tồn)
+        // S2d-HKD: Sổ chi tiết vật liệu, dụng cụ, sản phẩm, hàng hóa (Nhập - Xuất - Tồn, quy đổi đồng nhất về ĐVT gốc)
         if ((!bookType.HasValue && (method == TaxCalculationMethod.DeclarationBased || group == HouseholdTaxGroup.Group4_Over50B)) || bookType == AccountingBookType.S2d_MaterialsAndGoods)
         {
-            // 1. Nhập kho từ Nhà cung cấp (GoodsReceipts)
-            var receiptQuery = _context.GoodsReceipts.AsNoTracking().AsQueryable();
+            // 1. Nhập kho từ Nhà cung cấp (GoodsReceipts) — quy đổi số lượng về ĐVT gốc (BaseUnit)
+            var receiptQuery = _context.GoodsReceipts
+                .AsNoTracking()
+                .Include(g => g.Supplier)
+                .Include(g => g.Lines)
+                    .ThenInclude(l => l.PurchaseOrderDetail)
+                .Include(g => g.Lines)
+                    .ThenInclude(l => l.Product)
+                        .ThenInclude(p => p!.Units)
+                .AsQueryable();
             if (branchId.HasValue)
             {
                 receiptQuery = receiptQuery.Where(g => g.BranchId == branchId.Value);
             }
-            receiptQuery = receiptQuery.Where(g => g.ReceivedAtUtc >= fromDateUtc && g.ReceivedAtUtc <= toDateUtc && (g.Status == "CONFIRMED" || g.Status == "COMPLETED"));
+            receiptQuery = receiptQuery.Where(g => g.ReceivedAtUtc >= fromDateUtc && g.ReceivedAtUtc < toDateUtc && (g.Status == "CONFIRMED" || g.Status == "COMPLETED"));
             var receipts = await receiptQuery
                 .OrderBy(g => g.ReceivedAtUtc)
-                .Select(g => new
-                {
-                    g.Code,
-                    g.ReceivedAtUtc,
-                    g.GrandTotal,
-                    g.InvoiceNo,
-                    SupplierName = g.Supplier != null ? g.Supplier.Name : null,
-                    Lines = g.Lines.Select(l => new { l.AcceptedQty, l.DeliveredQty, l.OrderedQty }).ToList()
-                })
                 .ToListAsync(cancellationToken);
 
             result.AddRange(receipts.Select(g =>
             {
-                var inQuantity = g.Lines.Sum(l => l.AcceptedQty > 0 ? l.AcceptedQty : (l.DeliveredQty > 0 ? l.DeliveredQty : l.OrderedQty));
+                var inQuantity = g.Lines.Sum(CogsCalculationHelper.CalculateReceiptBaseQuantity);
                 var inAmount = g.GrandTotal;
-                var unitPrice = inQuantity > 0 ? inAmount / inQuantity : 0m;
+                var unitPrice = inQuantity > 0m ? inAmount / inQuantity : 0m;
 
                 return new AccountingBookEntryDto
                 {
                     VoucherNumber = g.Code,
                     VoucherDate = g.ReceivedAtUtc,
-                    Description = $"[Nhập kho] Nhập hàng từ NCC {(!string.IsNullOrWhiteSpace(g.SupplierName) ? g.SupplierName : "Nhà cung cấp")}",
+                    Description = $"[Nhập kho] Nhập hàng từ NCC {(!string.IsNullOrWhiteSpace(g.Supplier?.Name) ? g.Supplier!.Name : "Nhà cung cấp")}",
                     Amount = inAmount,
                     InQuantity = inQuantity,
                     InAmount = inAmount,
                     UnitPrice = Math.Round(unitPrice, 2, MidpointRounding.AwayFromZero),
-                    Unit = "Lô/Hàng",
+                    Unit = "ĐVT gốc",
                     SectionGroup = "Nhập kho trong kỳ",
                     Category = "Nhập kho hàng hóa",
                     BookType = AccountingBookType.S2d_MaterialsAndGoods,
                     BookCode = "S2d-HKD",
-                    BeneficiaryName = g.SupplierName,
+                    BeneficiaryName = g.Supplier?.Name,
                     InvoiceNumber = g.InvoiceNo
                 };
             }));
 
-            // 2. Xuất kho bán lẻ POS (chỉ tính theo giá gốc thực tế, không ước tính 70%)
+            // 2. Xuất kho bán lẻ POS & Hoàn nhập hàng trả lại (quy về ĐVT gốc, khớp 100% COGS S2c-HKD)
             var missingS2dCostProductIds = orders
                 .SelectMany(o => o.Details)
                 .Where(d => d.CostPriceAtSale <= 0m)
@@ -771,34 +840,97 @@ public class HouseholdTaxRepository : IHouseholdTaxRepository
                     .ToDictionaryAsync(p => p.Id, p => p.CostPrice ?? 0m, cancellationToken)
                 : new Dictionary<Guid, decimal>();
 
-            result.AddRange(orders.Select(o =>
-            {
-                var outQuantity = o.Details.Sum(d => d.Qty);
-                var outAmount = o.Details.Sum(d =>
-                {
-                    var unitCost = d.CostPriceAtSale > 0m
-                        ? d.CostPriceAtSale
-                        : s2dProductCostDict.GetValueOrDefault(d.ProductId, 0m);
-                    return unitCost * d.Qty;
-                });
-                var unitPrice = outQuantity > 0 ? outAmount / outQuantity : 0m;
+            var s2dOrderCodes = orders.Select(o => o.OrderCode).ToHashSet(StringComparer.OrdinalIgnoreCase);
 
-                return new AccountingBookEntryDto
+            foreach (var o in orders)
+            {
+                var outQuantity = o.Details.Sum(d => d.Qty * CogsCalculationHelper.GetEffectiveConversionRate(d));
+                decimal outAmount = 0m;
+                decimal explicitReturnBaseQty = 0m;
+                decimal explicitReturnCogs = 0m;
+                bool hasExplicitReturn = false;
+
+                foreach (var d in o.Details)
                 {
-                    VoucherNumber = o.OrderCode,
-                    VoucherDate = o.CreatedAt,
-                    Description = $"[Xuất kho] Xuất bán lẻ đơn hàng {o.OrderCode}",
-                    Amount = outAmount,
-                    OutQuantity = outQuantity,
-                    OutAmount = outAmount,
-                    UnitPrice = Math.Round(unitPrice, 2, MidpointRounding.AwayFromZero),
-                    Unit = "Sản phẩm",
-                    SectionGroup = "Xuất kho trong kỳ",
-                    Category = "Xuất kho bán lẻ",
-                    BookType = AccountingBookType.S2d_MaterialsAndGoods,
-                    BookCode = "S2d-HKD"
-                };
-            }));
+                    var catalogCost = s2dProductCostDict.GetValueOrDefault(d.ProductId, 0m);
+                    var (unitCost, _) = CogsCalculationHelper.ResolveEffectiveLineUnitCost(d, catalogCost);
+                    outAmount += unitCost * d.Qty;
+
+                    if (CogsCalculationHelper.TryCalculateExplicitLineReturn(
+                        d,
+                        catalogCost,
+                        null,
+                        out var lineRetBaseQty,
+                        out var lineRetCogs,
+                        out _))
+                    {
+                        hasExplicitReturn = true;
+                        explicitReturnBaseQty += lineRetBaseQty;
+                        explicitReturnCogs += lineRetCogs;
+                    }
+                }
+
+                if (outQuantity > 0m || outAmount > 0m)
+                {
+                    var unitPrice = outQuantity > 0m ? outAmount / outQuantity : 0m;
+                    result.Add(new AccountingBookEntryDto
+                    {
+                        VoucherNumber = o.OrderCode,
+                        VoucherDate = o.CreatedAt,
+                        Description = $"[Xuất kho] Xuất bán lẻ đơn hàng {o.OrderCode}",
+                        Amount = outAmount,
+                        OutQuantity = outQuantity,
+                        OutAmount = outAmount,
+                        UnitPrice = Math.Round(unitPrice, 2, MidpointRounding.AwayFromZero),
+                        Unit = "ĐVT gốc",
+                        SectionGroup = "Xuất kho trong kỳ",
+                        Category = "Xuất kho bán lẻ",
+                        BookType = AccountingBookType.S2d_MaterialsAndGoods,
+                        BookCode = "S2d-HKD"
+                    });
+                }
+
+                // Bút toán hoàn nhập hàng trả lại để Xuất thuần trên S2d khớp 100% với COGS trên S2c
+                decimal returnInQty = 0m;
+                decimal returnInAmt = 0m;
+                if (hasExplicitReturn)
+                {
+                    returnInQty = explicitReturnBaseQty;
+                    returnInAmt = Math.Min(outAmount, explicitReturnCogs);
+                }
+                else if (o.ReturnedAmount > 0m)
+                {
+                    var originCode = CogsCalculationHelper.ExtractExchangeOriginOrderCode(o);
+                    var isDuplicate = !string.IsNullOrEmpty(originCode) && s2dOrderCodes.Contains(originCode);
+                    var postDiscountRev = Math.Max(0m, o.TotalAmount - o.DiscountAmount);
+                    if (!isDuplicate && postDiscountRev > 0m && outAmount > 0m)
+                    {
+                        returnInAmt = CogsCalculationHelper.CalculateFallbackReturnCogs(o.ReturnedAmount, postDiscountRev, outAmount);
+                        var ratio = Math.Min(1m, o.ReturnedAmount / postDiscountRev);
+                        returnInQty = Math.Round(outQuantity * ratio, 3, MidpointRounding.AwayFromZero);
+                    }
+                }
+
+                if (returnInQty > 0m || returnInAmt > 0m)
+                {
+                    var returnUnitPrice = returnInQty > 0m ? returnInAmt / returnInQty : 0m;
+                    result.Add(new AccountingBookEntryDto
+                    {
+                        VoucherNumber = $"RT-{o.OrderCode}",
+                        VoucherDate = o.UpdatedAt ?? o.CreatedAt,
+                        Description = $"[Hoàn nhập] Khách trả hàng đơn {o.OrderCode}",
+                        Amount = returnInAmt,
+                        InQuantity = returnInQty,
+                        InAmount = returnInAmt,
+                        UnitPrice = Math.Round(returnUnitPrice, 2, MidpointRounding.AwayFromZero),
+                        Unit = "ĐVT gốc",
+                        SectionGroup = "Nhập kho trong kỳ",
+                        Category = "Hoàn nhập hàng bán trả lại",
+                        BookType = AccountingBookType.S2d_MaterialsAndGoods,
+                        BookCode = "S2d-HKD"
+                    });
+                }
+            }
 
             // 3. Chi phí bao bì, dụng cụ, vật tư tiêu hao
             var materialVouchers = vouchers.Where(v =>
