@@ -34,6 +34,9 @@ public class GoodsReceiptRepository : IGoodsReceiptRepository
             .Include(gr => gr.Supplier)
             .Include(gr => gr.Branch)
             .Include(gr => gr.PurchaseOrder)
+            .Include(gr => gr.ReceiverUser)
+            .Include(gr => gr.ConfirmedByUser)
+            .Include(gr => gr.RejectedByUser)
             .Include(gr => gr.Lines)
                 .ThenInclude(l => l.Product!)
                     .ThenInclude(p => p.Units)
@@ -116,9 +119,12 @@ public class GoodsReceiptRepository : IGoodsReceiptRepository
             ReceivedAtUtc = gr.ReceivedAtUtc,
             InvoiceNo = gr.InvoiceNo,
             ReceiverUserId = gr.ReceiverUserId,
+            ReceiverName = ResolveUserDisplayName(gr.ReceiverUser),
             ConfirmedByUserId = gr.ConfirmedByUserId,
+            ConfirmedByName = ResolveUserDisplayName(gr.ConfirmedByUser),
             ConfirmedAtUtc = gr.ConfirmedAtUtc,
             CancelledByUserId = gr.RejectedByUserId,
+            CancelledByName = ResolveUserDisplayName(gr.RejectedByUser),
             CancelledAtUtc = gr.RejectedAtUtc,
             CancellationReason = gr.RejectionReason,
             SubTotal = gr.SubTotal,
@@ -180,12 +186,23 @@ public class GoodsReceiptRepository : IGoodsReceiptRepository
             .Include(gr => gr.Supplier)
             .Include(gr => gr.Branch)
             .Include(gr => gr.PurchaseOrder)
+            .Include(gr => gr.ReceiverUser)
+            .Include(gr => gr.ConfirmedByUser)
+            .Include(gr => gr.RejectedByUser)
             .Include(gr => gr.Lines)
                 .ThenInclude(l => l.Product!)
                     .ThenInclude(p => p.Units)
             .Include(gr => gr.Lines)
                 .ThenInclude(l => l.PurchaseOrderDetail)
             .FirstOrDefaultAsync(gr => gr.Id == id && gr.TenantId == tenantId && !gr.IsDeleted, cancellationToken);
+    }
+
+    private static string? ResolveUserDisplayName(MT_GRMS.Domain.Entities.Identity.User? user)
+    {
+        if (user == null) return null;
+        if (!string.IsNullOrWhiteSpace(user.FullName)) return user.FullName.Trim();
+        if (!string.IsNullOrWhiteSpace(user.UserName)) return user.UserName.Trim();
+        return string.IsNullOrWhiteSpace(user.Email) ? null : user.Email.Trim();
     }
 
     public async Task<GoodsReceipt> AddAsync(GoodsReceipt goodsReceipt, CancellationToken cancellationToken = default)

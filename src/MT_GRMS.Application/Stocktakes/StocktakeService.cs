@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using MT_GRMS.Application.Auth;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Application.Stocktakes.Dtos;
 using MT_GRMS.Application.Suppliers;
@@ -22,6 +23,7 @@ public class StocktakeService : IStocktakeService
     private readonly ITenantContext _tenantContext;
     private readonly IUnitOfWork _unitOfWork;
     private readonly IRepository<Package>? _packages;
+    private readonly IUserRepository? _userRepository;
 
     public StocktakeService(
         IStocktakeRepository repository,
@@ -30,7 +32,8 @@ public class StocktakeService : IStocktakeService
         ISupplierRepository supplierRepository,
         ITenantContext tenantContext,
         IUnitOfWork unitOfWork,
-        IRepository<Package>? packages = null)
+        IRepository<Package>? packages = null,
+        IUserRepository? userRepository = null)
     {
         _repository = repository;
         _supplierReturnService = supplierReturnService;
@@ -39,6 +42,7 @@ public class StocktakeService : IStocktakeService
         _tenantContext = tenantContext;
         _unitOfWork = unitOfWork;
         _packages = packages;
+        _userRepository = userRepository;
     }
 
     public async Task<PagedResult<StocktakeListItemDto>> GetPagedAsync(
@@ -165,6 +169,7 @@ public class StocktakeService : IStocktakeService
         }
 
         var code = await _repository.GenerateCodeAsync(tenantId, cancellationToken);
+        var createdByName = await ResolveActorDisplayNameAsync(command.CreatedByName, "Nhân viên kiểm kê", cancellationToken);
         var stocktake = new Stocktake
         {
             TenantId = tenantId,
@@ -174,7 +179,7 @@ public class StocktakeService : IStocktakeService
             ReasonType = reasonType,
             Status = command.AutoSubmit ? "PENDING_APPROVAL" : "DRAFT",
             CreatedBy = _tenantContext.CurrentUserId != Guid.Empty ? _tenantContext.CurrentUserId : null,
-            CreatedByName = string.IsNullOrWhiteSpace(command.CreatedByName) ? "Nhân viên kiểm kê" : command.CreatedByName,
+            CreatedByName = createdByName,
             StartedAt = DateTime.UtcNow,
             SubmittedAt = command.AutoSubmit ? DateTime.UtcNow : null,
             Note = command.Note,
@@ -384,7 +389,7 @@ public class StocktakeService : IStocktakeService
 
         var decision = (command.Decision ?? string.Empty).Trim().ToUpperInvariant();
         entity.ReviewedByUserId = _tenantContext.CurrentUserId != Guid.Empty ? _tenantContext.CurrentUserId : null;
-        entity.ReviewedByName = string.IsNullOrWhiteSpace(command.ReviewedByName) ? "Chủ cửa hàng (Store Owner)" : command.ReviewedByName;
+        entity.ReviewedByName = await ResolveActorDisplayNameAsync(command.ReviewedByName, "Chủ cửa hàng", cancellationToken);
         entity.ReviewedAt = DateTime.UtcNow;
         entity.ReviewNote = command.ReviewNote;
 
@@ -808,6 +813,55 @@ public class StocktakeService : IStocktakeService
                     hasEvidence);
             }
         }
+    }
+
+    private static bool IsGenericOrIdName(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return true;
+        var trimmed = value.Trim();
+        if (Guid.TryParse(trimmed, out _)) return true;
+        if (trimmed.StartsWith("usr_", StringComparison.OrdinalIgnoreCase)
+            || trimmed.StartsWith("user-", StringComparison.OrdinalIgnoreCase))
+            return true;
+        return string.Equals(trimmed, "Nhân viên kiểm kê", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(trimmed, "Chủ cửa hàng (Store Owner)", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(trimmed, "Hệ thống", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private async Task<string> ResolveActorDisplayNameAsync(string? providedName, string fallback, CancellationToken cancellationToken)
+    {
+        if (!IsGenericOrIdName(providedName))
+        {
+            return providedName!.Trim();
+        }
+
+        if (_userRepository != null)
+        {
+            var rawId = _tenantContext.CurrentRawUserId?.Trim();
+            if (!string.IsNullOrWhiteSpace(rawId))
+            {
+                var user = await _userRepository.GetByIdAsync(rawId, cancellationToken);
+                if (!string.IsNullOrWhiteSpace(user?.FullName))
+                    return user.FullName.Trim();
+            }
+
+            if (_tenantContext.CurrentUserId != Guid.Empty)
+            {
+                var guidId = _tenantContext.CurrentUserId.ToString();
+                if (!string.Equals(guidId, rawId, StringComparison.OrdinalIgnoreCase))
+                {
+                    var user = await _userRepository.GetByIdAsync(guidId, cancellationToken);
+                    if (!string.IsNullOrWhiteSpace(user?.FullName))
+                        return user.FullName.Trim();
+                }
+            }
+        }
+
+        var ctxName = _tenantContext.CurrentUserName?.Trim();
+        if (!string.IsNullOrWhiteSpace(ctxName) && !Guid.TryParse(ctxName, out _))
+            return ctxName;
+
+        return !string.IsNullOrWhiteSpace(providedName) ? providedName.Trim() : fallback;
     }
 }
 

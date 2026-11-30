@@ -336,7 +336,7 @@ public class AuthService : IAuthService
         _userRepository.Update(user);
         await _userRepository.SaveChangesAsync(cancellationToken);
 
-        var accessToken = GenerateJwtToken(user.Id, user.Username, userInfo.Email, role, tenantId, isAdmin, expiresAt, branchId, user.SecurityStamp);
+        var accessToken = GenerateJwtToken(user.Id, user.Username, userInfo.Email, role, tenantId, isAdmin, expiresAt, branchId, user.SecurityStamp, user.FullName);
 
         return new LoginResponse(
             AccessToken: accessToken,
@@ -509,7 +509,7 @@ public class AuthService : IAuthService
         _userRepository.Update(user);
         await _userRepository.SaveChangesAsync(cancellationToken);
 
-        var accessToken = GenerateJwtToken(user.Id, user.Username, userInfo.Email, role, tenantId, isAdmin, expiresAt, branchId, user.SecurityStamp);
+        var accessToken = GenerateJwtToken(user.Id, user.Username, userInfo.Email, role, tenantId, isAdmin, expiresAt, branchId, user.SecurityStamp, user.FullName);
 
         return new LoginResponse(
             AccessToken: accessToken,
@@ -703,7 +703,7 @@ public class AuthService : IAuthService
 
         var expiresMinutes = int.TryParse(_configuration?["Jwt:ExpiresMinutes"], out var parsedMins) && parsedMins > 0 ? parsedMins : 15;
         var expiresAt = DateTime.UtcNow.AddMinutes(expiresMinutes);
-        var accessToken = GenerateJwtToken(user.Id, user.UserName, user.Email, UserRoleNames.StoreOwner, tenant.Id, false, expiresAt, branch.Id, user.SecurityStamp);
+        var accessToken = GenerateJwtToken(user.Id, user.UserName, user.Email, UserRoleNames.StoreOwner, tenant.Id, false, expiresAt, branch.Id, user.SecurityStamp, user.FullName);
 
         var userInfo = new UserInfo(
             Id: user.Id,
@@ -798,7 +798,7 @@ public class AuthService : IAuthService
     /// <summary>
     /// Generates a signed JWT token containing user identity, roles, and security stamp claims.
     /// </summary>
-    public string GenerateJwtToken(string userId, string username, string email, string role, string tenantId, bool isAdmin, DateTime expiresAt, Guid? branchId = null, string? securityStamp = null)
+    public string GenerateJwtToken(string userId, string username, string email, string role, string tenantId, bool isAdmin, DateTime expiresAt, Guid? branchId = null, string? securityStamp = null, string? fullName = null)
     {
         var secretKey = _configuration?["Jwt:Key"];
         if (string.IsNullOrWhiteSpace(secretKey) || Encoding.UTF8.GetByteCount(secretKey) < 32)
@@ -823,6 +823,11 @@ public class AuthService : IAuthService
             new Claim("is_admin", isAdmin ? "true" : "false"),
             new Claim(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString())
         };
+
+        if (!string.IsNullOrWhiteSpace(fullName))
+        {
+            claims.Add(new Claim("fullName", fullName.Trim()));
+        }
 
         if (!isAdmin && !string.IsNullOrWhiteSpace(tenantId))
         {

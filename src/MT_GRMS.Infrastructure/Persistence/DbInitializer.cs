@@ -11,6 +11,7 @@ using MT_GRMS.Domain.Entities.SaaS;
 using MT_GRMS.Domain.Entities.Sales;
 using MT_GRMS.Domain.Entities.Supplier;
 using MT_GRMS.Domain.Enums;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Diagnostics;
 using Microsoft.Extensions.Logging;
@@ -35,6 +36,13 @@ public static class DbInitializer
         if (!context.Database.IsNpgsql()) return;
 
         var sw = Stopwatch.StartNew();
+        var hasTenantsTable = await context.Database.SqlQueryRaw<bool>(
+            @"SELECT to_regclass('public.""Tenants""') IS NOT NULL AS ""Value""").SingleAsync();
+        if (!hasTenantsTable)
+        {
+            var schema = context.Database.GenerateCreateScript();
+            await context.Database.ExecuteSqlRawAsync(schema.Replace("{", "{{").Replace("}", "}}"));
+        }
         await context.Database.ExecuteSqlRawAsync(Migrations.AddOrderDetailStockAllocations.UpSql);
         await context.Database.ExecuteSqlRawAsync(Migrations.AddExpenseVoucherDueDate.UpSql);
         await context.Database.ExecuteSqlRawAsync(@"ALTER TABLE IF EXISTS ""Transfers"" ADD COLUMN IF NOT EXISTS ""RowVersion"" integer NOT NULL DEFAULT 1;");
@@ -52,6 +60,15 @@ public static class DbInitializer
         await SyncMissingColumnsAsync(context, logger);
 
         var pending = (await context.Database.GetPendingMigrationsAsync()).ToList();
+        if (pending.Count > 0)
+        {
+            await context.Database.ExecuteSqlRawAsync("""
+                CREATE TABLE IF NOT EXISTS "__EFMigrationsHistory" (
+                    "MigrationId" varchar(150) NOT NULL PRIMARY KEY,
+                    "ProductVersion" varchar(32) NOT NULL
+                );
+                """);
+        }
         foreach (var migrationId in pending)
         {
             await RecordMigrationAsync(context, migrationId);
@@ -2058,79 +2075,443 @@ END $$;
         }
         await db.SaveChangesAsync(ct);
         await SeedDemoReceivingAsync(db, ct);
-        await SeedDemoTaxCashbookAsync(db, ct);
+        await SeedDemoFinanceTaxAndPayrollAsync(db, ct);
     }
 
-    private static async Task SeedDemoTaxCashbookAsync(AppDbContext db, CancellationToken ct)
+    private static async Task SeedDemoFinanceTaxAndPayrollAsync(AppDbContext db, CancellationToken ct)
     {
-        const string tenantId = "thviet-demo-pro-extra";
-        const string openingCode = "DM-TAX-VON";
-        if (await db.CashbookEntries.IgnoreQueryFilters().AnyAsync(e => e.TenantId == tenantId && e.EntryCode == openingCode, ct))
-            return;
-
-        var branchId = await db.Branches.IgnoreQueryFilters()
-            .Where(b => b.TenantId == tenantId && b.IsHeadquarter && b.IsActive && !b.IsDeleted)
-            .Select(b => (Guid?)b.Id).FirstOrDefaultAsync(ct);
-        if (branchId == null)
-            return;
-
-        var account = new FinanceAccount {
-            TenantId = tenantId, BranchId = branchId, AccountName = "Ngân hàng demo - Thu chi bán sỉ",
-            AccountType = FinanceAccountType.Bank
-        };
-        db.FinanceAccounts.Add(account);
         var applicationServices = db.GetService<IDbContextOptions>().FindExtension<CoreOptionsExtension>()?.ApplicationServiceProvider;
         var hashService = applicationServices?.GetService(typeof(IAuditHashService)) as IAuditHashService;
-        var lastHash = "GENESIS_HASH";
-        // Work with closed months. If January is the only closed month, use the prior year.
         var today = OrderMatrixRules.GetVietnamNow().Date;
-        var closingMonth = today.AddDays(1 - today.Day).AddMonths(-1);
-        if (closingMonth.Month == 1)
-            closingMonth = closingMonth.AddMonths(-1);
-        var priorMonths = closingMonth.Month - 1;
-        var monthlyRevenue = Math.Floor(950000000m / priorMonths);
+        var currentMonthStart = new DateTime(today.Year, today.Month, 1);
+        var prevMonthStart = currentMonthStart.AddMonths(-1);
+        var yearStart = new DateTime(today.Year, 1, 1);
         var timestampKind = db.Database.IsNpgsql() && db.Model.FindEntityType(typeof(CashbookEntry))!
             .FindProperty(nameof(CashbookEntry.OccurredAtUtc))!.GetColumnType() == "timestamp without time zone"
             ? DateTimeKind.Unspecified
             : DateTimeKind.Utc;
 
-        void AddEntry(DateTime date, string code, CashbookEntryType type, decimal amount, string category,
-            FinancialNature nature, CashbookTaxTreatment treatment, string description, string reference)
+        DateTime AsDbTime(DateTime dt) => DateTime.SpecifyKind(dt, timestampKind);
+
+        foreach (var scenario in Scenarios.Where(s => s.State != "NO_PLAN"))
         {
-            account.CurrentBalance += type == CashbookEntryType.Receipt ? amount : -amount;
-            var occurredAt = DateTime.SpecifyKind(date.AddHours(3), timestampKind);
-            var entry = new CashbookEntry {
-                TenantId = tenantId, AccountId = account.Id, AccountType = account.AccountType, BranchId = branchId,
-                EntryCode = code, EntryType = type, Amount = amount, BalanceAfter = account.CurrentBalance,
-                SourceType = "MANUAL", CategoryCode = category, FinancialNature = nature, TaxTreatment = treatment,
-                Description = description, ReferenceCode = reference, OccurredAtUtc = occurredAt, CreatedAt = occurredAt
+            var tenantId = "thviet-demo-" + scenario.Key;
+            var tag = scenario.Key.ToUpperInvariant();
+            var openingBankCode = $"DM-{tag}-VON-BANK";
+            if (await db.CashbookEntries.IgnoreQueryFilters().AnyAsync(e => e.TenantId == tenantId && e.EntryCode == openingBankCode, ct))
+                continue;
+
+            var branches = await db.Branches.IgnoreQueryFilters()
+                .Where(b => b.TenantId == tenantId && b.IsActive && !b.IsDeleted)
+                .OrderByDescending(b => b.IsHeadquarter).ThenBy(b => b.BranchCode)
+                .ToListAsync(ct);
+            if (branches.Count == 0) continue;
+
+            var hqBranch = branches[0];
+            var accounts = await db.FinanceAccounts.IgnoreQueryFilters()
+                .Where(a => a.TenantId == tenantId && !a.IsDeleted)
+                .ToListAsync(ct);
+
+            var bankByBranch = new Dictionary<Guid, FinanceAccount>();
+            var safeByBranch = new Dictionary<Guid, FinanceAccount>();
+            var tillByBranch = new Dictionary<Guid, FinanceAccount>();
+            var lastHashByAccount = new Dictionary<Guid, string>();
+
+            foreach (var (branch, bIdx) in branches.Select((b, i) => (b, i + 1)))
+            {
+                var till = accounts.FirstOrDefault(a => a.BranchId == branch.Id && a.AccountType == FinanceAccountType.Till);
+                if (till == null)
+                {
+                    till = new FinanceAccount
+                    {
+                        TenantId = tenantId, BranchId = branch.Id,
+                        AccountType = FinanceAccountType.Till, AccountName = $"Két tiền mặt tại quầy - CN{bIdx}"
+                    };
+                    db.FinanceAccounts.Add(till);
+                }
+
+                var safe = accounts.FirstOrDefault(a => a.BranchId == branch.Id && a.AccountType == FinanceAccountType.Safe);
+                if (safe == null)
+                {
+                    safe = new FinanceAccount
+                    {
+                        TenantId = tenantId, BranchId = branch.Id,
+                        AccountType = FinanceAccountType.Safe, AccountName = $"Két sắt cửa hàng - CN{bIdx}"
+                    };
+                    db.FinanceAccounts.Add(safe);
+                }
+
+                var bank = accounts.FirstOrDefault(a => a.BranchId == branch.Id && a.AccountType == FinanceAccountType.Bank);
+                if (bank == null)
+                {
+                    bank = new FinanceAccount
+                    {
+                        TenantId = tenantId, BranchId = branch.Id,
+                        AccountType = FinanceAccountType.Bank,
+                        AccountName = $"Vietcombank Kinh doanh - CN{bIdx}",
+                        BankName = "Vietcombank", BankCode = "VCB",
+                        AccountNumber = $"102888{bIdx:00}9999",
+                        AccountHolderName = "HO KINH DOANH THVIET",
+                        IsDefaultForVietQr = bIdx == 1
+                    };
+                    db.FinanceAccounts.Add(bank);
+                }
+
+                tillByBranch[branch.Id] = till;
+                safeByBranch[branch.Id] = safe;
+                bankByBranch[branch.Id] = bank;
+                lastHashByAccount[till.Id] = "GENESIS_HASH";
+                lastHashByAccount[safe.Id] = "GENESIS_HASH";
+                lastHashByAccount[bank.Id] = "GENESIS_HASH";
+            }
+
+            CashbookEntry AddCashbook(
+                FinanceAccount account, Guid branchId, DateTime utcTime, string entryCode,
+                CashbookEntryType type, decimal amount, string sourceType, string category,
+                FinancialNature nature, CashbookTaxTreatment treatment, string description,
+                string reference, Guid? sourceId = null)
+            {
+                account.CurrentBalance += type == CashbookEntryType.Receipt ? amount : -amount;
+                var occurredAt = AsDbTime(utcTime);
+                var entry = new CashbookEntry
+                {
+                    TenantId = tenantId, AccountId = account.Id, AccountType = account.AccountType, BranchId = branchId,
+                    EntryCode = entryCode, EntryType = type, Amount = amount, BalanceAfter = account.CurrentBalance,
+                    SourceType = sourceType, CategoryCode = category, FinancialNature = nature, TaxTreatment = treatment,
+                    SourceId = sourceId, Description = description, ReferenceCode = reference,
+                    OccurredAtUtc = occurredAt, CreatedAt = occurredAt
+                };
+                var prevHash = lastHashByAccount.GetValueOrDefault(account.Id, "GENESIS_HASH");
+                entry.AuditHash = hashService?.ComputeEntryHash(prevHash, entry) ?? string.Empty;
+                lastHashByAccount[account.Id] = entry.AuditHash;
+                db.CashbookEntries.Add(entry);
+                return entry;
+            }
+
+            void AddPaidExpenseWithCashbook(
+                FinanceAccount account, Guid branchId, DateTime utcTime, string voucherCode,
+                string beneficiary, string category, decimal amount, string description,
+                string? invoiceNo = null, string? sellerTaxCode = null)
+            {
+                var occurredAt = AsDbTime(utcTime);
+                var voucher = new ExpenseVoucher
+                {
+                    TenantId = tenantId, BranchId = branchId, VoucherCode = voucherCode,
+                    BeneficiaryName = beneficiary, Category = category, Amount = amount,
+                    Status = ExpenseVoucherStatus.Paid, Nature = FinancialNature.OperatingExpense,
+                    PaymentSourceType = account.AccountType, PaymentSourceAccountId = account.Id,
+                    IsTaxDeductible = true, InvoiceNumber = invoiceNo, SellerTaxCode = sellerTaxCode,
+                    IsSettled = true, ExpenseDate = occurredAt, PaidAtUtc = occurredAt,
+                    ApprovedAtUtc = occurredAt, CreatedAt = occurredAt, Note = description
+                };
+                db.ExpenseVouchers.Add(voucher);
+                AddCashbook(
+                    account, branchId, utcTime, "CB-" + voucherCode, CashbookEntryType.Payment,
+                    amount, "EXPENSE", "EXPENSE", FinancialNature.OperatingExpense,
+                    CashbookTaxTreatment.DeductibleExpense, description, voucherCode, voucher.Id);
+            }
+
+            // 1. Nộp vốn lưu động đầu kỳ cho tất cả chi nhánh
+            var openingTime = today.Month > 1 ? yearStart.AddHours(2) : prevMonthStart.AddHours(2);
+            foreach (var (branch, bIdx) in branches.Select((b, i) => (b, i + 1)))
+            {
+                AddCashbook(
+                    bankByBranch[branch.Id], branch.Id, openingTime.AddMinutes(bIdx),
+                    bIdx == 1 ? openingBankCode : $"{openingBankCode}-{bIdx}",
+                    CashbookEntryType.Receipt, 220_000_000m, "MANUAL", "OWNER_DEPOSIT",
+                    FinancialNature.OwnerDeposit, CashbookTaxTreatment.NonTaxableReceipt,
+                    $"Chủ hộ nộp vốn lưu động đầu kỳ vào TK ngân hàng CN{bIdx}", $"GV-{tag}-B{bIdx}");
+                AddCashbook(
+                    safeByBranch[branch.Id], branch.Id, openingTime.AddMinutes(10 + bIdx),
+                    $"DM-{tag}-VON-SAFE-{bIdx}",
+                    CashbookEntryType.Receipt, 45_000_000m, "MANUAL", "OWNER_DEPOSIT",
+                    FinancialNature.OwnerDeposit, CashbookTaxTreatment.NonTaxableReceipt,
+                    $"Nộp quỹ tiền mặt dự phòng đầu kỳ két sắt CN{bIdx}", $"GV-{tag}-S{bIdx}");
+                AddCashbook(
+                    tillByBranch[branch.Id], branch.Id, openingTime.AddMinutes(20 + bIdx),
+                    $"DM-{tag}-VON-TILL-{bIdx}",
+                    CashbookEntryType.Receipt, 5_000_000m, "SHIFT_OPENING_FLOAT", "SHIFT_OPENING_FLOAT",
+                    FinancialNature.InternalTransfer, CashbookTaxTreatment.InternalTransfer,
+                    $"Tiền lẻ đầu ca tại quầy thu ngân CN{bIdx}", $"CA-{tag}-{bIdx}");
+            }
+
+            // 2. Doanh thu hợp đồng bán sỉ & chi phí vận hành từ đầu năm đến tháng hiện tại (đảm bảo tổng doanh thu năm > 1 tỷ đồng)
+            var monthsInYear = Math.Max(1, today.Month);
+            var targetAnnualOffPosPerBranch = branches.Count switch
+            {
+                1 => 1_280_000_000m,
+                2 => 820_000_000m,   // 2 CN = 1.64 tỷ + ~170tr POS ≈ 1.81 tỷ
+                _ => 720_000_000m    // 3 CN = 2.16 tỷ + ~250tr POS ≈ 2.41 tỷ
             };
-            entry.AuditHash = hashService?.ComputeEntryHash(lastHash, entry) ?? string.Empty;
-            lastHash = entry.AuditHash;
-            db.CashbookEntries.Add(entry);
+            var monthlyOffPosPerBranch = Math.Round(targetAnnualOffPosPerBranch / (monthsInYear * 100_000m), 0, MidpointRounding.AwayFromZero) * 100_000m;
+
+            for (var month = 1; month <= today.Month; month++)
+            {
+                var mStart = new DateTime(today.Year, month, 1);
+                var maxDay = month == today.Month ? Math.Max(1, today.Day - 1) : 26;
+                var dRent = Math.Min(2, maxDay);
+                var dSale1 = Math.Min(5, maxDay);
+                var dUtil = Math.Min(10, maxDay);
+                var dShip = Math.Min(14, maxDay);
+                var dSale2 = Math.Min(18, maxDay);
+                var dPack = Math.Min(21, maxDay);
+
+                foreach (var (branch, bIdx) in branches.Select((b, i) => (b, i + 1)))
+                {
+                    var bank = bankByBranch[branch.Id];
+                    var safe = safeByBranch[branch.Id];
+                    var prefix = $"DM-{tag}-{mStart:yyyyMM}-CN{bIdx}";
+                    var batch1 = Math.Round(monthlyOffPosPerBranch * 0.58m / 10_000m, 0) * 10_000m;
+                    var batch2 = monthlyOffPosPerBranch - batch1;
+
+                    AddCashbook(
+                        bank, branch.Id, mStart.AddDays(dSale1 - 1).AddHours(3),
+                        prefix + "-THU-SI1", CashbookEntryType.Receipt, batch1,
+                        "MANUAL", "OFF_POS_SALE", FinancialNature.OtherIncome, CashbookTaxTreatment.TaxableRevenue,
+                        $"Thu tiền giao hàng tạp hóa hợp đồng đại lý đợt 1 ({mStart:MM/yyyy}) - CN{bIdx}",
+                        $"HD-SI1-{mStart:yyyyMM}-{bIdx}");
+
+                    AddCashbook(
+                        bank, branch.Id, mStart.AddDays(dSale2 - 1).AddHours(4),
+                        prefix + "-THU-SI2", CashbookEntryType.Receipt, batch2,
+                        "MANUAL", "OFF_POS_SALE", FinancialNature.OtherIncome, CashbookTaxTreatment.TaxableRevenue,
+                        $"Thu tiền cung ứng nhu yếu phẩm bếp ăn & tạp hóa đợt 2 ({mStart:MM/yyyy}) - CN{bIdx}",
+                        $"HD-SI2-{mStart:yyyyMM}-{bIdx}");
+
+                    // Chi phí hợp lý có hóa đơn chuyển khoản qua Ngân hàng (theo Điều 6 NĐ 68/2026)
+                    var stockPurchaseCost = Math.Round(monthlyOffPosPerBranch * 0.68m / 10_000m, 0) * 10_000m;
+                    AddPaidExpenseWithCashbook(
+                        bank, branch.Id, mStart.AddDays(dSale1 - 1).AddHours(5),
+                        prefix + "-NHAP-SI", "Công ty CP Phân Phối Tiêu Dùng Việt", "Nhập hàng hợp đồng",
+                        stockPurchaseCost, $"Thanh toán chuyển khoản lô hàng cung ứng sỉ tháng {mStart:MM/yyyy} - CN{bIdx}",
+                        $"VAT-NH-{mStart:yyyyMM}{bIdx:00}", "0102345678");
+
+                    AddPaidExpenseWithCashbook(
+                        bank, branch.Id, mStart.AddDays(dRent - 1).AddHours(2),
+                        prefix + "-THUE-MB", "Công ty Quản lý Bất động sản Đô Thị", "Thuê mặt bằng",
+                        15_000_000m, $"Chuyển khoản tiền thuê mặt bằng cửa hàng tháng {mStart:MM/yyyy} - CN{bIdx}",
+                        $"VAT-MB-{mStart:yyyyMM}{bIdx:00}", "0105566778");
+
+                    AddPaidExpenseWithCashbook(
+                        bank, branch.Id, mStart.AddDays(dUtil - 1).AddHours(3),
+                        prefix + "-DIEN-NUOC", "Tổng công ty Điện lực & Nước sạch", "Điện nước & Internet",
+                        3_200_000m, $"Thanh toán hóa đơn điện, nước, cáp quang tháng {mStart:MM/yyyy} - CN{bIdx}",
+                        $"VAT-DN-{mStart:yyyyMM}{bIdx:00}", "0100100079");
+
+                    AddPaidExpenseWithCashbook(
+                        bank, branch.Id, mStart.AddDays(dShip - 1).AddHours(6),
+                        prefix + "-VAN-CHUYEN", "Công ty Vận tải Nhanh Bắc Nam", "Vận chuyển",
+                        5_500_000m, $"Chuyển khoản cước vận chuyển & giao hàng tháng {mStart:MM/yyyy} - CN{bIdx}",
+                        $"VAT-VC-{mStart:yyyyMM}{bIdx:00}", "0107788990");
+
+                    AddPaidExpenseWithCashbook(
+                        safe, branch.Id, mStart.AddDays(dPack - 1).AddHours(7),
+                        prefix + "-BAO-BI", "Cửa hàng Bao bì Sinh học Xanh", "Vật tư cửa hàng",
+                        950_000m, $"Chi tiền mặt mua túi sinh học, giấy in nhiệt quầy POS ({mStart:MM/yyyy}) - CN{bIdx}",
+                        $"BL-{mStart:yyyyMM}{bIdx:00}", "0109988776");
+                }
+            }
+
+            // Rút vốn chủ hộ mẫu (loại trừ khỏi chi phí thuế)
+            AddCashbook(
+                bankByBranch[hqBranch.Id], hqBranch.Id, prevMonthStart.AddDays(25).AddHours(8),
+                $"DM-{tag}-RUTVON", CashbookEntryType.Payment, 20_000_000m,
+                "MANUAL", "OWNER_DRAW", FinancialNature.OwnerDraw, CashbookTaxTreatment.NonDeductibleExpense,
+                "Chủ hộ rút lợi nhuận phục vụ chi tiêu gia đình", $"RV-{tag}-01");
+
+            // 3. Ghi nhận toàn bộ hóa đơn bán hàng POS (Orders) vào Sổ Quỹ Thu Chi
+            var orders = await db.Orders.IgnoreQueryFilters()
+                .Where(o => o.TenantId == tenantId && !o.IsDeleted && o.Status != "Cancelled")
+                .OrderBy(o => o.CreatedAt)
+                .ToListAsync(ct);
+            foreach (var order in orders)
+            {
+                var isBank = string.Equals(order.PaymentMethod, "BANK_TRANSFER", StringComparison.OrdinalIgnoreCase);
+                var targetAcc = isBank
+                    ? bankByBranch.GetValueOrDefault(order.BranchId, bankByBranch[hqBranch.Id])
+                    : tillByBranch.GetValueOrDefault(order.BranchId, tillByBranch[hqBranch.Id]);
+                AddCashbook(
+                    targetAcc, order.BranchId, order.CreatedAt,
+                    "CB-" + order.OrderCode, CashbookEntryType.Receipt, order.FinalAmount,
+                    "POS", "POS", FinancialNature.OtherIncome, CashbookTaxTreatment.TaxableRevenue,
+                    $"Thu tiền hóa đơn bán lẻ POS #{order.OrderCode} ({(isBank ? "Chuyển khoản VietQR" : "Tiền mặt")})",
+                    order.OrderCode, order.Id);
+            }
+
+            // 4. Chấm công thực tế (EmployeeSchedules) & Bảng tính lương (Payslips) kỳ Tháng trước + Tháng hiện tại
+            var employees = await db.Employees.IgnoreQueryFilters()
+                .Include(e => e.Allowances)
+                .Where(e => e.TenantId == tenantId && !e.IsDeleted && e.Status == EmployeeStatus.Active)
+                .OrderBy(e => e.EmployeeCode)
+                .ToListAsync(ct);
+            var shiftsByBranch = (await db.ShiftConfigs.IgnoreQueryFilters()
+                .Where(s => s.TenantId == tenantId && !s.IsDeleted)
+                .ToListAsync(ct))
+                .GroupBy(s => s.BranchId)
+                .ToDictionary(g => g.Key, g => g.First());
+
+            var payrollPeriods = new[]
+            {
+                (MonthStart: prevMonthStart, IsCurrentMonth: false),
+                (MonthStart: currentMonthStart, IsCurrentMonth: true)
+            };
+
+            foreach (var (pStart, isCurrent) in payrollPeriods)
+            {
+                var periodMonth = pStart.ToString("yyyy-MM");
+                var periodShort = pStart.ToString("yyMM");
+                var maxWorkDay = isCurrent ? Math.Max(1, Math.Min(today.Day - 1, 26)) : 26;
+                var seq = 0;
+
+                foreach (var (emp, empIndex) in employees.Select((e, i) => (e, i)))
+                {
+                    seq++;
+                    var shift = shiftsByBranch.GetValueOrDefault(emp.BranchId);
+                    var shiftCode = shift?.ShiftCode ?? "CA-NGAY";
+                    var shiftName = shift?.ShiftName ?? "Ca ngày demo";
+                    var plannedStart = shift?.StartTime ?? new TimeSpan(8, 0, 0);
+                    var plannedEnd = shift?.EndTime ?? new TimeSpan(16, 0, 0);
+
+                    var payslipId = Guid.NewGuid();
+                    var workedDays = 0m;
+                    var totalHours = 0m;
+                    var otHours = 0m;
+                    var lateMinutesTotal = 0;
+                    var targetShifts = isCurrent
+                        ? Math.Max(1, Math.Min(maxWorkDay, empIndex % 3 == 0 ? 25 : 24))
+                        : (empIndex % 3 == 0 ? 26 : 25);
+
+                    for (var d = 1; d <= targetShifts; d++)
+                    {
+                        var workDate = AsDbTime(pStart.AddDays(d - 1));
+                        var isOtDay = d is 5 or 15;
+                        var isLateDay = d == 10 && empIndex % 2 == 1;
+                        var lateMins = isLateDay ? 5 : 0;
+                        var otMins = isOtDay ? 120 : 0;
+                        var actualHours = 8m + (otMins / 60m);
+
+                        db.EmployeeSchedules.Add(new EmployeeSchedule
+                        {
+                            TenantId = tenantId,
+                            EmployeeId = emp.Id,
+                            BranchId = emp.BranchId,
+                            ShiftConfigId = shift?.Id,
+                            PayslipId = payslipId,
+                            WorkDate = workDate,
+                            ShiftCode = shiftCode,
+                            ShiftName = shiftName,
+                            PlannedStartTime = plannedStart,
+                            PlannedEndTime = plannedEnd,
+                            DurationHours = 8m,
+                            CheckInTime = AsDbTime(pStart.AddDays(d - 1).Add(plannedStart).AddMinutes(lateMins)),
+                            CheckOutTime = AsDbTime(pStart.AddDays(d - 1).Add(plannedEnd).AddMinutes(otMins)),
+                            CheckInMethod = "FACE_ID",
+                            CheckOutMethod = "FACE_ID",
+                            FaceMatchScore = 98.6m,
+                            LateMinutes = lateMins,
+                            OvertimeMinutes = otMins,
+                            ActualWorkHours = actualHours,
+                            Status = ScheduleStatus.Completed
+                        });
+
+                        workedDays += 1m;
+                        totalHours += actualHours;
+                        otHours += otMins / 60m;
+                        lateMinutesTotal += lateMins;
+                    }
+
+                    const decimal standardDays = 26m;
+                    var baseSalaryEarned = Math.Round(emp.BaseRate * workedDays / standardDays, 0, MidpointRounding.AwayFromZero);
+                    var hourlyRate = emp.BaseRate / (standardDays * 8m);
+                    var overtimePay = Math.Round(hourlyRate * otHours * 1.5m, 0, MidpointRounding.AwayFromZero);
+                    var allowances = emp.Allowances.Where(a => a.Amount > 0).ToList();
+                    var totalAllowance = allowances.Sum(a => a.Amount);
+                    var allowanceJson = allowances.Count > 0
+                        ? JsonSerializer.Serialize(allowances.Select(a => new { name = a.Name, amount = a.Amount }))
+                        : null;
+                    var totalEarnings = baseSalaryEarned + overtimePay + totalAllowance;
+                    var insuranceBase = emp.InsuranceBaseSalary ?? 5_000_000m;
+                    var socialInsurance = Math.Round(insuranceBase * 0.105m, 0, MidpointRounding.AwayFromZero);
+                    var netSalary = Math.Max(0m, totalEarnings - socialInsurance);
+
+                    // Tháng trước: 100% Paid; Tháng hiện tại: 2/3 Paid, 1/3 Unpaid để tiện thao tác trả lương khi demo
+                    var shouldPay = !isCurrent || (empIndex % 3 != 2);
+                    var payslipCode = $"PL-{periodShort}-{tag}-{seq:D4}";
+                    Guid? salaryCashbookId = null;
+                    string? salaryVoucherCode = null;
+                    DateTime? paidAt = null;
+
+                    if (shouldPay)
+                    {
+                        var payDay = isCurrent ? Math.Max(1, today.Day - 1) : 28;
+                        var payTime = pStart.AddDays(payDay - 1).AddHours(9).AddMinutes(seq);
+                        paidAt = AsDbTime(payTime);
+                        var bank = bankByBranch.GetValueOrDefault(emp.BranchId, bankByBranch[hqBranch.Id]);
+                        salaryVoucherCode = $"PC-LUONG-{periodShort}-{tag}-{seq:D3}";
+                        var salaryDesc = $"Chi trả lương kỳ {periodMonth} cho nhân viên {emp.FullName} ({payslipCode})";
+
+                        var cbEntry = AddCashbook(
+                            bank, emp.BranchId, payTime, salaryVoucherCode,
+                            CashbookEntryType.Payment, netSalary, "SALARY", "SALARY",
+                            FinancialNature.OperatingExpense, CashbookTaxTreatment.DeductibleExpense,
+                            salaryDesc, payslipCode, payslipId);
+                        salaryCashbookId = cbEntry.Id;
+
+                        db.ExpenseVouchers.Add(new ExpenseVoucher
+                        {
+                            TenantId = tenantId, BranchId = emp.BranchId,
+                            VoucherCode = $"EXP-SAL-{periodShort}-{tag}-{seq:D3}",
+                            BeneficiaryName = emp.FullName, Category = "Salary", Amount = netSalary,
+                            Status = ExpenseVoucherStatus.Paid, Nature = FinancialNature.OperatingExpense,
+                            PaymentSourceType = FinanceAccountType.Bank, PaymentSourceAccountId = bank.Id,
+                            IsTaxDeductible = true, IsSettled = true,
+                            ExpenseDate = paidAt.Value, PaidAtUtc = paidAt.Value, ApprovedAtUtc = paidAt.Value,
+                            CreatedAt = paidAt.Value, ReferenceCode = payslipCode, Note = salaryDesc
+                        });
+                    }
+
+                    db.Payslips.Add(new Payslip
+                    {
+                        Id = payslipId,
+                        TenantId = tenantId,
+                        BranchId = emp.BranchId,
+                        EmployeeId = emp.Id,
+                        PayslipCode = payslipCode,
+                        PeriodMonth = periodMonth,
+                        SalaryType = SalaryType.Monthly,
+                        BaseRate = emp.BaseRate,
+                        InsuranceBaseSalary = insuranceBase,
+                        StandardDays = standardDays,
+                        StandardDayHours = 8m,
+                        WorkedDays = workedDays,
+                        TotalWorkHours = totalHours,
+                        TotalShifts = (int)workedDays,
+                        OtHours = otHours,
+                        TotalLateMinutes = lateMinutesTotal,
+                        BaseSalaryEarned = baseSalaryEarned,
+                        OvertimePay = overtimePay,
+                        TotalAllowance = totalAllowance,
+                        AllowancesDetailJson = allowanceJson,
+                        TotalEarnings = totalEarnings,
+                        SocialInsurance = socialInsurance,
+                        TotalDeductions = socialInsurance,
+                        NetSalary = netSalary,
+                        Status = shouldPay ? PayslipStatus.Paid : PayslipStatus.Unpaid,
+                        PaidAt = paidAt,
+                        PaymentMethod = shouldPay ? "BANK_TRANSFER" : null,
+                        BankName = emp.BankName,
+                        BankAccountNumber = emp.BankAccountNumber,
+                        BankAccountHolder = emp.BankAccountHolder,
+                        CashbookEntryId = salaryCashbookId,
+                        CashbookVoucherCode = salaryVoucherCode,
+                        ApprovedAt = AsDbTime(pStart.AddDays(Math.Max(1, maxWorkDay - 1)).AddHours(8)),
+                        Note = shouldPay ? $"Đã tất toán lương kỳ {periodMonth}" : $"Bảng lương kỳ {periodMonth} chờ thanh toán",
+                        CreatedAt = AsDbTime(pStart.AddDays(Math.Max(1, maxWorkDay - 1)))
+                    });
+                }
+            }
         }
 
-        var january = new DateTime(closingMonth.Year, 1, 1);
-        AddEntry(january, openingCode, CashbookEntryType.Receipt, 80000000m, "OWNER_DEPOSIT",
-            FinancialNature.OwnerDeposit, CashbookTaxTreatment.NonTaxableReceipt, "Chủ hộ nộp vốn lưu động đầu năm", "DM-GV-01");
-        for (var month = 1; month <= closingMonth.Month; month++)
-        {
-            var start = january.AddMonths(month - 1);
-            var code = $"DM-TAX-{start:yyyyMM}";
-            var revenue = month == closingMonth.Month ? 250000000m
-                : month == priorMonths ? 950000000m - monthlyRevenue * (priorMonths - 1) : monthlyRevenue;
-            var wholesale = Math.Floor(revenue * 0.6m);
-            AddEntry(start.AddDays(3), code + "-THUE", CashbookEntryType.Payment, 18000000m, "OTHER_PAYMENT",
-                FinancialNature.OperatingExpense, CashbookTaxTreatment.DeductibleExpense, "Chuyển khoản tiền thuê cửa hàng", code + "-HD-MB");
-            AddEntry(start.AddDays(9), code + "-SI", CashbookEntryType.Receipt, wholesale, "OFF_POS_SALE",
-                FinancialNature.OtherIncome, CashbookTaxTreatment.TaxableRevenue, "Thu tiền giao hàng tạp hóa theo hợp đồng bán sỉ ngoài POS", code + "-HD-SI");
-            AddEntry(start.AddDays(19), code + "-GIAO", CashbookEntryType.Payment, 7500000m, "OTHER_PAYMENT",
-                FinancialNature.OperatingExpense, CashbookTaxTreatment.DeductibleExpense, "Chuyển khoản phí vận chuyển và giao hàng", code + "-HD-VC");
-            AddEntry(start.AddDays(25), code + "-DL", CashbookEntryType.Receipt, revenue - wholesale, "OFF_POS_SALE",
-                FinancialNature.OtherIncome, CashbookTaxTreatment.TaxableRevenue, "Thu tiền đơn hàng giao đại lý ngoài POS", code + "-HD-DL");
-        }
-        AddEntry(closingMonth.AddDays(27), "DM-TAX-RUTVON", CashbookEntryType.Payment, 20000000m, "OWNER_DRAW",
-            FinancialNature.OwnerDraw, CashbookTaxTreatment.NonDeductibleExpense, "Chủ hộ rút vốn phục vụ chi tiêu cá nhân", "DM-RV-01");
         await db.SaveChangesAsync(ct);
     }
 
@@ -2354,7 +2735,8 @@ END $$;
         db.Users.Add(owner);
         var tenant = new Tenant {
             Id = id, Code = "DEMO-" + scenario.Key.ToUpperInvariant(), Subdomain = "demo-" + scenario.Key,
-            Name = scenario.Name, City = "Hà Nội", Address = "Địa chỉ cửa hàng demo, Hà Nội", Hotline = owner.Phone,
+            Name = scenario.Name, TaxCode = $"010889000{number}",
+            City = "Hà Nội", Address = "Số 10 phố Demo, Quận Cầu Giấy, Hà Nội", Hotline = owner.Phone,
             CurrentPlan = scenario.Plan, SubscriptionStatus = scenario.State,
             Status = scenario.Key == "locked" ? "LOCKED" : scenario.Key == "grace" ? "GRACE_PERIOD" : "ACTIVE",
             SubscriptionExpiresAt = scenario.Plan == null ? null : now.AddDays(scenario.DaysLeft),
@@ -2372,7 +2754,7 @@ END $$;
         db.TenantUsers.Add(new TenantUser { TenantId = id, UserId = owner.Id, Role = "STORE_OWNER" });
         var branches = Enumerable.Range(1, scenario.Branches).Select(i => new Branch {
             TenantId = id, BranchCode = $"DEMO-{scenario.Key}-{i:00}", Name = scenario.Name + $" - Chi nhánh {i}",
-            Address = $"Số {i * 10} phố Demo, Hà Nội", IsHeadquarter = i == 1, IsActive = true
+            Address = $"Số {i * 10} phố Demo, Hà Nội", Phone = $"0243888{number:00}{i:00}", IsHeadquarter = i == 1, IsActive = true
         }).ToList();
         db.Branches.AddRange(branches);
         if (paid) await SeedPurchasesAsync(db, tenant, scenario, ct);
@@ -2385,14 +2767,29 @@ END $$;
                 db.ShiftConfigs.Add(shift);
                 for (var employeeIndex = 1; employeeIndex <= 3; employeeIndex++)
                 {
+                    var isManager = employeeIndex == 1;
+                    var roleLabel = isManager ? "Quản lý CN" : "Nhân viên";
                     var staff = CreateUser($"demo-{scenario.Key}-{b}-{employeeIndex}", $"demo.{scenario.Key}.{b}.{employeeIndex}",
-                        $"Nhân viên demo {b}-{employeeIndex}", $"092{number:00}{b:00}{employeeIndex:000}", "Demo@123456");
+                        $"{roleLabel} {b}-{employeeIndex}", $"092{number:00}{b:00}{employeeIndex:000}", "Demo@123456");
                     db.Users.Add(staff);
-                    db.TenantUsers.Add(new TenantUser { TenantId = id, UserId = staff.Id, Role = employeeIndex == 1 ? "BRANCH_MANAGER" : "STAFF" });
-                    var employee = new Employee { TenantId = id, BranchId = branch.Id, UserId = staff.Id,
+                    db.TenantUsers.Add(new TenantUser { TenantId = id, UserId = staff.Id, Role = isManager ? "BRANCH_MANAGER" : "STAFF" });
+                    var employee = new Employee {
+                        TenantId = id, BranchId = branch.Id, UserId = staff.Id,
                         EmployeeCode = $"DM-{scenario.Key}-{b}-{employeeIndex}", FullName = staff.FullName, Phone = staff.Phone!, Email = staff.Email,
-                        CitizenId = $"099{number:00}{b:00}{employeeIndex:00000}", StartDate = now.AddMonths(-1), BaseRate = 6000000,
-                        Status = EmployeeStatus.Active };
+                        CitizenId = $"099{number:00}{b:00}{employeeIndex:00000}", StartDate = now.AddMonths(-8),
+                        BaseRate = isManager ? 9_000_000m : 6_500_000m,
+                        HasLaborContract = true,
+                        InsuranceBaseSalary = isManager ? 6_000_000m : 5_000_000m,
+                        BankName = "Vietcombank",
+                        BankAccountNumber = $"102868{number:00}{b:00}{employeeIndex:00}",
+                        BankAccountHolder = $"NHAN VIEN DEMO {b} {employeeIndex}",
+                        Status = EmployeeStatus.Active
+                    };
+                    employee.Allowances.Add(new EmployeeAllowance { TenantId = id, EmployeeId = employee.Id, Name = "Phụ cấp ăn trưa", Amount = 780_000m });
+                    if (isManager)
+                    {
+                        employee.Allowances.Add(new EmployeeAllowance { TenantId = id, EmployeeId = employee.Id, Name = "Phụ cấp trách nhiệm quản lý", Amount = 1_200_000m });
+                    }
                     db.Employees.Add(employee);
                     db.EmployeeSchedules.Add(new EmployeeSchedule { TenantId = id, EmployeeId = employee.Id,
                         BranchId = branch.Id, ShiftConfigId = shift.Id, WorkDate = now.AddHours(7).Date,
@@ -2472,21 +2869,44 @@ END $$;
             for (var day = 0; day < 7; day++)
             {
                 // Today's invoices are in the past, including when seeded early in the morning.
-                var soldAt = now.AddDays(-day).AddMinutes(-10);
-                var product = products[day % products.Count];
-                var qty = 2 + day;
-                var order = new Order { TenantId = tenantId, BranchId = branch.Id, OrderCode = $"DM-{tag}-HD-{index}-{day}",
+                var soldAt = now.AddDays(-day).AddMinutes(-(10 + (day * 25) + (index * 15)));
+                var paymentMethod = day % 2 == 0 ? "BANK_TRANSFER" : "CASH";
+                var lineSpecs = new (Product Prod, decimal Qty)[]
+                {
+                    (products[0], 45m + day * 5m + index * 4m),   // Gạo thơm 5kg (120k)
+                    (products[4], 60m + day * 6m + index * 5m),   // Dầu ăn 1L (45k)
+                    (products[1], 36m + day * 4m + index * 2m),   // Sữa tươi 1L (32k)
+                    (products[3], 140m + day * 15m + index * 10m) // Nước suối 500ml (5k)
+                };
+                var orderTotal = lineSpecs.Sum(x => x.Prod.SellingPrice * x.Qty);
+                var order = new Order
+                {
+                    TenantId = tenantId, BranchId = branch.Id, OrderCode = $"DM-{tag}-HD-{index}-{day}",
                     OrderDate = soldAt, CreatedAt = soldAt, BusinessDate = DateOnly.FromDateTime(soldAt.AddHours(7)),
-                    TotalAmount = product.SellingPrice * qty, FinalAmount = product.SellingPrice * qty,
-                    Status = "Completed", PaymentStatus = "PAID", PaymentMethod = "CASH", CashierName = "Thu ngân Demo" };
-                order.Details.Add(new OrderDetail { ProductId = product.Id, Qty = qty, UnitPrice = product.SellingPrice,
-                    ActualPrice = product.SellingPrice, CostPriceAtSale = product.CostPrice!.Value, UnitName = product.BaseUnit,
-                    ProductUnitId = product.Units.Single().Id, CreatedAt = soldAt });
+                    TotalAmount = orderTotal, FinalAmount = orderTotal,
+                    Status = "Completed", PaymentStatus = "PAID", PaymentMethod = paymentMethod,
+                    CashierName = $"Nhân viên {index}-2"
+                };
+                foreach (var (prod, qty) in lineSpecs)
+                {
+                    order.Details.Add(new OrderDetail
+                    {
+                        ProductId = prod.Id, Qty = qty, UnitPrice = prod.SellingPrice,
+                        ActualPrice = prod.SellingPrice, CostPriceAtSale = prod.CostPrice!.Value, UnitName = prod.BaseUnit,
+                        ProductUnitId = prod.Units.Single().Id, CreatedAt = soldAt
+                    });
+                }
                 db.Orders.Add(order);
             }
-            db.ExpenseVouchers.Add(new ExpenseVoucher { TenantId = tenantId, BranchId = branch.Id,
-                VoucherCode = $"DM-{tag}-CP-{index}", BeneficiaryName = "Đơn vị dịch vụ demo", Category = "Điện nước",
-                Amount = 20000, Status = ExpenseVoucherStatus.Approved, ExpenseDate = now, CreatedAt = now, Note = "Chi phí demo" });
+            db.ExpenseVouchers.Add(new ExpenseVoucher {
+                TenantId = tenantId, BranchId = branch.Id,
+                VoucherCode = $"DM-{tag}-CP-{index}", BeneficiaryName = "Dịch vụ Kỹ thuật Điện lạnh Hà Nội",
+                Category = "Bảo trì thiết bị", Amount = 1_500_000m,
+                Status = ExpenseVoucherStatus.PendingApproval, Nature = FinancialNature.OperatingExpense,
+                IsTaxDeductible = true, DueDate = DateOnly.FromDateTime(now.AddHours(7).AddDays(2)),
+                ExpenseDate = now, CreatedAt = now,
+                Note = $"Bảo dưỡng định kỳ tủ mát trưng bày chi nhánh {index}"
+            });
         }
         await db.SaveChangesAsync(ct);
     }

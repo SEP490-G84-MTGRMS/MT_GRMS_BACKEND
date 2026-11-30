@@ -1,3 +1,4 @@
+using MT_GRMS.Application.Auth;
 using MT_GRMS.Application.Cashbook;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Application.Common.Interfaces;
@@ -18,19 +19,22 @@ public class SupplierService : ISupplierService
     private readonly ITenantContext _tenantContext;
     private readonly ICashbookService? _cashbookService;
     private readonly IEmailService? _emailService;
+    private readonly IUserRepository? _userRepository;
 
     public SupplierService(
         ISupplierRepository supplierRepository,
         IUnitOfWork unitOfWork,
         ITenantContext tenantContext,
         ICashbookService? cashbookService = null,
-        IEmailService? emailService = null)
+        IEmailService? emailService = null,
+        IUserRepository? userRepository = null)
     {
         _supplierRepository = supplierRepository;
         _unitOfWork = unitOfWork;
         _tenantContext = tenantContext;
         _cashbookService = cashbookService;
         _emailService = emailService;
+        _userRepository = userRepository;
     }
 
     public async Task<PagedResult<SupplierSummaryDto>> GetSuppliersAsync(SupplierQueryFilter filter, CancellationToken cancellationToken = default)
@@ -731,6 +735,45 @@ public class SupplierService : ISupplierService
 
         var dtos = items.Select(MapLedgerDto).ToList();
 
+        // Enrich các bút toán AP cũ đang lưu raw UserId/GUID trong CreatedByName thành User.FullName
+        if (_userRepository != null && dtos.Count > 0)
+        {
+            var candidateIds = dtos
+                .Select(d => d.CreatedByName?.Trim())
+                .Where(n => !string.IsNullOrWhiteSpace(n) && (
+                    Guid.TryParse(n, out _)
+                    || n!.StartsWith("usr_", StringComparison.OrdinalIgnoreCase)
+                    || n.StartsWith("user-", StringComparison.OrdinalIgnoreCase)))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            if (candidateIds.Count > 0)
+            {
+                var users = await _userRepository.FindAsync(u => candidateIds.Contains(u.Id), cancellationToken);
+                var nameById = users
+                    .GroupBy(u => u.Id, StringComparer.OrdinalIgnoreCase)
+                    .ToDictionary(
+                        g => g.Key,
+                        g =>
+                        {
+                            var u = g.First();
+                            if (!string.IsNullOrWhiteSpace(u.FullName)) return u.FullName.Trim();
+                            if (!string.IsNullOrWhiteSpace(u.UserName)) return u.UserName.Trim();
+                            return string.IsNullOrWhiteSpace(u.Email) ? u.Id : u.Email.Trim();
+                        },
+                        StringComparer.OrdinalIgnoreCase);
+
+                for (var i = 0; i < dtos.Count; i++)
+                {
+                    var key = dtos[i].CreatedByName?.Trim();
+                    if (!string.IsNullOrWhiteSpace(key) && nameById.TryGetValue(key, out var fullName))
+                    {
+                        dtos[i].CreatedByName = fullName;
+                    }
+                }
+            }
+        }
+
         return new PagedResult<SupplierAPLedgerDto>
         {
             Items = dtos,
@@ -802,6 +845,14 @@ public class SupplierService : ISupplierService
             decimal delta = command.Direction == 1 ? command.Amount : -command.Amount;
             decimal newDebt = supplier.CurrentDebt + delta;
 
+            var resolvedCreatorName = command.CreatedByName?.Trim();
+            if (string.IsNullOrWhiteSpace(resolvedCreatorName)
+                || string.Equals(resolvedCreatorName, "Hệ thống", StringComparison.OrdinalIgnoreCase)
+                || Guid.TryParse(resolvedCreatorName, out _))
+            {
+                resolvedCreatorName = await ResolveCurrentActorDisplayNameAsync(token);
+            }
+
             var ledger = new SupplierAPLedger
             {
                 SupplierId = command.SupplierId,
@@ -812,7 +863,8 @@ public class SupplierService : ISupplierService
                 Amount = command.Amount,
                 Direction = command.Direction,
                 BalanceAfter = newDebt,
-                CreatedByName = string.IsNullOrWhiteSpace(command.CreatedByName) ? "Hệ thống" : command.CreatedByName,
+                CreatedBy = _tenantContext.CurrentUserId != Guid.Empty ? _tenantContext.CurrentUserId : null,
+                CreatedByName = resolvedCreatorName,
                 IdempotencyKey = command.IdempotencyKey,
                 PaymentMethod = paymentMethod,
                 ReferenceNo = string.IsNullOrWhiteSpace(command.ReferenceNo) ? null : command.ReferenceNo.Trim()
@@ -2320,6 +2372,37 @@ public class SupplierService : ISupplierService
             CreatedAt = sp.CreatedAt,
             UpdatedAt = sp.UpdatedAt
         };
+    }
+
+    private async Task<string> ResolveCurrentActorDisplayNameAsync(CancellationToken cancellationToken)
+    {
+        if (_userRepository != null)
+        {
+            var rawId = _tenantContext.CurrentRawUserId?.Trim();
+            if (!string.IsNullOrWhiteSpace(rawId))
+            {
+                var user = await _userRepository.GetByIdAsync(rawId, cancellationToken);
+                if (!string.IsNullOrWhiteSpace(user?.FullName))
+                    return user.FullName.Trim();
+            }
+
+            if (_tenantContext.CurrentUserId != Guid.Empty)
+            {
+                var guidId = _tenantContext.CurrentUserId.ToString();
+                if (!string.Equals(guidId, rawId, StringComparison.OrdinalIgnoreCase))
+                {
+                    var user = await _userRepository.GetByIdAsync(guidId, cancellationToken);
+                    if (!string.IsNullOrWhiteSpace(user?.FullName))
+                        return user.FullName.Trim();
+                }
+            }
+        }
+
+        var ctxName = _tenantContext.CurrentUserName?.Trim();
+        if (!string.IsNullOrWhiteSpace(ctxName) && !Guid.TryParse(ctxName, out _))
+            return ctxName;
+
+        return "Hệ thống";
     }
 }
 

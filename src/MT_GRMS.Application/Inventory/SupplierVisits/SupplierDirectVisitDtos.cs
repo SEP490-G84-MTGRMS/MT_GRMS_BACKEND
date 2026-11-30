@@ -13,13 +13,21 @@ public record SupplierVisitSupplierOptionDto(
     int PaymentTermDays
 );
 
+public record SupplierVisitBranchOptionDto(
+    Guid Id,
+    string Code,
+    string Name
+);
+
 public record SupplierVisitEligibilityDto(
     bool IsSingleBranchTenant,
     int ActiveBranchCount,
     Guid? SingleBranchId,
     string SingleBranchCode,
     string SingleBranchName,
-    IReadOnlyList<SupplierVisitSupplierOptionDto> Suppliers
+    IReadOnlyList<SupplierVisitSupplierOptionDto> Suppliers,
+    IReadOnlyList<SupplierVisitBranchOptionDto>? Branches = null,
+    bool IsEligible = false
 );
 
 public record SupplierVisitUnitOptionDto(

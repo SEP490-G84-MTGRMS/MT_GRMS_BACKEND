@@ -69,29 +69,41 @@ public class ProductPriceHistoryRepository : GenericRepository<ProductPriceHisto
             .Where(id => !string.IsNullOrWhiteSpace(id))
             .Distinct()
             .ToList();
-        var phoneNames = items
+        var nameTokens = items
             .Select(h => h.ChangedByUserName)
-            .Where(name => !string.IsNullOrWhiteSpace(name) && name.All(char.IsDigit))
+            .Where(name => !string.IsNullOrWhiteSpace(name))
             .Distinct()
             .ToList();
-        if (userIds.Count > 0 || phoneNames.Count > 0)
+        if (userIds.Count > 0 || nameTokens.Count > 0)
         {
             var matchedUsers = await _context.Users.AsNoTracking()
-                .Where(u => (userIds.Contains(u.Id) || (u.Phone != null && phoneNames.Contains(u.Phone))) && !string.IsNullOrWhiteSpace(u.FullName))
-                .Select(u => new { u.Id, u.Phone, u.FullName })
+                .Where(u => !string.IsNullOrWhiteSpace(u.FullName) && (
+                    userIds.Contains(u.Id) ||
+                    (u.Phone != null && nameTokens.Contains(u.Phone)) ||
+                    (u.UserName != null && nameTokens.Contains(u.UserName)) ||
+                    (u.Email != null && nameTokens.Contains(u.Email))))
+                .Select(u => new { u.Id, u.Phone, u.UserName, u.Email, u.FullName })
                 .ToListAsync(cancellationToken);
 
-            var byId = matchedUsers.GroupBy(u => u.Id).ToDictionary(g => g.Key, g => g.First().FullName);
-            var byPhone = matchedUsers.Where(u => !string.IsNullOrWhiteSpace(u.Phone)).GroupBy(u => u.Phone!).ToDictionary(g => g.Key, g => g.First().FullName);
+            var byId = matchedUsers.GroupBy(u => u.Id, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First().FullName.Trim(), StringComparer.OrdinalIgnoreCase);
+            var byToken = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var u in matchedUsers)
+            {
+                var fullName = u.FullName.Trim();
+                if (!string.IsNullOrWhiteSpace(u.Phone)) byToken.TryAdd(u.Phone.Trim(), fullName);
+                if (!string.IsNullOrWhiteSpace(u.UserName)) byToken.TryAdd(u.UserName.Trim(), fullName);
+                if (!string.IsNullOrWhiteSpace(u.Email)) byToken.TryAdd(u.Email.Trim(), fullName);
+            }
 
             foreach (var h in items)
             {
-                if (string.IsNullOrWhiteSpace(h.ChangedByUserName) || h.ChangedByUserName.All(char.IsDigit))
+                if (!string.IsNullOrWhiteSpace(h.ChangedByUserId) && byId.TryGetValue(h.ChangedByUserId.Trim(), out var fullName))
                 {
-                    if (!string.IsNullOrWhiteSpace(h.ChangedByUserId) && byId.TryGetValue(h.ChangedByUserId, out var fullName))
-                        h.ChangedByUserName = fullName;
-                    else if (!string.IsNullOrWhiteSpace(h.ChangedByUserName) && byPhone.TryGetValue(h.ChangedByUserName, out var byPhoneName))
-                        h.ChangedByUserName = byPhoneName;
+                    h.ChangedByUserName = fullName;
+                }
+                else if (!string.IsNullOrWhiteSpace(h.ChangedByUserName) && byToken.TryGetValue(h.ChangedByUserName.Trim(), out var byTokName))
+                {
+                    h.ChangedByUserName = byTokName;
                 }
             }
         }
