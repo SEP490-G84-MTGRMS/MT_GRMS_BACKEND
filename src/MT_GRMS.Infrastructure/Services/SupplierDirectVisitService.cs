@@ -11,6 +11,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using ClosedXML.Excel;
 using Microsoft.EntityFrameworkCore;
+using MT_GRMS.Application.Cashbook;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Application.GoodsReceipts;
 using MT_GRMS.Application.Inventory.SupplierVisits;
@@ -43,19 +44,22 @@ public class SupplierDirectVisitService : ISupplierDirectVisitService
     private readonly ITenantContext _tenantContext;
     private readonly IGoodsReceiptRepository _goodsReceiptRepository;
     private readonly ISupplierReturnRepository _supplierReturnRepository;
+    private readonly ICashbookService? _cashbookService;
 
     public SupplierDirectVisitService(
         AppDbContext db,
         IUnitOfWork unitOfWork,
         ITenantContext tenantContext,
         IGoodsReceiptRepository goodsReceiptRepository,
-        ISupplierReturnRepository supplierReturnRepository)
+        ISupplierReturnRepository supplierReturnRepository,
+        ICashbookService? cashbookService = null)
     {
         _db = db;
         _unitOfWork = unitOfWork;
         _tenantContext = tenantContext;
         _goodsReceiptRepository = goodsReceiptRepository;
         _supplierReturnRepository = supplierReturnRepository;
+        _cashbookService = cashbookService;
     }
 
     public async Task<SupplierVisitEligibilityDto> GetEligibilityAsync(CancellationToken cancellationToken = default)
@@ -157,7 +161,7 @@ public class SupplierDirectVisitService : ISupplierDirectVisitService
                 otherProducts.Add(dto);
         }
 
-        var todayVn = DateTime.UtcNow.AddHours(7).Date;
+        var todayVn = BusinessDateResolver.ToLocal(DateTime.UtcNow).Date;
         var nearExpiry = new List<SupplierVisitNearExpiryBatchDto>();
         var otherReturnable = new List<SupplierVisitNearExpiryBatchDto>();
         foreach (var stock in scopeData.SupplierStocks
@@ -171,7 +175,10 @@ public class SupplierDirectVisitService : ISupplierDirectVisitService
             if (maxReturnable <= 0)
                 continue;
 
-            var thresholdDays = product.NearExpiryThresholdDays ?? 30;
+            // Đồng bộ chuẩn với màn /store-owner/products & BatchRepository: NearExpiryThresholdDays > 0, ngược lại mặc định 30 ngày
+            var thresholdDays = product.NearExpiryThresholdDays is > 0
+                ? product.NearExpiryThresholdDays.Value
+                : 30;
             var daysLeft = stock.ExpiryDate.HasValue
                 ? (int)(stock.ExpiryDate.Value.Date - todayVn).TotalDays
                 : 9999;
@@ -194,9 +201,10 @@ public class SupplierDirectVisitService : ISupplierDirectVisitService
                 stock.LandedCostPerUnit,
                 agreedPrice,
                 hasMultiSuppliers,
-                scopeData.UnitOptionsByProduct.GetValueOrDefault(product.Id));
+                scopeData.UnitOptionsByProduct.GetValueOrDefault(product.Id),
+                thresholdDays);
 
-            if (stock.ExpiryDate.HasValue && daysLeft <= thresholdDays)
+            if (product.HasBatches && stock.ExpiryDate.HasValue && daysLeft <= thresholdDays)
                 nearExpiry.Add(batchDto);
             else
                 otherReturnable.Add(batchDto);
@@ -587,6 +595,7 @@ public class SupplierDirectVisitService : ISupplierDirectVisitService
         var idempotencyBase = string.IsNullOrWhiteSpace(command.IdempotencyKey)
             ? $"SUP-VISIT-{Guid.NewGuid():N}"
             : $"SUP-VISIT-{command.IdempotencyKey.Trim()}";
+        var idempotencyTag = $"[IDEM:{idempotencyBase}]";
 
         var existingLedger = await _db.SupplierAPLedgers
             .AsNoTracking()
@@ -599,6 +608,21 @@ public class SupplierDirectVisitService : ISupplierDirectVisitService
         if (existingLedger != null)
         {
             throw new BusinessException("DUPLICATE_SUBMISSION", "Giao dịch Sales NCC này đã được xác nhận hoàn tất trước đó.");
+        }
+
+        // Chống gửi trùng kể cả trường hợp đổi ngang 1-1 không phát sinh dòng công nợ AP (NetPayable = 0)
+        if (!string.IsNullOrWhiteSpace(command.IdempotencyKey))
+        {
+            var duplicateReceipt = await _db.GoodsReceipts
+                .AsNoTracking()
+                .AnyAsync(g => g.TenantId == tenantId && !g.IsDeleted && g.Note != null && g.Note.Contains(idempotencyTag), cancellationToken);
+            var duplicateReturn = !duplicateReceipt && await _db.SupplierReturns
+                .AsNoTracking()
+                .AnyAsync(r => r.TenantId == tenantId && !r.IsDeleted && r.HandoverNote != null && r.HandoverNote.Contains(idempotencyTag), cancellationToken);
+            if (duplicateReceipt || duplicateReturn)
+            {
+                throw new BusinessException("DUPLICATE_SUBMISSION", "Giao dịch Sales NCC này đã được xác nhận hoàn tất trước đó.");
+            }
         }
 
         return await _unitOfWork.ExecuteInTransactionAsync(async ct =>
@@ -686,8 +710,8 @@ public class SupplierDirectVisitService : ISupplierDirectVisitService
                     : JsonSerializer.Serialize(new[] { command.AttachmentUrl.Trim() });
 
                 var noteText = string.IsNullOrWhiteSpace(command.Note)
-                    ? "[DIRECT_RESTOCK] Nhập & đổi trả trực tiếp tại quầy với Sales NCC"
-                    : $"[DIRECT_RESTOCK] {command.Note.Trim()}";
+                    ? $"[DIRECT_RESTOCK] Nhập & đổi trả trực tiếp tại quầy với Sales NCC {idempotencyTag}"
+                    : $"[DIRECT_RESTOCK] {command.Note.Trim()} {idempotencyTag}";
 
                 createdReceipt = new GoodsReceipt
                 {
@@ -1016,7 +1040,9 @@ public class SupplierDirectVisitService : ISupplierDirectVisitService
                     SupplierConfirmedBy = actorUserId,
                     HandedOverAt = nowUtc,
                     HandedOverBy = actorUserId,
-                    HandoverNote = command.Note,
+                    HandoverNote = string.IsNullOrWhiteSpace(command.Note)
+                        ? idempotencyTag
+                        : $"{command.Note.Trim()} {idempotencyTag}",
                     CreatedAt = nowUtc,
                     Lines = rtvLines
                 };
@@ -1024,12 +1050,39 @@ public class SupplierDirectVisitService : ISupplierDirectVisitService
                 await _db.SupplierReturns.AddAsync(createdReturn, ct);
             }
 
-            // 3. Hạch toán Công nợ AP & Thanh toán đối ứng
+            // 3. Hạch toán Công nợ AP & Thanh toán đối ứng (hỗ trợ trả 1 phần & đồng bộ Sổ quỹ)
             var runningDebt = supplier.CurrentDebt;
             var totalRestock = preview.Summary.TotalRestockAmount;
             var totalExchangeAdj = preview.Summary.TotalExchangeAdjustment;
             var netPayable = preview.Summary.NetPayableAmount;
+            var absNetPayable = Math.Abs(netPayable);
             var docRef = createdReceipt?.Code ?? createdReturn?.Code ?? $"SV-{nowUtc:yyyyMMddHHmmss}";
+
+            decimal settledAmount = 0m;
+            if (paymentMethod is "CASH" or "BANK" && absNetPayable > 0)
+            {
+                if (command.PaidAmount.HasValue)
+                {
+                    if (command.PaidAmount.Value < 0m)
+                    {
+                        throw new BusinessException("INVALID_PAID_AMOUNT", "Số tiền thanh toán ngay không được âm.");
+                    }
+                    if (command.PaidAmount.Value > absNetPayable + 0.01m)
+                    {
+                        throw new BusinessException("INVALID_PAID_AMOUNT", $"Số tiền thanh toán ngay ({command.PaidAmount.Value:N0}đ) không được vượt quá số tiền phát sinh ({absNetPayable:N0}đ).");
+                    }
+                    settledAmount = Math.Min(absNetPayable, Math.Round(command.PaidAmount.Value, 2));
+                }
+                else
+                {
+                    settledAmount = absNetPayable;
+                }
+            }
+
+            if (createdReturn != null && paymentMethod is "CASH" or "BANK" && netPayable > 0)
+            {
+                createdReturn.StorePaidAmount = Math.Min(createdReturn.StorePayableAmount, settledAmount);
+            }
 
             if (totalRestock > 0)
             {
@@ -1080,22 +1133,35 @@ public class SupplierDirectVisitService : ISupplierDirectVisitService
                 }, ct);
             }
 
-            if (paymentMethod is "CASH" or "BANK" && netPayable != 0)
+            Guid? cashSettlementLedgerId = null;
+            string cashSettlementRef = string.IsNullOrWhiteSpace(command.ReferenceNo) ? docRef : command.ReferenceNo.Trim();
+            string cashSettlementDesc = string.Empty;
+
+            if (paymentMethod is "CASH" or "BANK" && settledAmount > 0 && netPayable != 0)
             {
                 var payMethodCode = paymentMethod == "CASH" ? "CASH" : "BANK_TRANSFER";
+                var ledgerId = Guid.NewGuid();
+                cashSettlementLedgerId = ledgerId;
+
                 if (netPayable > 0)
                 {
-                    runningDebt = Math.Round(runningDebt - netPayable, 2);
+                    runningDebt = Math.Round(runningDebt - settledAmount, 2);
+                    cashSettlementDesc = settledAmount < absNetPayable
+                        ? $"Thanh toán trước tại quầy cho Sales NCC {supplier.Name} ({docRef})"
+                        : $"Thanh toán ngay tại quầy cho Sales NCC {supplier.Name} ({docRef})";
+                    var payDocNo = $"PAY-{docRef}";
+                    if (string.IsNullOrWhiteSpace(command.ReferenceNo)) cashSettlementRef = payDocNo;
+
                     await _db.SupplierAPLedgers.AddAsync(new SupplierAPLedger
                     {
-                        Id = Guid.NewGuid(),
+                        Id = ledgerId,
                         TenantId = tenantId,
                         SupplierId = supplier.Id,
                         TransactionDate = nowUtc,
                         DocType = APDocType.PaymentVoucher,
-                        DocNo = $"PAY-{docRef}",
-                        Description = $"Thanh toán ngay tại quầy cho Sales NCC ({docRef})",
-                        Amount = netPayable,
+                        DocNo = payDocNo,
+                        Description = cashSettlementDesc,
+                        Amount = settledAmount,
                         Direction = -1,
                         BalanceAfter = runningDebt,
                         CreatedByName = actorUserId,
@@ -1107,18 +1173,21 @@ public class SupplierDirectVisitService : ISupplierDirectVisitService
                 }
                 else
                 {
-                    var absRefund = Math.Abs(netPayable);
-                    runningDebt = Math.Round(runningDebt + absRefund, 2);
+                    runningDebt = Math.Round(runningDebt + settledAmount, 2);
+                    cashSettlementDesc = $"Sales NCC {supplier.Name} hoàn tiền trực tiếp tại quầy ({docRef})";
+                    var rfdDocNo = $"RFD-{docRef}";
+                    if (string.IsNullOrWhiteSpace(command.ReferenceNo)) cashSettlementRef = rfdDocNo;
+
                     await _db.SupplierAPLedgers.AddAsync(new SupplierAPLedger
                     {
-                        Id = Guid.NewGuid(),
+                        Id = ledgerId,
                         TenantId = tenantId,
                         SupplierId = supplier.Id,
                         TransactionDate = nowUtc,
                         DocType = APDocType.ReturnAdjustment,
-                        DocNo = $"RFD-{docRef}",
-                        Description = $"Sales NCC hoàn tiền trực tiếp tại quầy ({docRef})",
-                        Amount = absRefund,
+                        DocNo = rfdDocNo,
+                        Description = cashSettlementDesc,
+                        Amount = settledAmount,
                         Direction = 1,
                         BalanceAfter = runningDebt,
                         CreatedByName = actorUserId,
@@ -1129,14 +1198,69 @@ public class SupplierDirectVisitService : ISupplierDirectVisitService
                     }, ct);
                 }
             }
-            else if (totalRestock > 0 || totalExchangeAdj != 0)
+
+            if (totalRestock > 0 || totalExchangeAdj != 0)
             {
-                // Đánh dấu marker trên dòng công nợ cuối cùng hoặc cập nhật CurrentDebt
                 supplier.CurrentDebt = runningDebt;
                 supplier.UpdatedAt = nowUtc;
             }
 
             await _unitOfWork.SaveChangesAsync(ct);
+
+            // 4. Đồng bộ phiếu chi / phiếu thu sang Sổ quỹ (/store-owner/cashbook) khi có thu/chi tiền thật
+            if (paymentMethod is "CASH" or "BANK" && settledAmount > 0 && netPayable != 0 && _cashbookService != null)
+            {
+                Guid accountId;
+                FinanceAccountType accountType;
+
+                if (command.PaymentSourceAccountId.HasValue && command.PaymentSourceAccountId.Value != Guid.Empty)
+                {
+                    accountId = command.PaymentSourceAccountId.Value;
+                    accountType = command.PaymentSourceType
+                        ?? (paymentMethod == "BANK" ? FinanceAccountType.Bank : FinanceAccountType.Safe);
+
+                    var validMatch = paymentMethod == "CASH"
+                        ? accountType is FinanceAccountType.Till or FinanceAccountType.Safe
+                        : accountType == FinanceAccountType.Bank;
+                    if (!validMatch)
+                    {
+                        throw new BusinessException(
+                            "PAYMENT_SOURCE_MISMATCH",
+                            "Hình thức thanh toán không khớp loại tài khoản quỹ (Tiền mặt → Két/Quầy, Chuyển khoản → Ngân hàng).");
+                    }
+                }
+                else
+                {
+                    var resolved = await _cashbookService.ResolveDisbursementAccountAsync(branch.Id, paymentMethod, null, ct);
+                    accountId = resolved.Id;
+                    accountType = resolved.AccountType;
+                }
+
+                if (netPayable > 0)
+                {
+                    await _cashbookService.DisburseCashAsync(
+                        accountId,
+                        accountType,
+                        settledAmount,
+                        "SUPPLIER_PAYMENT",
+                        cashSettlementLedgerId,
+                        cashSettlementRef,
+                        cashSettlementDesc,
+                        ct);
+                }
+                else
+                {
+                    await _cashbookService.ReceiveCashAsync(
+                        accountId,
+                        accountType,
+                        settledAmount,
+                        "SUPPLIER_REFUND",
+                        cashSettlementLedgerId,
+                        cashSettlementRef,
+                        cashSettlementDesc,
+                        ct);
+                }
+            }
 
             return new ConfirmSupplierVisitResultDto(
                 createdReceipt?.Id,
@@ -1147,7 +1271,8 @@ public class SupplierDirectVisitService : ISupplierDirectVisitService
                 totalExchangeAdj,
                 netPayable,
                 paymentMethod,
-                supplier.CurrentDebt);
+                supplier.CurrentDebt,
+                settledAmount);
         }, cancellationToken);
     }
 
@@ -1165,7 +1290,7 @@ public class SupplierDirectVisitService : ISupplierDirectVisitService
             .ToDictionary(g => g.Key, g => g.First());
         var supplierStockById = scopeData.SupplierStocks.ToDictionary(s => s.Id);
 
-        var todayVn = DateTime.UtcNow.AddHours(7).Date;
+        var todayVn = BusinessDateResolver.ToLocal(DateTime.UtcNow).Date;
         var cumulativeReturnByStock = new Dictionary<Guid, decimal>();
         var previewRows = new List<SupplierVisitPreviewRowDto>();
 
@@ -1271,7 +1396,7 @@ public class SupplierDirectVisitService : ISupplierDirectVisitService
                 : 0m;
 
             var restockQty = Math.Round(line.RestockQty, 3);
-            var importPrice = Math.Round(line.ImportUnitPrice, 2);
+            var importPrice = Math.Round(line.ImportUnitPrice, 4);
             var returnQty = Math.Round(line.ReturnQty, 3);
             var exRecvQty = Math.Round(line.ExchangeReceivedQty, 3);
             var exDiff = Math.Round(line.ExchangeFeeOrDiff, 2);
@@ -1588,7 +1713,7 @@ public class SupplierDirectVisitService : ISupplierDirectVisitService
         );
         var availableByProduct = new Dictionary<Guid, decimal>();
         var maxReturnableByStockId = new Dictionary<Guid, decimal>();
-        var todayVn = DateTime.UtcNow.AddHours(7).Date;
+        var todayVn = BusinessDateResolver.ToLocal(DateTime.UtcNow).Date;
 
         foreach (var st in branchStocks)
         {

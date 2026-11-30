@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using MT_GRMS.Domain.Enums;
 
 namespace MT_GRMS.Application.Inventory.SupplierVisits;
 
@@ -61,7 +62,8 @@ public record SupplierVisitNearExpiryBatchDto(
     decimal LandedCostPerUnit,
     decimal AgreedUnitPrice,
     bool HasMultipleSuppliers,
-    IReadOnlyList<SupplierVisitUnitOptionDto>? UnitOptions = null
+    IReadOnlyList<SupplierVisitUnitOptionDto>? UnitOptions = null,
+    int NearExpiryThresholdDays = 30
 );
 
 public record SupplierVisitScopeDto(
@@ -177,6 +179,9 @@ public record ConfirmSupplierVisitCommand
     public Guid SupplierId { get; init; }
     public Guid? BranchId { get; init; }
     public string PaymentMethod { get; init; } = "AP"; // CASH | BANK | AP
+    public decimal? PaidAmount { get; init; } // Null = thanh toán 100% khi CASH/BANK; < |NetPayable| = trả 1 phần, phần còn lại ghi công nợ AP
+    public Guid? PaymentSourceAccountId { get; init; }
+    public FinanceAccountType? PaymentSourceType { get; init; }
     public string? ReferenceNo { get; init; }
     public string? AttachmentUrl { get; init; }
     public string? Note { get; init; }
@@ -193,6 +198,7 @@ public record ConfirmSupplierVisitResultDto(
     decimal TotalExchangeAdjustment,
     decimal NetPayableAmount,
     string PaymentMethod,
-    decimal SupplierDebtAfter
+    decimal SupplierDebtAfter,
+    decimal SettledAmount = 0m
 );
 

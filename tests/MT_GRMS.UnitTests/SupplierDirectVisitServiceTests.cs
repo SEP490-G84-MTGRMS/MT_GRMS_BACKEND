@@ -6,6 +6,7 @@ using System.Threading.Tasks;
 using ClosedXML.Excel;
 using Microsoft.EntityFrameworkCore;
 using Moq;
+using MT_GRMS.Application.Cashbook;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Application.GoodsReceipts;
 using MT_GRMS.Application.Inventory.SupplierVisits;
@@ -34,7 +35,7 @@ public class SupplierDirectVisitServiceTests
         Supplier SupplierA,
         Supplier SupplierB,
         Product MilkProduct,
-        BranchStock NearExpiryStockA) CreateFixture(bool addSecondActiveBranch = false)
+        BranchStock NearExpiryStockA) CreateFixture(bool addSecondActiveBranch = false, ICashbookService? cashbookService = null)
     {
         var tenantCtx = new Mock<ITenantContext>();
         tenantCtx.SetupGet(x => x.CurrentTenantId).Returns(TenantId);
@@ -189,7 +190,7 @@ public class SupplierDirectVisitServiceTests
             .ReturnsAsync(() => $"RTV-TEST-{++rtvSeq:D3}");
 
         var uow = new UnitOfWork(db);
-        var service = new SupplierDirectVisitService(db, uow, tenantCtx.Object, grnRepo.Object, rtvRepo.Object);
+        var service = new SupplierDirectVisitService(db, uow, tenantCtx.Object, grnRepo.Object, rtvRepo.Object, cashbookService);
 
         return (db, service, branch1, supplierA, supplierB, milk, stockA);
     }
@@ -615,6 +616,166 @@ public class SupplierDirectVisitServiceTests
         // Chứng từ trả hàng vẫn giữ đúng HSD cũ của lô đã thu hồi
         var rtvLine = await db.SupplierReturnLines.FirstAsync(l => l.SupplierReturnId == res.SupplierReturnId);
         Assert.Equal(oldExpiry.Date, rtvLine.ExpiryDate?.Date);
+    }
+
+    [Fact]
+    public async Task GetScope_UsesProductNearExpiryThresholdDays_FromProductConfig()
+    {
+        var (db, service, branch, supplierA, _, milk, _) = CreateFixture();
+        var todayVn = BusinessDateResolver.ToLocal(DateTime.UtcNow).Date;
+
+        // SP đặt ngưỡng cận hạn = 60 ngày -> lô còn 45 ngày PHẢI vào NearExpiryBatches
+        var prod60 = new Product
+        {
+            Id = Guid.NewGuid(),
+            TenantId = TenantId,
+            ProductCode = "SP-THRESH-60",
+            Name = "Sữa hộp ngưỡng 60 ngày",
+            BaseUnit = "Hộp",
+            MinStock = 5m,
+            MaxStock = 50m,
+            HasBatches = true,
+            NearExpiryThresholdDays = 60,
+            Status = ProductStatus.Active
+        };
+        // SP đặt ngưỡng cận hạn = 7 ngày -> lô còn 15 ngày KHÔNG phải cận hạn (vào OtherReturnableBatches)
+        var prod7 = new Product
+        {
+            Id = Guid.NewGuid(),
+            TenantId = TenantId,
+            ProductCode = "SP-THRESH-07",
+            Name = "Bánh tươi ngưỡng 7 ngày",
+            BaseUnit = "Gói",
+            MinStock = 5m,
+            MaxStock = 50m,
+            HasBatches = true,
+            NearExpiryThresholdDays = 7,
+            Status = ProductStatus.Active
+        };
+        db.Products.AddRange(prod60, prod7);
+
+        var stock45 = new BranchStock
+        {
+            Id = Guid.NewGuid(),
+            TenantId = TenantId,
+            BranchId = branch.Id,
+            ProductId = prod60.Id,
+            SupplierId = supplierA.Id,
+            BatchCode = "BAT-45D",
+            ExpiryDate = todayVn.AddDays(45),
+            QuantityOnHand = 10m,
+            LandedCostPerUnit = 10_000m,
+            Status = "Active"
+        };
+        var stock15 = new BranchStock
+        {
+            Id = Guid.NewGuid(),
+            TenantId = TenantId,
+            BranchId = branch.Id,
+            ProductId = prod7.Id,
+            SupplierId = supplierA.Id,
+            BatchCode = "BAT-15D",
+            ExpiryDate = todayVn.AddDays(15),
+            QuantityOnHand = 8m,
+            LandedCostPerUnit = 8_000m,
+            Status = "Active"
+        };
+        db.BranchStocks.AddRange(stock45, stock15);
+        await db.SaveChangesAsync();
+
+        var scope = await service.GetSupplierScopeAsync(supplierA.Id);
+
+        var matched45 = Assert.Single(scope.NearExpiryBatches, b => b.BranchStockId == stock45.Id);
+        Assert.Equal(60, matched45.NearExpiryThresholdDays);
+
+        Assert.DoesNotContain(scope.NearExpiryBatches, b => b.BranchStockId == stock15.Id);
+        var matched15 = Assert.Single(scope.OtherReturnableBatches!, b => b.BranchStockId == stock15.Id);
+        Assert.Equal(7, matched15.NearExpiryThresholdDays);
+    }
+
+    [Fact]
+    public async Task Confirm_PartialCashPayment_SyncsCashbookAndBooksRemainingToSupplierDebt()
+    {
+        var cashbookMock = new Mock<ICashbookService>();
+        var safeAccountId = Guid.NewGuid();
+        var (db, service, _, supplierA, _, milk, _) = CreateFixture(cashbookService: cashbookMock.Object);
+        var initialDebt = supplierA.CurrentDebt; // 1_000_000
+
+        // Nhập 100 hộp × 6.000đ = 600.000đ, trả ngay tiền mặt 250.000đ, còn 350.000đ ghi công nợ
+        var res = await service.ConfirmAsync(new ConfirmSupplierVisitCommand
+        {
+            SupplierId = supplierA.Id,
+            PaymentMethod = "CASH",
+            PaidAmount = 250_000m,
+            PaymentSourceAccountId = safeAccountId,
+            PaymentSourceType = FinanceAccountType.Safe,
+            IdempotencyKey = "idem-partial-cash-01",
+            Lines =
+            [
+                new SupplierVisitLineInputDto
+                {
+                    RowNumber = 1,
+                    LineType = "RESTOCK",
+                    ProductId = milk.Id,
+                    ProductCode = milk.ProductCode,
+                    RestockQty = 100m,
+                    ImportUnitPrice = 6_000m,
+                    NewExpiryDate = DateTime.UtcNow.AddDays(180)
+                }
+            ]
+        });
+
+        Assert.Equal(600_000m, res.NetPayableAmount);
+        Assert.Equal(250_000m, res.SettledAmount);
+        Assert.Equal(initialDebt + 350_000m, res.SupplierDebtAfter);
+
+        cashbookMock.Verify(
+            c => c.DisburseCashAsync(
+                safeAccountId,
+                FinanceAccountType.Safe,
+                250_000m,
+                "SUPPLIER_PAYMENT",
+                It.IsAny<Guid?>(),
+                It.IsAny<string>(),
+                It.IsAny<string>(),
+                It.IsAny<CancellationToken>()),
+            Times.Once);
+    }
+
+    [Fact]
+    public async Task Confirm_ZeroMoneyExchange_BlocksDuplicateIdempotencyKey()
+    {
+        var (_, service, _, supplierA, _, milk, stockA) = CreateFixture();
+        var newExp = DateTime.UtcNow.AddDays(120);
+
+        var cmd = new ConfirmSupplierVisitCommand
+        {
+            SupplierId = supplierA.Id,
+            PaymentMethod = "AP",
+            IdempotencyKey = "idem-zero-exchange-dup",
+            Lines =
+            [
+                new SupplierVisitLineInputDto
+                {
+                    RowNumber = 1,
+                    LineType = "EXCHANGE",
+                    ProductId = milk.Id,
+                    ProductCode = milk.ProductCode,
+                    BranchStockId = stockA.Id,
+                    OldBatchCode = stockA.BatchCode,
+                    ReturnQty = 2m,
+                    ExchangeReceivedQty = 2m,
+                    ExchangeNewExpiryDate = newExp,
+                    ExchangeFeeOrDiff = 0m
+                }
+            ]
+        };
+
+        var first = await service.ConfirmAsync(cmd);
+        Assert.Equal(0m, first.NetPayableAmount);
+
+        var ex = await Assert.ThrowsAsync<BusinessException>(() => service.ConfirmAsync(cmd));
+        Assert.Equal("DUPLICATE_SUBMISSION", ex.ErrorCode);
     }
 }
 
