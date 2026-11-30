@@ -1188,6 +1188,108 @@ public class PurchaseOrderMatrixTests
         Assert.Contains(committed.Results, x => x.BranchId == branch2Id);
     }
 
+    [Fact]
+    public async Task SplitSupplierAcrossBranches_SkipsBranchWithoutDraft_AndCommitsBranchWithQty()
+    {
+        var branch2Id = Guid.NewGuid();
+        _repo.Branches.Add(new Branch
+        {
+            Id = branch2Id,
+            TenantId = "tenant-test-1",
+            Code = "BR-02",
+            Name = "Chi nhanh 02 (khong dat)",
+            IsActive = true
+        });
+        var delivery = DateTime.Today.AddDays(2).Date;
+
+        // Chỉ chi nhánh 1 đặt hàng; chi nhánh 2 liên kết cùng NCC nhưng không có draft
+        await _service.SaveMatrixDraftAsync(new SaveMatrixDraftCommand
+        {
+            BranchId = _branchId,
+            SupplierId = _supplier1Id,
+            ViewFrom = DateTime.Today,
+            ViewTo = delivery,
+            Cells = new List<OrderMatrixCellDto>
+            {
+                new()
+                {
+                    SupplierId = _supplier1Id,
+                    ProductId = _prod1Id,
+                    DeliveryDate = delivery,
+                    EmployeeQty = 10,
+                    FinalQty = 10
+                }
+            }
+        });
+
+        var command = new SplitMatrixPoCommand
+        {
+            BranchId = Guid.Empty,
+            SupplierId = _supplier1Id,
+            Scope = OrderMatrixRules.ScopeNearest,
+            Note = "Only branch 1 ordered"
+        };
+
+        var committed = await _service.SplitMatrixPoBatchAsync(command);
+        Assert.Equal(1, committed.TotalGroups);
+        Assert.Equal(1, committed.SuccessCount);
+        Assert.Single(committed.CreatedPurchaseOrders);
+        Assert.Equal(_branchId, committed.CreatedPurchaseOrders[0].BranchId);
+    }
+
+    [Fact]
+    public async Task GetOrderMatrixAsync_ExcludesPastDraftCellsOutsideViewRange()
+    {
+        var today = OrderMatrixRules.GetVietnamNow().Date;
+        var pastDate = today.AddDays(-6);
+        var futureDate = today.AddDays(2);
+
+        _repo.PurchaseOrders.Add(new PurchaseOrder
+        {
+            Id = Guid.NewGuid(),
+            TenantId = "tenant-test-1",
+            Code = "DRAFT-OLD",
+            BranchId = _branchId,
+            SupplierId = _supplier1Id,
+            Status = "DRAFT",
+            DeliveryDate = pastDate,
+            Details = new List<PurchaseOrderDetail>
+            {
+                new()
+                {
+                    Id = Guid.NewGuid(),
+                    ProductId = _prod1Id,
+                    DeliveryDate = pastDate,
+                    EmployeeQty = 5,
+                    StoreQty = 5,
+                    IsOwnerAdjusted = true,
+                    FinalQty = 5
+                },
+                new()
+                {
+                    Id = Guid.NewGuid(),
+                    ProductId = _prod1Id,
+                    DeliveryDate = futureDate,
+                    EmployeeQty = 11,
+                    StoreQty = 11,
+                    IsOwnerAdjusted = true,
+                    FinalQty = 11
+                }
+            }
+        });
+
+        var matrix = await _service.GetOrderMatrixAsync(new OrderMatrixQuery
+        {
+            BranchId = _branchId,
+            ViewFrom = today,
+            DurationDays = 14
+        });
+
+        var cell = Assert.Single(matrix.Cells);
+        Assert.Equal(futureDate, cell.DeliveryDate.Date);
+        Assert.Equal(11m, cell.FinalQty);
+    }
+
     // =========================================================================
     // FAKE REPOSITORY
     // =========================================================================

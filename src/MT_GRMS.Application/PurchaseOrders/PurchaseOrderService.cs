@@ -88,6 +88,11 @@ public class PurchaseOrderService : IPurchaseOrderService
                 : Array.Empty<PurchaseOrder>();
         }
 
+        // Chỉ nạp các ô draft nằm trong khung ngày đang xem [ViewFrom..ViewTo] — tránh trả ô quá khứ từ tuần trước
+        // khiến FE gửi ngược lên SaveMatrixDraftAsync gây lỗi PAST_DELIVERY_DATE và đếm sai badge "Chủ sửa".
+        var viewFromDate = query.ViewFrom.Date;
+        var viewToDate = viewFromDate.AddDays(Math.Max(1, query.DurationDays) - 1);
+
         // Key ô = (SupplierId, ProductId, Date) — cùng SP nhiều NCC không đè nhau.
         var cellMap = new Dictionary<(Guid SupplierId, Guid ProductId, DateTime Date), OrderMatrixCellDto>();
         foreach (var draft in draftPos)
@@ -96,14 +101,16 @@ public class PurchaseOrderService : IPurchaseOrderService
             foreach (var detail in draft.Details)
             {
                 if (!detail.DeliveryDate.HasValue) continue;
+                var detailDate = detail.DeliveryDate.Value.Date;
+                if (detailDate < viewFromDate || detailDate > viewToDate) continue;
 
                 var finalQty = detail.FinalQty
                     ?? (detail.IsOwnerAdjusted ? (detail.StoreQty ?? 0m) : (detail.EmployeeQty ?? 0m));
-                cellMap[(draft.SupplierId, detail.ProductId, detail.DeliveryDate.Value.Date)] = new OrderMatrixCellDto
+                cellMap[(draft.SupplierId, detail.ProductId, detailDate)] = new OrderMatrixCellDto
                 {
                     ProductId = detail.ProductId,
                     SupplierId = draft.SupplierId,
-                    DeliveryDate = detail.DeliveryDate.Value.Date,
+                    DeliveryDate = detailDate,
                     EmployeeQty = detail.EmployeeQty ?? 0m,
                     StoreQty = detail.StoreQty,
                     IsOwnerAdjusted = detail.IsOwnerAdjusted,
@@ -1563,10 +1570,18 @@ public class PurchaseOrderService : IPurchaseOrderService
                     ParentDraftId = command.ParentDraftId
                 },
                 isDryRun,
-                cancellationToken);
+                cancellationToken,
+                allowEmptyGroups: true);
 
             merged.AddRange(perBranch.Results);
             created.AddRange(perBranch.CreatedPurchaseOrders);
+        }
+
+        if (!isDryRun && merged.Count == 0)
+        {
+            throw new BusinessException(
+                "EMPTY_SPLIT_REQUEST",
+                "Không có nhóm đơn hàng hợp lệ nào để chốt PO. Vui lòng nhập số lượng đặt hàng trước khi chốt.");
         }
 
         var result = new SplitMatrixBatchResultDto
@@ -1601,7 +1616,8 @@ public class PurchaseOrderService : IPurchaseOrderService
     private async Task<SplitMatrixBatchResultDto> ProcessMatrixSplitEngineAsync(
         SplitMatrixPoCommand command,
         bool isDryRun,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool allowEmptyGroups = false)
     {
         EnsureBranchAccess(command.BranchId);
 
@@ -1774,7 +1790,7 @@ public class PurchaseOrderService : IPurchaseOrderService
                 .ToList();
         }
 
-        if (!isDryRun && targetGroups.Count == 0)
+        if (!isDryRun && !allowEmptyGroups && targetGroups.Count == 0)
         {
             throw new BusinessException(
                 "EMPTY_SPLIT_REQUEST",
