@@ -35,8 +35,10 @@ public class GoodsReceiptDto
     public string ReceiverUserId { get; set; } = string.Empty;
     public string? ReceiverName { get; set; }
     public string? ConfirmedByUserId { get; set; }
+    public string? ConfirmedByName { get; set; }
     public DateTime? ConfirmedAtUtc { get; set; }
     public string? CancelledByUserId { get; set; }
+    public string? CancelledByName { get; set; }
     public DateTime? CancelledAtUtc { get; set; }
     public string? CancellationReason { get; set; }
     public decimal SubTotal { get; set; }

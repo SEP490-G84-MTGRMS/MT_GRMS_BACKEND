@@ -59,6 +59,8 @@ public class StocktakeRepository : GenericRepository<Stocktake>, IStocktakeRepos
             .Take(query.PageSize)
             .ToListAsync(cancellationToken);
 
+        var userNames = await ResolveStocktakeUserNamesAsync(entities, cancellationToken);
+
         var items = entities.Select(s => new StocktakeListItemDto(
             Id: s.Id,
             Code: s.Code,
@@ -68,10 +70,10 @@ public class StocktakeRepository : GenericRepository<Stocktake>, IStocktakeRepos
             Scope: s.Scope,
             ReasonType: s.ReasonType,
             Status: s.Status,
-            CreatedByName: s.CreatedByName,
+            CreatedByName: ResolveStocktakeDisplayName(s.CreatedByName, s.CreatedBy, userNames),
             StartedAt: s.StartedAt,
             SubmittedAt: s.SubmittedAt,
-            ReviewedByName: s.ReviewedByName,
+            ReviewedByName: ResolveStocktakeDisplayName(s.ReviewedByName, s.ReviewedByUserId, userNames),
             ReviewedAt: s.ReviewedAt,
             TotalLines: s.Lines.Count,
             AnomalyLines: s.Lines.Count(l => l.DefectiveQty > 0 || l.DamagedQty > 0 || l.NearExpiryQty > 0 || l.ExpiredQty > 0 || l.VarianceQty != 0),
@@ -184,6 +186,8 @@ public class StocktakeRepository : GenericRepository<Stocktake>, IStocktakeRepos
             );
         }).ToList();
 
+        var userNames = await ResolveStocktakeUserNamesAsync([entity], cancellationToken);
+
         return new StocktakeDetailDto(
             Id: entity.Id,
             Code: entity.Code,
@@ -193,15 +197,82 @@ public class StocktakeRepository : GenericRepository<Stocktake>, IStocktakeRepos
             Scope: entity.Scope,
             ReasonType: entity.ReasonType,
             Status: entity.Status,
-            CreatedByName: entity.CreatedByName,
+            CreatedByName: ResolveStocktakeDisplayName(entity.CreatedByName, entity.CreatedBy, userNames),
             StartedAt: entity.StartedAt,
             SubmittedAt: entity.SubmittedAt,
-            ReviewedByName: entity.ReviewedByName,
+            ReviewedByName: ResolveStocktakeDisplayName(entity.ReviewedByName, entity.ReviewedByUserId, userNames),
             ReviewedAt: entity.ReviewedAt,
             ReviewNote: entity.ReviewNote,
             Note: entity.Note,
             Lines: lineDtos
         );
+    }
+
+    private static bool ShouldReplaceStocktakeUserName(string? storedName)
+    {
+        if (string.IsNullOrWhiteSpace(storedName)) return true;
+        var trimmed = storedName.Trim();
+        if (Guid.TryParse(trimmed, out _)) return true;
+        if (trimmed.StartsWith("usr_", StringComparison.OrdinalIgnoreCase)
+            || trimmed.StartsWith("user-", StringComparison.OrdinalIgnoreCase))
+            return true;
+        return string.Equals(trimmed, "Nhân viên kiểm kê", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(trimmed, "Chủ cửa hàng (Store Owner)", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private async Task<Dictionary<string, string>> ResolveStocktakeUserNamesAsync(
+        IEnumerable<Stocktake> stocktakes,
+        CancellationToken cancellationToken)
+    {
+        var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var s in stocktakes)
+        {
+            if (s.CreatedBy.HasValue && s.CreatedBy.Value != Guid.Empty)
+                ids.Add(s.CreatedBy.Value.ToString());
+            if (s.ReviewedByUserId.HasValue && s.ReviewedByUserId.Value != Guid.Empty)
+                ids.Add(s.ReviewedByUserId.Value.ToString());
+            if (!string.IsNullOrWhiteSpace(s.CreatedByName) && (Guid.TryParse(s.CreatedByName.Trim(), out _) || s.CreatedByName.Trim().StartsWith("usr_", StringComparison.OrdinalIgnoreCase) || s.CreatedByName.Trim().StartsWith("user-", StringComparison.OrdinalIgnoreCase)))
+                ids.Add(s.CreatedByName.Trim());
+            if (!string.IsNullOrWhiteSpace(s.ReviewedByName) && (Guid.TryParse(s.ReviewedByName.Trim(), out _) || s.ReviewedByName.Trim().StartsWith("usr_", StringComparison.OrdinalIgnoreCase) || s.ReviewedByName.Trim().StartsWith("user-", StringComparison.OrdinalIgnoreCase)))
+                ids.Add(s.ReviewedByName.Trim());
+        }
+
+        if (ids.Count == 0)
+            return new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        var idList = ids.ToList();
+        var users = await _appContext.Users.AsNoTracking()
+            .Where(u => idList.Contains(u.Id))
+            .Select(u => new { u.Id, u.FullName, u.UserName, u.Email })
+            .ToListAsync(cancellationToken);
+
+        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var u in users)
+        {
+            var display = !string.IsNullOrWhiteSpace(u.FullName)
+                ? u.FullName.Trim()
+                : !string.IsNullOrWhiteSpace(u.UserName)
+                    ? u.UserName.Trim()
+                    : u.Email?.Trim();
+            if (!string.IsNullOrWhiteSpace(display))
+                map[u.Id] = display;
+        }
+
+        return map;
+    }
+
+    private static string? ResolveStocktakeDisplayName(string? storedName, Guid? userId, Dictionary<string, string> userNames)
+    {
+        if (!ShouldReplaceStocktakeUserName(storedName))
+            return storedName;
+
+        if (!string.IsNullOrWhiteSpace(storedName) && userNames.TryGetValue(storedName.Trim(), out var byStored))
+            return byStored;
+
+        if (userId.HasValue && userId.Value != Guid.Empty && userNames.TryGetValue(userId.Value.ToString(), out var byId))
+            return byId;
+
+        return storedName;
     }
 
     public new async Task<Stocktake> AddAsync(

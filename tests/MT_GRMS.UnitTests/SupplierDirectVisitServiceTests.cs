@@ -35,13 +35,19 @@ public class SupplierDirectVisitServiceTests
         Supplier SupplierA,
         Supplier SupplierB,
         Product MilkProduct,
-        BranchStock NearExpiryStockA) CreateFixture(bool addSecondActiveBranch = false, ICashbookService? cashbookService = null)
+        BranchStock NearExpiryStockA) CreateFixture(
+            bool addSecondActiveBranch = false,
+            ICashbookService? cashbookService = null,
+            string role = "STORE_OWNER",
+            Guid? employeeBranchIdOverride = null)
     {
+        var branch1Id = employeeBranchIdOverride ?? Guid.NewGuid();
         var tenantCtx = new Mock<ITenantContext>();
         tenantCtx.SetupGet(x => x.CurrentTenantId).Returns(TenantId);
-        tenantCtx.SetupGet(x => x.CurrentRole).Returns("STORE_OWNER");
+        tenantCtx.SetupGet(x => x.CurrentRole).Returns(role);
         tenantCtx.SetupGet(x => x.CurrentUserId).Returns(Guid.Empty);
-        tenantCtx.SetupGet(x => x.CurrentBranchId).Returns((Guid?)null);
+        tenantCtx.SetupGet(x => x.CurrentBranchId).Returns(
+            string.Equals(role, "EMPLOYEE", StringComparison.OrdinalIgnoreCase) ? branch1Id : (Guid?)null);
 
         var options = new DbContextOptionsBuilder<AppDbContext>()
             .UseInMemoryDatabase($"SupplierVisitTests_{Guid.NewGuid():N}")
@@ -59,7 +65,7 @@ public class SupplierDirectVisitServiceTests
 
         var branch1 = new Branch
         {
-            Id = Guid.NewGuid(),
+            Id = branch1Id,
             TenantId = TenantId,
             BranchCode = "CH-01",
             Name = "Tạp hóa Minh Đức",
@@ -196,16 +202,46 @@ public class SupplierDirectVisitServiceTests
     }
 
     [Fact]
-    public async Task Eligibility_MultiBranchTenant_BlocksDirectVisit()
+    public async Task Eligibility_MultiBranchTenant_AllowsDirectVisit_AndReturnsBranches()
     {
-        var (_, service, _, supplierA, _, _, _) = CreateFixture(addSecondActiveBranch: true);
+        var (db, service, branch1, supplierA, _, _, _) = CreateFixture(addSecondActiveBranch: true);
+        var branch2 = db.Branches.First(b => b.Id != branch1.Id);
 
         var eligibility = await service.GetEligibilityAsync();
         Assert.False(eligibility.IsSingleBranchTenant);
+        Assert.True(eligibility.IsEligible);
         Assert.Equal(2, eligibility.ActiveBranchCount);
+        Assert.NotNull(eligibility.Branches);
+        Assert.Equal(2, eligibility.Branches!.Count);
+        Assert.NotEmpty(eligibility.Suppliers);
 
-        var ex = await Assert.ThrowsAsync<BusinessException>(() => service.GetSupplierScopeAsync(supplierA.Id));
-        Assert.Equal("SINGLE_BRANCH_ONLY", ex.ErrorCode);
+        var scope1 = await service.GetSupplierScopeAsync(supplierA.Id, branch1.Id);
+        Assert.Equal(branch1.Id, scope1.BranchId);
+
+        var scope2 = await service.GetSupplierScopeAsync(supplierA.Id, branch2.Id);
+        Assert.Equal(branch2.Id, scope2.BranchId);
+    }
+
+    [Fact]
+    public async Task Eligibility_Employee_ScopedToAssignedBranchOnly()
+    {
+        var (db, service, branch1, supplierA, _, _, _) = CreateFixture(
+            addSecondActiveBranch: true,
+            role: "EMPLOYEE");
+        var branch2 = db.Branches.First(b => b.Id != branch1.Id);
+
+        var eligibility = await service.GetEligibilityAsync();
+        Assert.True(eligibility.IsEligible);
+        Assert.Single(eligibility.Branches!);
+        Assert.Equal(branch1.Id, eligibility.Branches![0].Id);
+        Assert.Equal(branch1.Id, eligibility.SingleBranchId);
+        Assert.NotEmpty(eligibility.Suppliers);
+
+        var ownScope = await service.GetSupplierScopeAsync(supplierA.Id, branch1.Id);
+        Assert.Equal(branch1.Id, ownScope.BranchId);
+
+        var ex = await Assert.ThrowsAsync<BusinessException>(() => service.GetSupplierScopeAsync(supplierA.Id, branch2.Id));
+        Assert.Equal("FORBIDDEN", ex.ErrorCode);
     }
 
     [Fact]

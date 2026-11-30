@@ -792,7 +792,10 @@ public sealed class TransferService(
             CreatedBy = tenant.CurrentUserId
         }, ct);
 
-    private async Task<Dictionary<string, string>> ResolveCreatorNamesAsync(IEnumerable<Transfer> transferList, CancellationToken ct)
+    private async Task<Dictionary<string, string>> ResolveUserNamesAsync(
+        IEnumerable<Transfer> transferList,
+        IEnumerable<TransferStatusHistory> histories,
+        CancellationToken ct)
     {
         var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         if (userRepository == null) return map;
@@ -804,6 +807,12 @@ public sealed class TransferService(
                 candidateIds.Add(t.CreatedByStaff.Trim());
             if (t.CreatedBy.HasValue && t.CreatedBy.Value != Guid.Empty)
                 candidateIds.Add(t.CreatedBy.Value.ToString());
+        }
+
+        foreach (var h in histories)
+        {
+            if (h.ActorUserId != Guid.Empty)
+                candidateIds.Add(h.ActorUserId.ToString());
         }
 
         if (candidateIds.Count == 0) return map;
@@ -844,6 +853,12 @@ public sealed class TransferService(
         return transfer.CreatedByStaff;
     }
 
+    private static string? ResolveHistoryActorName(Guid actorUserId, Dictionary<string, string> userNames)
+    {
+        if (actorUserId == Guid.Empty) return null;
+        return userNames.TryGetValue(actorUserId.ToString(), out var name) ? name : null;
+    }
+
     private async Task<List<TransferDto>> MapBatchAsync(IReadOnlyList<Transfer> pageTransfers, CancellationToken ct)
     {
         if (pageTransfers.Count == 0) return [];
@@ -867,12 +882,16 @@ public sealed class TransferService(
             ? new Dictionary<Guid, Product>()
             : (await products.FindAsync(p => allProductIds.Contains(p.Id), ct))
                 .ToDictionary(p => p.Id);
-        var historyMap = (await statusHistory.FindAsync(h => transferIds.Contains(h.TransferId), ct))
+        var allHistories = (await statusHistory.FindAsync(h => transferIds.Contains(h.TransferId), ct)).ToList();
+        var userNames = await ResolveUserNamesAsync(pageTransfers, allHistories, ct);
+        var historyMap = allHistories
             .GroupBy(h => h.TransferId)
             .ToDictionary(g => g.Key, g => g.OrderBy(x => x.CreatedAt)
-                .Select(x => new TransferStatusHistoryDto(x.Id, x.FromStatus?.ToString(), x.ToStatus.ToString(), x.Action, x.ActorUserId, x.ActorBranchId, x.ActorRole, x.Reason, x.CreatedAt))
+                .Select(x => new TransferStatusHistoryDto(
+                    x.Id, x.FromStatus?.ToString(), x.ToStatus.ToString(), x.Action,
+                    x.ActorUserId, x.ActorBranchId, x.ActorRole, x.Reason, x.CreatedAt,
+                    ResolveHistoryActorName(x.ActorUserId, userNames)))
                 .ToList());
-        var creatorNames = await ResolveCreatorNamesAsync(pageTransfers, ct);
 
         var dtos = new List<TransferDto>(pageTransfers.Count);
         foreach (var transfer in pageTransfers)
@@ -889,7 +908,7 @@ public sealed class TransferService(
                 transfer.ToBranchId, branchMap.GetValueOrDefault(transfer.ToBranchId, ""),
                 transfer.Status.ToString(), transfer.CompletionResult?.ToString(), transfer.Origin.ToString(), transfer.Priority.ToString(),
                 transfer.CreatedAt, transfer.SubmittedAt, transfer.DispatchedAt, transfer.ReceivedAt, transfer.ExpectedDeliveryDate,
-                ResolveCreatorDisplay(transfer, creatorNames), canViewCost ? transfer.TotalAmount : 0, transfer.HasDiscrepancy,
+                ResolveCreatorDisplay(transfer, userNames), canViewCost ? transfer.TotalAmount : 0, transfer.HasDiscrepancy,
                 transfer.Note, transfer.DiscrepancyNote, transfer.CancelReason, items,
                 historyMap.GetValueOrDefault(transfer.Id, [])));
         }
@@ -907,11 +926,15 @@ public sealed class TransferService(
             var product = await products.GetByIdAsync(line.ProductId, ct);
             items.Add(new TransferLineDto(line.Id, line.ProductId, product?.ProductCode ?? "", product?.Name ?? "", line.PackagingUnit, line.SentQuantity, line.ReceivedQuantity, line.DamagedQuantity, line.BatchNumber, line.ExpiryDate, canViewCost ? line.UnitPrice : 0, canViewCost ? line.Amount : 0, line.DiscrepancyReason));
         }
-        var history = (await statusHistory.FindAsync(x => x.TransferId == transfer.Id, ct))
+        var rawHistory = (await statusHistory.FindAsync(x => x.TransferId == transfer.Id, ct)).ToList();
+        var userNames = await ResolveUserNamesAsync([transfer], rawHistory, ct);
+        var history = rawHistory
             .OrderBy(x => x.CreatedAt)
-            .Select(x => new TransferStatusHistoryDto(x.Id, x.FromStatus?.ToString(), x.ToStatus.ToString(), x.Action, x.ActorUserId, x.ActorBranchId, x.ActorRole, x.Reason, x.CreatedAt))
+            .Select(x => new TransferStatusHistoryDto(
+                x.Id, x.FromStatus?.ToString(), x.ToStatus.ToString(), x.Action,
+                x.ActorUserId, x.ActorBranchId, x.ActorRole, x.Reason, x.CreatedAt,
+                ResolveHistoryActorName(x.ActorUserId, userNames)))
             .ToList();
-        var creatorNames = await ResolveCreatorNamesAsync([transfer], ct);
         return new TransferDto(
             transfer.Id,
             transfer.TransferCode,
@@ -928,7 +951,7 @@ public sealed class TransferService(
             transfer.DispatchedAt,
             transfer.ReceivedAt,
             transfer.ExpectedDeliveryDate,
-            ResolveCreatorDisplay(transfer, creatorNames),
+            ResolveCreatorDisplay(transfer, userNames),
             canViewCost ? transfer.TotalAmount : 0,
             transfer.HasDiscrepancy,
             transfer.Note,

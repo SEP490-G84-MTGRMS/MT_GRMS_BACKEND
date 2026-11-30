@@ -3,10 +3,12 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using MT_GRMS.Application.Auth;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Application.GoodsReceipts.Dtos;
 using MT_GRMS.Application.SupplierReturns;
 using MT_GRMS.Domain.Entities.Catalog;
+using MT_GRMS.Domain.Entities.Identity;
 using MT_GRMS.Domain.Entities.Inventory;
 using MT_GRMS.Domain.Entities.Supplier;
 using MT_GRMS.Domain.Enums;
@@ -20,17 +22,20 @@ public class GoodsReceiptService : IGoodsReceiptService
     private readonly IUnitOfWork _unitOfWork;
     private readonly ITenantContext _tenantContext;
     private readonly ISupplierReturnRepository? _supplierReturnRepository;
+    private readonly IUserRepository? _userRepository;
 
     public GoodsReceiptService(
         IGoodsReceiptRepository repository,
         IUnitOfWork unitOfWork,
         ITenantContext tenantContext,
-        ISupplierReturnRepository? supplierReturnRepository = null)
+        ISupplierReturnRepository? supplierReturnRepository = null,
+        IUserRepository? userRepository = null)
     {
         _repository = repository;
         _unitOfWork = unitOfWork;
         _tenantContext = tenantContext;
         _supplierReturnRepository = supplierReturnRepository;
+        _userRepository = userRepository;
     }
 
     public async Task<PagedResult<GoodsReceiptDto>> GetGoodsReceiptsAsync(
@@ -65,7 +70,40 @@ public class GoodsReceiptService : IGoodsReceiptService
         }
 
         BranchScopeGuard.EnsureCanAccessBranch(_tenantContext, receipt.BranchId);
-        return MapToDto(receipt);
+        var dto = MapToDto(receipt);
+        await EnrichUserNamesAsync(dto, cancellationToken);
+        return dto;
+    }
+
+    private async Task EnrichUserNamesAsync(GoodsReceiptDto dto, CancellationToken cancellationToken)
+    {
+        if (_userRepository == null) return;
+
+        var missingIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (string.IsNullOrWhiteSpace(dto.ReceiverName) && !string.IsNullOrWhiteSpace(dto.ReceiverUserId))
+            missingIds.Add(dto.ReceiverUserId.Trim());
+        if (string.IsNullOrWhiteSpace(dto.ConfirmedByName) && !string.IsNullOrWhiteSpace(dto.ConfirmedByUserId))
+            missingIds.Add(dto.ConfirmedByUserId.Trim());
+        if (string.IsNullOrWhiteSpace(dto.CancelledByName) && !string.IsNullOrWhiteSpace(dto.CancelledByUserId))
+            missingIds.Add(dto.CancelledByUserId.Trim());
+
+        if (missingIds.Count == 0) return;
+
+        var idList = missingIds.ToList();
+        var users = await _userRepository.FindAsync(u => idList.Contains(u.Id), cancellationToken);
+        var nameById = users
+            .GroupBy(u => u.Id, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => ResolveUserDisplayName(g.First()), StringComparer.OrdinalIgnoreCase);
+
+        if (string.IsNullOrWhiteSpace(dto.ReceiverName) && !string.IsNullOrWhiteSpace(dto.ReceiverUserId)
+            && nameById.TryGetValue(dto.ReceiverUserId.Trim(), out var rName))
+            dto.ReceiverName = rName;
+        if (string.IsNullOrWhiteSpace(dto.ConfirmedByName) && !string.IsNullOrWhiteSpace(dto.ConfirmedByUserId)
+            && nameById.TryGetValue(dto.ConfirmedByUserId.Trim(), out var cName))
+            dto.ConfirmedByName = cName;
+        if (string.IsNullOrWhiteSpace(dto.CancelledByName) && !string.IsNullOrWhiteSpace(dto.CancelledByUserId)
+            && nameById.TryGetValue(dto.CancelledByUserId.Trim(), out var xName))
+            dto.CancelledByName = xName;
     }
 
     public async Task<List<PurchaseOrderLookupDto>> GetPoLookupAsync(Guid? branchId, CancellationToken cancellationToken = default)
@@ -1135,7 +1173,7 @@ public class GoodsReceiptService : IGoodsReceiptService
                                    || string.Equals(receipt.PaymentMethod, "BANK", StringComparison.OrdinalIgnoreCase);
 
                 var txDate = receipt.ConfirmedAtUtc ?? DateTime.UtcNow;
-                var actor = receipt.ConfirmedByUserId ?? "Hệ thống";
+                var actor = await ResolveActorDisplayNameAsync(receipt.ConfirmedByUserId, receipt.ConfirmedByUser, cancellationToken);
                 var poNote = po != null ? $" (PO: {po.Code})" : string.Empty;
                 var debtAfterInvoice = supplier.CurrentDebt + receipt.GrandTotal;
 
@@ -1246,6 +1284,7 @@ public class GoodsReceiptService : IGoodsReceiptService
         var totalEstimatedAmount = returnLines.Sum(l => l.RequestedQty * l.UnitCost);
 
         var poRef = po != null ? $" (Đơn PO: {po.Code})" : string.Empty;
+        var handedOverByName = await ResolveActorDisplayNameAsync(actorUserId, receipt.ConfirmedByUser ?? receipt.ReceiverUser, cancellationToken);
         var supplierReturn = new SupplierReturn
         {
             Id = returnId,
@@ -1265,7 +1304,7 @@ public class GoodsReceiptService : IGoodsReceiptService
             SubmittedAt = now,
             RespondedAt = now,
             HandedOverAt = now,
-            HandedOverBy = actorUserId,
+            HandedOverBy = handedOverByName,
             CreatedAt = now,
             Lines = returnLines
         };
@@ -1294,6 +1333,35 @@ public class GoodsReceiptService : IGoodsReceiptService
         return string.IsNullOrWhiteSpace(note) ? label : $"{label} ({note})";
     }
 
+    private static string? ResolveUserDisplayName(User? user)
+    {
+        if (user == null) return null;
+        if (!string.IsNullOrWhiteSpace(user.FullName)) return user.FullName.Trim();
+        if (!string.IsNullOrWhiteSpace(user.UserName)) return user.UserName.Trim();
+        return string.IsNullOrWhiteSpace(user.Email) ? null : user.Email.Trim();
+    }
+
+    private async Task<string> ResolveActorDisplayNameAsync(string? userId, User? loadedUser, CancellationToken ct)
+    {
+        var fromNav = ResolveUserDisplayName(loadedUser);
+        if (!string.IsNullOrWhiteSpace(fromNav)) return fromNav;
+
+        if (_userRepository != null && !string.IsNullOrWhiteSpace(userId))
+        {
+            var user = await _userRepository.GetByIdAsync(userId.Trim(), ct);
+            var fromDb = ResolveUserDisplayName(user);
+            if (!string.IsNullOrWhiteSpace(fromDb)) return fromDb;
+        }
+
+        var ctxName = _tenantContext.CurrentUserName;
+        if (!string.IsNullOrWhiteSpace(ctxName) && !Guid.TryParse(ctxName.Trim(), out _))
+        {
+            return ctxName.Trim();
+        }
+
+        return "Hệ thống";
+    }
+
     private static GoodsReceiptDto MapToDto(GoodsReceipt gr)
     {
         return new GoodsReceiptDto
@@ -1312,9 +1380,12 @@ public class GoodsReceiptService : IGoodsReceiptService
             ReceivedAtUtc = gr.ReceivedAtUtc,
             InvoiceNo = gr.InvoiceNo,
             ReceiverUserId = gr.ReceiverUserId,
+            ReceiverName = ResolveUserDisplayName(gr.ReceiverUser),
             ConfirmedByUserId = gr.ConfirmedByUserId,
+            ConfirmedByName = ResolveUserDisplayName(gr.ConfirmedByUser),
             ConfirmedAtUtc = gr.ConfirmedAtUtc,
             CancelledByUserId = gr.RejectedByUserId,
+            CancelledByName = ResolveUserDisplayName(gr.RejectedByUser),
             CancelledAtUtc = gr.RejectedAtUtc,
             CancellationReason = gr.RejectionReason,
             SubTotal = gr.SubTotal,

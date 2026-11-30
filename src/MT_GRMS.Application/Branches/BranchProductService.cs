@@ -424,12 +424,12 @@ public class BranchProductService : IBranchProductService
                     NewPrice = processed,
                     CostPriceSnapshot = costSnapshot,
                     IsBelowCost = costSnapshot.HasValue && processed < costSnapshot.Value,
-                    ChangedByUserId = _tenantContext.CurrentUserId != Guid.Empty
-                        ? _tenantContext.CurrentUserId.ToString()
-                        : "SYSTEM",
-                    ChangedByUserName = !string.IsNullOrEmpty(_tenantContext.CurrentRole)
-                        ? $"{_tenantContext.CurrentRole} ({branch.Name})"
-                        : branch.Name,
+                    ChangedByUserId = !string.IsNullOrWhiteSpace(_tenantContext.CurrentRawUserId)
+                        ? _tenantContext.CurrentRawUserId
+                        : (_tenantContext.CurrentUserId != Guid.Empty ? _tenantContext.CurrentUserId.ToString() : "SYSTEM"),
+                    ChangedByUserName = !string.IsNullOrWhiteSpace(_tenantContext.CurrentUserName)
+                        ? _tenantContext.CurrentUserName
+                        : (!string.IsNullOrEmpty(_tenantContext.CurrentRole) ? $"{_tenantContext.CurrentRole} ({branch.Name})" : branch.Name),
                     Reason = "Điều chỉnh giá đóng khay (đ/kg) từ chi nhánh",
                     CreatedAt = DateTime.UtcNow
                 }, cancellationToken);

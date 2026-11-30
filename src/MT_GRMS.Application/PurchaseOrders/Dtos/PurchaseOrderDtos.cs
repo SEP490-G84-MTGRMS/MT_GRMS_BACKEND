@@ -320,6 +320,9 @@ public class PurchaseOrderDto
     public decimal TotalAmount { get; set; }
     public string? Note { get; set; }
     public string? CreatedByRole { get; set; }
+    public string? CreatedByName { get; set; }
+    public string? SubmittedByName { get; set; }
+    public string? ApprovedByName { get; set; }
     public Guid? ParentDraftId { get; set; }
     public DateTime CreatedAt { get; set; }
     /// <summary>null/MANUAL_MATRIX = mua thường; SUPPLIER_RETURN = đổi hàng.</summary>

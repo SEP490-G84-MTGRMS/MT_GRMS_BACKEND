@@ -2448,11 +2448,22 @@ public class PurchaseOrderService : IPurchaseOrderService
             TotalAmount = po.TotalAmount,
             Note = po.Note,
             CreatedByRole = po.CreatedByRole,
+            SubmittedByName = ResolveUserDisplayName(po.SubmittedByUser),
+            ApprovedByName = ResolveUserDisplayName(po.ApprovedByUser),
+            CreatedByName = ResolveUserDisplayName(po.SubmittedByUser) ?? ResolveUserDisplayName(po.ApprovedByUser),
             ParentDraftId = po.ParentDraftId,
             CreatedAt = po.CreatedAt,
             SourceType = po.SourceType,
             SourceSupplierReturnId = po.SourceSupplierReturnId,
             Details = details
         };
+    }
+
+    private static string? ResolveUserDisplayName(Domain.Entities.Identity.User? user)
+    {
+        if (user == null) return null;
+        if (!string.IsNullOrWhiteSpace(user.FullName)) return user.FullName.Trim();
+        if (!string.IsNullOrWhiteSpace(user.UserName)) return user.UserName.Trim();
+        return string.IsNullOrWhiteSpace(user.Email) ? null : user.Email.Trim();
     }
 }

@@ -228,6 +228,84 @@ public class EmailAndStorageServiceTests
     }
 
     [Fact]
+    public void SmtpSupplierOrderEmailSender_ResolvesEmailSettingsFirst_AndUsesStartTlsOn587()
+    {
+        var config = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["EmailSettings:SmtpHost"] = " \"smtp.gmail.com\" ",
+                ["EmailSettings:SmtpPort"] = "587",
+                ["EmailSettings:SmtpUser"] = " \"owner@gmail.com\" ",
+                ["EmailSettings:SmtpPass"] = " \"abcd efgh ijkl mnop\" ",
+                ["EmailSettings:SenderEmail"] = " \"no-reply@thviet.store\" ",
+                ["EmailSettings:SenderName"] = "THViet",
+                ["EmailSettings:EnableSsl"] = "true"
+            })
+            .Build();
+
+        var resolved = SmtpSupplierOrderEmailSender.ResolveSmtpConfig(config, emailSettings: null);
+
+        Assert.Equal("EmailSettings", resolved.ConfigSource);
+        Assert.Equal("smtp.gmail.com", resolved.Host);
+        Assert.Equal(587, resolved.Port);
+        Assert.Equal("owner@gmail.com", resolved.User);
+        Assert.Equal("abcd efgh ijkl mnop", resolved.Password);
+        Assert.Equal("no-reply@thviet.store", resolved.From);
+        Assert.Equal(MailKit.Security.SecureSocketOptions.StartTls, resolved.SecureOption);
+    }
+
+    [Fact]
+    public void SmtpSupplierOrderEmailSender_ResolvesFallbackSmtp_AndSslOnConnectOn465()
+    {
+        var config = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Smtp:Host"] = "mail.oxmail.vn",
+                ["Smtp:Port"] = "465",
+                ["Smtp:User"] = "order@thviet.store",
+                ["Smtp:Password"] = "secret",
+                ["Smtp:UseSsl"] = "true"
+            })
+            .Build();
+
+        var resolved = SmtpSupplierOrderEmailSender.ResolveSmtpConfig(config, emailSettings: null);
+
+        Assert.Equal("Smtp", resolved.ConfigSource);
+        Assert.Equal("mail.oxmail.vn", resolved.Host);
+        Assert.Equal(465, resolved.Port);
+        Assert.Equal("order@thviet.store", resolved.From);
+        Assert.Equal(MailKit.Security.SecureSocketOptions.SslOnConnect, resolved.SecureOption);
+    }
+
+    [Fact]
+    public async Task SmtpSupplierOrderEmailSender_ProductionMode_Unconfigured_ThrowsInvalidOperationException()
+    {
+        var config = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>())
+            .Build();
+
+        var mockEnv = new Mock<IHostEnvironment>();
+        mockEnv.Setup(e => e.EnvironmentName).Returns(Environments.Production);
+
+        var sender = new SmtpSupplierOrderEmailSender(
+            config,
+            NullLogger<SmtpSupplierOrderEmailSender>.Instance,
+            emailSettings: null,
+            environment: mockEnv.Object);
+
+        var msg = new SupplierOrderEmailMessage
+        {
+            To = "supplier@vendor.com",
+            Subject = "Đơn đặt hàng PO-02",
+            BodyText = "Test",
+            AttachmentBytes = new byte[] { 1 },
+            AttachmentFileName = "PO-02.xlsx"
+        };
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => sender.SendSupplierOrderAsync(msg));
+    }
+
+    [Fact]
     public void EmailCcHelper_Validations_ShouldCoverAllCases()
     {
         // 1. IsValidEmail
