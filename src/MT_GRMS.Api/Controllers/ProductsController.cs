@@ -23,13 +23,19 @@ namespace MT_GRMS.Api.Controllers;
 [Authorize]
 public class ProductsController : BaseApiController
 {
+    private const string XlsxContentType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
     private readonly ICatalogService _catalogService;
     private readonly ISupplierService _supplierService;
+    private readonly IProductExcelService? _productExcelService;
 
-    public ProductsController(ICatalogService catalogService, ISupplierService supplierService)
+    public ProductsController(
+        ICatalogService catalogService,
+        ISupplierService supplierService,
+        IProductExcelService? productExcelService = null)
     {
         _catalogService = catalogService;
         _supplierService = supplierService;
+        _productExcelService = productExcelService;
     }
 
     /// <summary>
@@ -214,6 +220,74 @@ public class ProductsController : BaseApiController
     {
         var result = await _catalogService.GetPriceHistoryAsync(id, query, cancellationToken);
         return Ok(ApiResponse<PagedResult<ProductPriceHistoryDto>>.Ok(result));
+    }
+
+    /// <summary>
+    /// Xuất danh mục hàng hóa ra file Excel (.xlsx) theo bộ lọc hiện tại (kèm ĐVT quy đổi & sheet NhomHang tham chiếu)
+    /// </summary>
+    [HttpGet("export-excel")]
+    public async Task<IActionResult> ExportExcel(
+        [FromQuery] ProductQueryFilter filter,
+        CancellationToken cancellationToken = default)
+    {
+        if (_productExcelService == null)
+        {
+            return StatusCode(StatusCodes.Status503ServiceUnavailable, ApiResponse<object>.Fail("EXCEL_UNAVAILABLE", "Dịch vụ xuất Excel chưa sẵn sàng."));
+        }
+
+        var file = await _productExcelService.ExportAsync(filter, cancellationToken);
+        return File(file.Content, XlsxContentType, file.FileName);
+    }
+
+    /// <summary>
+    /// Tải file mẫu Excel (.xlsx) nhập hàng hóa (kèm dòng ví dụ & danh sách nhóm hàng thật của cửa hàng)
+    /// </summary>
+    [HttpGet("import-template")]
+    public async Task<IActionResult> DownloadImportTemplate(CancellationToken cancellationToken = default)
+    {
+        if (_productExcelService == null)
+        {
+            return StatusCode(StatusCodes.Status503ServiceUnavailable, ApiResponse<object>.Fail("EXCEL_UNAVAILABLE", "Dịch vụ Excel chưa sẵn sàng."));
+        }
+
+        var file = await _productExcelService.GenerateTemplateAsync(cancellationToken);
+        return File(file.Content, XlsxContentType, file.FileName);
+    }
+
+    /// <summary>
+    /// Nhập / Cập nhật danh mục hàng hóa từ file Excel (.xlsx). Hỗ trợ previewOnly=true để kiểm tra trước khi ghi sổ.
+    /// </summary>
+    [HttpPost("import-excel")]
+    [Authorize(Roles = SystemRoles.StoreOwner)]
+    [RequestSizeLimit(10 * 1024 * 1024)]
+    public async Task<IActionResult> ImportExcel(
+        IFormFile? file,
+        [FromQuery] bool previewOnly = false,
+        CancellationToken cancellationToken = default)
+    {
+        if (_productExcelService == null)
+        {
+            return StatusCode(StatusCodes.Status503ServiceUnavailable, ApiResponse<object>.Fail("EXCEL_UNAVAILABLE", "Dịch vụ nhập Excel chưa sẵn sàng."));
+        }
+
+        if (file == null || file.Length == 0)
+        {
+            return BadRequest(ApiResponse<object>.Fail("FILE_REQUIRED", "Vui lòng chọn file Excel (.xlsx) để nhập."));
+        }
+
+        try
+        {
+            await using var stream = file.OpenReadStream();
+            var result = await _productExcelService.ImportAsync(stream, file.FileName, previewOnly, cancellationToken);
+            var msg = previewOnly
+                ? $"Đã kiểm tra {result.Summary.TotalRows} dòng: {result.Summary.CreateCount} tạo mới, {result.Summary.UpdateCount} cập nhật, {result.Summary.ErrorCount} lỗi."
+                : $"Đã import hoàn tất: {result.Summary.CreateCount} tạo mới, {result.Summary.UpdateCount} cập nhật, {result.Summary.UnchangedCount} không đổi, {result.Summary.ErrorCount} lỗi.";
+            return Ok(ApiResponse<ProductExcelImportResultDto>.Ok(result, msg));
+        }
+        catch (BusinessException ex)
+        {
+            return BadRequest(ApiResponse<object>.Fail(ex.ErrorCode, ex.Message));
+        }
     }
 }
 

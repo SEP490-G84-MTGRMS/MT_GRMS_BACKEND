@@ -493,10 +493,17 @@ public class CatalogService : ICatalogService
         product.CategoryId = request.CategoryId;
         product.Category = category;
         product.BaseUnit = string.IsNullOrWhiteSpace(request.BaseUnit) ? product.BaseUnit : request.BaseUnit.Trim();
+        var nextMinStock = request.MinStock ?? product.MinStock;
+        var nextMaxStock = request.MaxStock ?? product.MaxStock;
+        if (nextMinStock < 0 || nextMaxStock < nextMinStock)
+        {
+            throw new ArgumentException("Định mức tồn kho không hợp lệ (Tồn tối đa phải lớn hơn hoặc bằng tồn tối thiểu).");
+        }
+
         product.CostPrice = request.CostPrice;
         product.SellingPrice = request.SellingPrice;
-        product.MinStock = request.MinStock;
-        product.MaxStock = request.MaxStock;
+        product.MinStock = nextMinStock;
+        product.MaxStock = nextMaxStock;
         product.VatRate = request.VatRate;
         if (!string.IsNullOrWhiteSpace(request.Status) && Enum.TryParse<ProductStatus>(request.Status, true, out var updatedStatus))
         {
