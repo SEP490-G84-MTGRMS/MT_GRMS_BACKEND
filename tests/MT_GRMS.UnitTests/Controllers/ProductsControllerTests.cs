@@ -179,6 +179,7 @@ public class ProductsControllerTests
     [Theory]
     [InlineData("IX_Product_ProductCode", "DUPLICATE_CODE")]
     [InlineData("IX_Product_Barcode", "DUPLICATE_BARCODE")]
+    [InlineData("IX_Products_TenantID_Barcode", "DUPLICATE_BARCODE")]
     [InlineData("IX_Product_Other", "DUPLICATE_KEY")]
     public async Task Create_DbUpdateExceptionUniqueViolation_ReturnsConflict(string constraint, string expectedCode)
     {
@@ -243,6 +244,7 @@ public class ProductsControllerTests
     [Theory]
     [InlineData("IX_Product_ProductCode", "DUPLICATE_CODE")]
     [InlineData("IX_Product_Barcode", "DUPLICATE_BARCODE")]
+    [InlineData("IX_Products_TenantID_Barcode", "DUPLICATE_BARCODE")]
     [InlineData("IX_Product_Other", "DUPLICATE_KEY")]
     public async Task Update_DbUpdateExceptionUniqueViolation_ReturnsConflict(string constraint, string expectedCode)
     {
