@@ -278,6 +278,10 @@ public class TenantStoreControllerTests
         Assert.IsType<ConflictObjectResult>(await _controller.PurchaseSubscription(request, CancellationToken.None));
         var quoteResult = Assert.IsType<OkObjectResult>(await _controller.QuoteProUpgrade(request, CancellationToken.None));
         var quote = Assert.IsType<ApiResponse<ProUpgradeQuote>>(quoteResult.Value).Data!;
+        Assert.Equal(0m, quote.RemainingPro % 1000m);
+        Assert.Equal(0m, quote.Credit % 1000m);
+        Assert.Equal(0m, quote.Branches % 1000m);
+        Assert.Equal(0m, quote.Total % 1000m);
         Assert.True(quote.Credit > 326700m * daysRemaining / (expiry - expiry.AddMonths(-3)).Days);
         Assert.Equal(expiry.AddMonths(months), quote.ExpiresAt);
         request = request with { QuoteAt = quote.QuoteAt, ExpectedExpiry = expiry, ExpectedTotal = quote.Total };
@@ -305,7 +309,7 @@ public class TenantStoreControllerTests
         var result = Assert.IsType<OkObjectResult>(await _controller.PurchaseSubscription(
             new PurchaseSubscriptionRequest("PRO", 3), CancellationToken.None));
         var purchase = Assert.IsType<ApiResponse<PurchaseSubscriptionResponse>>(result.Value).Data!;
-        Assert.Equal(821700m, purchase.TotalAmount);
+        Assert.Equal(825000m, purchase.TotalAmount);
         Assert.True(purchase.SubscriptionExpiresAt >= started.AddMonths(3));
         Assert.Equal("PURCHASE_PLAN", Assert.Single(_dbContext.WalletTransactions).Type);
     }
