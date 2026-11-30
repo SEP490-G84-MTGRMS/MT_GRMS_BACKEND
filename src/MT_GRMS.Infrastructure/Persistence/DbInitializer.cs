@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using MT_GRMS.Application.Auth;
+using MT_GRMS.Application.PurchaseOrders;
 using MT_GRMS.Domain.Entities.Catalog;
 using MT_GRMS.Domain.Entities.Finance;
 using MT_GRMS.Domain.Entities.HR;
@@ -2036,6 +2037,8 @@ END $$;
     public static async Task SeedDemoAsync(AppDbContext db, CancellationToken ct = default)
     {
         await using var transaction = db.Database.IsRelational() ? await db.Database.BeginTransactionAsync(ct) : null;
+        if (db.Database.IsNpgsql())
+            await db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(72126351);", ct);
         await SeedDemoCoreAsync(db, ct);
         if (transaction != null) await transaction.CommitAsync(ct);
     }
@@ -2051,6 +2054,168 @@ END $$;
             // A complete scenario is committed atomically. Preserve subsequent demo edits and dates.
             if (await db.Tenants.IgnoreQueryFilters().AnyAsync(t => t.Id == tenantId, ct)) continue;
             await SeedScenarioAsync(db, scenario, index + 1, tenantId, ct);
+        }
+        await db.SaveChangesAsync(ct);
+        await SeedDemoReceivingAsync(db, ct);
+    }
+
+    private static async Task SeedDemoReceivingAsync(AppDbContext db, CancellationToken ct)
+    {
+        const string tenantId = "thviet-demo-pro";
+        const string supplierCode = "DM-PRO-NHAP-B";
+        // Both versions of the receiving demo use this supplier code as their completion marker.
+        if (await db.Suppliers.IgnoreQueryFilters().AnyAsync(s => s.TenantId == tenantId && s.Code == supplierCode, ct))
+            return;
+
+        var branches = await db.Branches.IgnoreQueryFilters()
+            .Where(b => b.TenantId == tenantId && !b.IsDeleted && b.IsActive &&
+                (b.BranchCode == "DEMO-pro-01" || b.BranchCode == "DEMO-pro-02"))
+            .OrderBy(b => b.BranchCode).ToListAsync(ct);
+        var receiverIds = new[] { "demo-pro-1-2", "demo-pro-2-2" };
+        var ownerId = "demo-owner-pro";
+        var userIds = receiverIds.Append(ownerId).ToArray();
+        if (branches.Count != 2 || await db.Users.IgnoreQueryFilters()
+            .CountAsync(u => userIds.Contains(u.Id) && !u.IsDeleted && u.IsActive, ct) != userIds.Length)
+            return;
+
+        var supplierA = await db.Suppliers.IgnoreQueryFilters().SingleOrDefaultAsync(
+            s => s.TenantId == tenantId && s.Code == "DM-pro-NCC" && !s.IsDeleted, ct);
+        var products = await db.Products.IgnoreQueryFilters().Include(p => p.Units)
+            .Where(p => p.TenantId == tenantId && !p.IsDeleted &&
+                (p.ProductCode == "DM-pro-SP-02" || p.ProductCode == "DM-pro-SP-03" || p.ProductCode == "DM-pro-SP-04"))
+            .ToDictionaryAsync(p => p.ProductCode, ct);
+        if (supplierA == null || products.Count != 3)
+            return;
+
+        var supplierB = new Supplier {
+            TenantId = tenantId, Code = supplierCode, Name = "Thực phẩm Demo",
+            Phone = "0902000002", Email = "ncc-b@demo.thviet.example"
+        };
+        db.Suppliers.Add(supplierB);
+        var assignedBranches = await db.SupplierBranchAssignments.IgnoreQueryFilters()
+            .Where(a => a.TenantId == tenantId && a.SupplierId == supplierA.Id)
+            .Select(a => a.BranchId).ToListAsync(ct);
+        foreach (var branch in branches.Where(b => !assignedBranches.Contains(b.Id)))
+            db.SupplierBranchAssignments.Add(new SupplierBranchAssignment {
+                TenantId = tenantId, BranchId = branch.Id, SupplierId = supplierA.Id
+            });
+        db.SupplierBranchAssignments.Add(new SupplierBranchAssignment {
+            TenantId = tenantId, BranchId = branches[0].Id, SupplierId = supplierB.Id,
+            DeliveryDaysJson = "[\"Mon\",\"Wed\",\"Fri\"]"
+        });
+
+        var milk = products["DM-pro-SP-02"];
+        var water = products["DM-pro-SP-04"];
+        var noodles = products["DM-pro-SP-03"];
+        var carton = milk.Units.FirstOrDefault(u => u.UnitName == "Thùng" && !u.IsDeleted);
+        if (carton == null)
+        {
+            carton = new ProductUnit(milk.Id, "Thùng", 12m, milk.SellingPrice * 12m, isPurchaseUnit: true) { TenantId = tenantId };
+            db.ProductUnits.Add(carton);
+        }
+        var cartonCost = (milk.CostPrice ?? 25000m) * carton.ConversionRate;
+        var existingLinks = await db.SupplierProducts.IgnoreQueryFilters()
+            .Where(link => link.TenantId == tenantId && (link.ProductId == milk.Id ||
+                (link.SupplierId == supplierA.Id && link.ProductId == water.Id))).ToListAsync(ct);
+        foreach (var (supplier, product, unit, code, price) in new[] {
+            (supplierA, milk, (ProductUnit?)carton, "SUA-12", cartonCost),
+            (supplierB, milk, carton, "SUA-12", cartonCost * 1.04m),
+            (supplierA, water, water.Units.FirstOrDefault(u => u.IsBaseUnit && !u.IsDeleted), "NUOC", water.CostPrice ?? 2500m),
+            (supplierB, noodles, noodles.Units.FirstOrDefault(u => u.IsBaseUnit && !u.IsDeleted), "MI", noodles.CostPrice ?? 3000m) })
+        {
+            if (unit == null || existingLinks.Any(link => link.SupplierId == supplier.Id && link.ProductId == product.Id))
+                continue;
+
+            db.SupplierProducts.Add(new SupplierProduct {
+                TenantId = tenantId, SupplierId = supplier.Id, ProductId = product.Id, SupplierProductCode = code,
+                DeliveryUoM = unit.UnitName, DeliveryUomId = unit.Id, ConversionRate = unit.ConversionRate,
+                AgreedWholesalePrice = price, IsPrimarySupplier = supplier == supplierA && !existingLinks.Any(
+                    link => link.ProductId == product.Id && link.IsPrimarySupplier && !link.IsDeleted),
+                MinimumOrderQuantity = product == milk ? 1 : 5,
+                Status = product == water ? SupplierProductStatus.Inactive : SupplierProductStatus.Active
+            });
+        }
+
+        var branchIds = branches.Select(b => b.Id).ToArray();
+        var milkAllocations = await db.BranchProducts.IgnoreQueryFilters()
+            .Where(bp => bp.TenantId == tenantId && bp.ProductId == milk.Id && branchIds.Contains(bp.BranchId) &&
+                !bp.IsDeleted && bp.AllowedSupplierIdsJson == null).ToListAsync(ct);
+        var allowedSuppliers = existingLinks.Where(link => link.ProductId == milk.Id && !link.IsDeleted)
+            .Select(link => link.SupplierId).Append(supplierA.Id);
+        foreach (var allocation in milkAllocations)
+            allocation.SetAllowedSupplierIds(allowedSuppliers);
+
+        var now = DateTime.UtcNow;
+        var today = OrderMatrixRules.GetVietnamNow().Date;
+        var draftDelivery = today.AddDays(Math.Max(1, supplierA.CutoffDayOffset + 1));
+        if (draftDelivery.DayOfWeek == DayOfWeek.Sunday)
+            draftDelivery = draftDelivery.AddDays(1);
+        for (var i = 0; i < branches.Count; i++)
+        {
+            var branch = branches[i];
+
+            foreach (var (status, offset) in new[] { ("DRAFT", 0), ("PENDING_APPROVAL", 1), ("APPROVED", 0), ("COMPLETED", -2) })
+            {
+                var isDraft = status == "DRAFT";
+                var isCompleted = status == "COMPLETED";
+                var isApproved = status == "APPROVED" || isCompleted;
+                var baseCode = $"DM-PRO-NHAP-{i + 1}-{status}";
+                var delivery = (isApproved ? today : draftDelivery).AddDays(offset);
+                if (!isApproved && delivery.DayOfWeek == DayOfWeek.Sunday)
+                    delivery = delivery.AddDays(1);
+                var receiptTime = isCompleted ? now.AddDays(-2) : now;
+                var quantity = isDraft ? 3m : 2m;
+                var price = cartonCost;
+                var po = new PurchaseOrder {
+                    TenantId = tenantId, Code = baseCode, BranchId = branch.Id, SupplierId = supplierA.Id,
+                    Status = status, DeliveryDate = isDraft ? null : delivery, TotalQty = quantity, TotalAmount = price * quantity,
+                    CreatedByRole = isDraft ? "STAFF" : "STORE_OWNER", CreatedAt = isDraft ? now : receiptTime.AddHours(-2),
+                    OrderedAtUtc = isDraft ? null : receiptTime.AddHours(-2),
+                    SubmittedByUserId = isDraft ? null : receiverIds[i], SubmittedAtUtc = isDraft ? null : receiptTime.AddHours(-2),
+                    ApprovedByUserId = isApproved ? ownerId : null, ApprovedAtUtc = isApproved ? receiptTime.AddHours(-1) : null,
+                    SupplierCodeSnapshot = supplierA.Code, SupplierNameSnapshot = supplierA.Name, SupplierEmailSnapshot = supplierA.Email,
+                    StoreCodeSnapshot = branch.BranchCode, StoreNameSnapshot = branch.Name, StoreAddressSnapshot = branch.Address
+                };
+                var detail = new PurchaseOrderDetail {
+                    TenantId = tenantId, PurchaseOrderId = po.Id, ProductId = milk.Id, DeliveryDate = delivery,
+                    EmployeeQty = 3m, StoreQty = isDraft ? null : quantity, IsOwnerAdjusted = !isDraft, FinalQty = quantity,
+                    OrderedQty = isDraft ? null : quantity, ReceivedQty = isCompleted ? quantity : 0m,
+                    IsClosed = isCompleted, UnitPrice = price, LineAmount = po.TotalAmount, DeliveryUoM = carton.UnitName,
+                    ProductCodeSnapshot = milk.ProductCode, ProductNameSnapshot = milk.Name, PurchaseUnitNameSnapshot = carton.UnitName
+                };
+                po.Details.Add(detail);
+                db.PurchaseOrders.Add(po);
+                if (!isApproved)
+                    continue;
+
+                var receipt = new GoodsReceipt {
+                    TenantId = tenantId, Code = baseCode + "-GRN", PurchaseOrderId = po.Id,
+                    BranchId = branch.Id, SupplierId = supplierA.Id, ReceiverUserId = receiverIds[i],
+                    Status = isCompleted ? "COMPLETED" : "DRAFT", ReceivedAtUtc = receiptTime, CreatedAt = receiptTime,
+                    ConfirmedAtUtc = isCompleted ? receiptTime : null, ConfirmedByUserId = isCompleted ? receiverIds[i] : null,
+                    SubTotal = po.TotalAmount, GrandTotal = po.TotalAmount, PaymentMethod = "CASH", CreateApOnConfirm = false
+                };
+                var line = new GoodsReceiptLine {
+                    TenantId = tenantId, GoodsReceiptId = receipt.Id, ProductId = milk.Id, PurchaseOrderDetailId = detail.Id,
+                    OrderedQty = quantity, DeliveredQty = quantity, AcceptedQty = quantity,
+                    UnitPrice = price, LineAmount = po.TotalAmount, PurchaseUnitCost = price,
+                    BatchCode = baseCode + "-LOT", ManufactureDate = receiptTime.Date.AddDays(-3),
+                    ExpiryDate = receiptTime.Date.AddDays(isCompleted ? 30 : 45), CreatedAt = receiptTime
+                };
+                if (isCompleted)
+                {
+                    var stock = new BranchStock {
+                        TenantId = tenantId, BranchId = branch.Id, SupplierId = supplierA.Id, ProductId = milk.Id,
+                        BatchCode = line.BatchCode, ManufactureDate = line.ManufactureDate, ExpiryDate = line.ExpiryDate,
+                        QuantityOnHand = quantity * carton.ConversionRate, LandedCostPerUnit = price / carton.ConversionRate,
+                        CreatedAt = receiptTime
+                    };
+                    db.BranchStocks.Add(stock);
+                    line.BranchStockId = stock.Id;
+                }
+                receipt.Lines.Add(line);
+                db.GoodsReceipts.Add(receipt);
+            }
         }
         await db.SaveChangesAsync(ct);
     }
@@ -2205,11 +2370,14 @@ END $$;
             }
         }
         var supplier = new Supplier { TenantId = tenantId, Code = "DM-" + tag + "-NCC", Name = "Nhà phân phối Demo Việt", Phone = "0902000000" };
+        if (tag == "pro")
+            supplier.Email = "ncc-a@demo.thviet.example";
         db.Suppliers.Add(supplier);
         foreach (var (branch, index) in branches.Select((b, i) => (b, i + 1)))
         {
             db.FinanceAccounts.Add(new FinanceAccount { TenantId = tenantId, BranchId = branch.Id, AccountType = FinanceAccountType.Till, AccountName = "Quỹ tiền mặt demo" });
-            foreach (var status in new[] { "PENDING_APPROVAL", "APPROVED" })
+            var standalonePoStatuses = tag == "pro" ? Array.Empty<string>() : new[] { "PENDING_APPROVAL", "APPROVED" };
+            foreach (var status in standalonePoStatuses)
             {
                 var po = new PurchaseOrder { TenantId = tenantId, BranchId = branch.Id, SupplierId = supplier.Id,
                     Code = $"DM-{tag}-PO-{index}-{status}", Status = status, OrderedAtUtc = now, DeliveryDate = now.AddDays(1), TotalQty = 20, TotalAmount = 500000 };
