@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using MT_GRMS.Application.Auth;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Application.Inventory;
 using MT_GRMS.Domain.Entities.Inventory;
@@ -28,6 +29,7 @@ public class SupplierReturnService : ISupplierReturnService
     private readonly ISupplierOrderEmailSender? _emailSender;
     private readonly IRepository<Package>? _packages;
     private readonly IRepository<BranchStock>? _stocks;
+    private readonly IUserRepository? _userRepository;
 
     public SupplierReturnService(
         ISupplierReturnRepository repository,
@@ -37,7 +39,8 @@ public class SupplierReturnService : ISupplierReturnService
         IUnitOfWork unitOfWork,
         ISupplierOrderEmailSender? emailSender = null,
         IRepository<Package>? packages = null,
-        IRepository<BranchStock>? stocks = null)
+        IRepository<BranchStock>? stocks = null,
+        IUserRepository? userRepository = null)
     {
         _repository = repository;
         _purchaseOrderRepository = purchaseOrderRepository;
@@ -47,6 +50,7 @@ public class SupplierReturnService : ISupplierReturnService
         _emailSender = emailSender;
         _packages = packages;
         _stocks = stocks;
+        _userRepository = userRepository;
     }
 
     public SupplierReturnService(
@@ -88,7 +92,8 @@ public class SupplierReturnService : ISupplierReturnService
             catch { }
         }
 
-        return MapToDetailDto(entity, returnableLines);
+        var resolvedHandedOverBy = await ResolveDisplayNameIfUserIdAsync(entity.HandedOverBy, cancellationToken);
+        return MapToDetailDto(entity, returnableLines, resolvedHandedOverBy);
     }
 
     public async Task<List<EligibleGrnLookupDto>> GetEligibleGrnsAsync(
@@ -435,7 +440,9 @@ public class SupplierReturnService : ISupplierReturnService
         }
 
         entity.HandedOverAt = DateTime.UtcNow;
-        entity.HandedOverBy = command.HandedOverBy ?? "Nhân viên kho";
+        entity.HandedOverBy = !string.IsNullOrWhiteSpace(command.HandedOverBy)
+            ? command.HandedOverBy.Trim()
+            : await ResolveCurrentActorDisplayNameAsync("Nhân viên kho", cancellationToken);
         entity.HandoverNote = command.Notes;
         entity.TotalHandedOverQty = totalHandedOver;
 
@@ -1034,9 +1041,52 @@ public class SupplierReturnService : ISupplierReturnService
     private static List<string> ParseJsonList(string? json) =>
         SupplierReturnPolicyRules.ParseJsonList(json);
 
+    private async Task<string> ResolveCurrentActorDisplayNameAsync(string fallback, CancellationToken ct)
+    {
+        if (_userRepository != null)
+        {
+            var rawId = !string.IsNullOrWhiteSpace(_tenantContext.CurrentRawUserId)
+                ? _tenantContext.CurrentRawUserId.Trim()
+                : (_tenantContext.CurrentUserId != Guid.Empty ? _tenantContext.CurrentUserId.ToString() : null);
+            if (!string.IsNullOrWhiteSpace(rawId))
+            {
+                var user = await _userRepository.GetByIdAsync(rawId, ct);
+                if (user != null)
+                {
+                    if (!string.IsNullOrWhiteSpace(user.FullName)) return user.FullName.Trim();
+                    if (!string.IsNullOrWhiteSpace(user.UserName)) return user.UserName.Trim();
+                }
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(_tenantContext.CurrentUserName) && !Guid.TryParse(_tenantContext.CurrentUserName.Trim(), out _))
+            return _tenantContext.CurrentUserName.Trim();
+
+        return fallback;
+    }
+
+    private async Task<string?> ResolveDisplayNameIfUserIdAsync(string? value, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return value;
+        var trimmed = value.Trim();
+        if (_userRepository == null) return trimmed;
+
+        var looksLikeUserId = Guid.TryParse(trimmed, out _)
+            || trimmed.StartsWith("usr_", StringComparison.OrdinalIgnoreCase)
+            || trimmed.StartsWith("user-", StringComparison.OrdinalIgnoreCase);
+        if (!looksLikeUserId) return trimmed;
+
+        var user = await _userRepository.GetByIdAsync(trimmed, ct);
+        if (user == null) return trimmed;
+        if (!string.IsNullOrWhiteSpace(user.FullName)) return user.FullName.Trim();
+        if (!string.IsNullOrWhiteSpace(user.UserName)) return user.UserName.Trim();
+        return string.IsNullOrWhiteSpace(user.Email) ? trimmed : user.Email.Trim();
+    }
+
     private static SupplierReturnDetailDto MapToDetailDto(
         SupplierReturn entity,
-        List<GrnReturnableLineDto>? returnableLines = null)
+        List<GrnReturnableLineDto>? returnableLines = null,
+        string? handedOverByOverride = null)
     {
         return new SupplierReturnDetailDto(
             entity.Id,
@@ -1063,7 +1113,7 @@ public class SupplierReturnService : ISupplierReturnService
             entity.SubmittedAt,
             entity.RespondedAt,
             entity.HandedOverAt,
-            entity.HandedOverBy,
+            handedOverByOverride ?? entity.HandedOverBy,
             entity.Lines.Select(l =>
             {
                 var source = returnableLines?.FirstOrDefault(rl =>

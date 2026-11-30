@@ -76,7 +76,11 @@ public class CatalogService : ICatalogService
 
         if (activeUnits.Count > 0)
         {
-            unitPrices.AddRange(activeUnits.Where(u => !u.IsBaseUnit).Select(u => new ProductUnitResponse
+            unitPrices.AddRange(activeUnits
+                .Where(u => !u.IsBaseUnit)
+                .OrderBy(u => u.ConversionRate)
+                .ThenBy(u => u.UnitName)
+                .Select(u => new ProductUnitResponse
             {
                 Id = u.Id,
                 ProductId = u.ProductId,

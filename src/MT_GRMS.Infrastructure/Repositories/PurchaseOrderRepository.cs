@@ -545,6 +545,8 @@ public class PurchaseOrderRepository : IPurchaseOrderRepository
         var query = _context.PurchaseOrders
             .Include(po => po.Branch)
             .Include(po => po.Supplier)
+            .Include(po => po.SubmittedByUser)
+            .Include(po => po.ApprovedByUser)
             .Include(po => po.Details)
                 .ThenInclude(d => d.Product)
             .Where(po => !po.IsDeleted && po.Status != "DRAFT")
@@ -612,6 +614,8 @@ public class PurchaseOrderRepository : IPurchaseOrderRepository
         return await _context.PurchaseOrders
             .Include(po => po.Branch)
             .Include(po => po.Supplier)
+            .Include(po => po.SubmittedByUser)
+            .Include(po => po.ApprovedByUser)
             .Include(po => po.Details)
                 .ThenInclude(d => d.Product)
             .FirstOrDefaultAsync(po => po.Id == id, cancellationToken);

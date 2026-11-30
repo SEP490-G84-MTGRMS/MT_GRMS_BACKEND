@@ -71,16 +71,24 @@ public class SupplierDirectVisitService : ISupplierDirectVisitService
             .OrderBy(b => b.CreatedAt)
             .ToListAsync(cancellationToken);
 
-        var isSingleBranch = activeBranches.Count == 1;
-        var singleBranch = isSingleBranch ? activeBranches[0] : null;
-
-        if (singleBranch != null)
+        List<Branch> accessibleBranches;
+        if (BranchScopeGuard.IsBranchScopedEmployee(_tenantContext))
         {
-            BranchScopeGuard.EnsureCanAccessBranch(_tenantContext, singleBranch.Id);
+            var assignedBranchId = BranchScopeGuard.ResolveEffectiveBranchId(_tenantContext, null);
+            accessibleBranches = assignedBranchId.HasValue
+                ? activeBranches.Where(b => b.Id == assignedBranchId.Value).ToList()
+                : new List<Branch>();
+        }
+        else
+        {
+            accessibleBranches = activeBranches;
         }
 
+        var isEligible = accessibleBranches.Count > 0;
+        var defaultBranch = accessibleBranches.FirstOrDefault();
+
         IReadOnlyList<SupplierVisitSupplierOptionDto> suppliers = Array.Empty<SupplierVisitSupplierOptionDto>();
-        if (isSingleBranch)
+        if (isEligible)
         {
             suppliers = await _db.Suppliers
                 .AsNoTracking()
@@ -99,13 +107,19 @@ public class SupplierDirectVisitService : ISupplierDirectVisitService
                 .ToListAsync(cancellationToken);
         }
 
+        var branchOptions = accessibleBranches
+            .Select(b => new SupplierVisitBranchOptionDto(b.Id, b.BranchCode, b.Name))
+            .ToList();
+
         return new SupplierVisitEligibilityDto(
-            isSingleBranch,
+            activeBranches.Count == 1,
             activeBranches.Count,
-            singleBranch?.Id,
-            singleBranch?.BranchCode ?? string.Empty,
-            singleBranch?.Name ?? string.Empty,
-            suppliers);
+            defaultBranch?.Id,
+            defaultBranch?.BranchCode ?? string.Empty,
+            defaultBranch?.Name ?? string.Empty,
+            suppliers,
+            branchOptions,
+            isEligible);
     }
 
     public async Task<SupplierVisitScopeDto> GetSupplierScopeAsync(
@@ -652,7 +666,7 @@ public class SupplierDirectVisitService : ISupplierDirectVisitService
                 .ToList();
 
             var nowUtc = DateTime.UtcNow;
-            var actorUserId = await ResolveValidActorUserIdAsync(ct);
+            var (actorUserId, actorFullName) = await ResolveValidActorAsync(ct);
             var usedBatchCodes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
             // Load tracked BranchStocks for this branch + supplier products
@@ -1037,9 +1051,9 @@ public class SupplierDirectVisitService : ISupplierDirectVisitService
                     TotalEstimatedAmount = totalReturnedBookValue,
                     SubmittedAt = nowUtc,
                     RespondedAt = nowUtc,
-                    SupplierConfirmedBy = actorUserId,
+                    SupplierConfirmedBy = actorFullName,
                     HandedOverAt = nowUtc,
-                    HandedOverBy = actorUserId,
+                    HandedOverBy = actorFullName,
                     HandoverNote = string.IsNullOrWhiteSpace(command.Note)
                         ? idempotencyTag
                         : $"{command.Note.Trim()} {idempotencyTag}",
@@ -1099,7 +1113,7 @@ public class SupplierDirectVisitService : ISupplierDirectVisitService
                     Amount = totalRestock,
                     Direction = 1,
                     BalanceAfter = runningDebt,
-                    CreatedByName = actorUserId,
+                    CreatedByName = actorFullName,
                     IdempotencyKey = $"{idempotencyBase}-INV",
                     ReferenceNo = command.ReferenceNo,
                     CreatedAt = nowUtc
@@ -1126,7 +1140,7 @@ public class SupplierDirectVisitService : ISupplierDirectVisitService
                     Amount = absAdj,
                     Direction = dir,
                     BalanceAfter = runningDebt,
-                    CreatedByName = actorUserId,
+                    CreatedByName = actorFullName,
                     IdempotencyKey = $"{idempotencyBase}-ADJ",
                     ReferenceNo = command.ReferenceNo,
                     CreatedAt = nowUtc
@@ -1164,7 +1178,7 @@ public class SupplierDirectVisitService : ISupplierDirectVisitService
                         Amount = settledAmount,
                         Direction = -1,
                         BalanceAfter = runningDebt,
-                        CreatedByName = actorUserId,
+                        CreatedByName = actorFullName,
                         IdempotencyKey = $"{idempotencyBase}-MARKER",
                         PaymentMethod = payMethodCode,
                         ReferenceNo = command.ReferenceNo,
@@ -1190,7 +1204,7 @@ public class SupplierDirectVisitService : ISupplierDirectVisitService
                         Amount = settledAmount,
                         Direction = 1,
                         BalanceAfter = runningDebt,
-                        CreatedByName = actorUserId,
+                        CreatedByName = actorFullName,
                         IdempotencyKey = $"{idempotencyBase}-MARKER",
                         PaymentMethod = payMethodCode,
                         ReferenceNo = command.ReferenceNo,
@@ -1571,6 +1585,7 @@ public class SupplierDirectVisitService : ISupplierDirectVisitService
         var activeBranches = await _db.Branches
             .AsNoTracking()
             .Where(b => b.TenantId == tenantId && !b.IsDeleted && b.IsActive)
+            .OrderBy(b => b.CreatedAt)
             .ToListAsync(cancellationToken);
 
         if (activeBranches.Count == 0)
@@ -1578,17 +1593,21 @@ public class SupplierDirectVisitService : ISupplierDirectVisitService
             throw new BusinessException("NO_ACTIVE_BRANCH", "Không tìm thấy chi nhánh hoạt động cho cửa hàng.");
         }
 
-        if (activeBranches.Count > 1)
-        {
-            throw new BusinessException(
-                "SINGLE_BRANCH_ONLY",
-                "Chức năng 'Sales NCC đến' chỉ áp dụng cho cửa hàng 1 chi nhánh. Chuỗi nhiều chi nhánh vui lòng dùng Order Matrix & Dispatch Hub.");
-        }
+        // Nhân viên bị khóa phạm vi về đúng chi nhánh phân công; Chủ cửa hàng chọn được mọi chi nhánh active
+        var effectiveBranchId = BranchScopeGuard.ResolveEffectiveBranchId(_tenantContext, requestedBranchId);
 
-        var branch = activeBranches[0];
-        if (requestedBranchId.HasValue && requestedBranchId.Value != Guid.Empty && requestedBranchId.Value != branch.Id)
+        Branch? branch;
+        if (effectiveBranchId.HasValue && effectiveBranchId.Value != Guid.Empty)
         {
-            throw new BusinessException("BRANCH_MISMATCH", "Chi nhánh yêu cầu không khớp với cửa hàng hiện tại.");
+            branch = activeBranches.FirstOrDefault(b => b.Id == effectiveBranchId.Value);
+            if (branch == null)
+            {
+                throw new BusinessException("BRANCH_MISMATCH", "Chi nhánh yêu cầu không tồn tại hoặc đã ngừng hoạt động.");
+            }
+        }
+        else
+        {
+            branch = activeBranches[0];
         }
 
         BranchScopeGuard.EnsureCanAccessBranch(_tenantContext, branch.Id);
@@ -1771,32 +1790,62 @@ public class SupplierDirectVisitService : ISupplierDirectVisitService
         return rows.ToDictionary(x => x.StockId, x => x.TotalWeight);
     }
 
-    private async Task<string> ResolveValidActorUserIdAsync(CancellationToken cancellationToken)
+    private async Task<(string UserId, string FullName)> ResolveValidActorAsync(CancellationToken cancellationToken)
     {
+        var candidateIds = new List<string>();
+        if (!string.IsNullOrWhiteSpace(_tenantContext.CurrentRawUserId))
+            candidateIds.Add(_tenantContext.CurrentRawUserId.Trim());
         if (_tenantContext.CurrentUserId != Guid.Empty)
-        {
-            var strId = _tenantContext.CurrentUserId.ToString();
-            if (await _goodsReceiptRepository.UserExistsAsync(strId, cancellationToken))
-                return strId;
-        }
+            candidateIds.Add(_tenantContext.CurrentUserId.ToString());
 
         var role = (_tenantContext.CurrentRole ?? string.Empty).Trim().ToUpperInvariant();
         var isStaff = role is "EMPLOYEE" or "STAFF" or "CASHIER";
-        var candidates = isStaff
+        candidateIds.AddRange(isStaff
             ? new[] { "usr_cashier", "user-cashier-001", "user-employee-001", "usr_store_owner", "user-owner-001" }
-            : new[] { "usr_store_owner", "user-owner-001", "usr_cashier", "user-cashier-001" };
+            : new[] { "usr_store_owner", "user-owner-001", "usr_cashier", "user-cashier-001" });
 
-        foreach (var id in candidates)
+        foreach (var id in candidateIds.Distinct(StringComparer.Ordinal))
         {
             if (await _goodsReceiptRepository.UserExistsAsync(id, cancellationToken))
-                return id;
+            {
+                var fullName = await ResolveActorDisplayNameAsync(id, cancellationToken);
+                return (id, fullName);
+            }
         }
 
-        var anyUser = await _db.Users.AsNoTracking().Select(u => u.Id).FirstOrDefaultAsync(cancellationToken);
-        if (!string.IsNullOrWhiteSpace(anyUser))
-            return anyUser;
+        var anyUser = await _db.Users.AsNoTracking()
+            .Select(u => new { u.Id, u.FullName, u.UserName, u.Email })
+            .FirstOrDefaultAsync(cancellationToken);
+        if (anyUser != null && !string.IsNullOrWhiteSpace(anyUser.Id))
+        {
+            var display = !string.IsNullOrWhiteSpace(anyUser.FullName)
+                ? anyUser.FullName.Trim()
+                : (!string.IsNullOrWhiteSpace(anyUser.UserName) ? anyUser.UserName.Trim() : anyUser.Email ?? "Hệ thống");
+            return (anyUser.Id, display);
+        }
 
         throw new BusinessException("ACTOR_USER_MISSING", "Không xác định được tài khoản người dùng hợp lệ để ghi sổ.");
+    }
+
+    private async Task<string> ResolveActorDisplayNameAsync(string userId, CancellationToken cancellationToken)
+    {
+        var user = await _db.Users.AsNoTracking()
+            .Where(u => u.Id == userId)
+            .Select(u => new { u.FullName, u.UserName, u.Email })
+            .FirstOrDefaultAsync(cancellationToken);
+
+        if (user != null)
+        {
+            if (!string.IsNullOrWhiteSpace(user.FullName)) return user.FullName.Trim();
+            if (!string.IsNullOrWhiteSpace(user.UserName)) return user.UserName.Trim();
+            if (!string.IsNullOrWhiteSpace(user.Email)) return user.Email.Trim();
+        }
+
+        var ctxName = _tenantContext.CurrentUserName;
+        if (!string.IsNullOrWhiteSpace(ctxName) && !Guid.TryParse(ctxName.Trim(), out _))
+            return ctxName.Trim();
+
+        return "Chủ cửa hàng";
     }
 
     private static string GenerateDistinctBatchCode(
