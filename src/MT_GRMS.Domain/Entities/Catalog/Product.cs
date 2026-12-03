@@ -34,6 +34,9 @@ public class Product : BaseTenantEntity
 
     public bool IsFavorite { get; set; } = false;
 
+    /// <summary>True nếu là hàng nguyên liệu phục vụ sản xuất/chế biến (BOM).</summary>
+    public bool IsRawMaterial { get; set; } = false;
+
     /// <summary>Cho phép chia khay / sơ chế (chỉ có ý nghĩa với SP cân kg).</summary>
     public bool AllowRepack { get; set; } = false;
 
@@ -117,4 +120,5 @@ public class Product : BaseTenantEntity
     // Navigations
     public Category? Category { get; set; }
     public ICollection<ProductUnit> Units { get; set; } = new List<ProductUnit>();
+    public ICollection<ProductComponent> Components { get; set; } = new List<ProductComponent>();
 }

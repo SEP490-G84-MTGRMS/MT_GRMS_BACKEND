@@ -13,11 +13,11 @@ using MT_GRMS.Infrastructure.Persistence;
 
 namespace MT_GRMS.Infrastructure.Repositories;
 
-public class BatchRepository : GenericRepository<Batch>, IBatchRepository
+public class BatchRepository : IBatchRepository
 {
     private readonly AppDbContext _appContext;
 
-    public BatchRepository(AppDbContext context) : base(context)
+    public BatchRepository(AppDbContext context)
     {
         _appContext = context;
     }
@@ -65,29 +65,6 @@ public class BatchRepository : GenericRepository<Batch>, IBatchRepository
                 .Where(s => supplierIds.Contains(s.Id))
                 .ToDictionaryAsync(s => s.Id, cancellationToken);
 
-        // DeliveryUoM theo (SupplierId, ProductId) — cùng logic ĐVT nhập màn sản phẩm cửa hàng
-        var deliveryUomBySupplierProduct = new Dictionary<(Guid SupplierId, Guid ProductId), string>();
-        if (supplierIds.Count > 0 && productIds.Count > 0)
-        {
-            var spRows = await _appContext.SupplierProducts.AsNoTracking()
-                .Where(sp => !sp.IsDeleted
-                    && supplierIds.Contains(sp.SupplierId)
-                    && productIds.Contains(sp.ProductId)
-                    && sp.DeliveryUoM != null
-                    && sp.DeliveryUoM != "")
-                .Select(sp => new { sp.SupplierId, sp.ProductId, sp.DeliveryUoM })
-                .ToListAsync(cancellationToken);
-
-            foreach (var row in spRows)
-            {
-                var key = (row.SupplierId, row.ProductId);
-                if (!deliveryUomBySupplierProduct.ContainsKey(key) && !string.IsNullOrWhiteSpace(row.DeliveryUoM))
-                {
-                    deliveryUomBySupplierProduct[key] = row.DeliveryUoM.Trim();
-                }
-            }
-        }
-
         var stockIds = stocks.Select(s => s.Id).ToList();
 
         var packageStats = await _appContext.Packages.AsNoTracking()
@@ -100,7 +77,15 @@ public class BatchRepository : GenericRepository<Batch>, IBatchRepository
 
         var grnByStockId = await _appContext.GoodsReceiptLines.AsNoTracking()
             .Where(l => l.BranchStockId != null && stockIds.Contains(l.BranchStockId.Value) && !l.IsDeleted)
-            .Select(l => new { StockId = l.BranchStockId!.Value, GrnId = l.GoodsReceiptId, GrnCode = l.GoodsReceipt!.Code, AcceptedQty = l.AcceptedQty })
+            .Select(l => new
+            {
+                StockId = l.BranchStockId!.Value,
+                GrnId = l.GoodsReceiptId,
+                GrnCode = l.GoodsReceipt!.Code,
+                AcceptedQty = l.AcceptedQty,
+                l.UnitName,
+                l.ConversionRate
+            })
             .ToListAsync(cancellationToken);
 
         var grnLookup = grnByStockId
@@ -111,14 +96,16 @@ public class BatchRepository : GenericRepository<Batch>, IBatchRepository
             .GroupBy(x => x.StockId)
             .ToDictionary(g => g.Key, g => g.Select(x => (Guid?)x.GrnId).FirstOrDefault());
 
+        var grnUnitLookup = grnByStockId
+            .GroupBy(x => x.StockId)
+            .ToDictionary(g => g.Key, g => g.Select(x => x.UnitName).FirstOrDefault(u => !string.IsNullOrWhiteSpace(u)));
+
         var initialQtyLookup = grnByStockId
             .GroupBy(x => x.StockId)
-            .ToDictionary(g => g.Key, g => g.Sum(x => x.AcceptedQty));
+            .ToDictionary(g => g.Key, g => g.Sum(x => x.AcceptedQty * (x.ConversionRate > 0 ? x.ConversionRate : 1m)));
 
         var allItems = new List<BatchListItemDto>();
 
-        // Nhóm 1 (Product.HasBatches == true): Hiển thị từng dòng BranchStock độc lập theo đúng Id (BAT-03),
-        // tránh gộp nhiều bản ghi dưới 1 representative.Id khiến FEFO/Repack/Stocktake thao tác thiếu.
         var batchManagedStocks = stocks
             .Where(bs => products.TryGetValue(bs.ProductId, out var p) && p.HasBatches);
 
@@ -126,19 +113,8 @@ public class BatchRepository : GenericRepository<Batch>, IBatchRepository
         {
             var grnCode = grnLookup.TryGetValue(stock.Id, out var code) ? code : null;
             var grnId = grnIdLookup.TryGetValue(stock.Id, out var gid) ? gid : (Guid?)null;
-            products.TryGetValue(stock.ProductId, out var lotProduct);
-            string? lotDeliveryUom = null;
-            if (stock.SupplierId.HasValue
-                && deliveryUomBySupplierProduct != null
-                && deliveryUomBySupplierProduct.TryGetValue((stock.SupplierId.Value, stock.ProductId), out var lotDu))
-            {
-                lotDeliveryUom = lotDu;
-            }
-            var (_, lotPurchaseToStockRate) = ResolveInboundUnitAndRate(lotDeliveryUom, lotProduct);
-            // AcceptedQty trên GRN theo ĐVT nhập → quy về ĐVT tồn (cùng hệ với QuantityOnHand).
-            var initQty = initialQtyLookup.TryGetValue(stock.Id, out var iq)
-                ? Math.Round(iq * lotPurchaseToStockRate, 3)
-                : stock.QuantityOnHand;
+            var grnUnit = grnUnitLookup.TryGetValue(stock.Id, out var u) ? u : null;
+            var initQty = initialQtyLookup.TryGetValue(stock.Id, out var iq) ? iq : stock.QuantityOnHand;
 
             decimal packagedQty = 0m;
             var packageCount = 0;
@@ -160,7 +136,7 @@ public class BatchRepository : GenericRepository<Batch>, IBatchRepository
                 initialQtyOverride: initQty,
                 packagedQty: packagedQty,
                 packageCount: packageCount,
-                deliveryUomBySupplierProduct: deliveryUomBySupplierProduct));
+                inboundUnitOverride: grnUnit));
         }
 
         // Nhóm 2 (Product.HasBatches == false): Gom nhóm (GroupBy) theo (BranchId, ProductId) thành 1 bản ghi duy nhất cho mỗi cửa hàng
@@ -180,20 +156,14 @@ public class BatchRepository : GenericRepository<Batch>, IBatchRepository
             var grnId = group
                 .Select(x => grnIdLookup.TryGetValue(x.Id, out var gid) ? gid : null)
                 .FirstOrDefault(g => g.HasValue);
-            products.TryGetValue(representative.ProductId, out var nonBatchProduct);
+            var grnUnit = group
+                .Select(x => grnUnitLookup.TryGetValue(x.Id, out var u) ? u : null)
+                .FirstOrDefault(u => !string.IsNullOrWhiteSpace(u));
             var nonBatchSupplierId = representative.SupplierId
                 ?? group.Select(x => x.SupplierId).FirstOrDefault(s => s.HasValue);
-            string? nonBatchDeliveryUom = null;
-            if (nonBatchSupplierId.HasValue
-                && deliveryUomBySupplierProduct != null
-                && deliveryUomBySupplierProduct.TryGetValue((nonBatchSupplierId.Value, representative.ProductId), out var nonBatchDu))
-            {
-                nonBatchDeliveryUom = nonBatchDu;
-            }
-            var (_, nonBatchPurchaseToStockRate) = ResolveInboundUnitAndRate(nonBatchDeliveryUom, nonBatchProduct);
             var initQty = group.Sum(x =>
                 initialQtyLookup.TryGetValue(x.Id, out var iq)
-                    ? Math.Round(iq * nonBatchPurchaseToStockRate, 3)
+                    ? iq
                     : x.QuantityOnHand);
 
             var mergedNonBatchStock = new BranchStock
@@ -239,7 +209,7 @@ public class BatchRepository : GenericRepository<Batch>, IBatchRepository
                 initialQtyOverride: initQty,
                 packagedQty: packagedQty,
                 packageCount: packageCount,
-                deliveryUomBySupplierProduct: deliveryUomBySupplierProduct));
+                inboundUnitOverride: grnUnit));
         }
 
         var kpiSummary = new BatchKpiSummaryDto(
@@ -342,22 +312,6 @@ public class BatchRepository : GenericRepository<Batch>, IBatchRepository
                 ? new Dictionary<Guid, Domain.Entities.Supplier.Supplier> { [supplier.Id] = supplier }
                 : new Dictionary<Guid, Domain.Entities.Supplier.Supplier>();
 
-            var deliveryUomBySupplierProduct = new Dictionary<(Guid SupplierId, Guid ProductId), string>();
-            if (branchStock.SupplierId.HasValue)
-            {
-                var deliveryUom = await _appContext.SupplierProducts.AsNoTracking()
-                    .Where(sp => !sp.IsDeleted
-                        && sp.SupplierId == branchStock.SupplierId.Value
-                        && sp.ProductId == branchStock.ProductId)
-                    .Select(sp => sp.DeliveryUoM)
-                    .FirstOrDefaultAsync(cancellationToken);
-                if (!string.IsNullOrWhiteSpace(deliveryUom))
-                {
-                    deliveryUomBySupplierProduct[(branchStock.SupplierId.Value, branchStock.ProductId)] =
-                        deliveryUom.Trim();
-                }
-            }
-
             var isBatchManaged = product?.HasBatches == true;
             if (!isBatchManaged)
             {
@@ -372,7 +326,14 @@ public class BatchRepository : GenericRepository<Batch>, IBatchRepository
 
             var grnInfo = await _appContext.GoodsReceiptLines.AsNoTracking()
                 .Where(l => l.BranchStockId == branchStock.Id && !l.IsDeleted)
-                .Select(l => new { l.GoodsReceiptId, Code = l.GoodsReceipt!.Code, l.AcceptedQty })
+                .Select(l => new
+                {
+                    l.GoodsReceiptId,
+                    Code = l.GoodsReceipt!.Code,
+                    l.AcceptedQty,
+                    l.UnitName,
+                    l.ConversionRate
+                })
                 .FirstOrDefaultAsync(cancellationToken);
 
             var activePackages = await _appContext.Packages.AsNoTracking()
@@ -391,25 +352,13 @@ public class BatchRepository : GenericRepository<Batch>, IBatchRepository
                 grnInfo?.Code,
                 isBatchManaged,
                 originalGrnId: grnInfo?.GoodsReceiptId,
-                initialQtyOverride: grnInfo?.AcceptedQty,
+                initialQtyOverride: grnInfo != null ? Math.Round(grnInfo.AcceptedQty * (grnInfo.ConversionRate > 0 ? grnInfo.ConversionRate : 1m), 3) : null,
                 packagedQty: packagedQty,
                 packageCount: packageCount,
-                deliveryUomBySupplierProduct: deliveryUomBySupplierProduct);
+                inboundUnitOverride: grnInfo?.UnitName);
         }
 
         return null;
-    }
-
-    /// <summary>
-    /// Deprecated: không tạo tồn live. Chỉ còn để tương thích chữ ký; caller phải ném BusinessException.
-    /// Không ghi StockOnHands.
-    /// </summary>
-    public Task<Batch> AddBatchAsync(
-        Batch batch,
-        CancellationToken cancellationToken = default)
-    {
-        throw new InvalidOperationException(
-            "API tạo Batch/StockOnHand legacy đã tắt. Tồn live chỉ qua BranchStocks (nhập kho GRN).");
     }
 
     public async Task<IReadOnlyList<ExpiryAlertDto>> GetNearExpiryBatchesAsync(
@@ -538,7 +487,7 @@ public class BatchRepository : GenericRepository<Batch>, IBatchRepository
         decimal? initialQtyOverride = null,
         decimal packagedQty = 0m,
         int packageCount = 0,
-        IReadOnlyDictionary<(Guid SupplierId, Guid ProductId), string>? deliveryUomBySupplierProduct = null)
+        string? inboundUnitOverride = null)
     {
         products.TryGetValue(bs.ProductId, out var product);
         branches.TryGetValue(bs.BranchId, out var branch);
@@ -580,16 +529,8 @@ public class BatchRepository : GenericRepository<Batch>, IBatchRepository
             ? "—"
             : bs.BatchCode!;
 
-        string? deliveryUom = null;
-        if (bs.SupplierId.HasValue
-            && deliveryUomBySupplierProduct != null
-            && deliveryUomBySupplierProduct.TryGetValue((bs.SupplierId.Value, bs.ProductId), out var du))
-        {
-            deliveryUom = du;
-        }
-
         var stockUnit = string.IsNullOrWhiteSpace(product?.BaseUnit) ? "Cái" : product!.BaseUnit.Trim();
-        var (purchaseUnit, purchaseToStockRate) = ResolveInboundUnitAndRate(deliveryUom, product);
+        var (purchaseUnit, purchaseToStockRate) = ResolveInboundUnitAndRate(inboundUnitOverride, product);
 
         return new BatchListItemDto(
             Id: bs.Id,

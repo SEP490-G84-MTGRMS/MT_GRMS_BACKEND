@@ -92,7 +92,6 @@ public class PnLAndTaxCogsAccuracyTests
                     Id = Guid.NewGuid(),
                     TenantId = tenant.CurrentTenantId,
                     ProductId = productId,
-                    OrderedQty = 10m,
                     DeliveredQty = 10m,
                     AcceptedQty = 10m,
                     UnitPrice = 200_000m,
@@ -122,7 +121,6 @@ public class PnLAndTaxCogsAccuracyTests
                     Id = Guid.NewGuid(),
                     TenantId = tenant.CurrentTenantId,
                     ProductId = productId,
-                    OrderedQty = 10m,
                     DeliveredQty = 10m,
                     AcceptedQty = 10m,
                     UnitPrice = 500_000m,
@@ -529,7 +527,7 @@ public class PnLAndTaxCogsAccuracyTests
             InvoiceNo = null,
             Lines = new List<GoodsReceiptLine>
             {
-                new() { Id = Guid.NewGuid(), TenantId = tenant.CurrentTenantId, ProductId = prodId, AcceptedQty = 10m, DeliveredQty = 10m, OrderedQty = 10m }
+                new() { Id = Guid.NewGuid(), TenantId = tenant.CurrentTenantId, ProductId = prodId, AcceptedQty = 10m, DeliveredQty = 10m }
             }
         };
 

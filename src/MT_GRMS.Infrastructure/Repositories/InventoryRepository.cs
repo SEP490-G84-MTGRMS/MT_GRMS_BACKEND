@@ -107,26 +107,6 @@ public class InventoryRepository : IInventoryRepository
         var productById = products.ToDictionary(p => p.Id);
         productIds = products.Select(p => p.Id).ToList();
 
-        // DeliveryUoM theo product (ưu tiên NCC chính) — cùng logic DVN màn SP cửa hàng / lô
-        var deliveryUomByProductId = new Dictionary<Guid, string>();
-        if (productIds.Count > 0)
-        {
-            var spRows = await _appContext.SupplierProducts.AsNoTracking()
-                .Where(sp => !sp.IsDeleted
-                    && productIds.Contains(sp.ProductId)
-                    && sp.DeliveryUoM != null
-                    && sp.DeliveryUoM != "")
-                .Select(sp => new { sp.ProductId, sp.DeliveryUoM, sp.IsPrimarySupplier })
-                .ToListAsync(cancellationToken);
-
-            foreach (var g in spRows.GroupBy(x => x.ProductId))
-            {
-                var pick = g.FirstOrDefault(x => x.IsPrimarySupplier) ?? g.First();
-                if (!string.IsNullOrWhiteSpace(pick.DeliveryUoM))
-                    deliveryUomByProductId[g.Key] = pick.DeliveryUoM.Trim();
-            }
-        }
-
         var branchStocks = productIds.Count == 0
             ? new List<BranchStock>()
             : await _appContext.BranchStocks.AsNoTracking()
@@ -138,58 +118,9 @@ public class InventoryRepository : IInventoryRepository
                 .ToListAsync(cancellationToken);
         var packageWeights = await GetActivePackageWeightsAsync(tenantId, branchStocks.Select(s => s.Id).ToList(), cancellationToken);
 
-        var pendingReturnLines = productIds.Count == 0
-            ? new List<(Guid BranchId, Guid ProductId, decimal RequestedQty)>()
-            : (await _appContext.SupplierReturnLines.AsNoTracking()
-                .Where(l => l.TenantId == tenantId && productIds.Contains(l.ProductId) &&
-                            l.SupplierReturn != null &&
-                            branchIds.Contains(l.SupplierReturn.BranchId) &&
-                            (l.SupplierReturn.Status == "PENDING_SUPPLIER" || l.SupplierReturn.Status == "APPROVED"))
-                .Select(l => new { l.SupplierReturn!.BranchId, l.ProductId, l.RequestedQty })
-                .ToListAsync(cancellationToken))
-                .Select(x => (x.BranchId, x.ProductId, x.RequestedQty))
-                .ToList();
-
-        // Đang đặt = remaining trên PO mở (APPROVED/CONFIRMED/DISPATCHED/SENT), line chưa đóng.
-        var onOrderByPair = new Dictionary<(Guid BranchId, Guid ProductId), decimal>();
-        if (productIds.Count > 0 && branchIds.Count > 0)
-        {
-            var openPoLines = await (
-                from d in _appContext.PurchaseOrderDetails.AsNoTracking()
-                join po in _appContext.PurchaseOrders.AsNoTracking() on d.PurchaseOrderId equals po.Id
-                where d.TenantId == tenantId
-                      && !d.IsDeleted
-                      && !d.IsClosed
-                      && !po.IsDeleted
-                      && (po.Status == "APPROVED"
-                          || po.Status == "CONFIRMED"
-                          || po.Status == "DISPATCHED"
-                          || po.Status == "SENT")
-                      && branchIds.Contains(po.BranchId)
-                      && productIds.Contains(d.ProductId)
-                select new
-                {
-                    po.BranchId,
-                    d.ProductId,
-                    d.OrderedQty,
-                    d.FinalQty,
-                    d.ReceivedQty,
-                    d.IsClosed
-                }
-            ).ToListAsync(cancellationToken);
-
-            onOrderByPair = openPoLines
-                .GroupBy(x => (x.BranchId, x.ProductId))
-                .ToDictionary(
-                    g => g.Key,
-                    g => g.Sum(x => InventoryOnOrder.LineRemaining(
-                        x.OrderedQty, x.FinalQty, x.ReceivedQty, x.IsClosed)));
-        }
-
         var allItems = new List<InventoryStockItemDto>();
         var branchById = branches.ToDictionary(b => b.Id);
         var stocksByPair = branchStocks.ToLookup(s => (s.BranchId, s.ProductId));
-        var pendingReturnsByPair = pendingReturnLines.ToLookup(l => (l.BranchId, l.ProductId));
 
         foreach (var pair in catalogPairs)
         {
@@ -207,9 +138,8 @@ public class InventoryRepository : IInventoryRepository
                 .Where(s => s.ExpiryDate.HasValue && s.ExpiryDate.Value.Date < now)
                 .Sum(s => s.QuantityOnHand);
             var availableQty = stocks.Sum(s => BranchStockAvailability.GetSellableAvailable(s, now, packageWeights.GetValueOrDefault(s.Id)));
-            var pendingQty = pendingReturnsByPair[(branch.Id, product.Id)]
-                .Sum(l => l.RequestedQty);
-            onOrderByPair.TryGetValue((branch.Id, product.Id), out var onOrderQty);
+            var pendingQty = 0m;
+            var onOrderQty = 0m;
 
             var minStock = product.MinStock > 0 ? product.MinStock : 10;
             var weightedCost = physicalQty > 0
@@ -235,10 +165,9 @@ public class InventoryRepository : IInventoryRepository
             else if (batchDtos.Any(b => b.DaysLeft.HasValue && b.DaysLeft.Value <= 30 && b.QuantityOnHand > 0)) status = "NEAR_EXPIRY";
             else status = "OK";
 
-            deliveryUomByProductId.TryGetValue(product.Id, out var deliveryUom);
             var stockUnit = string.IsNullOrWhiteSpace(product.BaseUnit) ? "Cái" : product.BaseUnit.Trim();
-            var purchaseToStockRate = ResolvePurchaseToStockRate(deliveryUom, product);
-            var onOrderStockQty = Math.Round(onOrderQty * purchaseToStockRate, 3);
+            var purchaseToStockRate = ResolvePurchaseToStockRate(null, product);
+            var onOrderStockQty = 0m;
 
             allItems.Add(new InventoryStockItemDto(
                 ProductId: product.Id,
@@ -369,11 +298,13 @@ public class InventoryRepository : IInventoryRepository
     private async Task<Dictionary<Guid, decimal>> GetActivePackageWeightsAsync(string tenantId, List<Guid> stockIds, CancellationToken ct)
     {
         if (stockIds.Count == 0) return new Dictionary<Guid, decimal>();
-        return await _appContext.Packages.AsNoTracking()
+        var rows = await _appContext.Packages.AsNoTracking()
             .Where(p => p.TenantId == tenantId && stockIds.Contains(p.BranchStockId) && !p.IsDeleted
                 && (p.Status == "AVAILABLE" || p.Status == "QUARANTINED"))
             .GroupBy(p => p.BranchStockId)
-            .ToDictionaryAsync(g => g.Key, g => g.Sum(p => p.NetWeight), ct);
+            .Select(g => new { g.Key, TotalWeight = g.Sum(p => p.NetWeight) })
+            .ToListAsync(ct);
+        return rows.ToDictionary(x => x.Key, x => x.TotalWeight);
     }
 
     private static InventoryBatchSummaryDto MapBranchStockToBatchSummary(BranchStock stock, DateTime now, decimal packageWeight)

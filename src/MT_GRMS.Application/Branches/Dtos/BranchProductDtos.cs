@@ -149,6 +149,7 @@ public class AssignBranchProductsCommand
 /// </summary>
 public class UpdateBranchProductCommand
 {
+    public string? Name { get; set; }
     public decimal RetailPrice { get; set; }
     public decimal? MinStockLevel { get; set; }
     /// <summary>Bỏ qua — MOQ chỉ sửa ở màn SupplierProducts.</summary>

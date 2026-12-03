@@ -157,8 +157,7 @@ public class Circular152TaxExportServiceTests
             GoodsReceiptId = receipt1.Id,
             ProductId = product.Id,
             AcceptedQty = 100m,
-            DeliveredQty = 100m,
-            OrderedQty = 100m
+            DeliveredQty = 100m
         });
 
         var receipt2 = new GoodsReceipt
@@ -178,8 +177,7 @@ public class Circular152TaxExportServiceTests
             GoodsReceiptId = receipt2.Id,
             ProductId = product.Id,
             AcceptedQty = 200m,
-            DeliveredQty = 200m,
-            OrderedQty = 200m
+            DeliveredQty = 200m
         });
         _context.GoodsReceipts.AddRange(receipt1, receipt2);
 
@@ -818,7 +816,7 @@ public class Circular152TaxExportServiceTests
             ReceivedAtUtc = new DateTime(2026, 1, 10, 9, 0, 0, DateTimeKind.Utc),
             GrandTotal = 800000m
         };
-        receiptQ1.Lines.Add(new GoodsReceiptLine { Id = Guid.NewGuid(), GoodsReceiptId = receiptQ1.Id, ProductId = product.Id, AcceptedQty = 100m, DeliveredQty = 100m, OrderedQty = 100m });
+        receiptQ1.Lines.Add(new GoodsReceiptLine { Id = Guid.NewGuid(), GoodsReceiptId = receiptQ1.Id, ProductId = product.Id, AcceptedQty = 100m, DeliveredQty = 100m });
         tenantDb.GoodsReceipts.Add(receiptQ1);
 
         var orderQ1 = new Order

@@ -242,15 +242,6 @@ public class OrderAndBatchRepositoriesIntegrationTests
             HasBatches = false
         };
 
-        var supProd = new SupplierProduct
-        {
-            Id = Guid.NewGuid(),
-            TenantId = TenantId,
-            SupplierId = supplier.Id,
-            ProductId = batchProd.Id,
-            DeliveryUoM = "Thùng"
-        };
-
         var stockBatch = new BranchStock
         {
             Id = Guid.NewGuid(),
@@ -282,7 +273,6 @@ public class OrderAndBatchRepositoriesIntegrationTests
         await context.Categories.AddAsync(category);
         await context.Suppliers.AddAsync(supplier);
         await context.Products.AddRangeAsync(batchProd, nonBatchProd);
-        await context.SupplierProducts.AddAsync(supProd);
         await context.BranchStocks.AddRangeAsync(stockBatch, stockNonBatch);
         await context.SaveChangesAsync();
 
@@ -324,21 +314,7 @@ public class OrderAndBatchRepositoriesIntegrationTests
         Assert.NotNull(itemNonBatch);
         Assert.Equal("Normal", itemNonBatch!.Status);
 
-        // 4. AddBatchAsync legacy đã tắt; GetBatchById chỉ đọc BranchStocks
-        await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            repo.AddBatchAsync(new Batch
-            {
-                Id = Guid.NewGuid(),
-                TenantId = TenantId,
-                BranchId = branch.Id,
-                ProductId = batchProd.Id,
-                BatchCode = "LEGACY-01",
-                InitialQuantity = 20,
-                LandedCostPerUnit = 25000,
-                ManufactureDate = DateTime.UtcNow.AddDays(-10),
-                ExpiryDate = DateTime.UtcNow.AddDays(20)
-            }));
-
+        // 4. GetBatchById chỉ đọc BranchStocks
         var missingLegacy = await repo.GetBatchByIdAsync(TenantId, Guid.NewGuid());
         Assert.Null(missingLegacy);
 

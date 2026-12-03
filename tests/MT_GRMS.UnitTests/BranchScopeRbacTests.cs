@@ -10,11 +10,6 @@ using MT_GRMS.Application.GoodsReceipts;
 using MT_GRMS.Application.GoodsReceipts.Dtos;
 using MT_GRMS.Application.Inventory;
 using MT_GRMS.Application.Inventory.Dtos;
-using MT_GRMS.Application.PurchaseOrders;
-using MT_GRMS.Application.PurchaseOrders.Dispatch;
-using MT_GRMS.Application.PurchaseOrders.Dtos;
-using MT_GRMS.Application.SupplierReturns;
-using MT_GRMS.Application.SupplierReturns.Dtos;
 using MT_GRMS.Domain.Entities.Inventory;
 using MT_GRMS.Domain.Entities.Supplier;
 using MT_GRMS.Domain.Exceptions;
@@ -111,39 +106,7 @@ public class BranchScopeRbacTests
     }
 
     [Fact]
-    public async Task PurchaseOrderService_EmployeeScopedToOwnBranch_StoreOwnerSeesAll()
-    {
-        var repo = new Mock<IPurchaseOrderRepository>();
-        Guid? capturedBranch = Guid.Empty;
-        repo.Setup(r => r.GetPagedPurchaseOrdersAsync(
-                It.IsAny<Guid?>(), It.IsAny<Guid?>(), It.IsAny<string?>(),
-                It.IsAny<DateTime?>(), It.IsAny<DateTime?>(),
-                It.IsAny<int>(), It.IsAny<int>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
-            .Callback<Guid?, Guid?, string?, DateTime?, DateTime?, int, int, string?, CancellationToken>(
-                (b, _, _, _, _, _, _, _, _) => capturedBranch = b)
-            .ReturnsAsync((Array.Empty<PurchaseOrder>(), 0));
-
-        var ctx = new StubTenantContext { CurrentRole = "EMPLOYEE", CurrentBranchId = BranchA };
-        var svc = new PurchaseOrderService(
-            repo.Object,
-            new Mock<IUnitOfWork>().Object,
-            ctx,
-            new Mock<ISupplierDispatchPackageService>().Object);
-
-        await svc.GetPagedPurchaseOrdersAsync(new PurchaseOrderFilterQuery { BranchId = null });
-        Assert.Equal(BranchA, capturedBranch);
-
-        await Assert.ThrowsAsync<BusinessException>(() =>
-            svc.GetPagedPurchaseOrdersAsync(new PurchaseOrderFilterQuery { BranchId = BranchB }));
-
-        ctx.SetRole("STORE_OWNER");
-        ctx.CurrentBranchId = null;
-        await svc.GetPagedPurchaseOrdersAsync(new PurchaseOrderFilterQuery { BranchId = null });
-        Assert.Null(capturedBranch);
-    }
-
-    [Fact]
-    public async Task GoodsReceiptAndSupplierReturn_EmployeeScopedToOwnBranch()
+    public async Task GoodsReceipt_EmployeeScopedToOwnBranch()
     {
         var grnRepo = new Mock<IGoodsReceiptRepository>();
         GoodsReceiptFilterQuery? capturedGrn = null;
@@ -151,25 +114,11 @@ public class BranchScopeRbacTests
             .Callback<string, GoodsReceiptFilterQuery, CancellationToken>((_, q, _) => capturedGrn = q)
             .ReturnsAsync(new PagedResult<GoodsReceiptDto>());
 
-        var rtvRepo = new Mock<ISupplierReturnRepository>();
-        SupplierReturnFilterQuery? capturedRtv = null;
-        rtvRepo.Setup(r => r.GetPagedAsync("tenant-01", It.IsAny<SupplierReturnFilterQuery>(), It.IsAny<CancellationToken>()))
-            .Callback<string, SupplierReturnFilterQuery, CancellationToken>((_, q, _) => capturedRtv = q)
-            .ReturnsAsync(new PagedResult<SupplierReturnListItemDto>());
-
         var ctx = new StubTenantContext { CurrentRole = "CASHIER", CurrentBranchId = BranchA };
-        var uow = new Mock<IUnitOfWork>().Object;
-
-        var grnSvc = new GoodsReceiptService(grnRepo.Object, uow, ctx);
+        var grnSvc = new GoodsReceiptService(grnRepo.Object, ctx);
         await grnSvc.GetGoodsReceiptsAsync(new GoodsReceiptFilterQuery { BranchId = null });
         Assert.Equal(BranchA, capturedGrn!.BranchId);
         await Assert.ThrowsAsync<BusinessException>(() =>
             grnSvc.GetGoodsReceiptsAsync(new GoodsReceiptFilterQuery { BranchId = BranchB }));
-
-        var rtvSvc = new SupplierReturnService(rtvRepo.Object, ctx, uow);
-        await rtvSvc.GetPagedAsync(new SupplierReturnFilterQuery { BranchId = null });
-        Assert.Equal(BranchA, capturedRtv!.BranchId);
-        await Assert.ThrowsAsync<BusinessException>(() =>
-            rtvSvc.GetPagedAsync(new SupplierReturnFilterQuery { BranchId = BranchB }));
     }
 }

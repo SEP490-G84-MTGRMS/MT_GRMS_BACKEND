@@ -6,9 +6,6 @@ using System.Threading.Tasks;
 using MT_GRMS.Application.Auth;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Application.Stocktakes.Dtos;
-using MT_GRMS.Application.Suppliers;
-using MT_GRMS.Application.SupplierReturns;
-using MT_GRMS.Application.SupplierReturns.Dtos;
 using MT_GRMS.Domain.Entities.Inventory;
 using MT_GRMS.Domain.Exceptions;
 
@@ -17,9 +14,6 @@ namespace MT_GRMS.Application.Stocktakes;
 public class StocktakeService : IStocktakeService
 {
     private readonly IStocktakeRepository _repository;
-    private readonly ISupplierReturnService _supplierReturnService;
-    private readonly ISupplierReturnRepository _supplierReturnRepository;
-    private readonly ISupplierRepository _supplierRepository;
     private readonly ITenantContext _tenantContext;
     private readonly IUnitOfWork _unitOfWork;
     private readonly IRepository<Package>? _packages;
@@ -27,18 +21,12 @@ public class StocktakeService : IStocktakeService
 
     public StocktakeService(
         IStocktakeRepository repository,
-        ISupplierReturnService supplierReturnService,
-        ISupplierReturnRepository supplierReturnRepository,
-        ISupplierRepository supplierRepository,
         ITenantContext tenantContext,
         IUnitOfWork unitOfWork,
         IRepository<Package>? packages = null,
         IUserRepository? userRepository = null)
     {
         _repository = repository;
-        _supplierReturnService = supplierReturnService;
-        _supplierReturnRepository = supplierReturnRepository;
-        _supplierRepository = supplierRepository;
         _tenantContext = tenantContext;
         _unitOfWork = unitOfWork;
         _packages = packages;
@@ -405,7 +393,6 @@ public class StocktakeService : IStocktakeService
             }
 
             ApplyLineDispositionActions(entity, command.LineActions);
-            await ValidateReturnDispositionsAgainstPolicyAsync(tenantId, entity, cancellationToken);
 
             entity.Status = "APPROVED";
 
@@ -472,125 +459,6 @@ public class StocktakeService : IStocktakeService
         await _unitOfWork.SaveChangesAsync(cancellationToken);
 
         return await GetByIdAsync(entity.Id, cancellationToken);
-    }
-
-    public async Task<IReadOnlyList<SupplierReturnDetailDto>> CreateReturnFromStocktakeAsync(
-        Guid stocktakeId,
-        CreateReturnFromStocktakeCommand command,
-        CancellationToken cancellationToken = default)
-    {
-        if (IsEmployeeRole())
-            throw new BusinessException("Chỉ Store Owner mới có quyền tạo Phiếu trả hàng nhà cung cấp từ kết quả kiểm kê.");
-
-        var tenantId = _tenantContext.CurrentTenantId ?? string.Empty;
-        var stocktake = await _repository.GetByIdAsync(tenantId, stocktakeId, cancellationToken);
-        if (stocktake == null)
-            throw new NotFoundException($"Không tìm thấy phiếu kiểm kê với ID {stocktakeId}.");
-
-        if (stocktake.Status != "APPROVED")
-            throw new BusinessException("Không được tạo Phiếu trả hàng nhà cung cấp từ Phiếu kiểm kê chưa được phê duyệt (APPROVED).");
-
-        if (command.Lines == null || !command.Lines.Any())
-            throw new BusinessException("Vui lòng chọn ít nhất một dòng hàng đủ điều kiện trả nhà cung cấp.");
-
-        var fallbackGrnId = command.GoodsReceiptId;
-        var prepared = new List<(StocktakeLine StLine, CreateReturnFromStocktakeLineItemDto Req, Guid GrnId, string ReasonType, string ReasonText)>();
-
-        foreach (var reqItem in command.Lines)
-        {
-            var stLine = stocktake.Lines.FirstOrDefault(l => l.Id == reqItem.StocktakeLineId);
-            if (stLine == null)
-                throw new BusinessException($"Dòng kiểm kê {reqItem.StocktakeLineId} không thuộc phiếu {stocktake.Code}.");
-
-            var eligibleReturnQty = GetLineEligibleReturnQty(stLine);
-            var remainingEligibleQty = Math.Max(0, eligibleReturnQty - stLine.ReturnedQty);
-
-            if (reqItem.RequestedQty <= 0)
-                throw new BusinessException("Số lượng đề nghị trả phải lớn hơn 0.");
-
-            if (reqItem.RequestedQty > remainingEligibleQty)
-                throw new BusinessException(
-                    $"Số lượng đề nghị trả ({reqItem.RequestedQty}) vượt quá số lượng lỗi/cận hạn còn lại trên dòng kiểm kê ({remainingEligibleQty}).");
-
-            var resolvedGrnId = reqItem.GoodsReceiptId ?? stLine.OriginalGrnId ?? fallbackGrnId;
-            if (resolvedGrnId == Guid.Empty)
-                throw new BusinessException("Vui lòng chọn Phiếu nhập kho gốc (GRN) để xác định nguồn nhập và Nhà cung cấp.");
-
-            var (reasonText, reasonType) = ResolveReturnReason([stLine]);
-            prepared.Add((stLine, reqItem, resolvedGrnId, reasonType, reasonText));
-            stLine.ReturnedQty += reqItem.RequestedQty;
-        }
-
-        await _unitOfWork.BeginTransactionAsync(cancellationToken);
-        try
-        {
-            await _repository.UpdateAsync(stocktake, cancellationToken);
-
-            var created = new List<SupplierReturnDetailDto>();
-            var groups = prepared.GroupBy(x => (x.GrnId, x.ReasonType));
-
-            foreach (var group in groups)
-            {
-                var groupLines = group.ToList();
-                var reasonType = group.Key.ReasonType;
-                var primaryReason = groupLines[0].ReasonText;
-                var attachment = command.AttachmentUrl
-                    ?? string.Join(
-                        ";",
-                        groupLines
-                            .Select(x => x.StLine.EvidenceUrl)
-                            .Where(u => !string.IsNullOrWhiteSpace(u))
-                            .Distinct());
-                if (string.IsNullOrWhiteSpace(attachment))
-                    attachment = stocktake.Lines.Select(l => l.EvidenceUrl).FirstOrDefault(u => !string.IsNullOrWhiteSpace(u));
-
-                var returnLinesToCreate = groupLines.Select(x => new CreateSupplierReturnLineDto(
-                    ProductId: x.StLine.ProductId,
-                    GoodsReceiptLineId: x.Req.GoodsReceiptLineId ?? x.StLine.OriginalGrnLineId,
-                    BatchCode: x.StLine.BatchCode,
-                    ExpiryDate: x.StLine.ExpiryDate,
-                    RequestedQty: x.Req.RequestedQty,
-                    UnitCost: x.StLine.UnitCost,
-                    Notes: x.Req.Notes ?? x.StLine.Note ?? $"Từ phiếu kiểm kê {stocktake.Code}",
-                    StocktakeLineId: x.StLine.Id
-                )).ToList();
-
-                var createReturnCmd = new CreateSupplierReturnCommand(
-                    GoodsReceiptId: group.Key.GrnId,
-                    Reason: primaryReason,
-                    ReasonNotes: string.IsNullOrWhiteSpace(command.ReasonNotes)
-                        ? $"Khởi tạo từ Phiếu kiểm kê {stocktake.Code}"
-                        : command.ReasonNotes,
-                    AttachmentUrl: attachment,
-                    Lines: returnLinesToCreate,
-                    AutoSubmit: command.AutoSubmit,
-                    StocktakeId: stocktake.Id,
-                    ResolutionType: NormalizeStocktakeResolution(command.ResolutionType),
-                    ReturnReasonType: reasonType
-                );
-
-                var createdReturn = await _supplierReturnService.CreateAsync(createReturnCmd, cancellationToken);
-
-                var returnEntity = await _supplierReturnRepository.GetByIdAsync(tenantId, createdReturn.Id, cancellationToken);
-                if (returnEntity != null)
-                {
-                    returnEntity.StocktakeId = stocktake.Id;
-                    returnEntity.StocktakeCode = stocktake.Code;
-                    await _supplierReturnRepository.UpdateAsync(returnEntity, cancellationToken);
-                }
-
-                created.Add(await _supplierReturnService.GetByIdAsync(createdReturn.Id, cancellationToken));
-            }
-
-            await _unitOfWork.SaveChangesAsync(cancellationToken);
-            await _unitOfWork.CommitTransactionAsync(cancellationToken);
-            return created;
-        }
-        catch
-        {
-            await _unitOfWork.RollbackTransactionAsync(cancellationToken);
-            throw;
-        }
     }
 
     public static decimal GetLineEligibleReturnQty(StocktakeLine line)
@@ -660,6 +528,18 @@ public class StocktakeService : IStocktakeService
                 if (line.ExpiredQty > 0 && string.IsNullOrWhiteSpace(line.ExpiredAction))
                     line.ExpiredAction = "WRITE_OFF";
             }
+
+            if ((IsReturnDisposition(line.DamagedAction) && line.DamagedQty > 0)
+                || (IsReturnDisposition(line.ExpiredAction) && line.ExpiredQty > 0)
+                || (string.Equals(line.NearExpiryAction, "NEAR_EXPIRY_RETURN", StringComparison.OrdinalIgnoreCase) && line.NearExpiryQty > 0))
+            {
+                if (!line.SupplierId.HasValue || line.SupplierId.Value == Guid.Empty)
+                {
+                    throw new BusinessException(
+                        "RETURN_SUPPLIER_REQUIRED",
+                        $"Dòng sản phẩm {line.ProductId} chưa gắn nhà cung cấp nguồn nên không thể chọn hướng trả hàng NCC.");
+                }
+            }
         }
     }
 
@@ -713,106 +593,6 @@ public class StocktakeService : IStocktakeService
     {
         var effectiveBranchId = BranchScopeGuard.ResolveEffectiveBranchId(_tenantContext, query.BranchId);
         return query with { BranchId = effectiveBranchId };
-    }
-
-    private static string NormalizeStocktakeResolution(string? resolutionType) =>
-        SupplierReturnPolicyRules.NormalizeResolutionType(resolutionType);
-
-    private static (string ReasonText, string ReasonType) ResolveReturnReason(IEnumerable<StocktakeLine> lines)
-    {
-        var list = lines.ToList();
-        if (list.Any(l => l.DefectiveReasonCode == "RECALLED"))
-            return ("Thỏa thuận thu hồi từ hãng", "RECALL");
-        if (list.Any(l => l.DefectiveReasonCode == "WRONG_SPEC_DISCOVERED"))
-            return ("Giao sai quy cách / mẫu mã", "WRONG_ITEM");
-        if (list.Any(l => IsReturnDisposition(l.ExpiredAction) && l.ExpiredQty > 0))
-            return ("Hàng hết hạn phát hiện khi kiểm kê", "EXPIRED");
-        if (list.Any(l => l.NearExpiryAction == "NEAR_EXPIRY_RETURN" && l.NearExpiryQty > 0))
-            return ("Sắp hết hạn (Near-Expiry)", "NEAR_EXPIRY");
-        if (list.Any(l => IsReturnDisposition(l.DamagedAction) && l.DamagedQty > 0))
-            return ("Hàng hư hỏng phát hiện khi kiểm kê", "QUALITY_DEFECT");
-        return ("Hàng hư hỏng, lỗi chất lượng", "QUALITY_DEFECT");
-    }
-
-    private async Task ValidateReturnDispositionsAgainstPolicyAsync(
-        string tenantId,
-        Stocktake entity,
-        CancellationToken cancellationToken)
-    {
-        var returnLines = entity.Lines
-            .Where(l =>
-                (IsReturnDisposition(l.DamagedAction) && l.DamagedQty > 0)
-                || (IsReturnDisposition(l.ExpiredAction) && l.ExpiredQty > 0)
-                || (l.NearExpiryAction == "NEAR_EXPIRY_RETURN" && l.NearExpiryQty > 0))
-            .ToList();
-        if (returnLines.Count == 0) return;
-
-        var grnDates = new Dictionary<Guid, DateTime>();
-        var grnIds = returnLines
-            .Where(l => l.OriginalGrnId.HasValue && l.OriginalGrnId.Value != Guid.Empty)
-            .Select(l => l.OriginalGrnId!.Value)
-            .Distinct()
-            .ToList();
-        if (grnIds.Count > 0)
-        {
-            var eligible = await _supplierReturnRepository.GetEligibleGrnsAsync(
-                tenantId,
-                entity.BranchId,
-                null,
-                cancellationToken);
-            foreach (var g in eligible.Where(x => grnIds.Contains(x.Id)))
-                grnDates[g.Id] = g.ReceivedDate;
-        }
-
-        var policyCache = new Dictionary<Guid, Domain.Entities.Supplier.SupplierReturnPolicy?>();
-
-        foreach (var line in returnLines)
-        {
-            if (!line.SupplierId.HasValue || line.SupplierId.Value == Guid.Empty)
-                throw new BusinessException(
-                    "SUPPLIER_REQUIRED",
-                    $"Lô {(string.IsNullOrWhiteSpace(line.BatchCode) ? line.ProductId.ToString() : line.BatchCode)} chọn đổi/trả NCC nhưng chưa xác định nhà cung cấp.");
-
-            var supplierId = line.SupplierId.Value;
-            if (!policyCache.TryGetValue(supplierId, out var policy))
-            {
-                policy = await _supplierRepository.GetActiveReturnPolicyAsync(supplierId, cancellationToken);
-                policyCache[supplierId] = policy;
-            }
-
-            DateTime? receiptDate = null;
-            if (line.OriginalGrnId.HasValue && grnDates.TryGetValue(line.OriginalGrnId.Value, out var d))
-                receiptDate = d;
-
-            var hasEvidence = !string.IsNullOrWhiteSpace(line.EvidenceUrl);
-
-            if (IsReturnDisposition(line.DamagedAction) && line.DamagedQty > 0)
-            {
-                SupplierReturnPolicyRules.EnsureDispositionAllowed(
-                    policy,
-                    "DAMAGED",
-                    receiptDate,
-                    hasEvidence);
-            }
-
-            if (IsReturnDisposition(line.ExpiredAction) && line.ExpiredQty > 0)
-            {
-                SupplierReturnPolicyRules.EnsureDispositionAllowed(
-                    policy,
-                    "EXPIRED",
-                    receiptDate,
-                    hasEvidence);
-            }
-
-            if (line.NearExpiryAction == "NEAR_EXPIRY_RETURN" && line.NearExpiryQty > 0)
-            {
-                SupplierReturnPolicyRules.EnsureDispositionAllowed(
-                    policy,
-                    "NEAR_EXPIRY",
-                    receiptDate,
-                    hasEvidence);
-            }
-        }
     }
 
     private static bool IsGenericOrIdName(string? value)

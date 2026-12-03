@@ -11,68 +11,6 @@ namespace MT_GRMS.UnitTests.Validators;
 public class SupplierValidatorsTests
 {
     [Fact]
-    public void AssignSupplierProductValidator_ShouldValidate()
-    {
-        var validator = new AssignSupplierProductValidator();
-
-        var valid = new AssignSupplierProductCommand
-        {
-            ProductId = Guid.NewGuid(),
-            DeliveryUoM = "Thùng 24 lon",
-            AgreedWholesalePrice = 250000m,
-            MinimumOrderQuantity = 5,
-            AllowedShortageQuantity = 1,
-            SupplierProductCode = "SUP-PR-01"
-        };
-        validator.TestValidate(valid).ShouldNotHaveAnyValidationErrors();
-
-        var invalid = new AssignSupplierProductCommand
-        {
-            ProductId = Guid.Empty,
-            DeliveryUoM = new string('U', 51),
-            AgreedWholesalePrice = -100m,
-            MinimumOrderQuantity = 0,
-            AllowedShortageQuantity = -1,
-            SupplierProductCode = new string('C', 51)
-        };
-        var res = validator.TestValidate(invalid);
-        res.ShouldHaveValidationErrorFor(x => x.ProductId);
-        res.ShouldHaveValidationErrorFor(x => x.DeliveryUoM);
-        res.ShouldHaveValidationErrorFor(x => x.AgreedWholesalePrice);
-        res.ShouldHaveValidationErrorFor(x => x.MinimumOrderQuantity);
-        res.ShouldHaveValidationErrorFor(x => x.AllowedShortageQuantity);
-        res.ShouldHaveValidationErrorFor(x => x.SupplierProductCode);
-    }
-
-    [Fact]
-    public void UpdateSupplierProductValidator_ShouldValidate()
-    {
-        var validator = new UpdateSupplierProductValidator();
-
-        var valid = new UpdateSupplierProductCommand
-        {
-            DeliveryUoM = "Hộp",
-            AgreedWholesalePrice = 10000m,
-            MinimumOrderQuantity = 1,
-            AllowedShortageQuantity = 0
-        };
-        validator.TestValidate(valid).ShouldNotHaveAnyValidationErrors();
-
-        var invalid = new UpdateSupplierProductCommand
-        {
-            DeliveryUoM = new string('U', 51),
-            AgreedWholesalePrice = -50m,
-            MinimumOrderQuantity = 0,
-            AllowedShortageQuantity = -2
-        };
-        var res = validator.TestValidate(invalid);
-        res.ShouldHaveValidationErrorFor(x => x.DeliveryUoM);
-        res.ShouldHaveValidationErrorFor(x => x.AgreedWholesalePrice);
-        res.ShouldHaveValidationErrorFor(x => x.MinimumOrderQuantity);
-        res.ShouldHaveValidationErrorFor(x => x.AllowedShortageQuantity);
-    }
-
-    [Fact]
     public void CreateSupplierCommandValidator_ShouldValidate()
     {
         var validator = new CreateSupplierCommandValidator();
@@ -269,36 +207,5 @@ public class SupplierValidatorsTests
         res.ShouldHaveValidationErrorFor(x => x.PaymentMethod);
         res.ShouldHaveValidationErrorFor(x => x.ReferenceNo);
         res.ShouldHaveValidationErrorFor(x => x.Description);
-    }
-
-    [Fact]
-    public void UpdateSupplierDeliveryConfigCommandValidator_ShouldValidate()
-    {
-        var validator = new UpdateSupplierDeliveryConfigCommandValidator();
-
-        var valid = new UpdateSupplierDeliveryConfigCommand
-        {
-            CutoffDayOffset = 1,
-            MinOrderQuantity = 5,
-            CutoffTime = "17:30",
-            DeliveryDays = new List<string> { "Monday", "Wednesday" },
-            UrgentFeePercent = 10m
-        };
-        validator.TestValidate(valid).ShouldNotHaveAnyValidationErrors();
-
-        var invalid = new UpdateSupplierDeliveryConfigCommand
-        {
-            CutoffDayOffset = -1,
-            MinOrderQuantity = -1,
-            CutoffTime = "25:00", // Invalid HH:mm
-            DeliveryDays = new List<string>(), // Empty
-            UrgentFeePercent = 150m // > 100
-        };
-        var res = validator.TestValidate(invalid);
-        res.ShouldHaveValidationErrorFor(x => x.CutoffDayOffset);
-        res.ShouldHaveValidationErrorFor(x => x.MinOrderQuantity);
-        res.ShouldHaveValidationErrorFor(x => x.CutoffTime);
-        res.ShouldHaveValidationErrorFor(x => x.DeliveryDays);
-        res.ShouldHaveValidationErrorFor(x => x.UrgentFeePercent);
     }
 }

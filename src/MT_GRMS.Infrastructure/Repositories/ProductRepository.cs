@@ -26,7 +26,16 @@ public class ProductRepository : GenericRepository<Product>, IProductRepository
             .AsNoTracking()
             .Include(p => p.Category)
             .Include(p => p.Units)
+            .Include(p => p.Components)
+                .ThenInclude(c => c.ComponentProduct)
             .Where(p => !p.IsDeleted);
+
+        if (filter.BranchId.HasValue && filter.BranchId.Value != Guid.Empty)
+        {
+            var branchId = filter.BranchId.Value;
+            query = query.Where(p => _context.BranchProducts.Any(bp =>
+                bp.BranchId == branchId && bp.ProductId == p.Id && !bp.IsDeleted));
+        }
 
         if (!string.IsNullOrWhiteSpace(filter.SearchTerm))
         {
@@ -102,6 +111,8 @@ public class ProductRepository : GenericRepository<Product>, IProductRepository
         return await _dbSet
             .Include(p => p.Category)
             .Include(p => p.Units)
+            .Include(p => p.Components)
+                .ThenInclude(c => c.ComponentProduct)
             .FirstOrDefaultAsync(p => p.Id == id && !p.IsDeleted, cancellationToken);
     }
 
@@ -183,6 +194,91 @@ public class ProductRepository : GenericRepository<Product>, IProductRepository
             unit.UpdatedAt = DateTime.UtcNow;
             _context.ProductUnits.Update(unit);
         }
+    }
+
+    public async Task<Dictionary<Guid, BranchProduct>> GetBranchProductMapAsync(
+        Guid branchId,
+        IEnumerable<Guid> productIds,
+        CancellationToken cancellationToken = default)
+    {
+        var ids = productIds.Distinct().ToList();
+        if (branchId == Guid.Empty || ids.Count == 0)
+        {
+            return new Dictionary<Guid, BranchProduct>();
+        }
+
+        return await _context.BranchProducts
+            .AsNoTracking()
+            .Where(bp => bp.BranchId == branchId && ids.Contains(bp.ProductId) && !bp.IsDeleted)
+            .GroupBy(bp => bp.ProductId)
+            .ToDictionaryAsync(g => g.Key, g => g.First(), cancellationToken);
+    }
+
+    public async Task EnsureBranchProductsForActiveBranchesAsync(
+        Product product,
+        CancellationToken cancellationToken = default)
+    {
+        var activeBranchIds = await _context.Branches
+            .AsNoTracking()
+            .Where(b => b.TenantId == product.TenantId && !b.IsDeleted && b.Status == "Active")
+            .Select(b => b.Id)
+            .ToListAsync(cancellationToken);
+
+        if (activeBranchIds.Count == 0) return;
+
+        var existingBranchIds = (await _context.BranchProducts
+            .Where(bp => bp.TenantId == product.TenantId && bp.ProductId == product.Id && !bp.IsDeleted)
+            .Select(bp => bp.BranchId)
+            .ToListAsync(cancellationToken)).ToHashSet();
+
+        foreach (var branchId in activeBranchIds)
+        {
+            if (existingBranchIds.Contains(branchId)) continue;
+            await _context.BranchProducts.AddAsync(new BranchProduct
+            {
+                Id = Guid.NewGuid(),
+                TenantId = product.TenantId,
+                BranchId = branchId,
+                ProductId = product.Id,
+                Status = product.Status == ProductStatus.Active ? "Active" : "Inactive",
+                CreatedAt = DateTime.UtcNow
+            }, cancellationToken);
+        }
+    }
+
+    public async Task<Dictionary<Guid, Product>> GetProductsByIdsAsync(
+        IEnumerable<Guid> productIds,
+        CancellationToken cancellationToken = default)
+    {
+        var ids = productIds.Distinct().ToList();
+        if (ids.Count == 0) return new Dictionary<Guid, Product>();
+
+        return await _dbSet
+            .AsNoTracking()
+            .Where(p => ids.Contains(p.Id) && !p.IsDeleted)
+            .ToDictionaryAsync(p => p.Id, cancellationToken);
+    }
+
+    public async Task ReplaceProductComponentsAsync(
+        Product product,
+        IReadOnlyList<ProductComponent> newComponents,
+        CancellationToken cancellationToken = default)
+    {
+        var existing = await _context.ProductComponents
+            .Where(pc => pc.ParentProductId == product.Id)
+            .ToListAsync(cancellationToken);
+
+        if (existing.Count > 0)
+        {
+            _context.ProductComponents.RemoveRange(existing);
+        }
+
+        if (newComponents.Count > 0)
+        {
+            await _context.ProductComponents.AddRangeAsync(newComponents, cancellationToken);
+        }
+
+        product.Components = newComponents.ToList();
     }
 
     private static List<string> CleanTerms(IReadOnlyList<string>? values)

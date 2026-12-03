@@ -522,47 +522,7 @@ public class CatalogAndBranchRepositoriesIntegrationTests
             await context.SaveChangesAsync();
             Assert.True(stock1.IsDeleted);
 
-            // 7. Supplier & Assignable products
-            var sup = new Supplier
-            {
-                Id = Guid.NewGuid(),
-                TenantId = TenantId,
-                Code = "SUP-BP",
-                Name = "Nha Cung Cap BP",
-                Status = SupplierStatus.Active,
-                CreatedAt = DateTime.UtcNow
-            };
-            var supProd = new SupplierProduct
-            {
-                Id = Guid.NewGuid(),
-                TenantId = TenantId,
-                SupplierId = sup.Id,
-                ProductId = prod.Id,
-                Supplier = sup,
-                Product = prod,
-                CreatedAt = DateTime.UtcNow
-            };
-            var assignment = new SupplierBranchAssignment
-            {
-                Id = Guid.NewGuid(),
-                TenantId = TenantId,
-                SupplierId = sup.Id,
-                BranchId = branch.Id,
-                Status = SupplierStatus.Active,
-                Supplier = sup,
-                CreatedAt = DateTime.UtcNow
-            };
-            await context.Suppliers.AddAsync(sup);
-            await context.SupplierProducts.AddAsync(supProd);
-            await context.SupplierBranchAssignments.AddAsync(assignment);
-            await context.SaveChangesAsync();
-
-            var fetchedSupProd = await repo.GetSupplierProductAsync(prod.Id, sup.Id);
-            Assert.NotNull(fetchedSupProd);
-
-            var activeSupIds = await repo.GetActiveSupplierIdsForBranchAsync(branch.Id);
-            Assert.Contains(sup.Id, activeSupIds);
-
+            // 7. Assignable products
             var assignables = await repo.GetAssignableProductsForBranchAsync(branch.Id);
             Assert.NotNull(assignables);
         }
@@ -626,37 +586,16 @@ public class CatalogAndBranchRepositoriesIntegrationTests
                 QuantityOnHand = 20,
                 CreatedAt = DateTime.UtcNow
             };
-            var sup = new Supplier
-            {
-                Id = Guid.NewGuid(),
-                TenantId = TenantId,
-                Code = "SUP-BV",
-                Name = "Công ty Ba Vì",
-                Status = SupplierStatus.Active,
-                CreatedAt = DateTime.UtcNow
-            };
-            var supProd = new SupplierProduct
-            {
-                Id = Guid.NewGuid(),
-                TenantId = TenantId,
-                SupplierId = sup.Id,
-                ProductId = prod.Id,
-                Supplier = sup,
-                Product = prod,
-                CreatedAt = DateTime.UtcNow
-            };
 
             await context.Categories.AddAsync(cat);
             await context.Branches.AddAsync(branch);
             await context.Products.AddAsync(prod);
             await context.BranchProducts.AddAsync(bp);
             await context.BranchStocks.AddAsync(stock);
-            await context.Suppliers.AddAsync(sup);
-            await context.SupplierProducts.AddAsync(supProd);
             await context.SaveChangesAsync();
 
             // 1. Filter by Skus
-            var (items1, cnt1) = await repo.GetPagedBranchProductsAsync(branch.Id, new BranchProductQueryFilter { Skus = new() { "SKU-MILK" } }, 1, 10);
+            var (items1, cnt1) = await repo.GetPagedBranchProductsAsync(branch.Id, new BranchProductQueryFilter { Skus = new() { "SKU-MILK-01" } }, 1, 10);
             Assert.Equal(1, cnt1);
 
             // 2. Filter by Names
@@ -664,42 +603,34 @@ public class CatalogAndBranchRepositoriesIntegrationTests
             Assert.Equal(1, cnt2);
 
             // 3. Filter by BranchCodes
-            var (items3, cnt3) = await repo.GetPagedBranchProductsAsync(branch.Id, new BranchProductQueryFilter { BranchCodes = new() { "HN01" } }, 1, 10);
+            var (items3, cnt3) = await repo.GetPagedBranchProductsAsync(branch.Id, new BranchProductQueryFilter { BranchCodes = new() { "BR-HN01" } }, 1, 10);
             Assert.Equal(1, cnt3);
 
             // 4. Filter by BranchCode string
-            var (items4, cnt4) = await repo.GetPagedBranchProductsAsync(branch.Id, new BranchProductQueryFilter { BranchCode = "HN01" }, 1, 10);
+            var (items4, cnt4) = await repo.GetPagedBranchProductsAsync(branch.Id, new BranchProductQueryFilter { BranchCode = "BR-HN01" }, 1, 10);
             Assert.Equal(1, cnt4);
 
             // 5. Filter by BranchNames
-            var (items5, cnt5) = await repo.GetPagedBranchProductsAsync(branch.Id, new BranchProductQueryFilter { BranchNames = new() { "Hà Nội" } }, 1, 10);
+            var (items5, cnt5) = await repo.GetPagedBranchProductsAsync(branch.Id, new BranchProductQueryFilter { BranchNames = new() { "Hà Nội Store" } }, 1, 10);
             Assert.Equal(1, cnt5);
 
-            // 6. Filter by SupplierCodes
-            var (items6, cnt6) = await repo.GetPagedBranchProductsAsync(branch.Id, new BranchProductQueryFilter { SupplierCodes = new() { "SUP-BV" } }, 1, 10);
-            Assert.Equal(1, cnt6);
-
-            // 7. Filter by SupplierNames
-            var (items7, cnt7) = await repo.GetPagedBranchProductsAsync(branch.Id, new BranchProductQueryFilter { SupplierNames = new() { "Ba Vì" } }, 1, 10);
-            Assert.Equal(1, cnt7);
-
-            // 8. Filter by Category
+            // 6. Filter by Category
             var (items8, cnt8) = await repo.GetPagedBranchProductsAsync(branch.Id, new BranchProductQueryFilter { Category = "Sữa Tươi" }, 1, 10);
             Assert.Equal(1, cnt8);
 
-            // 9. Filter by Status
+            // 7. Filter by Status
             var (items9, cnt9) = await repo.GetPagedBranchProductsAsync(branch.Id, new BranchProductQueryFilter { Status = "Active" }, 1, 10);
             Assert.Equal(1, cnt9);
 
-            // 10. Filter by StockAlertFilter NORMAL (qty 20 > minStock 5)
+            // 8. Filter by StockAlertFilter NORMAL (qty 20 > minStock 5)
             var (items10, cnt10) = await repo.GetPagedBranchProductsAsync(branch.Id, new BranchProductQueryFilter { StockAlertFilter = "NORMAL" }, 1, 10);
             Assert.Equal(1, cnt10);
 
-            // 11. Filter by StockAlertFilter OUT_OF_STOCK (qty 20 != 0)
+            // 9. Filter by StockAlertFilter OUT_OF_STOCK (qty 20 != 0)
             var (items11, cnt11) = await repo.GetPagedBranchProductsAsync(branch.Id, new BranchProductQueryFilter { StockAlertFilter = "OUT_OF_STOCK" }, 1, 10);
             Assert.Equal(0, cnt11);
 
-            // 12. Filter by StockAlertFilter LOW (qty 20 > minStock 5 -> 0)
+            // 10. Filter by StockAlertFilter LOW (qty 20 > minStock 5 -> 0)
             var (items12, cnt12) = await repo.GetPagedBranchProductsAsync(branch.Id, new BranchProductQueryFilter { StockAlertFilter = "LOW" }, 1, 10);
             Assert.Equal(0, cnt12);
         }

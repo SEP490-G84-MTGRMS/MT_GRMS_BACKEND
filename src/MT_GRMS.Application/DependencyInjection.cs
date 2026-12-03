@@ -51,9 +51,7 @@ public static class DependencyInjection
         services.AddScoped<Suppliers.ISupplierService, Suppliers.SupplierService>();
         services.AddScoped<Branches.IBranchService, Branches.BranchService>();
         services.AddScoped<Branches.IBranchProductService, Branches.BranchProductService>();
-        services.AddScoped<PurchaseOrders.IPurchaseOrderService, PurchaseOrders.PurchaseOrderService>();
         services.AddScoped<GoodsReceipts.IGoodsReceiptService, GoodsReceipts.GoodsReceiptService>();
-        services.AddScoped<SupplierReturns.ISupplierReturnService, SupplierReturns.SupplierReturnService>();
         services.AddScoped<Stocktakes.IStocktakeService, Stocktakes.StocktakeService>();
         services.AddScoped<IRepackService, RepackService>();
         services.AddScoped<Promotions.IPromotionService, Promotions.PromotionService>();

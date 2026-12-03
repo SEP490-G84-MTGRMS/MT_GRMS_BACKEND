@@ -7,6 +7,11 @@ public class AssignBranchProductsValidator : AbstractValidator<AssignBranchProdu
 {
     public AssignBranchProductsValidator()
     {
+        RuleFor(x => x.ProductIds)
+            .NotEmpty()
+            .When(x => x.Items == null || x.Items.Count == 0)
+            .WithMessage("Vui lòng chọn ít nhất một sản phẩm để gán vào chi nhánh.");
+
         RuleFor(x => x)
             .Must(x => (x.Items != null && x.Items.Count > 0) || (x.ProductIds != null && x.ProductIds.Count > 0))
             .WithMessage("Vui lòng chọn ít nhất một sản phẩm để gán vào chi nhánh.");

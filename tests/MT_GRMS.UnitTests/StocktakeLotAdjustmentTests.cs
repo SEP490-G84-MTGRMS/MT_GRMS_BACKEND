@@ -3,7 +3,6 @@ using MT_GRMS.Application.Common;
 using MT_GRMS.Application.Stocktakes;
 using MT_GRMS.Application.Stocktakes.Dtos;
 using MT_GRMS.Application.Suppliers;
-using MT_GRMS.Application.SupplierReturns;
 using MT_GRMS.Domain.Entities.Inventory;
 using MT_GRMS.Domain.Exceptions;
 
@@ -59,12 +58,6 @@ public class StocktakeLotAdjustmentTests
     {
         var tenant = new FakeTenantContext();
         var repo = new Mock<IStocktakeRepository>(MockBehavior.Strict);
-        var returnSvc = new Mock<ISupplierReturnService>(MockBehavior.Loose);
-        var returnRepo = new Mock<ISupplierReturnRepository>(MockBehavior.Loose);
-        var supplierRepo = new Mock<ISupplierRepository>(MockBehavior.Loose);
-        supplierRepo
-            .Setup(x => x.GetActiveReturnPolicyAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync((Domain.Entities.Supplier.SupplierReturnPolicy?)null);
         var uow = new Mock<IUnitOfWork>();
         uow.Setup(x => x.SaveChangesAsync(It.IsAny<CancellationToken>())).ReturnsAsync(1);
 
@@ -152,9 +145,6 @@ public class StocktakeLotAdjustmentTests
 
         var svc = new StocktakeService(
             repo.Object,
-            returnSvc.Object,
-            returnRepo.Object,
-            supplierRepo.Object,
             tenant,
             uow.Object);
 
@@ -189,9 +179,6 @@ public class StocktakeLotAdjustmentTests
             CurrentBranchId = branchId,
         };
         var repo = new Mock<IStocktakeRepository>(MockBehavior.Strict);
-        var returnSvc = new Mock<ISupplierReturnService>(MockBehavior.Loose);
-        var returnRepo = new Mock<ISupplierReturnRepository>(MockBehavior.Loose);
-        var supplierRepo = new Mock<ISupplierRepository>(MockBehavior.Loose);
         var uow = new Mock<IUnitOfWork>();
         uow.Setup(x => x.SaveChangesAsync(It.IsAny<CancellationToken>())).ReturnsAsync(1);
 
@@ -244,9 +231,6 @@ public class StocktakeLotAdjustmentTests
 
         var svc = new StocktakeService(
             repo.Object,
-            returnSvc.Object,
-            returnRepo.Object,
-            supplierRepo.Object,
             tenant,
             uow.Object);
 
@@ -393,9 +377,6 @@ public class StocktakeLotAdjustmentTests
         var repo = new Mock<IStocktakeRepository>();
         var svc = new StocktakeService(
             repo.Object,
-            new Mock<ISupplierReturnService>().Object,
-            new Mock<ISupplierReturnRepository>().Object,
-            new Mock<ISupplierRepository>().Object,
             tenant,
             new Mock<IUnitOfWork>().Object);
 
@@ -465,109 +446,6 @@ public class StocktakeLotAdjustmentTests
         await svc.ReviewAsync(stocktakeId, new ReviewStocktakeCommand("NEEDS_RECOUNT", "Yêu cầu đếm lại kệ 3"));
         Assert.Equal("NEEDS_RECOUNT", entity.Status);
         Assert.Equal("Yêu cầu đếm lại kệ 3", entity.ReviewNote);
-    }
-
-    [Fact]
-    public async Task CreateReturnFromStocktake_NotApproved_ThrowsBusinessException()
-    {
-        var (svc, _, _, _, stocktakeId) = BuildServiceWithTwoLots();
-
-        var cmd = new CreateReturnFromStocktakeCommand(
-            GoodsReceiptId: Guid.NewGuid(),
-            ResolutionType: "EXCHANGE",
-            ReasonNotes: "Hàng hỏng",
-            AttachmentUrl: null,
-            Lines: new List<CreateReturnFromStocktakeLineItemDto>()
-        );
-
-        // Status is PENDING_APPROVAL, not APPROVED
-        var ex = await Assert.ThrowsAsync<BusinessException>(() =>
-            svc.CreateReturnFromStocktakeAsync(stocktakeId, cmd, CancellationToken.None));
-        Assert.Contains("chưa được phê duyệt", ex.Message);
-    }
-
-    [Fact]
-    public async Task CreateReturnFromStocktake_ValidationRules_EnforcedCorrectly()
-    {
-        var tenant = new FakeTenantContext();
-        var repo = new Mock<IStocktakeRepository>();
-        var returnSvc = new Mock<ISupplierReturnService>();
-        var returnRepo = new Mock<ISupplierReturnRepository>();
-        var supplierRepo = new Mock<ISupplierRepository>();
-        var uow = new Mock<IUnitOfWork>();
-
-        var stocktakeId = Guid.NewGuid();
-        var lineId = Guid.NewGuid();
-        var stocktake = new Stocktake
-        {
-            Id = stocktakeId,
-            TenantId = "tenant-test",
-            Code = "KK-APPROVED-001",
-            Status = "APPROVED",
-            Lines = new List<StocktakeLine>
-            {
-                new()
-                {
-                    Id = lineId,
-                    TenantId = "tenant-test",
-                    StocktakeId = stocktakeId,
-                    DamagedQty = 5m,
-                    DamagedAction = "RETURN_SUPPLIER",
-                    ReturnedQty = 2m
-                }
-            }
-        };
-
-        repo.Setup(r => r.GetByIdAsync("tenant-test", stocktakeId, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(stocktake);
-
-        var svc = new StocktakeService(repo.Object, returnSvc.Object, returnRepo.Object, supplierRepo.Object, tenant, uow.Object);
-
-        // Case 1: Employee role throws
-        tenant.SetRole("EMPLOYEE");
-        var exRole = await Assert.ThrowsAsync<BusinessException>(() =>
-            svc.CreateReturnFromStocktakeAsync(stocktakeId, new CreateReturnFromStocktakeCommand(Guid.NewGuid(), "EXCHANGE", "Notes", null, new List<CreateReturnFromStocktakeLineItemDto>())));
-        Assert.Contains("Chỉ Store Owner", exRole.Message);
-
-        // Reset to Owner
-        tenant.SetRole("STORE_OWNER");
-
-        // Case 2: Empty lines throws
-        var exEmpty = await Assert.ThrowsAsync<BusinessException>(() =>
-            svc.CreateReturnFromStocktakeAsync(stocktakeId, new CreateReturnFromStocktakeCommand(Guid.NewGuid(), "EXCHANGE", "Notes", null, new List<CreateReturnFromStocktakeLineItemDto>())));
-        Assert.Contains("ít nhất một dòng", exEmpty.Message);
-
-        // Case 3: Line not found throws
-        var exLineNotFound = await Assert.ThrowsAsync<BusinessException>(() =>
-            svc.CreateReturnFromStocktakeAsync(stocktakeId, new CreateReturnFromStocktakeCommand(Guid.NewGuid(), "EXCHANGE", "Notes", null, new List<CreateReturnFromStocktakeLineItemDto>
-            {
-                new(Guid.NewGuid(), null, null, 1m, null)
-            })));
-        Assert.Contains("không thuộc phiếu", exLineNotFound.Message);
-
-        // Case 4: Requested qty <= 0 throws
-        var exZero = await Assert.ThrowsAsync<BusinessException>(() =>
-            svc.CreateReturnFromStocktakeAsync(stocktakeId, new CreateReturnFromStocktakeCommand(Guid.NewGuid(), "EXCHANGE", "Notes", null, new List<CreateReturnFromStocktakeLineItemDto>
-            {
-                new(lineId, null, null, 0m, null)
-            })));
-        Assert.Contains("lớn hơn 0", exZero.Message);
-
-        // Case 5: Requested qty > remaining (5 - 2 = 3 remaining, requested 4)
-        var exExceed = await Assert.ThrowsAsync<BusinessException>(() =>
-            svc.CreateReturnFromStocktakeAsync(stocktakeId, new CreateReturnFromStocktakeCommand(Guid.NewGuid(), "EXCHANGE", "Notes", null, new List<CreateReturnFromStocktakeLineItemDto>
-            {
-                new(lineId, null, null, 4m, null)
-            })));
-        Assert.Contains("vượt quá số lượng", exExceed.Message);
-
-        // Case 6: No GRN resolved throws
-        var exNoGrn = await Assert.ThrowsAsync<BusinessException>(() =>
-            svc.CreateReturnFromStocktakeAsync(stocktakeId, new CreateReturnFromStocktakeCommand(Guid.Empty, "EXCHANGE", "Notes", null, new List<CreateReturnFromStocktakeLineItemDto>
-            {
-                new(lineId, null, null, 2m, null)
-            })));
-        Assert.Contains("Phiếu nhập kho gốc", exNoGrn.Message);
     }
 
     [Fact]

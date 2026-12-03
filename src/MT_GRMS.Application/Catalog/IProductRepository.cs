@@ -17,4 +17,8 @@ public interface IProductRepository : IRepository<Product>
     Task<bool> HasOrdersAsync(Guid productId, CancellationToken cancellationToken = default);
     Task<HashSet<Guid>> GetProductIdsWithOrdersAsync(IEnumerable<Guid> productIds, CancellationToken cancellationToken = default);
     Task DeleteWithUnitsAsync(Product product, CancellationToken cancellationToken = default);
+    Task<Dictionary<Guid, BranchProduct>> GetBranchProductMapAsync(Guid branchId, IEnumerable<Guid> productIds, CancellationToken cancellationToken = default);
+    Task EnsureBranchProductsForActiveBranchesAsync(Product product, CancellationToken cancellationToken = default);
+    Task<Dictionary<Guid, Product>> GetProductsByIdsAsync(IEnumerable<Guid> productIds, CancellationToken cancellationToken = default);
+    Task ReplaceProductComponentsAsync(Product product, IReadOnlyList<ProductComponent> newComponents, CancellationToken cancellationToken = default);
 }

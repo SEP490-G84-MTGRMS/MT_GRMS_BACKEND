@@ -25,14 +25,12 @@ namespace MT_GRMS.UnitTests.Controllers;
 public class ProductsControllerTests
 {
     private readonly Mock<ICatalogService> _mockCatalogService;
-    private readonly Mock<ISupplierService> _mockSupplierService;
     private readonly ProductsController _controller;
 
     public ProductsControllerTests()
     {
         _mockCatalogService = new Mock<ICatalogService>();
-        _mockSupplierService = new Mock<ISupplierService>();
-        _controller = new ProductsController(_mockCatalogService.Object, _mockSupplierService.Object);
+        _controller = new ProductsController(_mockCatalogService.Object);
     }
 
     private static ProductResponse CreateSampleProductResponse(Guid id, string code = "P-01", string name = "Product 1")
@@ -347,25 +345,6 @@ public class ProductsControllerTests
         var badReq = Assert.IsType<BadRequestObjectResult>(result);
         var resp = Assert.IsType<ApiResponse<object>>(badReq.Value);
         Assert.Equal("CANNOT_DELETE", resp.ErrorCode);
-    }
-
-    [Fact]
-    public async Task GetSuppliersForProduct_ReturnsOk()
-    {
-        var id = Guid.NewGuid();
-        IReadOnlyList<ProductSupplierMappingDto> list = new List<ProductSupplierMappingDto>
-        {
-            new() { SupplierId = Guid.NewGuid(), SupplierName = "Supplier A" }
-        };
-        _mockSupplierService.Setup(s => s.GetSuppliersForProductAsync(id, false, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(list);
-
-        var result = await _controller.GetSuppliersForProduct(id, false, CancellationToken.None);
-
-        var ok = Assert.IsType<OkObjectResult>(result);
-        var resp = Assert.IsType<ApiResponse<IReadOnlyList<ProductSupplierMappingDto>>>(ok.Value);
-        Assert.True(resp.Success);
-        Assert.Single(resp.Data!);
     }
 
     [Fact]

@@ -788,8 +788,6 @@ public class HouseholdTaxRepository : IHouseholdTaxRepository
                 .AsNoTracking()
                 .Include(g => g.Supplier)
                 .Include(g => g.Lines)
-                    .ThenInclude(l => l.PurchaseOrderDetail)
-                .Include(g => g.Lines)
                     .ThenInclude(l => l.Product)
                         .ThenInclude(p => p!.Units)
                 .AsQueryable();

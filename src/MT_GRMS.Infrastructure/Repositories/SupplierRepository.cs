@@ -3,10 +3,8 @@ using Microsoft.EntityFrameworkCore;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Application.Suppliers;
 using MT_GRMS.Application.Suppliers.Dtos;
-using MT_GRMS.Domain.Entities.Catalog;
 using MT_GRMS.Domain.Entities.Supplier;
 using MT_GRMS.Domain.Enums;
-
 using MT_GRMS.Infrastructure.Persistence;
 
 namespace MT_GRMS.Infrastructure.Repositories;
@@ -23,9 +21,6 @@ public class SupplierRepository : GenericRepository<Supplier>, ISupplierReposito
     public async Task<Supplier?> GetByIdWithDetailsAsync(Guid id, CancellationToken cancellationToken = default)
     {
         return await _context.Suppliers
-            .AsSplitQuery()
-            .Include(s => s.BlackoutDates)
-            .Include(s => s.BranchAssignments)
             .FirstOrDefaultAsync(s => s.Id == id, cancellationToken);
     }
 
@@ -72,25 +67,15 @@ public class SupplierRepository : GenericRepository<Supplier>, ISupplierReposito
         string? category = null,
         CancellationToken cancellationToken = default)
     {
-        // categoryId / category giữ signature tương thích API cũ nhưng không còn lọc (đã bỏ SupplierCategories)
         _ = categoryId;
         _ = category;
+        _ = productIds;
 
-        var query = _context.Suppliers
-            .Include(s => s.BranchAssignments)
-            .AsNoTracking();
+        var query = _context.Suppliers.AsNoTracking();
 
         if (supplierIds != null && supplierIds.Any())
         {
             query = query.Where(s => supplierIds.Contains(s.Id));
-        }
-
-        if (productIds != null && productIds.Any())
-        {
-            var matchingSupplierIds = _context.SupplierProducts
-                .Where(sp => productIds.Contains(sp.ProductId))
-                .Select(sp => sp.SupplierId);
-            query = query.Where(s => matchingSupplierIds.Contains(s.Id));
         }
 
         if (codes != null && codes.Any())
@@ -180,20 +165,6 @@ public class SupplierRepository : GenericRepository<Supplier>, ISupplierReposito
             query = query.Where(s => s.Status == status.Value);
         }
 
-        var role = (_tenantContext.CurrentRole ?? string.Empty)
-            .Trim()
-            .Replace("-", string.Empty, StringComparison.Ordinal)
-            .Replace("_", string.Empty, StringComparison.Ordinal)
-            .Replace(" ", string.Empty, StringComparison.Ordinal)
-            .ToUpperInvariant();
-        var isStoreOwner = string.IsNullOrEmpty(role) || role is "STOREOWNER" or "ADMIN";
-        if (!isStoreOwner && _tenantContext.CurrentBranchId is Guid branchId)
-        {
-            query = query.Where(s =>
-                !s.BranchAssignments.Any() ||
-                s.BranchAssignments.Any(a => a.BranchId == branchId));
-        }
-
         var totalCount = await query.CountAsync(cancellationToken);
 
         var items = await query
@@ -214,25 +185,8 @@ public class SupplierRepository : GenericRepository<Supplier>, ISupplierReposito
         if (string.IsNullOrWhiteSpace(query)) return result;
 
         var term = query.Trim().ToLower();
-        var role = (_tenantContext.CurrentRole ?? string.Empty)
-            .Trim()
-            .Replace("-", string.Empty, StringComparison.Ordinal)
-            .Replace("_", string.Empty, StringComparison.Ordinal)
-            .Replace(" ", string.Empty, StringComparison.Ordinal)
-            .ToUpperInvariant();
-        var isStoreOwner = string.IsNullOrEmpty(role) || role is "STOREOWNER" or "ADMIN";
-        var branchId = _tenantContext.CurrentBranchId;
-
-        // Base Supplier query with branch isolation
         var supplierQuery = _context.Suppliers.AsNoTracking();
-        if (!isStoreOwner && branchId is Guid bId)
-        {
-            supplierQuery = supplierQuery.Where(s =>
-                !s.BranchAssignments.Any() ||
-                s.BranchAssignments.Any(a => a.BranchId == bId));
-        }
 
-        // 1. Matched suppliers
         result.Suppliers = await supplierQuery
             .Where(s => s.Name.ToLower().Contains(term) || s.Code.ToLower().Contains(term) || (s.TaxCode != null && s.TaxCode.ToLower().Contains(term)))
             .OrderBy(s => s.Name)
@@ -245,34 +199,6 @@ public class SupplierRepository : GenericRepository<Supplier>, ISupplierReposito
             })
             .ToListAsync(cancellationToken);
 
-        // 2. Matched products through SupplierProducts
-        var spQuery = _context.SupplierProducts
-            .Include(sp => sp.Product)
-            .Include(sp => sp.Supplier)
-            .AsNoTracking();
-
-        if (!isStoreOwner && branchId is Guid bId2)
-        {
-            spQuery = spQuery.Where(sp =>
-                !sp.Supplier.BranchAssignments.Any() ||
-                sp.Supplier.BranchAssignments.Any(a => a.BranchId == bId2));
-        }
-
-        result.Products = await spQuery
-            .Where(sp => sp.Product.Name.ToLower().Contains(term) || (sp.Product.ProductCode != null && sp.Product.ProductCode.ToLower().Contains(term)))
-            .OrderBy(sp => sp.Product.Name)
-            .Take(limit)
-            .Select(sp => new ProductSuggestionItemDto
-            {
-                Id = sp.ProductId,
-                Sku = sp.Product.ProductCode ?? string.Empty,
-                Name = sp.Product.Name,
-                SupplierId = sp.SupplierId,
-                SupplierName = sp.Supplier.Name
-            })
-            .ToListAsync(cancellationToken);
-
-        // 3. Matched contact persons
         result.ContactPersons = await supplierQuery
             .Where(s => !string.IsNullOrEmpty(s.ContactPerson) && s.ContactPerson.ToLower().Contains(term))
             .OrderBy(s => s.ContactPerson)
@@ -285,7 +211,6 @@ public class SupplierRepository : GenericRepository<Supplier>, ISupplierReposito
             })
             .ToListAsync(cancellationToken);
 
-        // 4. Matched phones
         result.Phones = await supplierQuery
             .Where(s => !string.IsNullOrEmpty(s.Phone) && s.Phone.Contains(term))
             .OrderBy(s => s.Phone)
@@ -413,398 +338,6 @@ public class SupplierRepository : GenericRepository<Supplier>, ISupplierReposito
         return result;
     }
 
-    public async Task<IReadOnlyList<SupplierBlackoutDate>> GetBlackoutDatesAsync(Guid supplierId, CancellationToken cancellationToken = default)
-    {
-        return await _context.SupplierBlackoutDates
-            .Where(b => b.SupplierId == supplierId)
-            .OrderBy(b => b.StartDate)
-            .ToListAsync(cancellationToken);
-    }
-
-    public async Task ReplaceBlackoutDatesAsync(
-        Guid supplierId,
-        IEnumerable<SupplierBlackoutDate> blackoutDates,
-        CancellationToken cancellationToken = default)
-    {
-        var existing = await _context.SupplierBlackoutDates
-            .Where(b => b.SupplierId == supplierId)
-            .ToListAsync(cancellationToken);
-
-        _context.SupplierBlackoutDates.RemoveRange(existing);
-
-        foreach (var bo in blackoutDates)
-        {
-            bo.SupplierId = supplierId;
-            await _context.SupplierBlackoutDates.AddAsync(bo, cancellationToken);
-        }
-    }
-
-    public async Task<SupplierReturnPolicy?> GetActiveReturnPolicyAsync(Guid supplierId, CancellationToken cancellationToken = default)
-    {
-        // Global filter đã loại IsDeleted; unique index lọc IsDeleted=FALSE nên upsert soft-delete + add lại OK.
-        return await _context.SupplierReturnPolicies
-            .Include(p => p.CategoryCostShares)
-                .ThenInclude(c => c.Category)
-            .Where(p => p.SupplierId == supplierId && p.IsActive && !p.IsDeleted)
-            .OrderByDescending(p => p.CreatedAt)
-            .FirstOrDefaultAsync(cancellationToken);
-    }
-
-    public async Task AddReturnPolicyAsync(SupplierReturnPolicy policy, CancellationToken cancellationToken = default)
-    {
-        await _context.SupplierReturnPolicies.AddAsync(policy, cancellationToken);
-    }
-
-    // Supplier Product Management (REQ-SP01 đến REQ-SP06)
-    public async Task<SupplierProduct?> GetSupplierProductAsync(Guid supplierId, Guid productId, CancellationToken cancellationToken = default)
-    {
-        return await _context.SupplierProducts
-            .Include(sp => sp.Supplier)
-            .Include(sp => sp.Product)
-                .ThenInclude(p => p.Category)
-            .Include(sp => sp.Product)
-                .ThenInclude(p => p!.Units)
-            .FirstOrDefaultAsync(sp => sp.SupplierId == supplierId && sp.ProductId == productId, cancellationToken);
-    }
-
-    public async Task<(IReadOnlyList<SupplierProduct> Items, int TotalCount)> GetPagedSupplierProductsAsync(
-        Guid supplierId,
-        string? searchTerm,
-        Guid? categoryId,
-        SupplierProductStatus? status,
-        int pageIndex,
-        int pageSize,
-        string? supplierSearch = null,
-        string? categoryName = null,
-        IReadOnlyList<string>? skus = null,
-        IReadOnlyList<string>? names = null,
-        IReadOnlyList<string>? supplierCodes = null,
-        IReadOnlyList<string>? supplierNames = null,
-        CancellationToken cancellationToken = default)
-    {
-        var query = _context.SupplierProducts
-            .Include(sp => sp.Supplier)
-            .Include(sp => sp.Product)
-                .ThenInclude(p => p.Category)
-            .Include(sp => sp.Product)
-                .ThenInclude(p => p!.Units)
-            .AsNoTracking();
-
-        var effectiveBranchId = BranchScopeGuard.ResolveEffectiveBranchId(_tenantContext, null);
-        if (effectiveBranchId.HasValue)
-        {
-            var scopedBranchId = effectiveBranchId.Value;
-            query = query.Where(sp => _context.SupplierBranchAssignments.Any(bsa =>
-                bsa.SupplierId == sp.SupplierId &&
-                bsa.BranchId == scopedBranchId &&
-                !bsa.IsDeleted));
-        }
-
-        if (supplierId != Guid.Empty)
-        {
-            query = query.Where(sp => sp.SupplierId == supplierId);
-        }
-
-        if (categoryId.HasValue && categoryId != Guid.Empty)
-        {
-            query = query.Where(sp => sp.Product.CategoryId == categoryId.Value);
-        }
-
-        if (!string.IsNullOrWhiteSpace(categoryName) && !string.Equals(categoryName, "ALL", StringComparison.OrdinalIgnoreCase))
-        {
-            var cat = categoryName.Trim().ToLower();
-            query = query.Where(sp =>
-                sp.Product.Category != null && sp.Product.Category.Name.ToLower().Contains(cat));
-        }
-
-        if (status.HasValue)
-        {
-            query = query.Where(sp => sp.Status == status.Value);
-        }
-
-        var skuTerms = CleanTerms(skus);
-        if (skuTerms.Count > 0)
-        {
-            query = WhereAnyContains(query, sp => sp.Product!.ProductCode, skuTerms, ignoreCase: true);
-        }
-
-        var nameTerms = CleanTerms(names);
-        if (nameTerms.Count > 0)
-        {
-            query = WhereAnyContains(query, sp => sp.Product!.Name, nameTerms, ignoreCase: true);
-        }
-        else if (!string.IsNullOrWhiteSpace(searchTerm))
-        {
-            var term = searchTerm.Trim().ToLower();
-            query = query.Where(sp =>
-                sp.Product.Name.ToLower().Contains(term) ||
-                (sp.Product.Barcode != null && sp.Product.Barcode.ToLower().Contains(term)) ||
-                sp.Product.ProductCode.ToLower().Contains(term) ||
-                (sp.SupplierProductCode != null && sp.SupplierProductCode.ToLower().Contains(term)));
-        }
-
-        var supplierCodeTerms = CleanTerms(supplierCodes);
-        if (supplierCodeTerms.Count > 0)
-        {
-            query = WhereAnyContains(query, sp => sp.Supplier!.Code, supplierCodeTerms, ignoreCase: true);
-        }
-
-        var supplierNameTerms = CleanTerms(supplierNames);
-        if (supplierNameTerms.Count > 0)
-        {
-            query = WhereAnyContains(query, sp => sp.Supplier!.Name, supplierNameTerms, ignoreCase: true);
-        }
-        else if (!string.IsNullOrWhiteSpace(supplierSearch) && supplierCodeTerms.Count == 0)
-        {
-            var supplierTerm = supplierSearch.Trim().ToLower();
-            query = query.Where(sp =>
-                sp.Supplier != null &&
-                (sp.Supplier.Code.ToLower().Contains(supplierTerm) ||
-                 sp.Supplier.Name.ToLower().Contains(supplierTerm)));
-        }
-
-        var totalCount = await query.CountAsync(cancellationToken);
-
-        var items = await query
-            .OrderByDescending(sp => sp.IsPrimarySupplier)
-            .ThenByDescending(sp => sp.CreatedAt)
-            .Skip((pageIndex - 1) * pageSize)
-            .Take(pageSize)
-            .ToListAsync(cancellationToken);
-
-        return (items, totalCount);
-    }
-
-    public async Task AddSupplierProductAsync(SupplierProduct supplierProduct, CancellationToken cancellationToken = default)
-    {
-        await _context.SupplierProducts.AddAsync(supplierProduct, cancellationToken);
-    }
-
-    public async Task ClearPrimarySupplierFlagAsync(Guid productId, Guid? excludeSupplierId = null, CancellationToken cancellationToken = default)
-    {
-        var query = _context.SupplierProducts
-            .Where(sp => sp.ProductId == productId && sp.IsPrimarySupplier);
-
-        if (excludeSupplierId.HasValue && excludeSupplierId != Guid.Empty)
-        {
-            query = query.Where(sp => sp.SupplierId != excludeSupplierId.Value);
-        }
-
-        var primaries = await query.ToListAsync(cancellationToken);
-        foreach (var sp in primaries)
-        {
-            sp.IsPrimarySupplier = false;
-        }
-    }
-
-    public async Task<IReadOnlyList<SupplierProduct>> GetSuppliersForProductAsync(Guid productId, bool onlyActive = false, CancellationToken cancellationToken = default)
-    {
-        var query = _context.SupplierProducts
-            .Include(sp => sp.Supplier)
-            .Where(sp => sp.ProductId == productId);
-
-        if (onlyActive)
-        {
-            query = query.Where(sp => sp.Status == SupplierProductStatus.Active && sp.Supplier.Status == SupplierStatus.Active);
-        }
-
-        return await query
-            .OrderByDescending(sp => sp.IsPrimarySupplier)
-            .ThenBy(sp => sp.AgreedWholesalePrice)
-            .ToListAsync(cancellationToken);
-    }
-
-    public async Task<bool> ProductExistsAsync(Guid productId, CancellationToken cancellationToken = default)
-    {
-        return await _context.Products.AnyAsync(p => p.Id == productId, cancellationToken);
-    }
-
-    public async Task<Product?> GetProductByIdAsync(Guid productId, CancellationToken cancellationToken = default)
-    {
-        return await _context.Products
-            .Include(p => p.Category)
-            .Include(p => p.Units)
-            .FirstOrDefaultAsync(p => p.Id == productId, cancellationToken);
-    }
-
-    public async Task<(IReadOnlyList<SupplierBranchAssignment> Items, int TotalCount)> GetPagedBranchAssignmentsAsync(
-        string? supplierSearch,
-        string? branchSearch,
-        IReadOnlyList<string>? supplierCodes,
-        IReadOnlyList<string>? supplierNames,
-        IReadOnlyList<string>? branchCodes,
-        IReadOnlyList<string>? branchNames,
-        Guid? supplierId,
-        Guid? branchId,
-        SupplierStatus? status,
-        int pageIndex,
-        int pageSize,
-        CancellationToken cancellationToken = default)
-    {
-        var query = _context.SupplierBranchAssignments
-            .Include(sba => sba.Supplier!)
-            .Include(sba => sba.Branch)
-            .AsNoTracking();
-
-        if (supplierId.HasValue && supplierId.Value != Guid.Empty)
-        {
-            query = query.Where(sba => sba.SupplierId == supplierId.Value);
-        }
-
-        if (branchId.HasValue && branchId.Value != Guid.Empty)
-        {
-            query = query.Where(sba => sba.BranchId == branchId.Value);
-        }
-
-        if (status.HasValue)
-        {
-            query = query.Where(sba => sba.Status == status.Value);
-        }
-
-        var supplierCodeTerms = CleanTerms(supplierCodes);
-        if (supplierCodeTerms.Count > 0)
-        {
-            query = WhereAnyContains(query, sba => sba.Supplier!.Code, supplierCodeTerms, ignoreCase: true);
-        }
-        else if (!string.IsNullOrWhiteSpace(supplierSearch))
-        {
-            var term = supplierSearch.Trim();
-            query = query.Where(sba =>
-                EF.Functions.ILike(sba.Supplier!.Code, $"%{term}%") ||
-                EF.Functions.ILike(sba.Supplier.Name, $"%{term}%"));
-        }
-
-        var supplierNameTerms = CleanTerms(supplierNames);
-        if (supplierNameTerms.Count > 0)
-        {
-            query = WhereAnyContains(query, sba => sba.Supplier!.Name, supplierNameTerms, ignoreCase: true);
-        }
-
-        var branchCodeTerms = CleanTerms(branchCodes);
-        if (branchCodeTerms.Count > 0)
-        {
-            query = WhereAnyContains(query, sba => sba.Branch!.BranchCode, branchCodeTerms, ignoreCase: true);
-        }
-        else if (!string.IsNullOrWhiteSpace(branchSearch))
-        {
-            var term = branchSearch.Trim();
-            query = query.Where(sba =>
-                EF.Functions.ILike(sba.Branch!.BranchCode, $"%{term}%") ||
-                EF.Functions.ILike(sba.Branch.Name, $"%{term}%"));
-        }
-
-        var branchNameTerms = CleanTerms(branchNames);
-        if (branchNameTerms.Count > 0)
-        {
-            query = WhereAnyContains(query, sba => sba.Branch!.Name, branchNameTerms, ignoreCase: true);
-        }
-
-        var totalCount = await query.CountAsync(cancellationToken);
-
-        var items = await query
-            .OrderByDescending(sba => sba.CreatedAt)
-            .Skip((pageIndex - 1) * pageSize)
-            .Take(pageSize)
-            .ToListAsync(cancellationToken);
-
-        return (items, totalCount);
-    }
-
-    public async Task<SupplierBranchAssignment?> GetBranchAssignmentAsync(Guid supplierId, Guid branchId, CancellationToken cancellationToken = default)
-    {
-        return await _context.SupplierBranchAssignments
-            .Include(sba => sba.Supplier)
-            .Include(sba => sba.Branch)
-            .FirstOrDefaultAsync(sba => sba.SupplierId == supplierId && sba.BranchId == branchId, cancellationToken);
-    }
-
-    public async Task<bool> BranchAssignmentExistsAsync(Guid supplierId, Guid branchId, CancellationToken cancellationToken = default)
-    {
-        return await _context.SupplierBranchAssignments
-            .AnyAsync(sba => sba.SupplierId == supplierId && sba.BranchId == branchId, cancellationToken);
-    }
-
-    public async Task AddBranchAssignmentAsync(SupplierBranchAssignment assignment, CancellationToken cancellationToken = default)
-    {
-        await _context.SupplierBranchAssignments.AddAsync(assignment, cancellationToken);
-    }
-
-    public async Task RemoveBranchAssignmentAsync(Guid supplierId, Guid branchId, CancellationToken cancellationToken = default)
-    {
-        var existing = await _context.SupplierBranchAssignments
-            .FirstOrDefaultAsync(sba => sba.SupplierId == supplierId && sba.BranchId == branchId, cancellationToken);
-        if (existing != null)
-        {
-            _context.SupplierBranchAssignments.Remove(existing);
-        }
-    }
-
-    public async Task<bool> BranchExistsAsync(Guid branchId, CancellationToken cancellationToken = default)
-    {
-        return await _context.Branches.AnyAsync(b => b.Id == branchId, cancellationToken);
-    }
-
-    public async Task<MT_GRMS.Domain.Entities.SaaS.Branch?> GetBranchByIdAsync(Guid branchId, CancellationToken cancellationToken = default)
-    {
-        return await _context.Branches.FirstOrDefaultAsync(b => b.Id == branchId, cancellationToken);
-    }
-
-    public async Task<IReadOnlyList<Guid>> GetActiveBranchIdsForSupplierAsync(Guid supplierId, CancellationToken cancellationToken = default)
-    {
-        return await _context.SupplierBranchAssignments
-            .Where(sba => sba.SupplierId == supplierId && sba.Status == SupplierStatus.Active && !sba.IsDeleted)
-            .Select(sba => sba.BranchId)
-            .Distinct()
-            .ToListAsync(cancellationToken);
-    }
-
-    public async Task<IReadOnlyList<SupplierProduct>> GetActiveSupplierProductsForSupplierAsync(Guid supplierId, CancellationToken cancellationToken = default)
-    {
-        return await _context.SupplierProducts
-            .Include(sp => sp.Product)
-            .Where(sp => sp.SupplierId == supplierId && sp.Status == SupplierProductStatus.Active && !sp.IsDeleted)
-            .ToListAsync(cancellationToken);
-    }
-
-    public async Task<IReadOnlyList<SupplierProduct>> GetSupplierProductsForSupplierAsync(Guid supplierId, CancellationToken cancellationToken = default)
-    {
-        return await _context.SupplierProducts
-            .Include(sp => sp.Product)
-                .ThenInclude(p => p!.Category)
-            .Include(sp => sp.Product)
-                .ThenInclude(p => p!.Units)
-            .Where(sp => sp.SupplierId == supplierId && !sp.IsDeleted)
-            .ToListAsync(cancellationToken);
-    }
-
-    public async Task<bool> BranchProductExistsAsync(Guid branchId, Guid productId, CancellationToken cancellationToken = default)
-    {
-        return await _context.BranchProducts
-            .AnyAsync(bp => bp.BranchId == branchId && bp.ProductId == productId && !bp.IsDeleted, cancellationToken);
-    }
-
-    public async Task<BranchProduct?> GetBranchProductAsync(Guid branchId, Guid productId, CancellationToken cancellationToken = default)
-    {
-        return await _context.BranchProducts
-            .FirstOrDefaultAsync(bp => bp.BranchId == branchId && bp.ProductId == productId && !bp.IsDeleted, cancellationToken);
-    }
-
-    public async Task AddBranchProductAsync(BranchProduct branchProduct, CancellationToken cancellationToken = default)
-    {
-        await _context.BranchProducts.AddAsync(branchProduct, cancellationToken);
-    }
-
-    public async Task<bool> BranchStockExistsAsync(Guid branchId, Guid productId, CancellationToken cancellationToken = default)
-    {
-        return await _context.BranchStocks
-            .AnyAsync(bs => bs.BranchId == branchId && bs.ProductId == productId && !bs.IsDeleted, cancellationToken);
-    }
-
-    public async Task AddBranchStockAsync(MT_GRMS.Domain.Entities.Inventory.BranchStock branchStock, CancellationToken cancellationToken = default)
-    {
-        await _context.BranchStocks.AddAsync(branchStock, cancellationToken);
-    }
-
     public async Task<(IReadOnlyList<SupplierTransactionDto> Items, int TotalCount)> GetPagedTransactionsAsync(
         Guid supplierId,
         Guid? branchId,
@@ -812,14 +345,14 @@ public class SupplierRepository : GenericRepository<Supplier>, ISupplierReposito
         int pageSize,
         CancellationToken cancellationToken = default)
     {
-        var query = _context.PurchaseOrders
+        var query = _context.GoodsReceipts
             .AsNoTracking()
-            .Include(po => po.Branch)
-            .Where(po => !po.IsDeleted && po.SupplierId == supplierId && po.Status != "DRAFT");
+            .Include(gr => gr.Branch)
+            .Where(gr => !gr.IsDeleted && gr.SupplierId == supplierId && gr.Status != "DRAFT");
 
         if (branchId.HasValue && branchId.Value != Guid.Empty)
         {
-            query = query.Where(po => po.BranchId == branchId.Value);
+            query = query.Where(gr => gr.BranchId == branchId.Value);
         }
 
         var totalCount = await query.CountAsync(cancellationToken);
@@ -827,34 +360,24 @@ public class SupplierRepository : GenericRepository<Supplier>, ISupplierReposito
         var safeSize = Math.Clamp(pageSize, 1, 100);
 
         var items = await query
-            .OrderByDescending(po => po.CreatedAt)
+            .OrderByDescending(gr => gr.ReceivedAtUtc)
             .Skip((safePage - 1) * safeSize)
             .Take(safeSize)
-            .Select(po => new SupplierTransactionDto
+            .Select(gr => new SupplierTransactionDto
             {
-                Id = po.Id,
-                TransactionCode = po.Code,
-                TransactionType = "PO",
-                TransactionDate = po.CreatedAt,
-                DeliveryDate = po.DeliveryDate,
-                Amount = po.TotalAmount,
-                Status = po.Status,
-                BranchId = po.BranchId,
-                BranchName = po.Branch != null ? po.Branch.Name : string.Empty
+                Id = gr.Id,
+                TransactionCode = gr.Code,
+                TransactionType = "GRN",
+                TransactionDate = gr.ReceivedAtUtc,
+                DeliveryDate = gr.ConfirmedAtUtc ?? gr.ReceivedAtUtc,
+                Amount = gr.GrandTotal,
+                Status = gr.Status,
+                BranchId = gr.BranchId,
+                BranchName = gr.Branch != null ? gr.Branch.Name : string.Empty
             })
             .ToListAsync(cancellationToken);
 
         return (items, totalCount);
-    }
-
-    private static List<string> CleanTerms(IReadOnlyList<string>? values)
-    {
-        if (values == null || values.Count == 0) return [];
-        return values
-            .Where(v => !string.IsNullOrWhiteSpace(v))
-            .Select(v => v.Trim().ToLower())
-            .Distinct()
-            .ToList();
     }
 
     private static IQueryable<T> WhereAnyContains<T>(
@@ -887,5 +410,3 @@ public class SupplierRepository : GenericRepository<Supplier>, ISupplierReposito
         return query.Where(predicate);
     }
 }
-
-

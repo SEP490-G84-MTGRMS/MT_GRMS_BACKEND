@@ -14,7 +14,6 @@ using MT_GRMS.Application.PosOrders.Dtos;
 using MT_GRMS.Application.PosShifts.Dtos;
 using MT_GRMS.Application.Reports.Dtos;
 using MT_GRMS.Application.Stocktakes.Dtos;
-using MT_GRMS.Application.SupplierReturns.Dtos;
 using MT_GRMS.Application.Suppliers.Dtos;
 using MT_GRMS.Domain.Constants;
 using MT_GRMS.Domain.Entities.Finance;
@@ -129,23 +128,6 @@ public class DomainAndDependencyInjectionTests
         Assert.NotEmpty(media.Id);
         Assert.Equal(1024, media.Bytes);
 
-        var costShare = new SupplierReturnPolicyCategoryCostShare
-        {
-            PolicyId = Guid.NewGuid(),
-            CategoryId = Guid.NewGuid(),
-            StoreCostSharePercent = 20m,
-            SupplierCostSharePercent = 80m
-        };
-        Assert.Equal(20m, costShare.StoreCostSharePercent);
-        Assert.Equal(80m, costShare.SupplierCostSharePercent);
-
-        var pkgItem = new SupplierDispatchPackageItem
-        {
-            PackageId = Guid.NewGuid(),
-            PurchaseOrderId = Guid.NewGuid()
-        };
-        Assert.NotEqual(Guid.Empty, pkgItem.PackageId);
-
         var role = new Role { RoleName = "Staff", Description = "Staff Role", PermissionsJson = "[]" };
         Assert.Equal("Staff", role.RoleName);
 
@@ -228,15 +210,6 @@ public class DomainAndDependencyInjectionTests
         Assert.NotNull(lineDto.ToString());
         Assert.Equal(lineDto, lineDto with {});
 
-        var returnLine = new CreateReturnFromStocktakeLineItemDto(
-            StocktakeLineId: Guid.NewGuid(),
-            GoodsReceiptId: Guid.NewGuid(),
-            GoodsReceiptLineId: Guid.NewGuid(),
-            RequestedQty: 5m,
-            Notes: "Damage"
-        );
-        Assert.NotNull(returnLine.ToString());
-
         var supGoods = new SupplierSummaryDto { SupplierType = MT_GRMS.Domain.Enums.SupplierType.Goods, Status = MT_GRMS.Domain.Enums.SupplierStatus.Active };
         Assert.Equal("Hàng hóa", supGoods.SupplierTypeName);
         Assert.Equal("Đang hoạt động", supGoods.StatusName);
@@ -252,35 +225,11 @@ public class DomainAndDependencyInjectionTests
         var supOther = new SupplierSummaryDto { SupplierType = (MT_GRMS.Domain.Enums.SupplierType)99 };
         Assert.Equal("Khác", supOther.SupplierTypeName);
 
-        var catShareDto = new SupplierReturnPolicyCategoryCostShareDto
-        {
-            CategoryId = Guid.NewGuid(),
-            CategoryName = "Fresh",
-            StoreCostSharePercent = 30m,
-            SupplierCostSharePercent = 70m
-        };
-        Assert.Equal("Fresh", catShareDto.CategoryName);
-
-        var blackout = new SupplierBlackoutDateDto
-        {
-            Id = Guid.NewGuid(),
-            SupplierId = Guid.NewGuid(),
-            StartDate = DateTime.UtcNow,
-            EndDate = DateTime.UtcNow.AddDays(2),
-            Reason = "Christmas",
-            IsRecurringAnnual = true
-        };
-        Assert.Equal("Christmas", blackout.Reason);
-        Assert.True(blackout.IsRecurringAnnual);
-
         var phoneSugg = new PhoneSuggestionItemDto { Phone = "0912345678", SupplierId = Guid.NewGuid(), SupplierName = "NCC 1" };
         Assert.Equal("0912345678", phoneSugg.Phone);
 
         var contactSugg = new ContactPersonSuggestionItemDto { Name = "Nguyen A", SupplierId = Guid.NewGuid(), SupplierName = "NCC 1" };
         Assert.Equal("Nguyen A", contactSugg.Name);
-
-        var returnKpi = new SupplierReturnKpiSummaryDto(10, 5, 2, 3, 5000000m);
-        Assert.NotNull(returnKpi.ToString());
 
         var approveCash = new ApproveCashMovementRequest("Approved by manager");
         Assert.NotNull(approveCash.ToString());

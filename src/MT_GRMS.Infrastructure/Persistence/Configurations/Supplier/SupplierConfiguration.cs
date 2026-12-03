@@ -38,16 +38,6 @@ public class SupplierConfiguration : IEntityTypeConfiguration<Domain.Entities.Su
         builder.Property(x => x.AccountHolder).HasMaxLength(150);
         builder.Property(x => x.Note).HasMaxLength(1000);
 
-        // Delivery configuration properties
-        builder.Property(x => x.CutoffDayOffset).HasDefaultValue(1);
-        builder.Property(x => x.CutoffTime).HasMaxLength(10).HasDefaultValue("17:00");
-        builder.Property(x => x.DeliveryWeekdaysMask).HasDefaultValue(127);
-        builder.Property(x => x.DeliveryDaysJson).HasMaxLength(500).HasDefaultValue("[\"Mon\",\"Tue\",\"Wed\",\"Thu\",\"Fri\",\"Sat\"]");
-        builder.Property(x => x.MinOrderQuantity).HasDefaultValue(0);
-        builder.Property(x => x.AllowUrgent).HasDefaultValue(false);
-        builder.Property(x => x.UrgentLeadTimeHours).HasDefaultValue(4);
-        builder.Property(x => x.UrgentFeePercent).HasColumnType("decimal(5,2)").HasDefaultValue(0);
-
         // Indexes
         builder.HasIndex(x => new { x.TenantId, x.Code }).IsUnique();
         builder.HasIndex(x => new { x.TenantId, x.Phone });
@@ -55,16 +45,6 @@ public class SupplierConfiguration : IEntityTypeConfiguration<Domain.Entities.Su
 
         // Relationships
         builder.HasMany(x => x.APLedgers)
-            .WithOne(a => a.Supplier)
-            .HasForeignKey(a => a.SupplierId)
-            .OnDelete(DeleteBehavior.Cascade);
-
-        builder.HasMany(x => x.BlackoutDates)
-            .WithOne(b => b.Supplier)
-            .HasForeignKey(b => b.SupplierId)
-            .OnDelete(DeleteBehavior.Cascade);
-
-        builder.HasMany(x => x.BranchAssignments)
             .WithOne(a => a.Supplier)
             .HasForeignKey(a => a.SupplierId)
             .OnDelete(DeleteBehavior.Cascade);

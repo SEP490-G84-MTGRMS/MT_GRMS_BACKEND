@@ -110,7 +110,6 @@ public class BatchServiceFullTests
         var ex = await Assert.ThrowsAsync<BusinessException>(() => _service.CreateBatchAsync(request));
 
         Assert.Equal("BATCH_CREATE_DEPRECATED", ex.ErrorCode);
-        _mockRepo.Verify(r => r.AddBatchAsync(It.IsAny<Batch>(), It.IsAny<CancellationToken>()), Times.Never);
         _mockUow.Verify(u => u.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Never);
     }
 

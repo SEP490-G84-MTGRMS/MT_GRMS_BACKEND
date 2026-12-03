@@ -11,8 +11,6 @@ using MT_GRMS.Application.Admin.Services;
 using MT_GRMS.Application.Catalog;
 using MT_GRMS.Application.Catalog.Dtos;
 using MT_GRMS.Application.Common;
-using MT_GRMS.Application.Suppliers;
-using MT_GRMS.Application.Suppliers.Dtos;
 using MT_GRMS.Domain.Constants;
 using MT_GRMS.Domain.Exceptions;
 
@@ -25,16 +23,13 @@ public class ProductsController : BaseApiController
 {
     private const string XlsxContentType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
     private readonly ICatalogService _catalogService;
-    private readonly ISupplierService _supplierService;
     private readonly IProductExcelService? _productExcelService;
 
     public ProductsController(
         ICatalogService catalogService,
-        ISupplierService supplierService,
         IProductExcelService? productExcelService = null)
     {
         _catalogService = catalogService;
-        _supplierService = supplierService;
         _productExcelService = productExcelService;
     }
 
@@ -194,19 +189,6 @@ public class ProductsController : BaseApiController
         {
             return BadRequest(ApiResponse<object>.Fail(ex.ErrorCode, ex.Message));
         }
-    }
-
-    /// <summary>
-    /// Tra cứu ngược danh sách nhà cung cấp cung ứng một sản phẩm (REQ-SP05)
-    /// </summary>
-    [HttpGet("{id:guid}/suppliers")]
-    public async Task<IActionResult> GetSuppliersForProduct(
-        Guid id,
-        [FromQuery] bool onlyActive = false,
-        CancellationToken cancellationToken = default)
-    {
-        var result = await _supplierService.GetSuppliersForProductAsync(id, onlyActive, cancellationToken);
-        return Ok(ApiResponse<IReadOnlyList<ProductSupplierMappingDto>>.Ok(result));
     }
 
     /// <summary>

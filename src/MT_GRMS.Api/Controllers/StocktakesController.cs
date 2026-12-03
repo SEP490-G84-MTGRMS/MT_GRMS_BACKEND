@@ -6,7 +6,6 @@ using Microsoft.AspNetCore.Mvc;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Application.Stocktakes;
 using MT_GRMS.Application.Stocktakes.Dtos;
-using MT_GRMS.Application.SupplierReturns.Dtos;
 
 namespace MT_GRMS.Api.Controllers;
 
@@ -115,22 +114,6 @@ public class StocktakesController : BaseApiController
     {
         var result = await _service.ReviewAsync(id, command, cancellationToken);
         return Ok(ApiResponse<StocktakeDetailDto>.Ok(result, "Đã ghi nhận kết quả phê duyệt phiếu kiểm kê."));
-    }
-
-    [HttpPost("{id:guid}/create-return")]
-    [Authorize(Policy = "TenantOwnerOrAssignedBranchStaff")]
-    public async Task<IActionResult> CreateReturnFromStocktake(
-        Guid id,
-        [FromBody] CreateReturnFromStocktakeCommand command,
-        CancellationToken cancellationToken)
-    {
-        var existing = await _service.GetByIdAsync(id, cancellationToken);
-        var scope = new TenantBranchScope(_tenantContext.CurrentTenantId, existing.BranchId);
-        var authResult = await _authorizationService.AuthorizeAsync(User, scope, "TenantOwnerOrAssignedBranchStaff");
-        if (!authResult.Succeeded) return Forbid();
-
-        var result = await _service.CreateReturnFromStocktakeAsync(id, command, cancellationToken);
-        return Ok(ApiResponse<object>.Ok(result, "Đã tạo phiếu yêu cầu trả hàng nhà cung cấp từ phiếu kiểm kê."));
     }
 }
 

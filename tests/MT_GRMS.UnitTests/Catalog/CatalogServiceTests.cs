@@ -198,6 +198,40 @@ public class CatalogServiceTests
             }
             return Task.CompletedTask;
         }
+
+        public Task<Dictionary<Guid, BranchProduct>> GetBranchProductMapAsync(
+            Guid branchId,
+            IEnumerable<Guid> productIds,
+            CancellationToken cancellationToken = default)
+        {
+            return Task.FromResult(new Dictionary<Guid, BranchProduct>());
+        }
+
+        public Task EnsureBranchProductsForActiveBranchesAsync(Product product, CancellationToken cancellationToken = default)
+        {
+            return Task.CompletedTask;
+        }
+
+        public Task<Dictionary<Guid, Product>> GetProductsByIdsAsync(
+            IEnumerable<Guid> productIds,
+            CancellationToken cancellationToken = default)
+        {
+            var idSet = productIds.ToHashSet();
+            return Task.FromResult(Products.Where(p => !p.IsDeleted && idSet.Contains(p.Id)).ToDictionary(p => p.Id));
+        }
+
+        public Task ReplaceProductComponentsAsync(
+            Product product,
+            IReadOnlyList<ProductComponent> newComponents,
+            CancellationToken cancellationToken = default)
+        {
+            product.Components.Clear();
+            foreach (var comp in newComponents)
+            {
+                product.Components.Add(comp);
+            }
+            return Task.CompletedTask;
+        }
     }
 
     private class FakeCategoryRepo : ICategoryRepository

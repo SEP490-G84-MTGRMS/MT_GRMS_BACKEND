@@ -34,7 +34,9 @@ public record ProductResponse(
     bool AllowRepack = false,
     bool SellRawByWeight = true,
     decimal? ProcessedSellingPricePerKg = null,
-    int? NearExpiryThresholdDays = null
+    int? NearExpiryThresholdDays = null,
+    bool IsRawMaterial = false,
+    List<ComboComponentDto>? ComboComponents = null
 )
 {
     // Backward compatibility aliases
@@ -72,7 +74,9 @@ public record ProductCreateRequest(
     bool AllowRepack = false,
     bool SellRawByWeight = true,
     decimal? ProcessedSellingPricePerKg = null,
-    int? NearExpiryThresholdDays = null
+    int? NearExpiryThresholdDays = null,
+    bool IsRawMaterial = false,
+    List<ComboComponentDto>? ComboComponents = null
 )
 {
     // Backward compatibility constructor
@@ -122,11 +126,26 @@ public record ProductUpdateRequest(
     bool AllowRepack = false,
     bool SellRawByWeight = true,
     decimal? ProcessedSellingPricePerKg = null,
-    int? NearExpiryThresholdDays = null
+    int? NearExpiryThresholdDays = null,
+    bool IsRawMaterial = false,
+    List<ComboComponentDto>? ComboComponents = null,
+    string? ProductType = null
+);
+
+public record ComboComponentDto(
+    string? Id,
+    Guid ProductId,
+    string? ProductCode,
+    string? ProductName,
+    string? BaseUnit,
+    decimal Quantity,
+    decimal? CostPrice = null,
+    decimal? SellingPrice = null
 );
 
 public class ProductQueryFilter
 {
+    public Guid? BranchId { get; set; }
     public string? SearchTerm { get; set; }
     public List<string>? Skus { get; set; }
     public List<string>? Names { get; set; }

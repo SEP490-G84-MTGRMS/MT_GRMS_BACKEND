@@ -33,16 +33,6 @@ internal static class SupplierAccess
             return true;
         }
 
-        if (tenantContext.CurrentBranchId is not Guid branchId)
-        {
-            return false;
-        }
-
-        if (supplier.BranchAssignments == null || supplier.BranchAssignments.Count == 0)
-        {
-            return true;
-        }
-
-        return supplier.BranchAssignments.Any(a => a.BranchId == branchId);
+        return tenantContext.CurrentBranchId is Guid;
     }
 }

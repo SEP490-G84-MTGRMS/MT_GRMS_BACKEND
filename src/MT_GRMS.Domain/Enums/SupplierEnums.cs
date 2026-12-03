@@ -21,9 +21,3 @@ public enum APDocType
     ReturnAdjustment = 4
 }
 
-public enum SupplierProductStatus
-{
-    Active = 1,
-    Inactive = 2
-}
-

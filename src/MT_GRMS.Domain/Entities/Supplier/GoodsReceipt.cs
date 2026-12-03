@@ -5,12 +5,11 @@ using MT_GRMS.Domain.Entities.SaaS;
 namespace MT_GRMS.Domain.Entities.Supplier;
 
 /// <summary>
-/// Bảng GoodsReceipts (Phiếu nhập kho GRN)
+/// Bảng GoodsReceipts (Phiếu nhập kho trực tiếp từ Nhà cung cấp)
 /// </summary>
 public class GoodsReceipt : BaseTenantEntity
 {
     public string Code { get; set; } = string.Empty;
-    public Guid? PurchaseOrderId { get; set; }
     public Guid SupplierId { get; set; }
     public Guid BranchId { get; set; }
     public string Status { get; set; } = "DRAFT";
@@ -35,7 +34,6 @@ public class GoodsReceipt : BaseTenantEntity
     public int RowVersion { get; set; } = 1;
 
     // Navigations
-    public PurchaseOrder? PurchaseOrder { get; set; }
     public Supplier? Supplier { get; set; }
     public Branch? Branch { get; set; }
     public User? ReceiverUser { get; set; }

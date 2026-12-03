@@ -95,12 +95,16 @@ public class OrderRepository : GenericRepository<Order>, IOrderRepository
             cancellationToken);
     }
 
-    public Task<Dictionary<Guid, decimal>> GetActivePackageWeightsAsync(Guid branchId, Guid productId, CancellationToken cancellationToken = default)
-        => _context.Packages
+    public async Task<Dictionary<Guid, decimal>> GetActivePackageWeightsAsync(Guid branchId, Guid productId, CancellationToken cancellationToken = default)
+    {
+        var rows = await _context.Packages
             .Where(p => p.BranchId == branchId && p.ProductId == productId && !p.IsDeleted
                 && (p.Status == "AVAILABLE" || p.Status == "QUARANTINED"))
             .GroupBy(p => p.BranchStockId)
-            .ToDictionaryAsync(g => g.Key, g => g.Sum(p => p.NetWeight), cancellationToken);
+            .Select(g => new { g.Key, TotalWeight = g.Sum(p => p.NetWeight) })
+            .ToListAsync(cancellationToken);
+        return rows.ToDictionary(x => x.Key, x => x.TotalWeight);
+    }
 
     public async Task<Package?> GetPackageForSaleAsync(Guid branchId, Guid productId, Guid packageId, CancellationToken cancellationToken = default)
     {

@@ -75,7 +75,7 @@ internal static class CogsCalculationHelper
     {
         return line.AcceptedQty > 0m
             ? line.AcceptedQty
-            : (line.DeliveredQty > 0m ? line.DeliveredQty : line.OrderedQty);
+            : line.DeliveredQty;
     }
 
     /// <summary>
@@ -84,10 +84,20 @@ internal static class CogsCalculationHelper
     public static decimal CalculateReceiptBaseQuantity(GoodsReceiptLine line)
     {
         var qty = GetReceiptLineQuantity(line);
-        var rate = ResolvePurchaseToStockRate(
-            line.Product,
-            line.PurchaseOrderDetail?.DeliveryUoM,
-            line.PurchaseOrderDetail?.PurchaseUnitNameSnapshot);
+        decimal rate;
+        if (line.ConversionRate > 1m)
+        {
+            rate = line.ConversionRate;
+        }
+        else if (line.Product?.Units != null && line.Product.Units.Any(u => !u.IsDeleted))
+        {
+            rate = ResolvePurchaseToStockRate(line.Product, line.UnitName, line.UnitName);
+        }
+        else
+        {
+            rate = line.ConversionRate > 0m ? line.ConversionRate : 1m;
+        }
+
         return qty * rate;
     }
 

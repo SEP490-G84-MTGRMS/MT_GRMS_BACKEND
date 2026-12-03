@@ -65,44 +65,6 @@ public class GoodsReceiptsControllerTests
     }
 
     [Fact]
-    public async Task GetPoLookup_ReturnsOkWithLookupList()
-    {
-        var branchId = Guid.NewGuid();
-        var list = new List<PurchaseOrderLookupDto>
-        {
-            new() { Id = Guid.NewGuid(), Code = "PO-01" }
-        };
-        _mockService.Setup(s => s.GetPoLookupAsync(branchId, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(list);
-
-        var result = await _controller.GetPoLookup(branchId, CancellationToken.None);
-
-        var ok = Assert.IsType<OkObjectResult>(result);
-        var resp = Assert.IsType<ApiResponse<List<PurchaseOrderLookupDto>>>(ok.Value);
-        Assert.True(resp.Success);
-        Assert.Single(resp.Data!);
-    }
-
-    [Fact]
-    public async Task GetPoReceiptDetails_ReturnsOkWithDetails()
-    {
-        var details = new PoReceiptDetailsDto
-        {
-            Id = Guid.NewGuid(),
-            Code = "PO-02"
-        };
-        _mockService.Setup(s => s.GetPoReceiptDetailsAsync("PO-02", It.IsAny<CancellationToken>()))
-            .ReturnsAsync(details);
-
-        var result = await _controller.GetPoReceiptDetails("PO-02", CancellationToken.None);
-
-        var ok = Assert.IsType<OkObjectResult>(result);
-        var resp = Assert.IsType<ApiResponse<PoReceiptDetailsDto>>(ok.Value);
-        Assert.True(resp.Success);
-        Assert.Equal("PO-02", resp.Data!.Code);
-    }
-
-    [Fact]
     public async Task CreateGoodsReceipt_ReturnsCreatedAtActionWithDto()
     {
         var id = Guid.NewGuid();

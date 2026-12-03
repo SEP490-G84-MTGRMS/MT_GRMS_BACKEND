@@ -47,6 +47,7 @@ public partial class AppDbContext : DbContext
     public virtual DbSet<Category> Categories { get; set; } = null!;
     public virtual DbSet<Product> Products { get; set; } = null!;
     public virtual DbSet<ProductUnit> ProductUnits { get; set; } = null!;
+    public virtual DbSet<ProductComponent> ProductComponents { get; set; } = null!;
     public virtual DbSet<BranchProduct> BranchProducts { get; set; } = null!;
     public virtual DbSet<BranchProductUnitPrice> BranchProductUnitPrices { get; set; } = null!;
     public virtual DbSet<ProductPriceHistory> ProductPriceHistories { get; set; } = null!;
@@ -61,30 +62,18 @@ public partial class AppDbContext : DbContext
     public virtual DbSet<TransferRequest> TransferRequests { get; set; } = null!;
     public virtual DbSet<TransferRequestDetail> TransferRequestDetails { get; set; } = null!;
     public virtual DbSet<TransferStatusHistory> TransferStatusHistories { get; set; } = null!;
-    public virtual DbSet<Batch> Batches { get; set; } = null!;
-    // StockOnHands đã drop — sổ live duy nhất là BranchStocks.
     public virtual DbSet<Stocktake> Stocktakes { get; set; } = null!;
     public virtual DbSet<StocktakeLine> StocktakeLines { get; set; } = null!;
     public virtual DbSet<RepackOrder> RepackOrders { get; set; } = null!;
     public virtual DbSet<Package> Packages { get; set; } = null!;
+    public virtual DbSet<ProductionOrder> ProductionOrders { get; set; } = null!;
+    public virtual DbSet<ProductionOrderComponent> ProductionOrderComponents { get; set; } = null!;
 
-    // 4. Phân hệ Nhà cung cấp, Mua hàng PO & Nhập kho GRN
+    // 4. Phân hệ Nhà cung cấp & Nhập kho trực tiếp (GRN)
     public virtual DbSet<Domain.Entities.Supplier.Supplier> Suppliers { get; set; } = null!;
-    public virtual DbSet<SupplierBlackoutDate> SupplierBlackoutDates { get; set; } = null!;
     public virtual DbSet<SupplierAPLedger> SupplierAPLedgers { get; set; } = null!;
-    public virtual DbSet<SupplierProduct> SupplierProducts { get; set; } = null!;
-    public virtual DbSet<SupplierBranchAssignment> SupplierBranchAssignments { get; set; } = null!;
-    public virtual DbSet<PurchaseOrder> PurchaseOrders { get; set; } = null!;
-    public virtual DbSet<PurchaseOrderDetail> PurchaseOrderDetails { get; set; } = null!;
-    public virtual DbSet<PurchaseOrderRevision> PurchaseOrderRevisions { get; set; } = null!;
-    public virtual DbSet<SupplierDispatchPackage> SupplierDispatchPackages { get; set; } = null!;
-    public virtual DbSet<SupplierDispatchPackageItem> SupplierDispatchPackageItems { get; set; } = null!;
     public virtual DbSet<GoodsReceipt> GoodsReceipts { get; set; } = null!;
     public virtual DbSet<GoodsReceiptLine> GoodsReceiptLines { get; set; } = null!;
-    public virtual DbSet<SupplierReturn> SupplierReturns { get; set; } = null!;
-    public virtual DbSet<SupplierReturnLine> SupplierReturnLines { get; set; } = null!;
-    public virtual DbSet<SupplierReturnPolicy> SupplierReturnPolicies { get; set; } = null!;
-    public virtual DbSet<SupplierReturnPolicyCategoryCostShare> SupplierReturnPolicyCategoryCostShares { get; set; } = null!;
     public virtual DbSet<OutboxMessage> OutboxMessages { get; set; } = null!;
     public virtual DbSet<Notification> Notifications { get; set; } = null!;
 

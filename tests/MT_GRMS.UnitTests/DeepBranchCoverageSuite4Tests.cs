@@ -23,8 +23,6 @@ using MT_GRMS.Application.HR.ShiftConfigs;
 using MT_GRMS.Application.HR.ShiftConfigs.Dtos;
 using MT_GRMS.Application.Repacks;
 using MT_GRMS.Application.Repacks.Dtos;
-using MT_GRMS.Application.SupplierReturns;
-using MT_GRMS.Application.SupplierReturns.Dtos;
 using MT_GRMS.Domain.Common;
 using MT_GRMS.Domain.Constants;
 using MT_GRMS.Domain.Entities.Catalog;
@@ -278,48 +276,6 @@ public class DeepBranchCoverageSuite4Tests
         });
         var isChainValid = await service.VerifyChainIntegrityAsync(bankAcc.Id);
         Assert.False(isChainValid);
-    }
-
-    // =========================================================================
-    // SECTION 2: SupplierReturnService - Review Fallbacks & Settlement Status
-    // =========================================================================
-
-    [Fact]
-    public async Task SupplierReturnService_ReviewFallbacks_And_SettlementStatus_Branches()
-    {
-        var tenantContext = new FakeTenantContext();
-        var uow = new FakeUnitOfWork();
-        var repoMock = new Mock<ISupplierReturnRepository>();
-
-        var service = new SupplierReturnService(repoMock.Object, tenantContext, uow);
-
-        // 1. CreateAsync: returnableLines empty -> BusinessException
-        repoMock.Setup(r => r.GetGrnReturnableLinesAsync(It.IsAny<string>(), It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new List<GrnReturnableLineDto>());
-
-        var cmdCreate = new CreateSupplierReturnCommand(
-            GoodsReceiptId: Guid.NewGuid(),
-            Reason: "Hang loi",
-            ReasonNotes: null,
-            AttachmentUrl: null,
-            Lines: new List<CreateSupplierReturnLineDto>
-            {
-                new(Guid.NewGuid(), Guid.NewGuid(), "BATCH01", DateTime.UtcNow.AddDays(10), 5m, 10000m, "Loi")
-            });
-
-        await Assert.ThrowsAsync<BusinessException>(() => service.CreateAsync(cmdCreate, CancellationToken.None));
-
-        // 2. RecordSupplierResponseAsync: return not found -> NotFoundException
-        repoMock.Setup(r => r.GetByIdAsync(It.IsAny<string>(), It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync((SupplierReturn?)null);
-
-        await Assert.ThrowsAsync<NotFoundException>(() => service.RecordSupplierResponseAsync(Guid.NewGuid(), new RecordSupplierResponseCommand("APPROVED_FULL", "OK", null), CancellationToken.None));
-
-        // 3. CompleteHandoverAsync: return not found -> NotFoundException
-        await Assert.ThrowsAsync<NotFoundException>(() => service.CompleteHandoverAsync(Guid.NewGuid(), new CompleteHandoverCommand("Staff", "Note", null), CancellationToken.None));
-
-        // 4. CancelAsync: return not found -> NotFoundException
-        await Assert.ThrowsAsync<NotFoundException>(() => service.CancelAsync(Guid.NewGuid(), new CancelSupplierReturnCommand("Cancel reason"), CancellationToken.None));
     }
 
     // =========================================================================

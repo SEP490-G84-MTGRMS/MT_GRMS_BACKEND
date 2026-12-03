@@ -23,7 +23,6 @@ using MT_GRMS.Application.Catalog.Dtos;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Application.Stocktakes;
 using MT_GRMS.Application.Stocktakes.Dtos;
-using MT_GRMS.Application.SupplierReturns;
 using MT_GRMS.Application.Suppliers;
 using MT_GRMS.Domain.Entities.Catalog;
 using MT_GRMS.Domain.Entities.Finance;
@@ -501,9 +500,6 @@ public class AdvancedOperationsBranchCoverageTests
     public async Task StocktakeService_Detail_Submit_Review_Validation_Branches()
     {
         var stRepoMock = new Mock<IStocktakeRepository>();
-        var supRetServiceMock = new Mock<ISupplierReturnService>();
-        var supRetRepoMock = new Mock<ISupplierReturnRepository>();
-        var supRepoMock = new Mock<ISupplierRepository>();
         var uow = new Mock<IUnitOfWork>();
         var tenant = new FakeTenantContext
         {
@@ -513,9 +509,6 @@ public class AdvancedOperationsBranchCoverageTests
 
         var service = new StocktakeService(
             stRepoMock.Object,
-            supRetServiceMock.Object,
-            supRetRepoMock.Object,
-            supRepoMock.Object,
             tenant,
             uow.Object
         );
@@ -556,9 +549,6 @@ public class AdvancedOperationsBranchCoverageTests
         };
         var empService = new StocktakeService(
             stRepoMock.Object,
-            supRetServiceMock.Object,
-            supRetRepoMock.Object,
-            supRepoMock.Object,
             empTenant,
             uow.Object
         );

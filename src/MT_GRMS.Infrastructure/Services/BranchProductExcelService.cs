@@ -363,6 +363,11 @@ public class BranchProductExcelService : IBranchProductExcelService
                     if (Guid.TryParse(unitIdRaw, out var unitId) && unitId != Guid.Empty)
                     {
                         unit = units.FirstOrDefault(u => u.UnitId == unitId);
+                        if (unit != null && !string.IsNullOrWhiteSpace(unitNameRaw) &&
+                            !string.Equals(unit.UnitName?.Trim(), unitNameRaw.Trim(), StringComparison.OrdinalIgnoreCase))
+                        {
+                            unit = null;
+                        }
                     }
 
                     if (unit == null && !string.IsNullOrWhiteSpace(unitNameRaw))

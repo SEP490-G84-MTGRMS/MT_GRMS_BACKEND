@@ -113,7 +113,6 @@ public class PnLReportRepository : IPnLReportRepository
         var grnQuery = _context.GoodsReceiptLines
             .AsNoTracking()
             .Include(l => l.GoodsReceipt)
-            .Include(l => l.PurchaseOrderDetail)
             .Include(l => l.Product)
                 .ThenInclude(p => p!.Units)
             .Where(l => productIds.Contains(l.ProductId) &&

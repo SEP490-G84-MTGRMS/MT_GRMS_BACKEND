@@ -8,10 +8,8 @@ using MT_GRMS.Application.Branches.Validators;
 using MT_GRMS.Application.Catalog;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Application.Inventory;
-using MT_GRMS.Application.Suppliers;
 using MT_GRMS.Domain.Entities.Catalog;
 using MT_GRMS.Domain.Entities.Inventory;
-using MT_GRMS.Domain.Entities.Supplier;
 using MT_GRMS.Domain.Enums;
 using MT_GRMS.Domain.Exceptions;
 
@@ -126,63 +124,18 @@ public class BranchProductService : IBranchProductService
             throw new NotFoundException("Chi nhánh", branchId);
         }
 
-        var linkedSupplierIds = await _repository.GetActiveSupplierIdsForBranchAsync(branchId, cancellationToken);
-        if (linkedSupplierIds.Count == 0)
-        {
-            throw new BusinessException(
-                "NO_SUPPLIER_LINKED",
-                "Chi nhánh chưa liên kết nhà cung cấp Active. Hãy gán NCC cho cửa hàng trước khi thêm sản phẩm.");
-        }
-
-        var assignable = await _repository.GetAssignableProductsForBranchAsync(branchId, cancellationToken);
-        var requestedItems = (command.Items is { Count: > 0 }
-            ? command.Items
-                .Where(i => i != null && i.ProductId != Guid.Empty)
-                .Select(i => (ProductId: i.ProductId, SupplierId: i.SupplierId.HasValue && i.SupplierId.Value != Guid.Empty ? i.SupplierId : null))
-            : (command.ProductIds ?? new List<Guid>())
-                .Where(id => id != Guid.Empty)
-                .Select(id => (ProductId: id, SupplierId: (Guid?)null)))
+        var requestedProductIds = (command.Items is { Count: > 0 }
+            ? command.Items.Where(i => i != null && i.ProductId != Guid.Empty).Select(i => i.ProductId)
+            : (command.ProductIds ?? new List<Guid>()).Where(id => id != Guid.Empty))
             .Distinct()
             .ToList();
 
         var assignedList = new List<BranchProductDto>();
-        var createdCatalogs = new Dictionary<Guid, BranchProduct>();
 
-        foreach (var (productId, requestedSupplierId) in requestedItems)
+        foreach (var productId in requestedProductIds)
         {
-            AssignableBranchProductDto? eligible;
-            if (requestedSupplierId.HasValue)
-            {
-                eligible = assignable.FirstOrDefault(x =>
-                    x.ProductId == productId && x.SupplierId == requestedSupplierId.Value);
-            }
-            else
-            {
-                eligible = assignable.FirstOrDefault(x => x.ProductId == productId && !x.IsAlreadyAssigned)
-                    ?? assignable.FirstOrDefault(x => x.ProductId == productId);
-            }
-
-            if (!createdCatalogs.TryGetValue(productId, out var existing))
-            {
-                existing = await _repository.GetBranchProductAsync(branchId, productId, cancellationToken);
-            }
-
-            // Gọi legacy chỉ truyền ProductIds (không chỉ định SupplierId) và SP đã gán → bỏ qua (idempotent)
-            if (existing != null && !requestedSupplierId.HasValue)
-            {
-                continue;
-            }
-
-            if (eligible == null)
-            {
-                var productName = (await _repository.GetProductByIdAsync(productId, cancellationToken))?.Name
-                    ?? productId.ToString();
-                throw new BusinessException(
-                    "PRODUCT_NOT_SUPPLIED_TO_BRANCH",
-                    $"Sản phẩm '{productName}' không thuộc nhà cung cấp đang cung cấp cho chi nhánh này.");
-            }
-
-            if (eligible.IsAlreadyAssigned && !createdCatalogs.ContainsKey(productId))
+            var existing = await _repository.GetBranchProductAsync(branchId, productId, cancellationToken);
+            if (existing != null)
             {
                 continue;
             }
@@ -200,92 +153,44 @@ public class BranchProductService : IBranchProductService
                     $"Không thể gán sản phẩm '{product.Name}' đang ngưng kinh doanh vào chi nhánh.");
             }
 
-            var sp = await _repository.GetSupplierProductAsync(productId, eligible.SupplierId, cancellationToken);
-            var purchaseRate = ResolvePurchaseToStockRate(product, sp);
-            var baseUnitCost = sp?.AgreedWholesalePrice is > 0m
-                ? Math.Round(sp.AgreedWholesalePrice.Value / purchaseRate, 2)
-                : (product.CostPrice ?? 0m);
-            var effectiveCost = sp?.AgreedWholesalePrice is > 0m
-                ? sp.AgreedWholesalePrice.Value
-                : Math.Round((product.CostPrice ?? 0m) * purchaseRate, 2);
-            var moq = sp != null && sp.MinimumOrderQuantity > 0 ? (int)sp.MinimumOrderQuantity : eligible.Moq;
-
-            BranchProduct catalog;
-            decimal effectiveRetail;
-
-            if (existing != null)
+            decimal? sellingOverride = null;
+            if (command.DefaultRetailPrice is > 0 && command.DefaultRetailPrice.Value != product.SellingPrice)
             {
-                // Bản ghi cũ chưa có AllowedSupplierIdsJson → bảo toàn các NCC đã gán hiện có trước khi thêm NCC mới
-                if (string.IsNullOrWhiteSpace(existing.AllowedSupplierIdsJson))
-                {
-                    var currentIds = assignable
-                        .Where(x => x.ProductId == productId && x.IsAlreadyAssigned && x.SupplierId != Guid.Empty)
-                        .Select(x => x.SupplierId)
-                        .Distinct()
-                        .ToList();
-                    if (currentIds.Count > 0)
-                    {
-                        existing.SetAllowedSupplierIds(currentIds);
-                    }
-                }
-
-                if (!existing.AddAllowedSupplierId(eligible.SupplierId))
-                {
-                    continue;
-                }
-
-                existing.UpdatedAt = DateTime.UtcNow;
-                catalog = existing;
-                effectiveRetail = catalog.SellingPriceOverride ?? product.SellingPrice;
+                sellingOverride = command.DefaultRetailPrice.Value;
             }
-            else
+
+            var effectiveRetail = sellingOverride ?? product.SellingPrice;
+            var latestCost = await _repository.GetLatestImportCostAsync(branchId, productId, cancellationToken)
+                ?? (product.CostPrice ?? 0m);
+
+            var catalog = new BranchProduct
             {
-                // Không copy cứng Master → SellingPriceOverride = null (hiệu lực = Master).
-                // Chỉ ghi override khi client gửi DefaultRetailPrice > 0 và khác Master.
-                decimal? sellingOverride = null;
-                if (command.DefaultRetailPrice is > 0 && command.DefaultRetailPrice.Value != product.SellingPrice)
-                {
-                    sellingOverride = command.DefaultRetailPrice.Value;
-                }
+                TenantId = _tenantContext.CurrentTenantId,
+                BranchId = branchId,
+                ProductId = productId,
+                SellingPriceOverride = sellingOverride,
+                Status = "Active",
+                ShelfLocation = command.ShelfLocation ?? "Kệ hàng"
+            };
 
-                effectiveRetail = sellingOverride ?? product.SellingPrice;
+            await _repository.AddBranchProductAsync(catalog, cancellationToken);
 
-                catalog = new BranchProduct
+            var existingStocks = await _repository.GetBranchStocksByProductAsync(branchId, productId, cancellationToken);
+            if (!existingStocks.Any())
+            {
+                await _repository.AddBranchStockAsync(new BranchStock
                 {
                     TenantId = _tenantContext.CurrentTenantId,
                     BranchId = branchId,
                     ProductId = productId,
-                    SellingPriceOverride = sellingOverride,
+                    QuantityOnHand = 0.000m,
+                    QuantityReserved = 0.000m,
+                    LandedCostPerUnit = latestCost,
+                    RetailPrice = effectiveRetail,
                     Status = "Active",
-                    ShelfLocation = command.ShelfLocation ?? "Kệ hàng"
-                };
-                if (eligible.SupplierId != Guid.Empty)
-                {
-                    catalog.SetAllowedSupplierIds(new[] { eligible.SupplierId });
-                }
-
-                await _repository.AddBranchProductAsync(catalog, cancellationToken);
-                createdCatalogs[productId] = catalog;
-
-                // Seed tồn 0 để GRN/FEFO có chỗ gắn lô (không thay catalog).
-                var existingStocks = await _repository.GetBranchStocksByProductAsync(branchId, productId, cancellationToken);
-                if (!existingStocks.Any())
-                {
-                    await _repository.AddBranchStockAsync(new BranchStock
-                    {
-                        TenantId = _tenantContext.CurrentTenantId,
-                        BranchId = branchId,
-                        ProductId = productId,
-                        SupplierId = eligible.SupplierId,
-                        QuantityOnHand = 0.000m,
-                        QuantityReserved = 0.000m,
-                        LandedCostPerUnit = baseUnitCost,
-                        RetailPrice = effectiveRetail,
-                        Status = "Active",
-                        ShelfLocation = catalog.ShelfLocation,
-                        ZoneArea = "Khu vực trưng bày"
-                    }, cancellationToken);
-                }
+                    ShelfLocation = catalog.ShelfLocation,
+                    ZoneArea = "Khu vực trưng bày"
+                }, cancellationToken);
             }
 
             assignedList.Add(new BranchProductDto
@@ -303,14 +208,13 @@ public class BranchProductService : IBranchProductService
                 StockUnit = product.BaseUnit,
                 PurchaseToStockRate = 1m,
                 RetailPrice = effectiveRetail,
-                CostPrice = effectiveCost,
-                AverageCost = baseUnitCost,
+                CostPrice = latestCost,
+                AverageCost = latestCost,
                 CurrentStock = 0,
                 MinStockLevel = product.MinStock,
-                SupplierId = eligible.SupplierId,
-                PrimarySupplierCode = eligible.SupplierCode,
-                PrimarySupplierName = eligible.SupplierName,
-                MinOrderQuantity = moq,
+                HasActiveSupplierSource = true,
+                LostSupplierSource = false,
+                MinOrderQuantity = 0,
                 Status = catalog.Status,
                 ShelfLocation = catalog.ShelfLocation,
                 AssignedDate = DateTime.UtcNow
@@ -368,6 +272,20 @@ public class BranchProductService : IBranchProductService
                 u => u.Id,
                 u => catalog.UnitPriceOverrides?.FirstOrDefault(o => !o.IsDeleted && o.ProductUnitId == u.Id)?.SellingPriceOverride ?? u.Price);
         await ApplyUnitPriceOverridesAsync(catalog, productForUnits, command.UnitPrices, cancellationToken);
+
+        if (!string.IsNullOrWhiteSpace(command.Name))
+        {
+            var trimmedName = command.Name.Trim();
+            if (trimmedName.Length > 200)
+            {
+                throw new BusinessException("VALIDATION_ERROR", "Tên sản phẩm không được vượt quá 200 ký tự.");
+            }
+            if (!string.Equals(product.Name, trimmedName, StringComparison.Ordinal))
+            {
+                product.Name = trimmedName;
+                product.UpdatedAt = DateTime.UtcNow;
+            }
+        }
 
         var oldEffective = catalog.SellingPriceOverride ?? product.SellingPrice;
 
@@ -647,56 +565,21 @@ public class BranchProductService : IBranchProductService
             .Distinct()
             .ToList();
         Guid? displaySupplierId = uniqueLotSupplierIds.Count == 1 ? uniqueLotSupplierIds[0] : null;
-        var activeSupplierIds = await _repository.GetActiveSupplierIdsForBranchAsync(branch.Id, cancellationToken);
-        var allowedSupplierIds = catalog.GetAllowedSupplierIds();
-        var eligibleSupplierIds = allowedSupplierIds != null
-            ? activeSupplierIds.Where(id => allowedSupplierIds.Contains(id)).ToList()
-            : activeSupplierIds.ToList();
-        SupplierProduct? sp = null;
-        var hasSource = false;
-        if (displaySupplierId.HasValue
-            && displaySupplierId.Value != Guid.Empty
-            && (allowedSupplierIds == null || allowedSupplierIds.Contains(displaySupplierId.Value)))
-        {
-            sp = await _repository.GetSupplierProductAsync(product.Id, displaySupplierId, cancellationToken);
-            hasSource = sp != null && sp.Status == SupplierProductStatus.Active;
-        }
-        else
-        {
-            foreach (var sid in eligibleSupplierIds)
-            {
-                var candidate = await _repository.GetSupplierProductAsync(product.Id, sid, cancellationToken);
-                if (candidate == null || candidate.Status != SupplierProductStatus.Active)
-                {
-                    continue;
-                }
 
-                hasSource = true;
-                sp ??= candidate;
-            }
-        }
-
-        var purchaseRate = ResolvePurchaseToStockRate(product, sp);
-        var baseUnitFallbackCost = sp?.AgreedWholesalePrice is > 0m
-            ? Math.Round(sp.AgreedWholesalePrice.Value / purchaseRate, 2)
-            : (product.CostPrice ?? 0m);
-        var costPrice = sp?.AgreedWholesalePrice is > 0m
-            ? sp.AgreedWholesalePrice.Value
-            : Math.Round((product.CostPrice ?? 0m) * purchaseRate, 2);
-        var moq = sp != null && sp.MinimumOrderQuantity > 0
-            ? (int)sp.MinimumOrderQuantity
-            : 0;
+        var latestImportCost = await _repository.GetLatestImportCostAsync(branch.Id, product.Id, cancellationToken)
+            ?? (product.CostPrice ?? 0m);
 
         var effectiveRetail = catalog.SellingPriceOverride ?? product.SellingPrice;
         var stockUnit = string.IsNullOrWhiteSpace(product.BaseUnit) ? "Cái" : product.BaseUnit.Trim();
-        var purchaseUnitName = product.Units?.FirstOrDefault(u => !u.IsDeleted && u.IsPurchaseUnit)?.UnitName?.Trim()
-            ?? (!string.IsNullOrWhiteSpace(sp?.DeliveryUoM) ? sp!.DeliveryUoM.Trim() : stockUnit);
+        var purchaseUnit = product.Units?.FirstOrDefault(u => !u.IsDeleted && u.IsPurchaseUnit);
+        var purchaseUnitName = purchaseUnit?.UnitName?.Trim() ?? stockUnit;
+        var purchaseRate = purchaseUnit != null && purchaseUnit.ConversionRate > 0m ? purchaseUnit.ConversionRate : 1m;
         var sellable = stocks.Sum(s => BranchStockAvailability.GetSellableAvailable(s));
         var physicalQty = stocks.Sum(s => s.QuantityOnHand);
         var stockAvgCost = physicalQty > 0m
             ? Math.Round(stocks.Sum(s => s.QuantityOnHand * s.LandedCostPerUnit) / physicalQty, 2)
             : 0m;
-        var averageCost = stockAvgCost > 0m ? stockAvgCost : baseUnitFallbackCost;
+        var averageCost = stockAvgCost > 0m ? stockAvgCost : latestImportCost;
 
         return new BranchProductDto
         {
@@ -713,47 +596,22 @@ public class BranchProductService : IBranchProductService
             StockUnit = stockUnit,
             PurchaseToStockRate = purchaseRate,
             RetailPrice = effectiveRetail,
-            CostPrice = costPrice,
+            CostPrice = latestImportCost,
             AverageCost = averageCost,
             CurrentStock = sellable,
             MinStockLevel = product.MinStock,
-            SupplierId = displaySupplierId ?? sp?.SupplierId,
-            HasActiveSupplierSource = hasSource,
-            LostSupplierSource = !hasSource,
-            PrimarySupplierCode = stocks.FirstOrDefault()?.Supplier?.Code ?? sp?.Supplier?.Code ?? string.Empty,
-            PrimarySupplierName = stocks.FirstOrDefault()?.Supplier?.Name ?? sp?.Supplier?.Name ?? string.Empty,
-            MinOrderQuantity = moq,
+            SupplierId = displaySupplierId,
+            HasActiveSupplierSource = true,
+            LostSupplierSource = false,
+            PrimarySupplierCode = stocks.FirstOrDefault()?.Supplier?.Code ?? string.Empty,
+            PrimarySupplierName = stocks.FirstOrDefault()?.Supplier?.Name ?? string.Empty,
+            MinOrderQuantity = 0,
             Status = catalog.Status,
             ShelfLocation = catalog.ShelfLocation,
             AssignedDate = catalog.CreatedAt,
             AllowRepack = product.AllowRepack,
             ProcessedSellingPricePerKg = catalog.ProcessedSellingPricePerKg ?? product.ProcessedSellingPricePerKg
         };
-    }
-
-    private static decimal ResolvePurchaseToStockRate(Product product, SupplierProduct? sp)
-    {
-        var activeUnits = product.Units?.Where(u => !u.IsDeleted).ToList();
-        if (activeUnits is { Count: > 0 })
-        {
-            if (!string.IsNullOrWhiteSpace(sp?.DeliveryUoM))
-            {
-                var matched = activeUnits.FirstOrDefault(u =>
-                    string.Equals(u.UnitName?.Trim(), sp!.DeliveryUoM.Trim(), StringComparison.OrdinalIgnoreCase));
-                if (matched != null && matched.ConversionRate > 0m)
-                {
-                    return matched.ConversionRate;
-                }
-            }
-
-            var purchaseUnit = activeUnits.FirstOrDefault(u => u.IsPurchaseUnit);
-            if (purchaseUnit != null && purchaseUnit.ConversionRate > 0m)
-            {
-                return purchaseUnit.ConversionRate;
-            }
-        }
-
-        return sp != null && sp.ConversionRate > 0m ? sp.ConversionRate : 1m;
     }
 
     /// <summary>

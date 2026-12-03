@@ -1,7 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using MT_GRMS.Application.Auth;
 using MT_GRMS.Application.Common.Services;
-using MT_GRMS.Application.PurchaseOrders;
 using MT_GRMS.Domain.Entities.Catalog;
 using MT_GRMS.Domain.Entities.Finance;
 using MT_GRMS.Domain.Entities.HR;
@@ -50,11 +49,8 @@ public static class DbInitializer
         await context.Database.ExecuteSqlRawAsync(Migrations.AddBranchConversionRulesAndNotifications.UpSql);
         await context.Database.ExecuteSqlRawAsync(Migrations.ScheduleFefoDiscounts.UpSql);
         await context.Database.ExecuteSqlRawAsync(Migrations.RemoveGoodsReceiptFreight.UpSql);
-        await context.Database.ExecuteSqlRawAsync(Migrations.AddBranchProductAllowedSupplierIds.UpSql);
         await context.Database.ExecuteSqlRawAsync(Migrations.AddProductImageUrlsJson.UpSql);
         await context.Database.ExecuteSqlRawAsync(Migrations.AddBranchProductProcessedPrice.UpSql);
-        await context.Database.ExecuteSqlRawAsync(Migrations.AddSupplierPoModificationRules.UpSql);
-        await context.Database.ExecuteSqlRawAsync(Migrations.MakeSupplierReturnGoodsReceiptNullable.UpSql);
 
         await EnsureMissingModelSchemaAsync(context, logger);
         await SyncMissingColumnsAsync(context, logger);
@@ -82,68 +78,9 @@ public static class DbInitializer
 
     private static async Task EnsureSupplierDispatchSchemaAsync(AppDbContext context, ILogger? logger = null)
     {
-        // 1. Tạo các bảng độc lập trước (CREATE TABLE IF NOT EXISTS)
         try
         {
             await context.Database.ExecuteSqlRawAsync(@"
-CREATE TABLE IF NOT EXISTS ""SupplierDispatchPackages"" (
-    ""Id"" uuid NOT NULL PRIMARY KEY,
-    ""TenantId"" character varying(50) NOT NULL,
-    ""DispatchBatchId"" uuid NOT NULL,
-    ""SupplierId"" uuid NOT NULL,
-    ""SupplierCodeSnapshot"" character varying(50) NOT NULL,
-    ""SupplierNameSnapshot"" character varying(250) NOT NULL,
-    ""EmailTo"" character varying(200) NOT NULL,
-    ""EmailCcJson"" text NOT NULL DEFAULT '[]',
-    ""EmailSendMode"" character varying(30) NOT NULL,
-    ""ScheduledSendAtUtc"" timestamp without time zone NULL,
-    ""EmailStatus"" character varying(30) NOT NULL,
-    ""GenerationStatus"" character varying(30) NOT NULL,
-    ""FileName"" character varying(255) NULL,
-    ""FileStorageKey"" character varying(500) NULL,
-    ""FileSize"" bigint NULL,
-    ""FileChecksum"" character varying(128) NULL,
-    ""AttemptCount"" integer NOT NULL DEFAULT 0,
-    ""LastError"" character varying(2000) NULL,
-    ""GeneratedAtUtc"" timestamp without time zone NULL,
-    ""SentAtUtc"" timestamp without time zone NULL,
-    ""Note"" character varying(500) NULL,
-    ""IdempotencyKey"" character varying(100) NULL,
-    ""ProcessingLeaseUntilUtc"" timestamp without time zone NULL,
-    ""ProcessingLockedBy"" character varying(100) NULL,
-    ""CreatedBy"" uuid NULL,
-    ""CreatedAt"" timestamp without time zone NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    ""UpdatedAt"" timestamp without time zone NULL,
-    ""IsDeleted"" boolean NOT NULL DEFAULT false
-);
-
-CREATE TABLE IF NOT EXISTS ""SupplierDispatchPackageItems"" (
-    ""Id"" uuid NOT NULL PRIMARY KEY,
-    ""TenantId"" character varying(50) NOT NULL,
-    ""PackageId"" uuid NOT NULL,
-    ""PurchaseOrderId"" uuid NOT NULL,
-    ""CreatedBy"" uuid NULL,
-    ""CreatedAt"" timestamp without time zone NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    ""UpdatedAt"" timestamp without time zone NULL,
-    ""IsDeleted"" boolean NOT NULL DEFAULT false
-);
-
-CREATE TABLE IF NOT EXISTS ""PurchaseOrderRevisions"" (
-    ""Id"" uuid NOT NULL PRIMARY KEY,
-    ""TenantId"" character varying(50) NOT NULL,
-    ""PurchaseOrderId"" uuid NOT NULL,
-    ""RevisionNumber"" integer NOT NULL,
-    ""PreviousDataSnapshotJson"" text NULL,
-    ""NewDataSnapshotJson"" text NULL,
-    ""ChangedByUserId"" character varying(50) NULL,
-    ""ChangedAtUtc"" timestamp without time zone NOT NULL,
-    ""ChangeReason"" character varying(500) NULL,
-    ""CreatedBy"" uuid NULL,
-    ""CreatedAt"" timestamp without time zone NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    ""UpdatedAt"" timestamp without time zone NULL,
-    ""IsDeleted"" boolean NOT NULL DEFAULT false
-);
-
 CREATE TABLE IF NOT EXISTS ""OutboxMessages"" (
     ""Id"" uuid NOT NULL PRIMARY KEY,
     ""TenantId"" character varying(50) NOT NULL,
@@ -190,111 +127,8 @@ INSERT INTO ""PlatformSettings"" (""Id"", ""TrialDays"", ""GracePeriodDays"", ""
 OVERRIDING SYSTEM VALUE
 VALUES (1, 3, 7, 80000, 15000, 'MBBank', 'MB Bank (Ngân hàng Quân Đội)', '190065228888', 'CONG TY TNHH PHAN MEM MT-GRMS', '1900 6522', 'support@thviet.vn', '0912345678', false, 'Hệ thống đang bảo trì nâng cấp.', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, false)
 ON CONFLICT (""Id"") DO NOTHING;
-");
-        }
-        catch (Exception ex)
-        {
-            logger?.LogError(ex, "Lỗi khi tạo các bảng SupplierDispatch / OutboxMessages");
-        }
 
-        // 2. Bổ sung các cột mới vào các bảng đã tồn tại
-        try
-        {
-            await context.Database.ExecuteSqlRawAsync(@"
 ALTER TABLE IF EXISTS ""Packages"" ADD COLUMN IF NOT EXISTS ""Name"" character varying(200) NULL;
-ALTER TABLE IF EXISTS ""PurchaseOrders"" ADD COLUMN IF NOT EXISTS ""DispatchPackageId"" uuid NULL;
-ALTER TABLE IF EXISTS ""PurchaseOrders"" ADD COLUMN IF NOT EXISTS ""SupplierCodeSnapshot"" character varying(50) NULL;
-ALTER TABLE IF EXISTS ""PurchaseOrders"" ADD COLUMN IF NOT EXISTS ""SupplierNameSnapshot"" character varying(250) NULL;
-ALTER TABLE IF EXISTS ""PurchaseOrders"" ADD COLUMN IF NOT EXISTS ""SupplierEmailSnapshot"" character varying(200) NULL;
-ALTER TABLE IF EXISTS ""PurchaseOrders"" ADD COLUMN IF NOT EXISTS ""StoreCodeSnapshot"" character varying(50) NULL;
-ALTER TABLE IF EXISTS ""PurchaseOrders"" ADD COLUMN IF NOT EXISTS ""StoreNameSnapshot"" character varying(250) NULL;
-ALTER TABLE IF EXISTS ""PurchaseOrders"" ADD COLUMN IF NOT EXISTS ""StoreAddressSnapshot"" character varying(500) NULL;
-ALTER TABLE IF EXISTS ""PurchaseOrders"" ADD COLUMN IF NOT EXISTS ""StorePhoneSnapshot"" character varying(50) NULL;
-
-ALTER TABLE IF EXISTS ""PurchaseOrderDetails"" ADD COLUMN IF NOT EXISTS ""ProductCodeSnapshot"" character varying(50) NULL;
-ALTER TABLE IF EXISTS ""PurchaseOrderDetails"" ADD COLUMN IF NOT EXISTS ""ProductNameSnapshot"" character varying(250) NULL;
-ALTER TABLE IF EXISTS ""PurchaseOrderDetails"" ADD COLUMN IF NOT EXISTS ""PurchaseUnitNameSnapshot"" character varying(50) NULL;
-
-ALTER TABLE IF EXISTS ""PurchaseOrders"" ADD COLUMN IF NOT EXISTS ""RevisionNumber"" integer NOT NULL DEFAULT 1;
-ALTER TABLE IF EXISTS ""PurchaseOrders"" ADD COLUMN IF NOT EXISTS ""LastAmendedAtUtc"" timestamp without time zone NULL;
-ALTER TABLE IF EXISTS ""PurchaseOrders"" ADD COLUMN IF NOT EXISTS ""LastAmendedByUserId"" character varying(50) NULL;
-
-ALTER TABLE IF EXISTS ""SupplierDispatchPackages"" ADD COLUMN IF NOT EXISTS ""PackageRevisionNumber"" integer NOT NULL DEFAULT 1;
-ALTER TABLE IF EXISTS ""SupplierDispatchPackages"" ADD COLUMN IF NOT EXISTS ""SupersededByPackageId"" uuid NULL;
-
-ALTER TABLE IF EXISTS ""SupplierBranch"" ADD COLUMN IF NOT EXISTS ""DeliveryDaysJson"" character varying(500) NULL;
-ALTER TABLE IF EXISTS ""SupplierBranch"" ADD COLUMN IF NOT EXISTS ""DeliveryWeekdaysMask"" integer NULL;
-
-ALTER TABLE IF EXISTS ""Suppliers"" ADD COLUMN IF NOT EXISTS ""CutoffDayOffset"" integer NOT NULL DEFAULT 1;
-ALTER TABLE IF EXISTS ""Suppliers"" ADD COLUMN IF NOT EXISTS ""CutoffTime"" character varying(10) NOT NULL DEFAULT '17:00';
-ALTER TABLE IF EXISTS ""Suppliers"" ADD COLUMN IF NOT EXISTS ""DeliveryWeekdaysMask"" integer NOT NULL DEFAULT 127;
-ALTER TABLE IF EXISTS ""Suppliers"" ADD COLUMN IF NOT EXISTS ""DeliveryDaysJson"" text NOT NULL DEFAULT '[""Mon"",""Tue"",""Wed"",""Thu"",""Fri"",""Sat""]';
-ALTER TABLE IF EXISTS ""Suppliers"" ADD COLUMN IF NOT EXISTS ""MinOrderQuantity"" integer NOT NULL DEFAULT 0;
-ALTER TABLE IF EXISTS ""Suppliers"" ADD COLUMN IF NOT EXISTS ""AllowUrgent"" boolean NOT NULL DEFAULT FALSE;
-ALTER TABLE IF EXISTS ""Suppliers"" ADD COLUMN IF NOT EXISTS ""UrgentLeadTimeHours"" integer NOT NULL DEFAULT 4;
-ALTER TABLE IF EXISTS ""Suppliers"" ADD COLUMN IF NOT EXISTS ""UrgentFeePercent"" numeric(5,2) NOT NULL DEFAULT 0;
-
-ALTER TABLE IF EXISTS ""SupplierProducts"" ADD COLUMN IF NOT EXISTS ""AllowedShortageQuantity"" integer NOT NULL DEFAULT 0;
-
--- RULE giá nguồn: AgreedWholesalePrice nullable (0 cũ → NULL = chưa thỏa thuận)
-DO $$
-BEGIN
-    IF EXISTS (
-        SELECT 1 FROM information_schema.columns
-        WHERE table_name = 'SupplierProducts' AND column_name = 'AgreedWholesalePrice'
-    ) THEN
-        ALTER TABLE ""SupplierProducts"" ALTER COLUMN ""AgreedWholesalePrice"" DROP NOT NULL;
-        UPDATE ""SupplierProducts"" SET ""AgreedWholesalePrice"" = NULL WHERE ""AgreedWholesalePrice"" = 0;
-    END IF;
-END $$;
-
-DO $$
-BEGIN
-    IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_name = 'SupplierDeliveryConfigs')
-       AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'SupplierDeliveryConfigs' AND column_name = 'CutoffDayOffset') THEN
-        UPDATE ""Suppliers"" s
-        SET ""CutoffDayOffset"" = c.""CutoffDayOffset"",
-            ""CutoffTime"" = COALESCE(c.""CutoffTime"", '17:00'),
-            ""DeliveryWeekdaysMask"" = c.""DeliveryWeekdaysMask"",
-            ""DeliveryDaysJson"" = COALESCE(c.""DeliveryDaysJson"", '[""Mon"",""Tue"",""Wed"",""Thu"",""Fri"",""Sat""]'),
-            ""MinOrderQuantity"" = c.""MinOrderQuantity"",
-            ""AllowUrgent"" = c.""AllowUrgent"",
-            ""UrgentLeadTimeHours"" = c.""UrgentLeadTimeHours"",
-            ""UrgentFeePercent"" = c.""UrgentFeePercent""
-        FROM ""SupplierDeliveryConfigs"" c
-        WHERE s.""Id"" = c.""SupplierId"";
-
-        IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'SupplierBlackoutDates' AND column_name = 'SupplierDeliveryConfigId') THEN
-            UPDATE ""SupplierBlackoutDates"" b
-            SET ""SupplierId"" = c.""SupplierId""
-            FROM ""SupplierDeliveryConfigs"" c
-            WHERE b.""SupplierDeliveryConfigId"" = c.""Id"" AND (b.""SupplierId"" IS NULL OR b.""SupplierId"" = '00000000-0000-0000-0000-000000000000');
-        END IF;
-
-        DROP TABLE IF EXISTS ""SupplierDeliveryConfigs"" CASCADE;
-    END IF;
-
-    IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'SupplierBlackoutDates' AND column_name = 'SupplierDeliveryConfigId') THEN
-        ALTER TABLE ""SupplierBlackoutDates"" DROP COLUMN IF EXISTS ""SupplierDeliveryConfigId"";
-    END IF;
-END $$;
-");
-        }
-        catch (Exception ex)
-        {
-            logger?.LogWarning(ex, "Cảnh báo khi bổ sung cột bảng PurchaseOrders/SupplierDispatchPackages/Suppliers");
-        }
-
-        // 3. Tạo các chỉ mục Index
-        try
-        {
-            await context.Database.ExecuteSqlRawAsync(@"
-CREATE UNIQUE INDEX IF NOT EXISTS ""IX_PurchaseOrderRevisions_Tenant_Po_Rev""
-    ON ""PurchaseOrderRevisions"" (""TenantId"", ""PurchaseOrderId"", ""RevisionNumber"");
-
-DROP INDEX IF EXISTS ""IX_SupplierDispatchPackageItems_PurchaseOrderId"";
-CREATE UNIQUE INDEX IF NOT EXISTS ""IX_SupplierDispatchPackageItems_PurchaseOrderId_Active""
-    ON ""SupplierDispatchPackageItems"" (""PurchaseOrderId"") WHERE ""IsDeleted"" = false;
 
 CREATE UNIQUE INDEX IF NOT EXISTS ""IX_OutboxMessages_TenantId_IdempotencyKey""
     ON ""OutboxMessages"" (""TenantId"", ""IdempotencyKey"");
@@ -302,7 +136,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS ""IX_OutboxMessages_TenantId_IdempotencyKey""
         }
         catch (Exception ex)
         {
-            logger?.LogWarning(ex, "Cảnh báo khi tạo index OutboxMessages / PurchaseOrderRevisions");
+            logger?.LogError(ex, "Lỗi khi đồng bộ bảng OutboxMessages / PlatformSettings");
         }
     }
 
@@ -586,125 +420,12 @@ CREATE UNIQUE INDEX IF NOT EXISTS ""IX_OutboxMessages_TenantId_IdempotencyKey""
         }
     }
 
-    private static async Task EnsureSupplierExchangeSchemaAsync(AppDbContext context, ILogger? logger = null)
-    {
-        try
-        {
-            await context.Database.ExecuteSqlRawAsync(@"
-                CREATE TABLE IF NOT EXISTS ""SupplierReturnPolicies"" (
-                    ""Id"" uuid NOT NULL PRIMARY KEY,
-                    ""TenantId"" character varying(50) NOT NULL,
-                    ""SupplierId"" uuid NOT NULL,
-                    ""AllowReturn"" boolean NOT NULL DEFAULT TRUE,
-                    ""AllowedReturnTypesJson"" character varying(1000) NOT NULL DEFAULT '[""QUALITY_DEFECT"",""NEAR_EXPIRY"",""WRONG_ITEM""]',
-                    ""AllowedResolutionTypesJson"" character varying(1000) NOT NULL DEFAULT '[""REDUCE_PAYABLE"",""EXCHANGE"",""REFUND""]',
-                    ""DefaultResolutionType"" character varying(50) NOT NULL DEFAULT 'REDUCE_PAYABLE',
-                    ""NearExpiryMinDaysLeft"" integer NULL,
-                    ""RequireEvidenceImage"" boolean NOT NULL DEFAULT TRUE,
-                    ""MaxReturnDaysAfterReceipt"" integer NULL,
-                    ""CostShareEnabled"" boolean NOT NULL DEFAULT FALSE,
-                    ""StoreCostSharePercent"" numeric(5,2) NULL,
-                    ""SupplierCostSharePercent"" numeric(5,2) NULL,
-                    ""CostShareBase"" character varying(32) NOT NULL DEFAULT 'REPLACEMENT_VALUE',
-                    ""RequireStorePaymentBeforeReplacement"" boolean NOT NULL DEFAULT TRUE,
-                    ""Notes"" character varying(2000) NULL,
-                    ""IsActive"" boolean NOT NULL DEFAULT TRUE,
-                    ""CreatedBy"" uuid NULL,
-                    ""CreatedAt"" timestamp without time zone NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                    ""UpdatedAt"" timestamp without time zone NULL,
-                    ""IsDeleted"" boolean NOT NULL DEFAULT FALSE
-                );
-
-                CREATE INDEX IF NOT EXISTS ""IX_SupplierReturnPolicies_Tenant_Supplier_Active""
-                    ON ""SupplierReturnPolicies"" (""TenantId"", ""SupplierId"", ""IsActive"");
-
-                ALTER TABLE ""SupplierReturns"" ADD COLUMN IF NOT EXISTS ""ReplacementStatus"" character varying(50) NULL DEFAULT 'NOT_REQUIRED';
-                ALTER TABLE ""SupplierReturns"" ADD COLUMN IF NOT EXISTS ""PolicyId"" uuid NULL;
-                ALTER TABLE ""SupplierReturns"" ADD COLUMN IF NOT EXISTS ""PolicySnapshotJson"" text NULL;
-                ALTER TABLE ""SupplierReturns"" ADD COLUMN IF NOT EXISTS ""StoreCostSharePercentSnapshot"" numeric(5,2) NULL;
-                ALTER TABLE ""SupplierReturns"" ADD COLUMN IF NOT EXISTS ""SupplierCostSharePercentSnapshot"" numeric(5,2) NULL;
-                ALTER TABLE ""SupplierReturns"" ADD COLUMN IF NOT EXISTS ""ReplacementValue"" numeric(18,2) NOT NULL DEFAULT 0;
-                ALTER TABLE ""SupplierReturns"" ADD COLUMN IF NOT EXISTS ""StorePayableAmount"" numeric(18,2) NOT NULL DEFAULT 0;
-                ALTER TABLE ""SupplierReturns"" ADD COLUMN IF NOT EXISTS ""StorePaidAmount"" numeric(18,2) NOT NULL DEFAULT 0;
-                ALTER TABLE ""SupplierReturns"" ADD COLUMN IF NOT EXISTS ""SupplierBearAmount"" numeric(18,2) NOT NULL DEFAULT 0;
-                ALTER TABLE ""SupplierReturns"" ADD COLUMN IF NOT EXISTS ""SupplierConfirmedBy"" character varying(100) NULL;
-                ALTER TABLE ""SupplierReturns"" ADD COLUMN IF NOT EXISTS ""HandoverNote"" character varying(1000) NULL;
-
-                ALTER TABLE ""SupplierReturnLines"" ADD COLUMN IF NOT EXISTS ""ExchangePoOrderedQty"" numeric(18,3) NOT NULL DEFAULT 0;
-                ALTER TABLE ""SupplierReturnLines"" ADD COLUMN IF NOT EXISTS ""ReplacementUnitPrice"" numeric(18,2) NOT NULL DEFAULT 0;
-                ALTER TABLE ""SupplierReturnLines"" ADD COLUMN IF NOT EXISTS ""CategoryId"" uuid NULL;
-                ALTER TABLE ""SupplierReturnLines"" ADD COLUMN IF NOT EXISTS ""CategoryName"" character varying(200) NULL;
-                ALTER TABLE ""SupplierReturnLines"" ADD COLUMN IF NOT EXISTS ""StoreCostSharePercentSnapshot"" numeric(5,2) NULL;
-                ALTER TABLE ""SupplierReturnLines"" ADD COLUMN IF NOT EXISTS ""SupplierCostSharePercentSnapshot"" numeric(5,2) NULL;
-                ALTER TABLE ""SupplierReturnLines"" ADD COLUMN IF NOT EXISTS ""LineReplacementValue"" numeric(18,2) NOT NULL DEFAULT 0;
-                ALTER TABLE ""SupplierReturnLines"" ADD COLUMN IF NOT EXISTS ""StorePayableAmount"" numeric(18,2) NOT NULL DEFAULT 0;
-                ALTER TABLE ""SupplierReturnLines"" ADD COLUMN IF NOT EXISTS ""SupplierBearAmount"" numeric(18,2) NOT NULL DEFAULT 0;
-
-                ALTER TABLE ""SupplierReturnPolicies"" ADD COLUMN IF NOT EXISTS ""CostShareByCategoryEnabled"" boolean NOT NULL DEFAULT FALSE;
-
-                CREATE TABLE IF NOT EXISTS ""SupplierReturnPolicyCategoryCostShares"" (
-                    ""Id"" uuid NOT NULL PRIMARY KEY,
-                    ""TenantId"" character varying(50) NOT NULL,
-                    ""PolicyId"" uuid NOT NULL,
-                    ""CategoryId"" uuid NOT NULL,
-                    ""StoreCostSharePercent"" numeric(5,2) NOT NULL DEFAULT 0,
-                    ""SupplierCostSharePercent"" numeric(5,2) NOT NULL DEFAULT 0,
-                    ""CreatedBy"" uuid NULL,
-                    ""CreatedAt"" timestamp without time zone NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                    ""UpdatedAt"" timestamp without time zone NULL,
-                    ""IsDeleted"" boolean NOT NULL DEFAULT FALSE
-                );
-
-                DROP INDEX IF EXISTS ""IX_SupplierReturnPolicyCategoryCostShares_Tenant_Policy_Category"";
-                CREATE UNIQUE INDEX IF NOT EXISTS ""IX_SupplierReturnPolicyCategoryCostShares_Tenant_Policy_Category""
-                    ON ""SupplierReturnPolicyCategoryCostShares"" (""TenantId"", ""PolicyId"", ""CategoryId"")
-                    WHERE (""IsDeleted"" = FALSE);
-
-                ALTER TABLE ""PurchaseOrders"" ADD COLUMN IF NOT EXISTS ""SourceType"" character varying(50) NULL;
-                ALTER TABLE ""PurchaseOrders"" ADD COLUMN IF NOT EXISTS ""SourceSupplierReturnId"" uuid NULL;
-                ALTER TABLE ""PurchaseOrderDetails"" ADD COLUMN IF NOT EXISTS ""SourceSupplierReturnLineId"" uuid NULL;
-            ");
-            logger?.LogInformation("[MT-GRMS] Đã đồng bộ schema Supplier Exchange / Return Policy.");
-        }
-        catch (Exception ex)
-        {
-            logger?.LogWarning(ex, "Cảnh báo khi đồng bộ schema Supplier Exchange");
-        }
-    }
-
     private static async Task EnsureStocktakesSchemaAsync(AppDbContext context, ILogger? logger = null)
     {
         try
         {
             await context.Database.ExecuteSqlRawAsync(@"
                 ALTER TABLE ""BranchStocks"" ADD COLUMN IF NOT EXISTS ""QuantityQuarantined"" numeric(18,3) NOT NULL DEFAULT 0.000;
-
-                ALTER TABLE ""SupplierReturns"" ADD COLUMN IF NOT EXISTS ""StocktakeId"" uuid NULL;
-                ALTER TABLE ""SupplierReturns"" ADD COLUMN IF NOT EXISTS ""StocktakeCode"" character varying(50) NULL;
-                ALTER TABLE ""SupplierReturns"" ADD COLUMN IF NOT EXISTS ""ResolutionType"" character varying(50) NULL DEFAULT 'REDUCE_PAYABLE';
-                ALTER TABLE ""SupplierReturns"" ADD COLUMN IF NOT EXISTS ""SettlementStatus"" character varying(50) NULL DEFAULT 'UNSETTLED';
-
-                ALTER TABLE ""SupplierReturnLines"" ADD COLUMN IF NOT EXISTS ""StocktakeLineId"" uuid NULL;
-                ALTER TABLE ""SupplierReturnLines"" ADD COLUMN IF NOT EXISTS ""SupplierAcceptedQty"" numeric(18,3) NOT NULL DEFAULT 0.000;
-                UPDATE ""SupplierReturnLines"" SET ""SupplierAcceptedQty"" = 0 WHERE ""SupplierAcceptedQty"" IS NULL;
-                ALTER TABLE ""SupplierReturnLines"" ALTER COLUMN ""SupplierAcceptedQty"" SET DEFAULT 0.000;
-                ALTER TABLE ""SupplierReturnLines"" ALTER COLUMN ""SupplierAcceptedQty"" SET NOT NULL;
-
-                -- Schema cũ từng lưu TotalAmount trực tiếp và đặt NOT NULL. Model hiện tại tính
-                -- LineTotal từ RequestedQty * UnitCost nên EF không còn gửi cột legacy này.
-                -- Giữ cột để tương thích dữ liệu cũ nhưng cấp default để INSERT mới không thất bại.
-                DO $legacy$
-                BEGIN
-                    IF EXISTS (
-                        SELECT 1 FROM information_schema.columns
-                        WHERE table_schema = 'public'
-                          AND table_name = 'SupplierReturnLines'
-                          AND column_name = 'TotalAmount'
-                    ) THEN
-                        ALTER TABLE ""SupplierReturnLines"" ALTER COLUMN ""TotalAmount"" SET DEFAULT 0;
-                        UPDATE ""SupplierReturnLines"" SET ""TotalAmount"" = 0 WHERE ""TotalAmount"" IS NULL;
-                    END IF;
-                END $legacy$;
 
                 CREATE TABLE IF NOT EXISTS ""Stocktakes"" (
                     ""Id"" uuid NOT NULL PRIMARY KEY,
@@ -1878,7 +1599,6 @@ END $$;
                     await EnsureTenantSubscriptionColumnsAsync(context, logger);
                     await EnsureBranchProductsSchemaAsync(context, logger);
                     await EnsureStocktakesSchemaAsync(context, logger);
-                    await EnsureSupplierExchangeSchemaAsync(context, logger);
                     await EnsureWeightRepackSchemaAsync(context, logger);
                     await EnsureMissingModelSchemaAsync(context, logger);
                     await EnsureHouseholdTaxSnapshotSchemaAsync(context, logger);
@@ -1886,7 +1606,7 @@ END $$;
                 catch (Exception ex)
                 {
                     if (ex is HouseholdTaxSnapshotSchemaException) throw;
-                    logger?.LogError(ex, "Lỗi khi chạy EnsureSupplierDispatchSchemaAsync / EnsureBranchColumnsAsync");
+                    logger?.LogError(ex, "Lỗi khi chạy EnsureBranchColumnsAsync");
                 }
 
                 await ApplyLegacyMergesAsync(context);
@@ -1897,11 +1617,8 @@ END $$;
                     await context.Database.ExecuteSqlRawAsync(Migrations.AddBranchConversionRulesAndNotifications.UpSql);
                     await context.Database.ExecuteSqlRawAsync(Migrations.RemoveGoodsReceiptFreight.UpSql);
                     await context.Database.ExecuteSqlRawAsync(Migrations.ScheduleFefoDiscounts.UpSql);
-                    await context.Database.ExecuteSqlRawAsync(Migrations.AddBranchProductAllowedSupplierIds.UpSql);
                     await context.Database.ExecuteSqlRawAsync(Migrations.AddProductImageUrlsJson.UpSql);
                     await context.Database.ExecuteSqlRawAsync(Migrations.AddBranchProductProcessedPrice.UpSql);
-                    await context.Database.ExecuteSqlRawAsync(Migrations.AddSupplierPoModificationRules.UpSql);
-                    await context.Database.ExecuteSqlRawAsync(Migrations.MakeSupplierReturnGoodsReceiptNullable.UpSql);
                 }
                 catch (Exception ex)
                 {
@@ -2040,9 +1757,9 @@ END $$;
             throw new InvalidOperationException("Reset demo yêu cầu PostgreSQL.");
 
         var target = new Npgsql.NpgsqlConnectionStringBuilder(db.Database.GetDbConnection().ConnectionString);
-        if (target.Database != "mtgrms_demo" ||
+        if (target.Database is not ("mtgrms_demo" or "mtgrms_db") ||
             target.Host is not ("localhost" or "127.0.0.1" or "::1"))
-            throw new InvalidOperationException("Reset chỉ hỗ trợ database mtgrms_demo trên PostgreSQL local.");
+            throw new InvalidOperationException("Reset chỉ hỗ trợ database mtgrms_demo hoặc mtgrms_db trên PostgreSQL local.");
 
         var schema = db.Database.GenerateCreateScript();
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
@@ -2083,7 +1800,7 @@ END $$;
     {
         var applicationServices = db.GetService<IDbContextOptions>().FindExtension<CoreOptionsExtension>()?.ApplicationServiceProvider;
         var hashService = applicationServices?.GetService(typeof(IAuditHashService)) as IAuditHashService;
-        var today = OrderMatrixRules.GetVietnamNow().Date;
+        var today = DateTime.UtcNow.AddHours(7).Date;
         var currentMonthStart = new DateTime(today.Year, today.Month, 1);
         var prevMonthStart = currentMonthStart.AddMonths(-1);
         var yearStart = new DateTime(today.Year, 1, 1);
@@ -2520,160 +2237,398 @@ END $$;
     {
         const string tenantId = "thviet-demo-pro";
         const string supplierCode = "DM-PRO-NHAP-B";
-        // Both versions of the receiving demo use this supplier code as their completion marker.
-        if (await db.Suppliers.IgnoreQueryFilters().AnyAsync(s => s.TenantId == tenantId && s.Code == supplierCode, ct))
-            return;
 
+        // Đảm bảo tài khoản đăng nhập chuẩn owner@demo.vn / Demo@123 & staff@demo.vn / Demo@123 trên thviet-demo-pro
         var branches = await db.Branches.IgnoreQueryFilters()
-            .Where(b => b.TenantId == tenantId && !b.IsDeleted && b.IsActive &&
-                (b.BranchCode == "DEMO-pro-01" || b.BranchCode == "DEMO-pro-02"))
-            .OrderBy(b => b.BranchCode).ToListAsync(ct);
-        var receiverIds = new[] { "demo-pro-1-2", "demo-pro-2-2" };
-        var ownerId = "demo-owner-pro";
-        var userIds = receiverIds.Append(ownerId).ToArray();
-        if (branches.Count != 2 || await db.Users.IgnoreQueryFilters()
-            .CountAsync(u => userIds.Contains(u.Id) && !u.IsDeleted && u.IsActive, ct) != userIds.Length)
+            .Where(b => b.TenantId == tenantId && !b.IsDeleted && b.IsActive)
+            .OrderBy(b => b.BranchCode)
+            .ToListAsync(ct);
+
+        if (branches.Count > 0)
+        {
+            if (!await db.Users.IgnoreQueryFilters().AnyAsync(u => u.NormalizedEmail == "owner@demo.vn", ct))
+            {
+                var quickOwner = new User
+                {
+                    Id = "usr_owner_demo",
+                    UserName = "owner@demo.vn",
+                    FullName = "Nguyễn Minh Tuấn (Chủ shop)",
+                    Phone = "0909123456",
+                    NormalizedPhone = "0909123456",
+                    Email = "owner@demo.vn",
+                    NormalizedEmail = "owner@demo.vn",
+                    PasswordHash = PasswordHasher.Hash("Demo@123"),
+                    IsActive = true,
+                    IsAdmin = false,
+                    IsEmailVerified = true,
+                    IsTwoFactorEnabled = false
+                };
+                db.Users.Add(quickOwner);
+                db.TenantUsers.Add(new TenantUser { TenantId = tenantId, UserId = quickOwner.Id, Role = "STORE_OWNER" });
+            }
+
+            if (!await db.Users.IgnoreQueryFilters().AnyAsync(u => u.NormalizedEmail == "staff@demo.vn", ct))
+            {
+                var quickStaff = new User
+                {
+                    Id = "usr_staff_demo",
+                    UserName = "staff@demo.vn",
+                    FullName = "Trần Thị Lan (Thu ngân)",
+                    Phone = "0909654321",
+                    NormalizedPhone = "0909654321",
+                    Email = "staff@demo.vn",
+                    NormalizedEmail = "staff@demo.vn",
+                    PasswordHash = PasswordHasher.Hash("Demo@123"),
+                    IsActive = true,
+                    IsAdmin = false,
+                    IsEmailVerified = true,
+                    IsTwoFactorEnabled = false
+                };
+                db.Users.Add(quickStaff);
+                db.TenantUsers.Add(new TenantUser
+                {
+                    TenantId = tenantId,
+                    UserId = quickStaff.Id,
+                    Role = "STAFF"
+                });
+                db.Employees.Add(new Employee
+                {
+                    TenantId = tenantId,
+                    BranchId = branches[0].Id,
+                    UserId = quickStaff.Id,
+                    EmployeeCode = "DM-PRO-STAFF-01",
+                    FullName = quickStaff.FullName,
+                    Phone = quickStaff.Phone!,
+                    Email = quickStaff.Email,
+                    CitizenId = "099010100999",
+                    StartDate = DateTime.UtcNow.AddMonths(-6),
+                    BaseRate = 6_500_000m,
+                    Status = EmployeeStatus.Active
+                });
+            }
+        }
+
+        if (await db.Suppliers.IgnoreQueryFilters().AnyAsync(s => s.TenantId == tenantId && s.Code == supplierCode, ct))
+        {
+            await db.SaveChangesAsync(ct);
             return;
+        }
+
+        var receiverIds = new[] { "demo-pro-1-2", "demo-pro-2-2" };
+        if (branches.Count < 2 || await db.Users.IgnoreQueryFilters()
+            .CountAsync(u => receiverIds.Contains(u.Id) && !u.IsDeleted && u.IsActive, ct) != receiverIds.Length)
+        {
+            await db.SaveChangesAsync(ct);
+            return;
+        }
 
         var supplierA = await db.Suppliers.IgnoreQueryFilters().SingleOrDefaultAsync(
             s => s.TenantId == tenantId && s.Code == "DM-pro-NCC" && !s.IsDeleted, ct);
         var products = await db.Products.IgnoreQueryFilters().Include(p => p.Units)
             .Where(p => p.TenantId == tenantId && !p.IsDeleted &&
-                (p.ProductCode == "DM-pro-SP-02" || p.ProductCode == "DM-pro-SP-03" || p.ProductCode == "DM-pro-SP-04"))
+                (p.ProductCode == "DM-pro-SP-01" || p.ProductCode == "DM-pro-SP-02" || p.ProductCode == "DM-pro-SP-03" || p.ProductCode == "DM-pro-SP-04" || p.ProductCode == "DM-pro-SP-05"))
             .ToDictionaryAsync(p => p.ProductCode, ct);
-        if (supplierA == null || products.Count != 3)
+        if (supplierA == null || !products.ContainsKey("DM-pro-SP-02"))
+        {
+            await db.SaveChangesAsync(ct);
             return;
+        }
 
-        var supplierB = new Supplier {
-            TenantId = tenantId, Code = supplierCode, Name = "Thực phẩm Demo",
-            Phone = "0902000002", Email = "ncc-b@demo.thviet.example"
+        var supplierB = new Supplier
+        {
+            TenantId = tenantId,
+            Code = supplierCode,
+            Name = "Công ty Thực phẩm Demo",
+            Phone = "0902000002",
+            Email = "ncc-b@demo.thviet.example",
+            Address = "KCN Bắc Thăng Long, Đông Anh, Hà Nội",
+            PaymentTermDays = 15,
+            CurrentDebt = 0m
         };
-        db.Suppliers.Add(supplierB);
-        var assignedBranches = await db.SupplierBranchAssignments.IgnoreQueryFilters()
-            .Where(a => a.TenantId == tenantId && a.SupplierId == supplierA.Id)
-            .Select(a => a.BranchId).ToListAsync(ct);
-        foreach (var branch in branches.Where(b => !assignedBranches.Contains(b.Id)))
-            db.SupplierBranchAssignments.Add(new SupplierBranchAssignment {
-                TenantId = tenantId, BranchId = branch.Id, SupplierId = supplierA.Id
-            });
-        db.SupplierBranchAssignments.Add(new SupplierBranchAssignment {
-            TenantId = tenantId, BranchId = branches[0].Id, SupplierId = supplierB.Id,
-            DeliveryDaysJson = "[\"Mon\",\"Wed\",\"Fri\"]"
-        });
+        var supplierC = new Supplier
+        {
+            TenantId = tenantId,
+            Code = "DM-PRO-NCC-C",
+            Name = "Tổng Kho Nguyên Liệu Xanh",
+            Phone = "0903888999",
+            Email = "nguyenlieu@xanhfood.vn",
+            Address = "18 Giải Phóng, Hoàng Mai, Hà Nội",
+            PaymentTermDays = 30,
+            CurrentDebt = 0m
+        };
+        db.Suppliers.AddRange(supplierB, supplierC);
 
         var milk = products["DM-pro-SP-02"];
-        var water = products["DM-pro-SP-04"];
-        var noodles = products["DM-pro-SP-03"];
         var carton = milk.Units.FirstOrDefault(u => u.UnitName == "Thùng" && !u.IsDeleted);
         if (carton == null)
         {
-            carton = new ProductUnit(milk.Id, "Thùng", 12m, milk.SellingPrice * 12m, isPurchaseUnit: true) { TenantId = tenantId };
+            carton = new ProductUnit(milk.Id, "Thùng", 12m, milk.SellingPrice * 12m * 0.95m, isPurchaseUnit: true) { TenantId = tenantId };
             db.ProductUnits.Add(carton);
         }
-        var cartonCost = (milk.CostPrice ?? 25000m) * carton.ConversionRate;
-        var existingLinks = await db.SupplierProducts.IgnoreQueryFilters()
-            .Where(link => link.TenantId == tenantId && (link.ProductId == milk.Id ||
-                (link.SupplierId == supplierA.Id && link.ProductId == water.Id))).ToListAsync(ct);
-        foreach (var (supplier, product, unit, code, price) in new[] {
-            (supplierA, milk, (ProductUnit?)carton, "SUA-12", cartonCost),
-            (supplierB, milk, carton, "SUA-12", cartonCost * 1.04m),
-            (supplierA, water, water.Units.FirstOrDefault(u => u.IsBaseUnit && !u.IsDeleted), "NUOC", water.CostPrice ?? 2500m),
-            (supplierB, noodles, noodles.Units.FirstOrDefault(u => u.IsBaseUnit && !u.IsDeleted), "MI", noodles.CostPrice ?? 3000m) })
-        {
-            if (unit == null || existingLinks.Any(link => link.SupplierId == supplier.Id && link.ProductId == product.Id))
-                continue;
-
-            db.SupplierProducts.Add(new SupplierProduct {
-                TenantId = tenantId, SupplierId = supplier.Id, ProductId = product.Id, SupplierProductCode = code,
-                DeliveryUoM = unit.UnitName, DeliveryUomId = unit.Id, ConversionRate = unit.ConversionRate,
-                AgreedWholesalePrice = price, IsPrimarySupplier = supplier == supplierA && !existingLinks.Any(
-                    link => link.ProductId == product.Id && link.IsPrimarySupplier && !link.IsDeleted),
-                MinimumOrderQuantity = product == milk ? 1 : 5,
-                Status = product == water ? SupplierProductStatus.Inactive : SupplierProductStatus.Active
-            });
-        }
-
-        var branchIds = branches.Select(b => b.Id).ToArray();
-        var milkAllocations = await db.BranchProducts.IgnoreQueryFilters()
-            .Where(bp => bp.TenantId == tenantId && bp.ProductId == milk.Id && branchIds.Contains(bp.BranchId) &&
-                !bp.IsDeleted && bp.AllowedSupplierIdsJson == null).ToListAsync(ct);
-        var allowedSuppliers = existingLinks.Where(link => link.ProductId == milk.Id && !link.IsDeleted)
-            .Select(link => link.SupplierId).Append(supplierA.Id);
-        foreach (var allocation in milkAllocations)
-            allocation.SetAllowedSupplierIds(allowedSuppliers);
 
         var now = DateTime.UtcNow;
-        var today = OrderMatrixRules.GetVietnamNow().Date;
-        var draftDelivery = today.AddDays(Math.Max(1, supplierA.CutoffDayOffset + 1));
-        if (draftDelivery.DayOfWeek == DayOfWeek.Sunday)
-            draftDelivery = draftDelivery.AddDays(1);
-        for (var i = 0; i < branches.Count; i++)
+        var cartonCost = (milk.CostPrice ?? 25000m) * carton.ConversionRate;
+
+        // Phiếu nhập trực tiếp (COMPLETED & DRAFT)
+        for (var i = 0; i < Math.Min(2, branches.Count); i++)
         {
             var branch = branches[i];
-
-            foreach (var (status, offset) in new[] { ("DRAFT", 0), ("PENDING_APPROVAL", 1), ("APPROVED", 0), ("COMPLETED", -2) })
+            foreach (var (status, dayOffset, qty) in new[] { ("COMPLETED", -2, 3m), ("DRAFT", 0, 2m) })
             {
-                var isDraft = status == "DRAFT";
                 var isCompleted = status == "COMPLETED";
-                var isApproved = status == "APPROVED" || isCompleted;
-                var baseCode = $"DM-PRO-NHAP-{i + 1}-{status}";
-                var delivery = (isApproved ? today : draftDelivery).AddDays(offset);
-                if (!isApproved && delivery.DayOfWeek == DayOfWeek.Sunday)
-                    delivery = delivery.AddDays(1);
-                var receiptTime = isCompleted ? now.AddDays(-2) : now;
-                var quantity = isDraft ? 3m : 2m;
-                var price = cartonCost;
-                var po = new PurchaseOrder {
-                    TenantId = tenantId, Code = baseCode, BranchId = branch.Id, SupplierId = supplierA.Id,
-                    Status = status, DeliveryDate = isDraft ? null : delivery, TotalQty = quantity, TotalAmount = price * quantity,
-                    CreatedByRole = isDraft ? "STAFF" : "STORE_OWNER", CreatedAt = isDraft ? now : receiptTime.AddHours(-2),
-                    OrderedAtUtc = isDraft ? null : receiptTime.AddHours(-2),
-                    SubmittedByUserId = isDraft ? null : receiverIds[i], SubmittedAtUtc = isDraft ? null : receiptTime.AddHours(-2),
-                    ApprovedByUserId = isApproved ? ownerId : null, ApprovedAtUtc = isApproved ? receiptTime.AddHours(-1) : null,
-                    SupplierCodeSnapshot = supplierA.Code, SupplierNameSnapshot = supplierA.Name, SupplierEmailSnapshot = supplierA.Email,
-                    StoreCodeSnapshot = branch.BranchCode, StoreNameSnapshot = branch.Name, StoreAddressSnapshot = branch.Address
+                var receiptTime = now.AddDays(dayOffset);
+                var lineAmount = qty * cartonCost;
+                var code = $"GRN-DEMO-{i + 1}-{status}";
+                var receipt = new GoodsReceipt
+                {
+                    TenantId = tenantId,
+                    Code = code,
+                    BranchId = branch.Id,
+                    SupplierId = i == 0 ? supplierA.Id : supplierB.Id,
+                    ReceiverUserId = receiverIds[i],
+                    Status = status,
+                    ReceivedAtUtc = receiptTime,
+                    CreatedAt = receiptTime,
+                    ConfirmedAtUtc = isCompleted ? receiptTime : null,
+                    ConfirmedByUserId = isCompleted ? receiverIds[i] : null,
+                    SubTotal = lineAmount,
+                    GrandTotal = lineAmount,
+                    PaymentMethod = i == 0 ? "CASH" : "AP",
+                    CreateApOnConfirm = true,
+                    Note = isCompleted ? "Nhập trực tiếp đầu kỳ từ NCC" : "Phiếu nháp kiểm hàng buổi chiều"
                 };
-                var detail = new PurchaseOrderDetail {
-                    TenantId = tenantId, PurchaseOrderId = po.Id, ProductId = milk.Id, DeliveryDate = delivery,
-                    EmployeeQty = 3m, StoreQty = isDraft ? null : quantity, IsOwnerAdjusted = !isDraft, FinalQty = quantity,
-                    OrderedQty = isDraft ? null : quantity, ReceivedQty = isCompleted ? quantity : 0m,
-                    IsClosed = isCompleted, UnitPrice = price, LineAmount = po.TotalAmount, DeliveryUoM = carton.UnitName,
-                    ProductCodeSnapshot = milk.ProductCode, ProductNameSnapshot = milk.Name, PurchaseUnitNameSnapshot = carton.UnitName
-                };
-                po.Details.Add(detail);
-                db.PurchaseOrders.Add(po);
-                if (!isApproved)
-                    continue;
-
-                var receipt = new GoodsReceipt {
-                    TenantId = tenantId, Code = baseCode + "-GRN", PurchaseOrderId = po.Id,
-                    BranchId = branch.Id, SupplierId = supplierA.Id, ReceiverUserId = receiverIds[i],
-                    Status = isCompleted ? "COMPLETED" : "DRAFT", ReceivedAtUtc = receiptTime, CreatedAt = receiptTime,
-                    ConfirmedAtUtc = isCompleted ? receiptTime : null, ConfirmedByUserId = isCompleted ? receiverIds[i] : null,
-                    SubTotal = po.TotalAmount, GrandTotal = po.TotalAmount, PaymentMethod = "CASH", CreateApOnConfirm = false
-                };
-                var line = new GoodsReceiptLine {
-                    TenantId = tenantId, GoodsReceiptId = receipt.Id, ProductId = milk.Id, PurchaseOrderDetailId = detail.Id,
-                    OrderedQty = quantity, DeliveredQty = quantity, AcceptedQty = quantity,
-                    UnitPrice = price, LineAmount = po.TotalAmount, PurchaseUnitCost = price,
-                    BatchCode = baseCode + "-LOT", ManufactureDate = receiptTime.Date.AddDays(-3),
-                    ExpiryDate = receiptTime.Date.AddDays(isCompleted ? 30 : 45), CreatedAt = receiptTime
+                var line = new GoodsReceiptLine
+                {
+                    TenantId = tenantId,
+                    GoodsReceiptId = receipt.Id,
+                    ProductId = milk.Id,
+                    UnitId = carton.Id,
+                    UnitName = carton.UnitName,
+                    ConversionRate = carton.ConversionRate,
+                    DeliveredQty = qty,
+                    AcceptedQty = qty,
+                    UnitPrice = cartonCost,
+                    LineAmount = lineAmount,
+                    PurchaseUnitCost = cartonCost,
+                    BatchCode = $"LOT-{code}",
+                    ManufactureDate = receiptTime.Date.AddDays(-5),
+                    ExpiryDate = receiptTime.Date.AddDays(isCompleted ? 45 : 60),
+                    CreatedAt = receiptTime
                 };
                 if (isCompleted)
                 {
-                    var stock = new BranchStock {
-                        TenantId = tenantId, BranchId = branch.Id, SupplierId = supplierA.Id, ProductId = milk.Id,
-                        BatchCode = line.BatchCode, ManufactureDate = line.ManufactureDate, ExpiryDate = line.ExpiryDate,
-                        QuantityOnHand = quantity * carton.ConversionRate, LandedCostPerUnit = price / carton.ConversionRate,
+                    var stock = new BranchStock
+                    {
+                        TenantId = tenantId,
+                        BranchId = branch.Id,
+                        SupplierId = receipt.SupplierId,
+                        ProductId = milk.Id,
+                        BatchCode = line.BatchCode,
+                        ManufactureDate = line.ManufactureDate,
+                        ExpiryDate = line.ExpiryDate,
+                        QuantityOnHand = qty * carton.ConversionRate,
+                        LandedCostPerUnit = Math.Round(cartonCost / carton.ConversionRate, 4),
                         CreatedAt = receiptTime
                     };
                     db.BranchStocks.Add(stock);
                     line.BranchStockId = stock.Id;
+
+                    if (receipt.PaymentMethod == "AP")
+                    {
+                        supplierB.CurrentDebt += lineAmount;
+                        db.SupplierAPLedgers.Add(new SupplierAPLedger
+                        {
+                            TenantId = tenantId,
+                            SupplierId = supplierB.Id,
+                            TransactionDate = receiptTime,
+                            DocType = APDocType.PurchaseInvoice,
+                            DocNo = code,
+                            Description = $"Nhập kho trực tiếp theo phiếu {code}",
+                            Amount = lineAmount,
+                            Direction = 1,
+                            BalanceAfter = supplierB.CurrentDebt,
+                            CreatedByName = "Nhân viên kho",
+                            IdempotencyKey = $"SEED-{code}",
+                            CreatedAt = receiptTime
+                        });
+                    }
                 }
                 receipt.Lines.Add(line);
                 db.GoodsReceipts.Add(receipt);
             }
         }
+
+        // Nhóm nguyên liệu & hàng sản xuất (BOM + ProductionOrders)
+        var rawCategory = new Category { TenantId = tenantId, CategoryCode = "NL-DEMO", Name = "Nguyên liệu chế biến" };
+        var mfgCategory = new Category { TenantId = tenantId, CategoryCode = "SX-DEMO", Name = "Thành phẩm tự sản xuất" };
+        db.Categories.AddRange(rawCategory, mfgCategory);
+
+        var rawSpecs = new[]
+        {
+            ("NL-001", "Cà phê hạt Arabica rang mộc", "kg", 220000m, 260000m, 25m),
+            ("NL-002", "Sữa đặc có đường ngôi sao", "hộp", 18000m, 24000m, 60m),
+            ("NL-003", "Sữa tươi thanh trùng không đường", "lít", 28000m, 35000m, 30m),
+            ("NL-004", "Bột trà xanh Matcha Nhật", "kg", 480000m, 580000m, 10m),
+            ("NL-005", "Đường cát trắng Biên Hòa", "kg", 22000m, 28000m, 40m),
+            ("NL-006", "Ly nhựa nắp cầu 500ml", "cái", 1200m, 2000m, 500m)
+        };
+
+        var rawByCode = new Dictionary<string, Product>();
+        foreach (var (rCode, rName, rUnit, rCost, rPrice, rQty) in rawSpecs)
+        {
+            var rawProd = new Product
+            {
+                TenantId = tenantId,
+                CategoryId = rawCategory.Id,
+                ProductCode = rCode,
+                Name = rName,
+                BaseUnit = rUnit,
+                CostPrice = rCost,
+                SellingPrice = rPrice,
+                MinStock = 5m,
+                HasBatches = true,
+                IsRawMaterial = true,
+                ProductType = "STANDARD",
+                Status = ProductStatus.Active
+            };
+            rawProd.Units.Add(new ProductUnit(rawProd.Id, rUnit, 1m, rPrice, isBaseUnit: true, isPurchaseUnit: true) { TenantId = tenantId });
+            rawByCode[rCode] = rawProd;
+            db.Products.Add(rawProd);
+
+            foreach (var branch in branches)
+            {
+                db.BranchProducts.Add(new BranchProduct
+                {
+                    TenantId = tenantId,
+                    BranchId = branch.Id,
+                    ProductId = rawProd.Id,
+                    Status = "Active"
+                });
+                db.BranchStocks.Add(new BranchStock
+                {
+                    TenantId = tenantId,
+                    BranchId = branch.Id,
+                    SupplierId = supplierC.Id,
+                    ProductId = rawProd.Id,
+                    BatchCode = $"LOT-{rCode}-01",
+                    ManufactureDate = now.AddDays(-10),
+                    ExpiryDate = now.AddDays(90),
+                    QuantityOnHand = rQty,
+                    LandedCostPerUnit = rCost,
+                    CreatedAt = now.AddDays(-10)
+                });
+            }
+        }
+
+        var bomSpecs = new (string Code, string Name, string Unit, decimal SellPrice, decimal InitStock, (string RawCode, decimal Qty)[] Recipe)[]
+        {
+            ("SX-001", "Cà phê sữa đá pha máy (Ly 500ml)", "ly", 29000m, 12m, new[] { ("NL-001", 0.025m), ("NL-002", 0.12m), ("NL-006", 1m) }),
+            ("SX-002", "Matcha Latte đá xay (Ly 500ml)", "ly", 39000m, 8m, new[] { ("NL-004", 0.015m), ("NL-003", 0.18m), ("NL-005", 0.02m), ("NL-006", 1m) }),
+            ("SX-003", "Bạc xỉu cốt dừa đặc biệt", "ly", 32000m, 10m, new[] { ("NL-001", 0.015m), ("NL-002", 0.10m), ("NL-003", 0.12m), ("NL-006", 1m) })
+        };
+
+        var mfgProducts = new List<Product>();
+        foreach (var spec in bomSpecs)
+        {
+            var bomCost = spec.Recipe.Sum(r => Math.Round((rawByCode[r.RawCode].CostPrice ?? 0m) * r.Qty, 2));
+            var mfgProd = new Product
+            {
+                TenantId = tenantId,
+                CategoryId = mfgCategory.Id,
+                ProductCode = spec.Code,
+                Name = spec.Name,
+                BaseUnit = spec.Unit,
+                CostPrice = bomCost,
+                SellingPrice = spec.SellPrice,
+                MinStock = 5m,
+                HasBatches = false,
+                IsRawMaterial = false,
+                ProductType = "MANUFACTURED",
+                Status = ProductStatus.Active
+            };
+            mfgProd.Units.Add(new ProductUnit(mfgProd.Id, spec.Unit, 1m, spec.SellPrice, isBaseUnit: true, isPurchaseUnit: true) { TenantId = tenantId });
+            var sort = 0;
+            foreach (var (rawCode, rQty) in spec.Recipe)
+            {
+                mfgProd.Components.Add(new ProductComponent
+                {
+                    TenantId = tenantId,
+                    ParentProductId = mfgProd.Id,
+                    ComponentProductId = rawByCode[rawCode].Id,
+                    Quantity = rQty,
+                    SortOrder = sort++
+                });
+            }
+            mfgProducts.Add(mfgProd);
+            db.Products.Add(mfgProd);
+
+            foreach (var branch in branches)
+            {
+                db.BranchProducts.Add(new BranchProduct
+                {
+                    TenantId = tenantId,
+                    BranchId = branch.Id,
+                    ProductId = mfgProd.Id,
+                    Status = "Active"
+                });
+                db.BranchStocks.Add(new BranchStock
+                {
+                    TenantId = tenantId,
+                    BranchId = branch.Id,
+                    ProductId = mfgProd.Id,
+                    QuantityOnHand = spec.InitStock,
+                    LandedCostPerUnit = bomCost,
+                    CreatedAt = now.AddDays(-1)
+                });
+            }
+        }
+
+        // Seed 2 phiếu sản xuất mẫu cho Chi nhánh 1
+        var dateTag = now.AddHours(7).ToString("yyyyMMdd");
+        for (var idx = 0; idx < 2; idx++)
+        {
+            var mfg = mfgProducts[idx];
+            var spec = bomSpecs[idx];
+            var qtyProduced = 10m;
+            var totalCost = spec.Recipe.Sum(r => Math.Round((rawByCode[r.RawCode].CostPrice ?? 0m) * r.Qty * qtyProduced, 2));
+            var poOrder = new ProductionOrder
+            {
+                TenantId = tenantId,
+                Code = $"SX-{dateTag}-{idx + 1:D3}",
+                ProductId = mfg.Id,
+                BranchId = branches[0].Id,
+                Quantity = qtyProduced,
+                ProductStockBefore = spec.InitStock - qtyProduced >= 0 ? spec.InitStock - qtyProduced : 0m,
+                ProductStockAfter = spec.InitStock,
+                TotalCost = totalCost,
+                Note = "Sản xuất phục vụ ca bán sáng",
+                Status = "Completed",
+                CreatedByName = "Nguyễn Minh Tuấn (Chủ shop)",
+                CreatedAt = now.AddHours(-(idx + 2))
+            };
+            foreach (var (rawCode, perQty) in spec.Recipe)
+            {
+                var rawProd = rawByCode[rawCode];
+                var req = Math.Round(perQty * qtyProduced, 3);
+                poOrder.Components.Add(new ProductionOrderComponent
+                {
+                    TenantId = tenantId,
+                    ProductionOrderId = poOrder.Id,
+                    ComponentProductId = rawProd.Id,
+                    ProductCodeSnapshot = rawProd.ProductCode,
+                    ProductNameSnapshot = rawProd.Name,
+                    BaseUnitSnapshot = rawProd.BaseUnit,
+                    PerUnitQty = perQty,
+                    RequiredQty = req,
+                    StockBefore = req + 10m,
+                    StockAfter = 10m,
+                    UnitCostSnapshot = rawProd.CostPrice ?? 0m,
+                    CreatedAt = poOrder.CreatedAt
+                });
+            }
+            db.ProductionOrders.Add(poOrder);
+        }
+
         await db.SaveChangesAsync(ct);
     }
 
@@ -2858,15 +2813,6 @@ END $$;
         foreach (var (branch, index) in branches.Select((b, i) => (b, i + 1)))
         {
             db.FinanceAccounts.Add(new FinanceAccount { TenantId = tenantId, BranchId = branch.Id, AccountType = FinanceAccountType.Till, AccountName = "Quỹ tiền mặt demo" });
-            var standalonePoStatuses = tag == "pro" ? Array.Empty<string>() : new[] { "PENDING_APPROVAL", "APPROVED" };
-            foreach (var status in standalonePoStatuses)
-            {
-                var po = new PurchaseOrder { TenantId = tenantId, BranchId = branch.Id, SupplierId = supplier.Id,
-                    Code = $"DM-{tag}-PO-{index}-{status}", Status = status, OrderedAtUtc = now, DeliveryDate = now.AddDays(1), TotalQty = 20, TotalAmount = 500000 };
-                po.Details.Add(new PurchaseOrderDetail { TenantId = tenantId, ProductId = products[1].Id,
-                    FinalQty = 20, OrderedQty = 20, UnitPrice = 25000, LineAmount = 500000, DeliveryUoM = "Hộp" });
-                db.PurchaseOrders.Add(po);
-            }
             for (var day = 0; day < 7; day++)
             {
                 // Today's invoices are in the past, including when seeded early in the morning.

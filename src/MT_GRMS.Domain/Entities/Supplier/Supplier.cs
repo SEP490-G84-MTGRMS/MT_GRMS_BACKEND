@@ -46,23 +46,5 @@ public class Supplier : BaseTenantEntity
     [NotMapped]
     public string? Notes { get => Note; set => Note = value; }
 
-    // Delivery configuration properties (consolidated from SupplierDeliveryConfigs)
-    public int CutoffDayOffset { get; set; } = 1;
-    public string CutoffTime { get; set; } = "17:00";
-    public int DeliveryWeekdaysMask { get; set; } = 127; // 7 days (binary 1111111)
-    public string DeliveryDaysJson { get; set; } = "[\"Mon\",\"Tue\",\"Wed\",\"Thu\",\"Fri\",\"Sat\"]";
-    public int MinOrderQuantity { get; set; } = 0;
-    public bool AllowUrgent { get; set; } = false;
-    public int UrgentLeadTimeHours { get; set; } = 4;
-    public decimal UrgentFeePercent { get; set; } = 0;
-
-    // PO Modification Rules (SUP-02)
-    public bool AllowStoreEdit { get; set; } = true;
-    public string EditWindowType { get; set; } = "BEFORE_CUTOFF";
-    public int HoursBeforeDelivery { get; set; } = 24;
-    public int HoursAfterOrder { get; set; } = 2;
-
     public ICollection<SupplierAPLedger> APLedgers { get; set; } = new List<SupplierAPLedger>();
-    public ICollection<SupplierBlackoutDate> BlackoutDates { get; set; } = new List<SupplierBlackoutDate>();
-    public ICollection<SupplierBranchAssignment> BranchAssignments { get; set; } = new List<SupplierBranchAssignment>();
 }

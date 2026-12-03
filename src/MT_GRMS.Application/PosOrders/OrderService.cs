@@ -277,12 +277,22 @@ public class OrderService : IOrderService
         }
 
         // 4. Trừ tồn kho BranchStocks theo FEFO: ưu tiên mặt hàng khách mua chính (!IsGift) trước, quà tặng (IsGift) trừ trên tồn dư (REQ-POS-11, REQ-ORD-BOGO-02)
+        var selectedStocks = new Dictionary<Guid, Domain.Entities.Inventory.BranchStock>();
         var stocksCache = new Dictionary<Guid, IReadOnlyList<Domain.Entities.Inventory.BranchStock>>();
         async Task<IReadOnlyList<Domain.Entities.Inventory.BranchStock>> GetStocksCachedAsync(Guid pId)
         {
             if (!stocksCache.TryGetValue(pId, out var list))
             {
-                list = await _orderRepository.GetBranchStocksForProductFefoAsync(branchId, pId, cancellationToken);
+                var loaded = (await _orderRepository.GetBranchStocksForProductFefoAsync(branchId, pId, cancellationToken))?.ToList()
+                    ?? new List<Domain.Entities.Inventory.BranchStock>();
+                for (var idx = 0; idx < loaded.Count; idx++)
+                {
+                    if (selectedStocks.TryGetValue(loaded[idx].Id, out var alreadyTracked))
+                    {
+                        loaded[idx] = alreadyTracked;
+                    }
+                }
+                list = loaded;
                 stocksCache[pId] = list;
             }
             return list;
@@ -310,7 +320,6 @@ public class OrderService : IOrderService
             return 1.00m;
         }
 
-        var selectedStocks = new Dictionary<Guid, Domain.Entities.Inventory.BranchStock>();
         var allocationsByItem = new Dictionary<int, List<OrderStockAllocationDto>>();
         var soldPackagesByItem = new Dictionary<int, Package>();
         // Kg khay đã đánh dấu SOLD trong đơn này (chưa SaveChanges) — trừ khỏi trọng số active khi check invariant.
@@ -374,7 +383,11 @@ public class OrderService : IOrderService
             var batchId = item.BatchId!.Value;
             if (!selectedStocks.TryGetValue(batchId, out var selectedStock))
             {
-                selectedStock = await _orderRepository.GetBranchStockByIdAsync(branchId, item.ProductId, batchId, cancellationToken)
+                var cachedForProd = stocksCache.TryGetValue(item.ProductId, out var cachedList)
+                    ? cachedList
+                    : null;
+                selectedStock = cachedForProd?.FirstOrDefault(s => s.Id == batchId)
+                    ?? await _orderRepository.GetBranchStockByIdAsync(branchId, item.ProductId, batchId, cancellationToken)
                     ?? throw new BusinessException("BATCH_NOT_FOUND", "Lô được chọn không tồn tại hoặc không thuộc sản phẩm/chi nhánh hiện tại.");
                 selectedStocks[batchId] = selectedStock;
             }

@@ -14,7 +14,6 @@ using MT_GRMS.Application.Common;
 using MT_GRMS.Application.Common.Interfaces;
 using MT_GRMS.Application.Inventory;
 using MT_GRMS.Application.Inventory.Dtos;
-using MT_GRMS.Application.PurchaseOrders.Dispatch;
 using MT_GRMS.Application.Reports;
 using MT_GRMS.Application.Reports.Dtos;
 using MT_GRMS.Domain.Entities.Catalog;
@@ -60,54 +59,6 @@ public class InfrastructureServicesTests
             .Options;
 
         return new AppDbContext(options, tenant);
-    }
-
-    [Fact]
-    public async Task SupplierOrderExcelGenerator_GenerateAsync_ShouldReturnValidBytes()
-    {
-        var generator = new SupplierOrderExcelGenerator();
-        var package = new SupplierDispatchPackage
-        {
-            Id = Guid.NewGuid(),
-            TenantId = TenantId,
-            SupplierCodeSnapshot = "SUP-01",
-            SupplierNameSnapshot = "Cong ty TNHH Thuc Pham Sapa"
-        };
-        var branchId = Guid.NewGuid();
-        var po = new PurchaseOrder
-        {
-            Id = Guid.NewGuid(),
-            TenantId = TenantId,
-            BranchId = branchId,
-            Code = "PO-2026-001",
-            StoreCodeSnapshot = "BR-01",
-            StoreNameSnapshot = "Chi nhanh Quan 1",
-            StoreAddressSnapshot = "123 Le Loi",
-            StorePhoneSnapshot = "0901234567",
-            RevisionNumber = 1,
-            DeliveryDate = DateTime.UtcNow.Date.AddDays(2),
-            Details = new List<PurchaseOrderDetail>
-            {
-                new()
-                {
-                    Id = Guid.NewGuid(),
-                    TenantId = TenantId,
-                    ProductCodeSnapshot = "PRD-01",
-                    ProductNameSnapshot = "Sua tuoi Vinamilk",
-                    PurchaseUnitNameSnapshot = "Thung",
-                    DeliveryUoM = "Thung",
-                    OrderedQty = 10m,
-                    UnitPrice = 350000m,
-                    LineAmount = 3500000m,
-                    DeliveryDate = DateTime.UtcNow.Date.AddDays(2)
-                }
-            }
-        };
-
-        var bytes = await generator.GenerateAsync(package, new[] { po });
-
-        Assert.NotNull(bytes);
-        Assert.True(bytes.Length > 0);
     }
 
     [Fact]
@@ -172,25 +123,6 @@ public class InfrastructureServicesTests
 
         Assert.False(res1);
         Assert.False(res2);
-    }
-
-    [Fact]
-    public async Task SmtpSupplierOrderEmailSender_MissingConfig_ShouldLogWarningAndReturn()
-    {
-        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>()).Build();
-        var sender = new SmtpSupplierOrderEmailSender(config, NullLogger<SmtpSupplierOrderEmailSender>.Instance);
-
-        var msg = new SupplierOrderEmailMessage
-        {
-            To = "supplier@example.com",
-            Subject = "PO dispatch",
-            BodyText = "PO",
-            AttachmentFileName = "PO.xlsx",
-            AttachmentBytes = new byte[] { 1, 2, 3 }
-        };
-
-        // Should return gracefully without throwing
-        await sender.SendSupplierOrderAsync(msg);
     }
 
     [Fact]
@@ -264,63 +196,6 @@ public class InfrastructureServicesTests
         // 5. Unknown branch -> null
         var resUnknownBranch = await service.GetAsync("today", Guid.NewGuid());
         Assert.Null(resUnknownBranch);
-    }
-
-    [Fact]
-    public async Task SupplierDispatchPackageService_AllMethods_ShouldWork()
-    {
-        using var db = CreateDbContext();
-        var pkg = new SupplierDispatchPackage
-        {
-            Id = Guid.NewGuid(),
-            TenantId = TenantId,
-            SupplierId = Guid.NewGuid(),
-            SupplierCodeSnapshot = "SUP-01",
-            SupplierNameSnapshot = "Sapa NCC",
-            GenerationStatus = PackageGenerationStatuses.Generated,
-            FileStorageKey = "packages/test.xlsx",
-            FileName = "PO_SUP-01.xlsx",
-            EmailStatus = PackageEmailStatuses.Scheduled,
-            EmailSendMode = EmailSendModes.ScheduledSend,
-            CreatedAt = DateTime.UtcNow
-        };
-        db.SupplierDispatchPackages.Add(pkg);
-        await db.SaveChangesAsync();
-
-        var tenantContext = new TestTenantContext();
-        var mockStorage = new Mock<IFileStorage>();
-        mockStorage.Setup(s => s.OpenReadAsync("packages/test.xlsx", It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new MemoryStream(Encoding.UTF8.GetBytes("ExcelData")));
-
-        var mockGenerator = new Mock<ISupplierOrderExcelGenerator>();
-        var mockEmail = new Mock<ISupplierOrderEmailSender>();
-
-        var service = new SupplierDispatchPackageService(
-            db, tenantContext, mockStorage.Object, mockGenerator.Object, mockEmail.Object,
-            NullLogger<SupplierDispatchPackageService>.Instance);
-
-        // 1. GetByIdAsync
-        var found = await service.GetByIdAsync(pkg.Id);
-        Assert.NotNull(found);
-
-        // 2. ListAsync
-        var list = await service.ListAsync(pkg.SupplierId);
-        Assert.Single(list);
-
-        // 3. DownloadAsync
-        var (content, fileName, _) = await service.DownloadAsync(pkg.Id);
-        Assert.True(content.Length > 0);
-        Assert.Equal("PO_SUP-01.xlsx", fileName);
-
-        // 4. CancelScheduledAsync
-        await service.CancelScheduledAsync(pkg.Id);
-        var updated = await db.SupplierDispatchPackages.FindAsync(pkg.Id);
-        Assert.Equal(PackageEmailStatuses.Cancelled, updated!.EmailStatus);
-
-        // 5. RetryGenerationAsync
-        await service.RetryGenerationAsync(pkg.Id);
-        updated = await db.SupplierDispatchPackages.FindAsync(pkg.Id);
-        Assert.Equal(PackageGenerationStatuses.Pending, updated!.GenerationStatus);
     }
 
     [Fact]

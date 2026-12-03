@@ -212,10 +212,10 @@ public class EndToEndBusinessFlowIntegrationTests
                 {
                     Id = Guid.NewGuid(),
                     ProductId = prodAId,
-                    OrderedQty = 100,
+                    UnitName = "Chai",
+                    ConversionRate = 1m,
                     DeliveredQty = 100,
                     AcceptedQty = 100,
-                    RejectedQty = 0,
                     UnitPrice = 10_000m,
                     LineAmount = 1_000_000m,
                     PurchaseUnitCost = 10_000m,

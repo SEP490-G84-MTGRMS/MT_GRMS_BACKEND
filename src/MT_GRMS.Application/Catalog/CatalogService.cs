@@ -44,7 +44,11 @@ public class CatalogService : ICatalogService
         _cloudinaryService = cloudinaryService;
     }
 
-    private static ProductResponse MapToResponse(Product p, bool canViewCostPrice = true, bool hasOrders = false)
+    private static ProductResponse MapToResponse(
+        Product p,
+        bool canViewCostPrice = true,
+        bool hasOrders = false,
+        BranchProduct? branchOverride = null)
     {
         var imageUrls = p.ImageUrls != null && p.ImageUrls.Any() ? p.ImageUrls : new List<string>();
         var avatar = imageUrls.FirstOrDefault();
@@ -57,6 +61,10 @@ public class CatalogService : ICatalogService
             : (baseUnitEntity?.IsPurchaseUnit ?? !activeUnits.Any(u => !u.IsBaseUnit && u.IsPurchaseUnit));
         var purchaseUnitName = purchaseUnitEntity?.UnitName ?? p.BaseUnit;
 
+        var effectiveSellingPrice = branchOverride?.SellingPriceOverride ?? p.SellingPrice;
+        var effectiveProcessedPrice = branchOverride?.ProcessedSellingPricePerKg ?? p.ProcessedSellingPricePerKg;
+        var effectiveStatus = !string.IsNullOrWhiteSpace(branchOverride?.Status) ? branchOverride!.Status : p.Status.ToString();
+
         var unitPrices = new List<ProductUnitResponse>
         {
             new()
@@ -65,7 +73,7 @@ public class CatalogService : ICatalogService
                 ProductId = p.Id,
                 UnitName = p.BaseUnit,
                 ConversionRate = 1.00m,
-                Price = p.SellingPrice,
+                Price = effectiveSellingPrice,
                 Barcode = p.Barcode,
                 IsBaseUnit = true,
                 IsPurchaseUnit = isBaseUnitPurchaseUnit,
@@ -95,6 +103,21 @@ public class CatalogService : ICatalogService
             }));
         }
 
+        var comboComponents = (p.Components ?? Enumerable.Empty<ProductComponent>())
+            .Where(c => !c.IsDeleted)
+            .OrderBy(c => c.SortOrder)
+            .ThenBy(c => c.CreatedAt)
+            .Select(c => new ComboComponentDto(
+                c.Id.ToString(),
+                c.ComponentProductId,
+                c.ComponentProduct?.ProductCode ?? string.Empty,
+                c.ComponentProduct?.Name ?? string.Empty,
+                c.ComponentProduct?.BaseUnit ?? "Cái",
+                c.Quantity,
+                c.ComponentProduct?.CostPrice ?? 0m,
+                c.ComponentProduct?.SellingPrice ?? 0m))
+            .ToList();
+
         return new ProductResponse(
             p.Id,
             p.ProductCode,
@@ -103,13 +126,13 @@ public class CatalogService : ICatalogService
             p.CategoryId,
             p.Category?.Name ?? "Chưa phân loại",
             p.BaseUnit,
-            p.SellingPrice,
+            effectiveSellingPrice,
             canViewCostPrice ? p.CostPrice : null,
             p.MinStock,
             p.MaxStock,
             p.VatRate,
             p.ProductType,
-            p.Status.ToString(),
+            effectiveStatus,
             avatar,
             p.Description,
             p.InternalNote,
@@ -126,8 +149,10 @@ public class CatalogService : ICatalogService
             unitPrices,
             p.AllowRepack,
             p.SellRawByWeight,
-            p.ProcessedSellingPricePerKg,
-            p.NearExpiryThresholdDays
+            effectiveProcessedPrice,
+            p.NearExpiryThresholdDays,
+            p.IsRawMaterial,
+            comboComponents
         );
     }
 
@@ -136,9 +161,16 @@ public class CatalogService : ICatalogService
         var (items, totalCount) = await _productRepository.GetPagedListAsync(filter, cancellationToken);
         var canSeeCost = CanViewCostPrice();
         var itemIds = items.Select(x => x.Id).ToList();
-        var productIdsWithOrders = await _productRepository.GetProductIdsWithOrdersAsync(itemIds, cancellationToken);
+        var productIdsWithOrders = await _productRepository.GetProductIdsWithOrdersAsync(itemIds, cancellationToken) ?? new HashSet<Guid>();
+        var branchProductMap = filter.BranchId.HasValue && filter.BranchId.Value != Guid.Empty
+            ? (await _productRepository.GetBranchProductMapAsync(filter.BranchId.Value, itemIds, cancellationToken)) ?? new Dictionary<Guid, BranchProduct>()
+            : new Dictionary<Guid, BranchProduct>();
 
-        var dtos = items.Select(p => MapToResponse(p, canSeeCost, productIdsWithOrders.Contains(p.Id))).ToList();
+        var dtos = items.Select(p =>
+        {
+            branchProductMap.TryGetValue(p.Id, out var branchOverride);
+            return MapToResponse(p, canSeeCost, productIdsWithOrders.Contains(p.Id), branchOverride);
+        }).ToList();
 
         return new PagedResult<ProductResponse>
         {
@@ -182,7 +214,14 @@ public class CatalogService : ICatalogService
             throw new ArgumentException("Tên đơn vị cơ bản không được vượt quá 30 ký tự.");
         }
 
-        if (request.SellingPrice <= 0 || request.SellingPrice > MaxAllowedPrice)
+        if (request.IsRawMaterial)
+        {
+            if (request.SellingPrice < 0 || request.SellingPrice > MaxAllowedPrice)
+            {
+                throw new ArgumentException("Giá bán không được nhỏ hơn 0 hoặc vượt quá 1.000.000.000 đ.");
+            }
+        }
+        else if (request.SellingPrice <= 0 || request.SellingPrice > MaxAllowedPrice)
         {
             throw new ArgumentException("Giá bán phải lớn hơn 0 và không vượt quá 1.000.000.000 đ.");
         }
@@ -302,6 +341,16 @@ public class CatalogService : ICatalogService
             ? parsedStatus
             : ProductStatus.Active;
 
+        var hasComponents = request.ComboComponents != null && request.ComboComponents.Count > 0;
+        var resolvedProductType = !string.IsNullOrWhiteSpace(request.ProductType)
+            ? request.ProductType.Trim().ToUpperInvariant()
+            : (hasComponents ? "MANUFACTURED" : "STANDARD");
+
+        var (components, computedBomCost) = await BuildBomComponentsAsync(
+            Guid.NewGuid(),
+            request.ComboComponents,
+            cancellationToken);
+
         var product = new Product
         {
             Id = Guid.NewGuid(),
@@ -312,12 +361,14 @@ public class CatalogService : ICatalogService
             ProductCode = code,
             Barcode = barcode,
             BaseUnit = trimmedBaseUnit,
-            CostPrice = request.CostPrice,
+            CostPrice = hasComponents && (!request.CostPrice.HasValue || request.CostPrice.Value <= 0)
+                ? computedBomCost
+                : request.CostPrice,
             SellingPrice = request.SellingPrice,
             MinStock = request.MinStock,
             MaxStock = request.MaxStock,
             VatRate = request.VatRate,
-            ProductType = string.IsNullOrWhiteSpace(request.ProductType) ? "STANDARD" : request.ProductType,
+            ProductType = resolvedProductType,
             Status = productStatus,
             ImageUrls = imageUrls,
             Description = trimmedDescription,
@@ -325,6 +376,7 @@ public class CatalogService : ICatalogService
             HasBatches = request.HasBatches || request.AllowRepack,
             NearExpiryThresholdDays = NormalizeNearExpiryDays(request.NearExpiryThresholdDays),
             AllowRepack = request.AllowRepack,
+            IsRawMaterial = request.IsRawMaterial,
             SellRawByWeight = request.SellRawByWeight,
             ProcessedSellingPricePerKg = ResolveProcessedPrice(request.AllowRepack, request.ProcessedSellingPricePerKg, request.SellingPrice),
             IsFavorite = request.IsFavorite,
@@ -332,6 +384,12 @@ public class CatalogService : ICatalogService
             TaxCategory = string.IsNullOrWhiteSpace(request.TaxCategory) ? "STANDARD_1PCT" : request.TaxCategory.Trim().ToUpperInvariant(),
             EligibleForVatReduction = request.EligibleForVatReduction
         };
+
+        foreach (var comp in components)
+        {
+            comp.ParentProductId = product.Id;
+            product.Components.Add(comp);
+        }
 
         product.Units.Add(new ProductUnit(
             product.Id,
@@ -346,9 +404,11 @@ public class CatalogService : ICatalogService
         });
 
         await _productRepository.AddAsync(product, cancellationToken);
+        await _productRepository.EnsureBranchProductsForActiveBranchesAsync(product, cancellationToken);
         await _unitOfWork.SaveChangesAsync(cancellationToken);
 
-        return MapToResponse(product, CanViewCostPrice());
+        var reloaded = await _productRepository.GetByIdWithCategoryAsync(product.Id, cancellationToken);
+        return MapToResponse(reloaded ?? product, CanViewCostPrice());
     }
 
     public async Task<ProductResponse> UpdateProductAsync(Guid id, ProductUpdateRequest request, CancellationToken cancellationToken = default)
@@ -374,7 +434,14 @@ public class CatalogService : ICatalogService
             throw new ArgumentException("Tên đơn vị cơ bản không được vượt quá 30 ký tự.");
         }
 
-        if (request.SellingPrice <= 0 || request.SellingPrice > MaxAllowedPrice)
+        if (request.IsRawMaterial)
+        {
+            if (request.SellingPrice < 0 || request.SellingPrice > MaxAllowedPrice)
+            {
+                throw new ArgumentException("Giá bán không được nhỏ hơn 0 hoặc vượt quá 1.000.000.000 đ.");
+            }
+        }
+        else if (request.SellingPrice <= 0 || request.SellingPrice > MaxAllowedPrice)
         {
             throw new ArgumentException("Giá bán phải lớn hơn 0 và không vượt quá 1.000.000.000 đ.");
         }
@@ -518,12 +585,32 @@ public class CatalogService : ICatalogService
         product.HasBatches = request.HasBatches || request.AllowRepack;
         product.NearExpiryThresholdDays = NormalizeNearExpiryDays(request.NearExpiryThresholdDays);
         product.AllowRepack = request.AllowRepack;
+        product.IsRawMaterial = request.IsRawMaterial;
         product.SellRawByWeight = request.SellRawByWeight;
         product.ProcessedSellingPricePerKg = ResolveProcessedPrice(request.AllowRepack, request.ProcessedSellingPricePerKg, request.SellingPrice);
         product.IsFavorite = request.IsFavorite;
         product.TaxCategory = request.TaxCategory ?? product.TaxCategory ?? "STANDARD_1PCT";
         product.EligibleForVatReduction = request.EligibleForVatReduction;
         product.UpdatedAt = DateTime.UtcNow;
+
+        if (!string.IsNullOrWhiteSpace(request.ProductType))
+        {
+            product.ProductType = request.ProductType.Trim().ToUpperInvariant();
+        }
+        else if (request.ComboComponents != null && request.ComboComponents.Count > 0)
+        {
+            product.ProductType = "MANUFACTURED";
+        }
+
+        if (request.ComboComponents != null)
+        {
+            var (components, computedBomCost) = await BuildBomComponentsAsync(product.Id, request.ComboComponents, cancellationToken);
+            await _productRepository.ReplaceProductComponentsAsync(product, components, cancellationToken);
+            if (components.Count > 0 && (!request.CostPrice.HasValue || request.CostPrice.Value <= 0))
+            {
+                product.CostPrice = computedBomCost;
+            }
+        }
 
         if (product.Units != null && product.Units.Any())
         {
@@ -625,7 +712,8 @@ public class CatalogService : ICatalogService
         _productRepository.Update(product);
         await _unitOfWork.SaveChangesAsync(cancellationToken);
 
-        return MapToResponse(product, CanViewCostPrice());
+        var reloaded = await _productRepository.GetByIdWithCategoryAsync(product.Id, cancellationToken);
+        return MapToResponse(reloaded ?? product, CanViewCostPrice());
     }
 
     private static List<string> BuildOrderedImageList(string? primaryImageUrl, IEnumerable<string>? imageUrls)
@@ -775,6 +863,61 @@ public class CatalogService : ICatalogService
         }
 
         return sellingPrice > 0 ? sellingPrice : null;
+    }
+
+    private async Task<(List<ProductComponent> Components, decimal TotalCost)> BuildBomComponentsAsync(
+        Guid parentProductId,
+        List<ComboComponentDto>? rawComponents,
+        CancellationToken cancellationToken)
+    {
+        if (rawComponents == null || rawComponents.Count == 0)
+        {
+            return (new List<ProductComponent>(), 0m);
+        }
+
+        var merged = rawComponents
+            .Where(c => c.ProductId != Guid.Empty && c.Quantity > 0 && c.ProductId != parentProductId)
+            .GroupBy(c => c.ProductId)
+            .Select((g, idx) => new
+            {
+                ProductId = g.Key,
+                Quantity = g.Sum(x => x.Quantity),
+                FallbackCost = g.First().CostPrice ?? 0m,
+                SortOrder = idx
+            })
+            .ToList();
+
+        if (merged.Count == 0)
+        {
+            return (new List<ProductComponent>(), 0m);
+        }
+
+        var compIds = merged.Select(m => m.ProductId).ToList();
+        var compProducts = (await _productRepository.GetProductsByIdsAsync(compIds, cancellationToken))
+                           ?? new Dictionary<Guid, Product>();
+
+        var result = new List<ProductComponent>();
+        decimal totalCost = 0m;
+
+        foreach (var item in merged)
+        {
+            compProducts.TryGetValue(item.ProductId, out var compProduct);
+            var unitCost = compProduct?.CostPrice ?? item.FallbackCost;
+            totalCost += Math.Round(unitCost * item.Quantity, 2);
+
+            result.Add(new ProductComponent
+            {
+                Id = Guid.NewGuid(),
+                TenantId = _tenantContext.CurrentTenantId,
+                ParentProductId = parentProductId,
+                ComponentProductId = item.ProductId,
+                Quantity = item.Quantity,
+                SortOrder = item.SortOrder,
+                CreatedAt = DateTime.UtcNow
+            });
+        }
+
+        return (result, Math.Round(totalCost, 2));
     }
 
     private static int? NormalizeNearExpiryDays(int? days)

@@ -7,7 +7,6 @@ using MT_GRMS.Application.Auth;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Application.Notifications;
 using MT_GRMS.Application.Notifications.Dtos;
-using MT_GRMS.Application.PurchaseOrders.Dispatch;
 using MT_GRMS.Domain.Entities.System;
 using MT_GRMS.Domain.Enums;
 using MT_GRMS.Infrastructure.Persistence;
@@ -18,6 +17,14 @@ public sealed class BusinessNotificationWorker(
     IServiceScopeFactory scopeFactory,
     ILogger<BusinessNotificationWorker> logger) : BackgroundService
 {
+    private static class OutboxStatuses
+    {
+        public const string Pending = "PENDING";
+        public const string Processing = "PROCESSING";
+        public const string Processed = "PROCESSED";
+        public const string Failed = "FAILED";
+        public const string Dead = "DEAD";
+    }
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(3));

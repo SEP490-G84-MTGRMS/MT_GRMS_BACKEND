@@ -5,7 +5,6 @@ using Microsoft.Extensions.Logging.Abstractions;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Application.Notifications;
 using MT_GRMS.Application.Notifications.Dtos;
-using MT_GRMS.Application.PurchaseOrders.Dispatch;
 using MT_GRMS.Application.Tax;
 using MT_GRMS.Domain.Entities.Finance;
 using MT_GRMS.Domain.Entities.HR;
@@ -129,7 +128,7 @@ public class BusinessNotificationWorkerTests
         Assert.Equal("/employee/transfers/example", Assert.Single(notices, notice => notice.RecipientUserId == "receiver").ActionUrl);
         Assert.Equal("/store-owner/transfers/example", Assert.Single(notices, notice => notice.RecipientUserId == "owner").ActionUrl);
         Assert.All(await db.OutboxMessages.IgnoreQueryFilters().AsNoTracking().ToListAsync(),
-            message => Assert.Equal(OutboxStatuses.Processed, message.Status));
+            message => Assert.Equal("PROCESSED", message.Status));
 
         void AddMember(string userId, string tenantId, string role, Guid? branchId = null, bool active = true)
         {

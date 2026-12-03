@@ -48,9 +48,6 @@ public class SupplierDetailDto : SupplierSummaryDto
     public string? District { get; set; }
     public string? Province { get; set; }
     public string? ContactPhone { get; set; }
-
-    public SupplierDeliveryConfigDto? DeliveryConfig { get; set; }
-    public List<SupplierBlackoutDateDto> BlackoutDates { get; set; } = [];
 }
 
 public class CreateSupplierCommand
@@ -161,16 +158,6 @@ public class SupplierApSummaryDto
     public SupplierApAgingDto Aging { get; set; } = new();
 }
 
-public class ReplaceSupplierBranchesCommand
-{
-    public List<Guid> BranchIds { get; set; } = [];
-}
-
-public class SupplierBranchAssignmentDto
-{
-    public Guid BranchId { get; set; }
-}
-
 public class SupplierAPLedgerDto
 {
     public Guid Id { get; set; }
@@ -202,118 +189,16 @@ public class RecordAPTransactionCommand
     public Guid SupplierId { get; set; }
     public DateTime? TransactionDate { get; set; }
     public APDocType DocType { get; set; } = APDocType.PurchaseInvoice;
-    /// <summary>Bắt buộc với hầu hết DocType. Với PaymentVoucher có thể để trống — BE tự sinh PAY-yyyyMMdd-xxxx.</summary>
     public string DocNo { get; set; } = string.Empty;
     public string Description { get; set; } = string.Empty;
     public decimal Amount { get; set; }
-    public int Direction { get; set; } = 1; // +1 increase, -1 decrease
+    public int Direction { get; set; } = 1;
     public string CreatedByName { get; set; } = "Hệ thống";
     public string? IdempotencyKey { get; set; }
-    /// <summary>CASH | BANK_TRANSFER | OTHER</summary>
     public string? PaymentMethod { get; set; }
     public string? ReferenceNo { get; set; }
-    /// <summary>Bắt buộc khi PaymentVoucher + CASH/BANK_TRANSFER — tài khoản quỹ xuất chi.</summary>
     public Guid? PaymentSourceAccountId { get; set; }
-    /// <summary>Till | Safe | Bank — khớp FinanceAccountType.</summary>
     public FinanceAccountType? PaymentSourceType { get; set; }
-}
-
-public class SupplierDeliveryConfigDto
-{
-    public Guid Id { get; set; }
-    public Guid SupplierId { get; set; }
-    public int CutoffDayOffset { get; set; } = 1;
-    public string CutoffTime { get; set; } = "17:00";
-    public string OrderCutoffTime { get; set; } = "17:00";
-    public int DeliveryWeekdaysMask { get; set; }
-    public List<string> DeliveryDays { get; set; } = [];
-    public int MinOrderQuantity { get; set; }
-    public bool AllowUrgent { get; set; }
-    public int UrgentLeadTimeHours { get; set; }
-    public decimal UrgentFeePercent { get; set; }
-    public bool AllowStoreEdit { get; set; } = true;
-    public string EditWindowType { get; set; } = "BEFORE_CUTOFF";
-    public int HoursBeforeDelivery { get; set; } = 24;
-    public int HoursAfterOrder { get; set; } = 2;
-    public DateTime? EarliestDeliveryDate { get; set; }
-    public List<SupplierBlackoutDateDto> BlackoutDates { get; set; } = [];
-}
-
-public class UpdateSupplierDeliveryConfigCommand
-{
-    public int CutoffDayOffset { get; set; } = 1;
-    public string CutoffTime { get; set; } = "17:00";
-    public string OrderCutoffTime { get; set; } = "17:00";
-    public List<string> DeliveryDays { get; set; } = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-    public int MinOrderQuantity { get; set; } = 0;
-    public bool AllowUrgent { get; set; } = false;
-    public int UrgentLeadTimeHours { get; set; } = 0;
-    public decimal UrgentFeePercent { get; set; } = 0;
-    public bool? AllowStoreEdit { get; set; }
-    public string? EditWindowType { get; set; }
-    public int? HoursBeforeDelivery { get; set; }
-    public int? HoursAfterOrder { get; set; }
-    public List<SupplierBlackoutDateDto>? BlackoutDates { get; set; }
-}
-
-public class SupplierReturnPolicyCategoryCostShareDto
-{
-    public Guid? Id { get; set; }
-    public Guid CategoryId { get; set; }
-    public string CategoryName { get; set; } = string.Empty;
-    public decimal StoreCostSharePercent { get; set; }
-    public decimal SupplierCostSharePercent { get; set; }
-}
-
-public class SupplierReturnPolicyDto
-{
-    public Guid Id { get; set; }
-    public Guid SupplierId { get; set; }
-    public bool AllowReturn { get; set; } = true;
-    public List<string> AllowedReturnTypes { get; set; } = ["QUALITY_DEFECT", "NEAR_EXPIRY", "WRONG_ITEM"];
-    public List<string> AllowedResolutionTypes { get; set; } = ["REDUCE_PAYABLE", "EXCHANGE", "REFUND"];
-    public string DefaultResolutionType { get; set; } = "REDUCE_PAYABLE";
-    public int? NearExpiryMinDaysLeft { get; set; }
-    public bool RequireEvidenceImage { get; set; } = true;
-    public int? MaxReturnDaysAfterReceipt { get; set; }
-    public bool CostShareEnabled { get; set; }
-    public bool CostShareByCategoryEnabled { get; set; }
-    public decimal? StoreCostSharePercent { get; set; }
-    public decimal? SupplierCostSharePercent { get; set; }
-    public string CostShareBase { get; set; } = "REPLACEMENT_VALUE";
-    public bool RequireStorePaymentBeforeReplacement { get; set; } = true;
-    public string? Notes { get; set; }
-    public bool IsActive { get; set; } = true;
-    public List<SupplierReturnPolicyCategoryCostShareDto> CategoryCostShares { get; set; } = [];
-}
-
-public class UpdateSupplierReturnPolicyCommand
-{
-    public bool AllowReturn { get; set; } = true;
-    public List<string> AllowedReturnTypes { get; set; } = ["QUALITY_DEFECT", "NEAR_EXPIRY", "WRONG_ITEM"];
-    public List<string> AllowedResolutionTypes { get; set; } = ["REDUCE_PAYABLE", "EXCHANGE", "REFUND"];
-    public string DefaultResolutionType { get; set; } = "REDUCE_PAYABLE";
-    public int? NearExpiryMinDaysLeft { get; set; }
-    public bool RequireEvidenceImage { get; set; } = true;
-    public int? MaxReturnDaysAfterReceipt { get; set; }
-    public bool CostShareEnabled { get; set; }
-    public bool CostShareByCategoryEnabled { get; set; }
-    public decimal? StoreCostSharePercent { get; set; }
-    public decimal? SupplierCostSharePercent { get; set; }
-    public string CostShareBase { get; set; } = "REPLACEMENT_VALUE";
-    public bool RequireStorePaymentBeforeReplacement { get; set; } = true;
-    public string? Notes { get; set; }
-    public List<SupplierReturnPolicyCategoryCostShareDto>? CategoryCostShares { get; set; }
-}
-
-public class SupplierBlackoutDateDto
-{
-    public Guid? Id { get; set; }
-    public Guid SupplierId { get; set; }
-    public DateTime StartDate { get; set; }
-    public DateTime EndDate { get; set; }
-    public string Reason { get; set; } = string.Empty;
-    public bool IsRecurringAnnual { get; set; }
 }
 
 public class SupplierQueryFilter
@@ -379,7 +264,7 @@ public class SupplierTransactionDto
 {
     public Guid Id { get; set; }
     public string TransactionCode { get; set; } = string.Empty;
-    public string TransactionType { get; set; } = string.Empty; // PO / GRN
+    public string TransactionType { get; set; } = string.Empty; // GRN
     public DateTime TransactionDate { get; set; }
     public DateTime? DeliveryDate { get; set; }
     public decimal Amount { get; set; }
@@ -387,84 +272,3 @@ public class SupplierTransactionDto
     public Guid? BranchId { get; set; }
     public string? BranchName { get; set; }
 }
-
-public class SupplierBranchAssignmentDetailDto
-{
-    public Guid Id { get; set; }
-    public Guid SupplierId { get; set; }
-    public string SupplierCode { get; set; } = string.Empty;
-    public string SupplierName { get; set; } = string.Empty;
-    public SupplierType SupplierType { get; set; }
-    public string SupplierTypeName => SupplierType switch
-    {
-        SupplierType.Goods => "Hàng hóa",
-        SupplierType.Service => "Dịch vụ",
-        SupplierType.Both => "Cả hai",
-        _ => "Khác"
-    };
-    public Guid BranchId { get; set; }
-    public string BranchCode { get; set; } = string.Empty;
-    public string BranchName { get; set; } = string.Empty;
-    public string BranchAddress { get; set; } = string.Empty;
-    public DateTime CreatedAt { get; set; }
-    public string Status { get; set; } = "Active";
-    public string? InactiveReason { get; set; }
-
-    /// <summary>Ngày giao override (Mon..Sun). Rỗng = đang dùng base NCC.</summary>
-    public List<string> DeliveryDays { get; set; } = [];
-
-    /// <summary>Chuỗi viết tắt hiển thị list, vd. T2, T4, T6.</summary>
-    public string DeliveryDaysDisplay { get; set; } = string.Empty;
-}
-
-public class SupplierBranchAssignmentQueryFilter
-{
-    public string? SupplierSearch { get; set; }
-    public string? BranchSearch { get; set; }
-    public List<string>? SupplierCodes { get; set; }
-    public List<string>? SupplierNames { get; set; }
-    public List<string>? BranchCodes { get; set; }
-    public List<string>? BranchNames { get; set; }
-    public Guid? SupplierId { get; set; }
-    public Guid? BranchId { get; set; }
-    public string? Status { get; set; }
-    public int PageIndex { get; set; } = 1;
-    public int PageSize { get; set; } = 12;
-}
-
-public class AssignSupplierToBranchesCommand
-{
-    public Guid SupplierId { get; set; }
-    public List<Guid> BranchIds { get; set; } = [];
-}
-
-public class AssignSupplierToBranchItemDto
-{
-    public Guid SupplierId { get; set; }
-    /// <summary>Override ngày giao Mon..Sun. Bắt buộc ≥1 ngày khi gán mới.</summary>
-    public List<string> DeliveryDays { get; set; } = [];
-}
-
-public class AssignSuppliersToBranchCommand
-{
-    public Guid BranchId { get; set; }
-    /// <summary>Legacy: chỉ danh sách NCC (không kèm ngày → copy base NCC).</summary>
-    public List<Guid> SupplierIds { get; set; } = [];
-    /// <summary>Ưu tiên: từng NCC kèm DeliveryDays override.</summary>
-    public List<AssignSupplierToBranchItemDto> Items { get; set; } = [];
-    /// <summary>Trạng thái khởi tạo (mặc định Active). Nếu Inactive thì bắt buộc có InactiveReason và không sync SP.</summary>
-    public SupplierStatus? Status { get; set; }
-    public string? InactiveReason { get; set; }
-}
-
-public class UpdateSupplierBranchAssignmentStatusRequest
-{
-    public SupplierStatus Status { get; set; }
-    public string? Reason { get; set; }
-}
-
-public class UpdateSupplierBranchAssignmentDeliveryDaysRequest
-{
-    public List<string> DeliveryDays { get; set; } = [];
-}
-

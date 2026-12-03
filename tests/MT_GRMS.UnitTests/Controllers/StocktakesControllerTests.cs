@@ -11,7 +11,6 @@ using MT_GRMS.Api.Controllers;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Application.Stocktakes;
 using MT_GRMS.Application.Stocktakes.Dtos;
-using MT_GRMS.Application.SupplierReturns.Dtos;
 using Xunit;
 
 namespace MT_GRMS.UnitTests.Controllers;
@@ -125,6 +124,7 @@ public class StocktakesControllerTests
     {
         var id = Guid.NewGuid();
         var dto = CreateDetailDto(id, "PENDING_APPROVAL");
+        _mockService.Setup(s => s.GetByIdAsync(id, It.IsAny<CancellationToken>())).ReturnsAsync(CreateDetailDto(id));
         _mockService.Setup(s => s.SubmitAsync(id, It.IsAny<CancellationToken>()))
             .ReturnsAsync(dto);
 
@@ -151,22 +151,5 @@ public class StocktakesControllerTests
         var resp = Assert.IsType<ApiResponse<StocktakeDetailDto>>(ok.Value);
         Assert.True(resp.Success);
         Assert.Equal("APPROVED", resp.Data!.Status);
-    }
-
-    [Fact]
-    public async Task CreateReturnFromStocktake_ReturnsOkWithResult()
-    {
-        var id = Guid.NewGuid();
-        var cmd = new CreateReturnFromStocktakeCommand(Guid.NewGuid(), "EXCHANGE", "Hàng lỗi", null, new());
-        var returns = new List<SupplierReturnDetailDto>();
-        _mockService.Setup(s => s.GetByIdAsync(id, It.IsAny<CancellationToken>())).ReturnsAsync(CreateDetailDto(id));
-        _mockService.Setup(s => s.CreateReturnFromStocktakeAsync(id, cmd, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(returns);
-
-        var result = await _controller.CreateReturnFromStocktake(id, cmd, CancellationToken.None);
-
-        var ok = Assert.IsType<OkObjectResult>(result);
-        var resp = Assert.IsType<ApiResponse<object>>(ok.Value);
-        Assert.True(resp.Success);
     }
 }

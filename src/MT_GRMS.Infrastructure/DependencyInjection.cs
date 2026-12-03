@@ -17,7 +17,6 @@ using MT_GRMS.Application.HR.Payslips;
 using MT_GRMS.Application.HR.Schedules;
 using MT_GRMS.Application.Inventory;
 using MT_GRMS.Application.PosOrders;
-using MT_GRMS.Application.PurchaseOrders.Dispatch;
 using MT_GRMS.Application.Suppliers;
 using MT_GRMS.Infrastructure.Persistence;
 using MT_GRMS.Infrastructure.Repositories;
@@ -109,11 +108,9 @@ public static class DependencyInjection
         services.AddScoped<ISupplierRepository, SupplierRepository>();
         services.AddScoped<IBranchRepository, BranchRepository>();
         services.AddScoped<IBranchProductRepository, BranchProductRepository>();
-        services.AddScoped<MT_GRMS.Application.PurchaseOrders.IPurchaseOrderRepository, PurchaseOrderRepository>();
-        services.AddScoped<MT_GRMS.Application.PurchaseOrders.IMatrixExcelImportService, Services.MatrixExcelImportService>();
         services.AddScoped<MT_GRMS.Application.GoodsReceipts.IGoodsReceiptRepository, GoodsReceiptRepository>();
-        services.AddScoped<MT_GRMS.Application.SupplierReturns.ISupplierReturnRepository, SupplierReturnRepository>();
         services.AddScoped<MT_GRMS.Application.Stocktakes.IStocktakeRepository, StocktakeRepository>();
+        services.AddScoped<MT_GRMS.Application.Productions.IProductionService, Services.ProductionService>();
         services.AddScoped<MT_GRMS.Application.Repacks.IRepackRepository, RepackRepository>();
         services.AddScoped<Application.Promotions.IPromotionRepository, PromotionRepository>();
         services.AddScoped<IEmployeeRepository, EmployeeRepository>();
@@ -135,16 +132,10 @@ public static class DependencyInjection
         services.Configure<CloudinarySettings>(configuration.GetSection(CloudinarySettings.SectionName));
         services.AddScoped<ICloudinaryService, CloudinaryService>();
 
-        // Supplier order Excel + email + local storage + package
+        // Local storage + Excel exports
         services.AddScoped<IFileStorage, LocalFileStorage>();
-        services.AddScoped<ISupplierOrderExcelGenerator, SupplierOrderExcelGenerator>();
-        services.AddScoped<ISupplierProductExcelService, Services.SupplierProductExcelService>();
         services.AddScoped<IBranchProductExcelService, Services.BranchProductExcelService>();
         services.AddScoped<Application.Catalog.IProductExcelService, Services.ProductExcelService>();
-        services.AddScoped<MT_GRMS.Application.Inventory.SupplierVisits.ISupplierDirectVisitService, Services.SupplierDirectVisitService>();
-        services.AddScoped<ISupplierOrderEmailSender, SmtpSupplierOrderEmailSender>();
-        services.AddScoped<ISupplierDispatchPackageService, SupplierDispatchPackageService>();
-        services.AddHostedService<SupplierOrderDispatchWorker>();
         services.AddHostedService<BusinessNotificationWorker>();
         services.AddHostedService<ExpenseReminderWorker>();
         services.AddHostedService<OperationalReminderWorker>();

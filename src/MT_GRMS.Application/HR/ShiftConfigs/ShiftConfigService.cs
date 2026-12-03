@@ -277,7 +277,8 @@ public class ShiftConfigService : IShiftConfigService
         var branchesToCheck = targetBranchIds.Where(g => g != Guid.Empty).Distinct().ToList();
         if (branchesToCheck.Count == 0)
         {
-            var tenantActiveShifts = await _repository.GetByBranchIdAsync(null, isActive: true, cancellationToken);
+            var tenantActiveShifts = await _repository.GetByBranchIdAsync(null, isActive: true, cancellationToken)
+                ?? Array.Empty<ShiftConfig>();
             var duplicate = tenantActiveShifts.FirstOrDefault(s =>
                 !s.IsDeleted &&
                 s.IsActive &&
@@ -295,7 +296,8 @@ public class ShiftConfigService : IShiftConfigService
 
         foreach (var branchId in branchesToCheck)
         {
-            var branchActiveShifts = await _repository.GetByBranchIdAsync(branchId, isActive: true, cancellationToken);
+            var branchActiveShifts = await _repository.GetByBranchIdAsync(branchId, isActive: true, cancellationToken)
+                ?? Array.Empty<ShiftConfig>();
             var duplicate = branchActiveShifts.FirstOrDefault(s =>
                 !s.IsDeleted &&
                 s.IsActive &&

@@ -34,11 +34,6 @@ public class GoodsReceiptConfiguration : IEntityTypeConfiguration<GoodsReceipt>
 
         builder.HasIndex(x => new { x.TenantId, x.Code }).IsUnique();
 
-        builder.HasOne(x => x.PurchaseOrder)
-            .WithMany(p => p.GoodsReceipts)
-            .HasForeignKey(x => x.PurchaseOrderId)
-            .OnDelete(DeleteBehavior.Restrict);
-
         builder.HasOne(x => x.Supplier)
             .WithMany()
             .HasForeignKey(x => x.SupplierId)
@@ -52,16 +47,19 @@ public class GoodsReceiptConfiguration : IEntityTypeConfiguration<GoodsReceipt>
         builder.HasOne(x => x.ReceiverUser)
             .WithMany()
             .HasForeignKey(x => x.ReceiverUserId)
+            .IsRequired(false)
             .OnDelete(DeleteBehavior.Restrict);
 
         builder.HasOne(x => x.ConfirmedByUser)
             .WithMany()
             .HasForeignKey(x => x.ConfirmedByUserId)
+            .IsRequired(false)
             .OnDelete(DeleteBehavior.Restrict);
 
         builder.HasOne(x => x.RejectedByUser)
             .WithMany()
             .HasForeignKey(x => x.RejectedByUserId)
+            .IsRequired(false)
             .OnDelete(DeleteBehavior.Restrict);
     }
 }

@@ -22,11 +22,8 @@ using MT_GRMS.Application.PosOrders;
 using MT_GRMS.Application.PosOrders.Dtos;
 using MT_GRMS.Application.PosShifts;
 using MT_GRMS.Application.PosShifts.Dtos;
-using MT_GRMS.Application.PurchaseOrders;
-using MT_GRMS.Application.PurchaseOrders.Dtos;
 using MT_GRMS.Application.Stocktakes;
 using MT_GRMS.Application.Stocktakes.Dtos;
-using MT_GRMS.Application.SupplierReturns;
 using MT_GRMS.Application.Suppliers;
 using MT_GRMS.Domain.Common;
 using MT_GRMS.Domain.Entities.Catalog;
@@ -251,48 +248,6 @@ public class DeepBranchCoverageSuite5Tests
     }
 
     // =========================================================================
-    // SECTION 4: MatrixExcelImportService - Missing SKU Column & Out of Filter
-    // =========================================================================
-
-    [Fact]
-    public async Task MatrixExcelImportService_MissingColumns_And_OutOfFilter_Branches()
-    {
-        var tenant = new FakeTenantContext();
-        var mockPoService = new Mock<IPurchaseOrderService>();
-        var excelService = new MatrixExcelImportService(mockPoService.Object, tenant);
-
-        var branchId = Guid.NewGuid();
-        var supplierId = Guid.NewGuid();
-        var matrix = new OrderMatrixResponse
-        {
-            BranchId = branchId,
-            BranchName = "Branch A",
-            SupplierConfigs = new List<OrderMatrixSupplierDeliveryConfigDto>(),
-            Products = new List<OrderMatrixProductDto>()
-        };
-        mockPoService.Setup(p => p.GetOrderMatrixAsync(It.IsAny<OrderMatrixQuery>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(matrix);
-
-        // 1. Corrupt/Empty stream -> FORMAT_INVALID
-        using var emptyStream = new MemoryStream(new byte[] { 0x00, 0x01 });
-        var query = new MatrixExcelPreviewQuery
-        {
-            BranchId = branchId,
-            SupplierId = supplierId,
-            ViewFrom = DateTime.UtcNow,
-            DurationDays = 7,
-            FileName = "test.xlsx",
-            FileSize = 2
-        };
-        var emptyRes = await excelService.PreviewAsync(emptyStream, query);
-        Assert.False(emptyRes.Valid);
-        Assert.Contains(emptyRes.Errors, e => e.Code == "FORMAT_INVALID");
-
-        // 2. Query with specific supplierId sets ScopeStatus correctly
-        Assert.Equal(supplierId.ToString(), emptyRes.ScopeStatus.SupplierExpected);
-    }
-
-    // =========================================================================
     // SECTION 5: StocktakeService - Lookups & Not Found Handlers
     // =========================================================================
 
@@ -302,15 +257,9 @@ public class DeepBranchCoverageSuite5Tests
         var tenantContext = new FakeTenantContext();
         var uow = new FakeUnitOfWork();
         var stocktakeRepoMock = new Mock<IStocktakeRepository>();
-        var supplierReturnServiceMock = new Mock<ISupplierReturnService>();
-        var supplierReturnRepoMock = new Mock<ISupplierReturnRepository>();
-        var supplierRepoMock = new Mock<ISupplierRepository>();
 
         var service = new StocktakeService(
             stocktakeRepoMock.Object,
-            supplierReturnServiceMock.Object,
-            supplierReturnRepoMock.Object,
-            supplierRepoMock.Object,
             tenantContext,
             uow);
 

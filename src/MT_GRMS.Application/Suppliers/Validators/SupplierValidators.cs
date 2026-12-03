@@ -226,8 +226,9 @@ public class RecordAPTransactionCommandValidator : AbstractValidator<RecordAPTra
                 RuleFor(x => x)
                     .Must(x =>
                     {
+                        if (!x.PaymentSourceType.HasValue) return true;
                         var method = x.PaymentMethod!.Trim().ToUpperInvariant();
-                        var type = x.PaymentSourceType!.Value;
+                        var type = x.PaymentSourceType.Value;
                         if (method == "CASH")
                             return type is FinanceAccountType.Till or FinanceAccountType.Safe;
                         if (method == "BANK_TRANSFER")
@@ -239,25 +240,3 @@ public class RecordAPTransactionCommandValidator : AbstractValidator<RecordAPTra
     }
 }
 
-public class UpdateSupplierDeliveryConfigCommandValidator : AbstractValidator<UpdateSupplierDeliveryConfigCommand>
-{
-    public UpdateSupplierDeliveryConfigCommandValidator()
-    {
-        RuleFor(x => x.CutoffDayOffset)
-            .GreaterThanOrEqualTo(0).WithMessage("Cutoff day offset phải lớn hơn hoặc bằng 0.");
-
-        RuleFor(x => x.MinOrderQuantity)
-            .GreaterThanOrEqualTo(0).WithMessage("Số lượng đặt tối thiểu (MOQ) phải lớn hơn hoặc bằng 0.");
-
-        RuleFor(x => x.CutoffTime)
-            .NotEmpty().WithMessage("Giờ chốt đơn (Cutoff Time) không được để trống.")
-            .Matches(@"^(?:[01]\d|2[0-3]):[0-5]\d$").WithMessage("Giờ chốt đơn không đúng định dạng HH:mm (từ 00:00 đến 23:59).");
-
-        RuleFor(x => x.DeliveryDays)
-            .NotNull().WithMessage("Danh sách ngày giao hàng không được null.")
-            .Must(d => d != null && d.Count > 0).WithMessage("Phải chọn ít nhất một ngày giao hàng hoạt động trong tuần (Active Delivery Days).");
-
-        RuleFor(x => x.UrgentFeePercent)
-            .InclusiveBetween(0, 100).WithMessage("Phụ phí hỏa tốc phải từ 0% đến 100%.");
-    }
-}

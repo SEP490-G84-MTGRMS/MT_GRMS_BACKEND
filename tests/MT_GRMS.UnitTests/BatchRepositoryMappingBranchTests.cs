@@ -10,38 +10,6 @@ namespace MT_GRMS.UnitTests;
 
 public class BatchRepositoryMappingBranchTests
 {
-    private static decimal ResolveReturnRate(Product? product, string? deliveryUnit, string? snapshot)
-    {
-        var method = typeof(SupplierReturnRepository).GetMethod(
-            "ResolvePurchaseToStockRate", BindingFlags.NonPublic | BindingFlags.Static);
-        Assert.NotNull(method);
-        return Assert.IsType<decimal>(method.Invoke(null, new object?[] { product, deliveryUnit, snapshot }));
-    }
-
-    [Fact]
-    public void SupplierReturnRate_CoversUnitResolutionFallbacks()
-    {
-        Assert.Equal(1m, ResolveReturnRate(null, null, null));
-        var product = new Product { Units = new List<ProductUnit>() };
-        Assert.Equal(1m, ResolveReturnRate(product, null, null));
-
-        product.Units = new List<ProductUnit>
-        {
-            new ProductUnit { UnitName = "Deleted", ConversionRate = 9, IsDeleted = true },
-            new ProductUnit { UnitName = "Carton", ConversionRate = 12, IsPurchaseUnit = true },
-            new ProductUnit { UnitName = "Piece", ConversionRate = 1, IsBaseUnit = true },
-            new ProductUnit { UnitName = "Invalid", ConversionRate = 0 }
-        };
-        Assert.Equal(12m, ResolveReturnRate(product, " carton ", null));
-        Assert.Equal(1m, ResolveReturnRate(product, "missing", " piece "));
-        Assert.Equal(12m, ResolveReturnRate(product, "missing", "also missing"));
-
-        product.Units.Single(x => x.UnitName == "Carton").IsPurchaseUnit = false;
-        product.Units.Single(x => x.UnitName == "Piece").IsBaseUnit = false;
-        Assert.Equal(1m, ResolveReturnRate(product, null, null));
-        Assert.Equal(1m, ResolveReturnRate(product, "Invalid", null));
-    }
-
     private static BatchListItemDto Map(
         BranchStock stock,
         IReadOnlyDictionary<Guid, Product> products,
@@ -52,7 +20,7 @@ public class BatchRepositoryMappingBranchTests
         decimal? initialQty = null,
         decimal packagedQty = 0,
         int packageCount = 0,
-        IReadOnlyDictionary<(Guid SupplierId, Guid ProductId), string>? deliveryUnits = null)
+        string? inboundUnitOverride = null)
     {
         var method = typeof(BatchRepository).GetMethod(
             "MapBranchStockToListItem",
@@ -61,7 +29,7 @@ public class BatchRepositoryMappingBranchTests
         return Assert.IsType<BatchListItemDto>(method.Invoke(null, new object?[]
         {
             stock, products, branches, suppliers, now, "GRN-TEST", isBatchManaged,
-            Guid.NewGuid(), initialQty, packagedQty, packageCount, deliveryUnits
+            Guid.NewGuid(), initialQty, packagedQty, packageCount, inboundUnitOverride
         }));
     }
 
@@ -126,16 +94,7 @@ public class BatchRepositoryMappingBranchTests
         {
             [supplierId] = new() { Id = supplierId, Name = "Supplier mapped" }
         };
-        var units = new Dictionary<(Guid, Guid), string> { [(supplierId, productId)] = "Unknown unit" };
-        var stock = new BranchStock
-        {
-            Id = Guid.NewGuid(), ProductId = productId, BranchId = branchId, SupplierId = supplierId,
-            BatchCode = "B-01", ManufactureDate = now.AddDays(-30), ExpiryDate = now.AddDays(-1),
-            QuantityOnHand = 8, QuantityReserved = 1, QuantityQuarantined = 1,
-            LandedCostPerUnit = 0
-        };
-
-        var expired = Map(stock, products, branches, suppliers, now, true, 20, 4, 3, units);
+        var expired = Map(stock, products, branches, suppliers, now, true, 20, 4, 3, "Unknown unit");
         Assert.Equal("Expired", expired.Status);
         Assert.Equal(0, expired.QtyAvailable);
         Assert.Equal(20, expired.QtyInitial);
@@ -145,7 +104,7 @@ public class BatchRepositoryMappingBranchTests
 
         stock.ExpiryDate = now.AddDays(100);
         stock.LandedCostPerUnit = 15;
-        var future = Map(stock, products, branches, suppliers, now, null, 0, deliveryUnits: null);
+        var future = Map(stock, products, branches, suppliers, now, null, 0, inboundUnitOverride: null);
         Assert.Equal("Normal", future.Status);
         Assert.Equal(6, future.QtyAvailable);
         Assert.Equal(8, future.QtyInitial);
@@ -184,7 +143,7 @@ public class BatchRepositoryMappingBranchTests
             packageCount: 4);
 
         Assert.True(result.IsWeightProduct);
-        Assert.True(result.AllowRepack);
+        Assert.False(result.AllowRepack);
         Assert.Equal(0, result.PackagedQty);
         Assert.Equal(4, result.PackageCount);
     }

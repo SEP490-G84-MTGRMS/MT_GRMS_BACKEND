@@ -12,7 +12,6 @@ public class GoodsReceiptFilterQuery
     public DateTime? FromDate { get; set; }
     public DateTime? ToDate { get; set; }
     public bool? IsTodayDelivery { get; set; }
-    public bool? HasMismatch { get; set; }
     public int PageIndex { get; set; } = 1;
     public int PageSize { get; set; } = 20;
 }
@@ -21,8 +20,6 @@ public class GoodsReceiptDto
 {
     public Guid Id { get; set; }
     public string Code { get; set; } = string.Empty;
-    public Guid? PurchaseOrderId { get; set; }
-    public string? PurchaseOrderCode { get; set; }
     public Guid SupplierId { get; set; }
     public string SupplierCode { get; set; } = string.Empty;
     public string SupplierName { get; set; } = string.Empty;
@@ -49,15 +46,9 @@ public class GoodsReceiptDto
     public string PaymentMethod { get; set; } = "AP";
     public DateTime? PaymentDueDate { get; set; }
     public int TotalItems { get; set; }
-    public decimal TotalOrderedQty { get; set; }
     public decimal TotalReceivedQty { get; set; }
     public decimal TotalAcceptedQty { get; set; }
-    public decimal TotalRejectedQty { get; set; }
-    public decimal TotalShortageQty => Math.Max(0, TotalOrderedQty - TotalReceivedQty);
-    public bool HasMismatch { get; set; }
     public string? Note { get; set; }
-    public Guid? CreatedReturnId { get; set; }
-    public string? CreatedReturnCode { get; set; }
     public List<GoodsReceiptLineDto> Lines { get; set; } = new();
 }
 
@@ -67,15 +58,13 @@ public class GoodsReceiptLineDto
     public Guid ProductId { get; set; }
     public string ProductCode { get; set; } = string.Empty;
     public string ProductName { get; set; } = string.Empty;
+    public Guid? UnitId { get; set; }
     public string Unit { get; set; } = string.Empty;
+    public string UnitName { get; set; } = string.Empty;
+    public decimal ConversionRate { get; set; } = 1m;
     public bool HasBatches { get; set; }
-    public Guid? PurchaseOrderDetailId { get; set; }
-    public decimal OrderedQty { get; set; }
-    public decimal DeliveredQty { get; set; } // ReceivedQty
+    public decimal DeliveredQty { get; set; }
     public decimal AcceptedQty { get; set; }
-    public decimal RejectedQty { get; set; }
-    public decimal ShortageQty => Math.Max(0, OrderedQty - DeliveredQty);
-    public decimal DifferenceQty => AcceptedQty - OrderedQty;
     public decimal UnitPrice { get; set; }
     public decimal LineAmount { get; set; }
     public string? BatchCode { get; set; }
@@ -87,8 +76,6 @@ public class GoodsReceiptLineDto
     public decimal VatAllocated { get; set; }
     public decimal PurchaseUnitCost { get; set; }
     public string QualityStatus { get; set; } = "ACCEPTED";
-    public string? RejectionReason { get; set; } // DAMAGE, EXPIRED, NEAR_EXPIRY, WRONG_SPEC, WRONG_ITEM, QUALITY_ISSUE, OTHER
-    public string? RejectionNote { get; set; }
     public string? Note { get; set; }
     public List<GoodsReceiptBatchLineDto> Batches { get; set; } = new();
 }
@@ -106,7 +93,6 @@ public class GoodsReceiptBatchLineDto
 
 public class CreateGoodsReceiptCommand
 {
-    public Guid PurchaseOrderId { get; set; }
     public Guid SupplierId { get; set; }
     public Guid BranchId { get; set; }
     public string? InvoiceNo { get; set; }
@@ -123,20 +109,18 @@ public class CreateGoodsReceiptCommand
 public class CreateGoodsReceiptLineCommand
 {
     public Guid ProductId { get; set; }
-    public Guid? PurchaseOrderDetailId { get; set; }
-    public decimal OrderedQty { get; set; }
+    public Guid? UnitId { get; set; }
+    public string? UnitName { get; set; }
+    public decimal? ConversionRate { get; set; }
     public decimal DeliveredQty { get; set; }
     public decimal AcceptedQty { get; set; }
-    public decimal RejectedQty { get; set; } = 0;
     public decimal UnitPrice { get; set; }
     public string? BatchCode { get; set; }
     public DateTime? ManufactureDate { get; set; }
     public DateTime? ExpiryDate { get; set; }
-    /// <summary>User tick quản lý batch trên dòng → bắt buộc MFG + EXP.</summary>
+    /// <summary>User tick quản lý batch trên dòng -> yêu cầu BatchCode + ExpiryDate.</summary>
     public bool ManageBatch { get; set; }
     public string QualityStatus { get; set; } = "ACCEPTED";
-    public string? RejectionReason { get; set; }
-    public string? RejectionNote { get; set; }
     public string? Note { get; set; }
     public List<GoodsReceiptBatchLineDto>? Batches { get; set; }
 }
@@ -149,52 +133,4 @@ public class CompleteGoodsReceiptCommand
 public class CancelGoodsReceiptCommand
 {
     public string Reason { get; set; } = string.Empty;
-}
-
-public class PurchaseOrderLookupDto
-{
-    public Guid Id { get; set; }
-    public string Code { get; set; } = string.Empty;
-    public Guid SupplierId { get; set; }
-    public string SupplierCode { get; set; } = string.Empty;
-    public string SupplierName { get; set; } = string.Empty;
-    public Guid BranchId { get; set; }
-    public string BranchCode { get; set; } = string.Empty;
-    public string BranchName { get; set; } = string.Empty;
-    public DateTime? DeliveryDate { get; set; }
-    public decimal TotalQty { get; set; }
-    public decimal TotalAmount { get; set; }
-    public string Status { get; set; } = string.Empty;
-}
-
-public class PoReceiptDetailsDto
-{
-    public Guid Id { get; set; }
-    public string Code { get; set; } = string.Empty;
-    public Guid SupplierId { get; set; }
-    public string SupplierCode { get; set; } = string.Empty;
-    public string SupplierName { get; set; } = string.Empty;
-    public Guid BranchId { get; set; }
-    public string BranchCode { get; set; } = string.Empty;
-    public string BranchName { get; set; } = string.Empty;
-    public DateTime? DeliveryDate { get; set; }
-    public decimal TotalQty { get; set; }
-    public decimal TotalAmount { get; set; }
-    /// <summary>MANUAL / SUPPLIER_RETURN (đổi hàng từ phiếu trả).</summary>
-    public string? SourceType { get; set; }
-    public Guid? SourceSupplierReturnId { get; set; }
-    public List<PoReceiptLineItemDto> Items { get; set; } = new();
-}
-
-public class PoReceiptLineItemDto
-{
-    public Guid PurchaseOrderDetailId { get; set; }
-    public Guid ProductId { get; set; }
-    public string ProductCode { get; set; } = string.Empty;
-    public string ProductName { get; set; } = string.Empty;
-    public string Unit { get; set; } = string.Empty;
-    public bool HasBatches { get; set; }
-    public decimal OrderedQty { get; set; }
-    public decimal UnitPrice { get; set; }
-    public decimal LineAmount { get; set; }
 }

@@ -13,7 +13,6 @@ using MT_GRMS.Application.Inventory;
 using MT_GRMS.Domain.Entities.Catalog;
 using MT_GRMS.Domain.Entities.Inventory;
 using MT_GRMS.Domain.Entities.SaaS;
-using MT_GRMS.Domain.Entities.Supplier;
 using MT_GRMS.Domain.Enums;
 using MT_GRMS.Infrastructure.Persistence;
 
@@ -185,11 +184,10 @@ public class BranchProductRepository : IBranchProductRepository
             ProductStatus = bp.Status,
             ShelfLocation = bp.ShelfLocation,
             AssignedDate = bp.CreatedAt,
-            AllowedSupplierIdsJson = bp.AllowedSupplierIdsJson,
             BranchProcessedSellingPricePerKg = bp.ProcessedSellingPricePerKg
         });
 
-        // Stock alert cần QuantityOnHand từ BranchStocks; lọc NCC cần AllowedSupplierIdsJson + SupplierBranchAssignment.
+        // Stock alert cần QuantityOnHand từ BranchStocks; lọc NCC theo lịch sử nhập / lô tồn.
         var stockAlert = filter.StockAlertFilter;
         var needsStockFilter = !string.IsNullOrWhiteSpace(stockAlert)
             && !string.Equals(stockAlert, "all", StringComparison.OrdinalIgnoreCase);
@@ -218,63 +216,46 @@ public class BranchProductRepository : IBranchProductRepository
                         g => g.Sum(bs => BranchStockAvailability.GetSellableAvailable(bs, todayForFilter)));
             }
 
-            Dictionary<Guid, List<SupplierProduct>>? preSpLookup = null;
-            HashSet<(Guid BranchId, Guid SupplierId)>? preBranchSupplierSet = null;
+            HashSet<(Guid BranchId, Guid ProductId)>? supplierMatchedKeys = null;
             if (needsSupplierPostFilter && allRows.Count > 0)
             {
-                var preRawSp = await _context.SupplierProducts
+                var matchingSupIds = await _context.Suppliers
                     .AsNoTracking()
-                    .Include(sp => sp.Supplier)
-                    .Where(sp =>
-                        ids.Contains(sp.ProductId) &&
-                        !sp.IsDeleted &&
-                        sp.Status == SupplierProductStatus.Active &&
-                        sp.Supplier != null &&
-                        !sp.Supplier.IsDeleted &&
-                        sp.Supplier.Status == SupplierStatus.Active)
+                    .Where(s => !s.IsDeleted)
+                    .Select(s => new { s.Id, s.Code, s.Name })
                     .ToListAsync(cancellationToken);
-                preSpLookup = preRawSp
-                    .GroupBy(sp => sp.ProductId)
-                    .ToDictionary(g => g.Key, g => g.ToList());
+                var matchedSupIdSet = matchingSupIds
+                    .Where(s =>
+                        (supplierCodeTerms.Count == 0 || supplierCodeTerms.Any(t => s.Code.ToLower().Contains(t))) &&
+                        (supplierNameTerms.Count == 0 || supplierNameTerms.Any(t => s.Name.ToLower().Contains(t))))
+                    .Select(s => s.Id)
+                    .ToHashSet();
 
-                var preAssignments = await _context.SupplierBranchAssignments
+                var fromStocks = await _context.BranchStocks
                     .AsNoTracking()
-                    .Where(a => branchIds.Contains(a.BranchId) && !a.IsDeleted && a.Status == SupplierStatus.Active)
-                    .Select(a => new { a.BranchId, a.SupplierId })
+                    .Where(bs => !bs.IsDeleted && bs.SupplierId.HasValue && matchedSupIdSet.Contains(bs.SupplierId.Value)
+                                 && branchIds.Contains(bs.BranchId) && ids.Contains(bs.ProductId))
+                    .Select(bs => new { bs.BranchId, bs.ProductId })
                     .ToListAsync(cancellationToken);
-                preBranchSupplierSet = preAssignments.Select(a => (a.BranchId, a.SupplierId)).ToHashSet();
+                var fromReceipts = await _context.GoodsReceiptLines
+                    .AsNoTracking()
+                    .Where(l => !l.IsDeleted && l.GoodsReceipt != null && !l.GoodsReceipt.IsDeleted
+                                && matchedSupIdSet.Contains(l.GoodsReceipt.SupplierId)
+                                && branchIds.Contains(l.GoodsReceipt.BranchId) && ids.Contains(l.ProductId))
+                    .Select(l => new { l.GoodsReceipt!.BranchId, l.ProductId })
+                    .ToListAsync(cancellationToken);
+
+                supplierMatchedKeys = fromStocks
+                    .Select(x => (x.BranchId, x.ProductId))
+                    .Concat(fromReceipts.Select(x => (x.BranchId, x.ProductId)))
+                    .ToHashSet();
             }
 
             var filtered = allRows.Where(x =>
             {
-                if (needsSupplierPostFilter)
+                if (needsSupplierPostFilter && !supplierMatchedKeys!.Contains((x.BranchId, x.ProductId)))
                 {
-                    preSpLookup!.TryGetValue(x.ProductId, out var sList);
-                    var activeSourcing = (sList ?? new List<SupplierProduct>())
-                        .Where(sp => preBranchSupplierSet!.Contains((x.BranchId, sp.SupplierId)))
-                        .ToList();
-                    var allowed = BranchProduct.ParseAllowedSupplierIds(x.AllowedSupplierIdsJson);
-                    var sourcing = allowed != null
-                        ? activeSourcing.Where(sp => allowed.Contains(sp.SupplierId)).ToList()
-                        : activeSourcing;
-
-                    if (supplierCodeTerms.Count > 0 && !sourcing.Any(sp =>
-                    {
-                        var code = sp.Supplier?.Code?.ToLowerInvariant() ?? string.Empty;
-                        return supplierCodeTerms.Any(term => code.Contains(term));
-                    }))
-                    {
-                        return false;
-                    }
-
-                    if (supplierNameTerms.Count > 0 && !sourcing.Any(sp =>
-                    {
-                        var name = sp.Supplier?.Name?.ToLowerInvariant() ?? string.Empty;
-                        return supplierNameTerms.Any(term => name.Contains(term));
-                    }))
-                    {
-                        return false;
-                    }
+                    return false;
                 }
 
                 if (needsStockFilter)
@@ -370,35 +351,33 @@ public class BranchProductRepository : IBranchProductRepository
                     return Math.Round(g.Sum(bs => bs.QuantityOnHand * bs.LandedCostPerUnit) / physicalQty, 2);
                 });
 
-        // NCC Active đang phục vụ từng chi nhánh trên trang → 1 BranchProduct có thể nhiều dòng nguồn nhập.
-        var branchSupplierLinks = await _context.SupplierBranchAssignments
+        // Giá nhập gần nhất (theo ĐVT cơ sở) từ phiếu nhập COMPLETED gần nhất
+        var recentReceiptLines = await _context.GoodsReceiptLines
             .AsNoTracking()
-            .Where(a =>
-                pagedBranchIds.Contains(a.BranchId)
-                && !a.IsDeleted
-                && a.Status == SupplierStatus.Active)
-            .Select(a => new { a.BranchId, a.SupplierId })
+            .Where(l => !l.IsDeleted
+                        && l.GoodsReceipt != null
+                        && !l.GoodsReceipt.IsDeleted
+                        && l.GoodsReceipt.Status == "COMPLETED"
+                        && pagedBranchIds.Contains(l.GoodsReceipt.BranchId)
+                        && pagedProductIds.Contains(l.ProductId))
+            .OrderByDescending(l => l.GoodsReceipt!.ConfirmedAtUtc ?? l.GoodsReceipt.ReceivedAtUtc)
+            .ThenByDescending(l => l.CreatedAt)
+            .Select(l => new
+            {
+                l.GoodsReceipt!.BranchId,
+                l.ProductId,
+                l.GoodsReceipt.SupplierId,
+                SupplierCode = l.GoodsReceipt.Supplier != null ? l.GoodsReceipt.Supplier.Code : string.Empty,
+                SupplierName = l.GoodsReceipt.Supplier != null ? l.GoodsReceipt.Supplier.Name : string.Empty,
+                BaseImportCost = l.ConversionRate > 0m
+                    ? Math.Round(l.PurchaseUnitCost / l.ConversionRate, 2)
+                    : l.PurchaseUnitCost
+            })
             .ToListAsync(cancellationToken);
-        var branchSupplierSet = branchSupplierLinks
-            .Select(a => (a.BranchId, a.SupplierId))
-            .ToHashSet();
 
-        var rawSp = await _context.SupplierProducts
-            .Include(sp => sp.Supplier)
-            .Where(sp =>
-                pagedProductIds.Contains(sp.ProductId)
-                && !sp.IsDeleted
-                && sp.Status == SupplierProductStatus.Active
-                && sp.Supplier != null
-                && !sp.Supplier.IsDeleted
-                && sp.Supplier.Status == SupplierStatus.Active)
-            .OrderBy(sp => sp.AgreedWholesalePrice.HasValue && sp.AgreedWholesalePrice.Value > 0
-                ? sp.AgreedWholesalePrice.Value
-                : decimal.MaxValue)
-            .ThenByDescending(sp => sp.IsPrimarySupplier)
-            .ThenBy(sp => sp.CreatedAt)
-            .ToListAsync(cancellationToken);
-        var spLookup = rawSp.GroupBy(sp => sp.ProductId).ToDictionary(g => g.Key, g => g.ToList());
+        var latestImportLookup = recentReceiptLines
+            .GroupBy(l => (l.BranchId, l.ProductId))
+            .ToDictionary(g => g.Key, g => g.First());
 
         var productExtras = await _context.Products
             .AsNoTracking()
@@ -428,7 +407,7 @@ public class BranchProductRepository : IBranchProductRepository
         var pagedBranchProductIds = pagedData.Select(x => x.Id).ToList();
         var unitOverrideRows = await _context.BranchProductUnitPrices
             .AsNoTracking()
-            .Where(u => pagedBranchProductIds.Contains(u.BranchProductId))
+            .Where(u => pagedBranchProductIds.Contains(u.BranchProductId) && !u.IsDeleted)
             .Select(u => new { u.BranchProductId, u.ProductUnitId, u.SellingPriceOverride })
             .ToListAsync(cancellationToken);
         var unitOverrideLookup = unitOverrideRows
@@ -437,7 +416,6 @@ public class BranchProductRepository : IBranchProductRepository
                 g => g.Key,
                 g => (IReadOnlyDictionary<Guid, decimal>)g.ToDictionary(x => x.ProductUnitId, x => x.SellingPriceOverride));
 
-        // 1 BranchProduct = 1 dòng; nhiều NCC gộp vào Suppliers[] (không fan-out).
         var dtos = new List<BranchProductDto>();
         foreach (var x in pagedData)
         {
@@ -451,79 +429,23 @@ public class BranchProductRepository : IBranchProductRepository
                 unitOverrides);
             var catalogPurchaseUnitName = extra?.Units.FirstOrDefault(u => u.IsPurchaseUnit)?.UnitName;
 
-            spLookup.TryGetValue(x.ProductId, out var spList);
-            var activeSourcing = (spList ?? new List<SupplierProduct>())
-                .Where(sp => branchSupplierSet.Contains((x.BranchId, sp.SupplierId)))
-                .ToList();
-            var allowedSupplierIds = BranchProduct.ParseAllowedSupplierIds(x.AllowedSupplierIdsJson);
-            var sourcing = allowedSupplierIds != null
-                ? activeSourcing.Where(sp => allowedSupplierIds.Contains(sp.SupplierId)).ToList()
-                : activeSourcing;
-
-            if (supplierCodeTerms.Count > 0)
-            {
-                var matched = sourcing.Any(sp =>
-                {
-                    var code = sp.Supplier?.Code?.ToLowerInvariant() ?? string.Empty;
-                    return supplierCodeTerms.Any(term => code.Contains(term));
-                });
-                if (!matched)
-                {
-                    continue;
-                }
-            }
-
-            if (supplierNameTerms.Count > 0)
-            {
-                var matched = sourcing.Any(sp =>
-                {
-                    var name = sp.Supplier?.Name?.ToLowerInvariant() ?? string.Empty;
-                    return supplierNameTerms.Any(term => name.Contains(term));
-                });
-                if (!matched)
-                {
-                    continue;
-                }
-            }
-
             var stockUnitName = string.IsNullOrWhiteSpace(extra?.BaseUnit)
                 ? (string.IsNullOrWhiteSpace(x.Unit) ? "Cái" : x.Unit.Trim())
                 : extra!.BaseUnit.Trim();
 
-            // Primary = NCC giá vốn thấp nhất (rawSp đã sort). Scalar Cost/MOQ/Unit lấy từ primary.
-            var primarySp = sourcing.FirstOrDefault();
-            var moq = primarySp != null && primarySp.MinimumOrderQuantity > 0
-                ? (int)primarySp.MinimumOrderQuantity
-                : 0;
-            var hasSource = sourcing.Count > 0;
             var (inboundUnit, purchaseToStockRate) = ResolveInboundUnitAndRate(
-                deliveryUoM: primarySp?.DeliveryUoM,
+                deliveryUoM: null,
                 purchaseUnitName: catalogPurchaseUnitName,
                 baseUnitName: stockUnitName,
                 units: extra?.Units.Select(u => (u.UnitName, u.ConversionRate, u.IsPurchaseUnit)));
 
-            var safeRate = purchaseToStockRate > 0m ? purchaseToStockRate : 1m;
-            var baseUnitFallbackCost = primarySp?.AgreedWholesalePrice is > 0m
-                ? Math.Round(primarySp.AgreedWholesalePrice.Value / safeRate, 2)
+            latestImportLookup.TryGetValue((x.BranchId, x.ProductId), out var latestImport);
+            var latestImportCost = latestImport is { BaseImportCost: > 0m }
+                ? latestImport.BaseImportCost
                 : x.CostPrice;
-            var cost = primarySp?.AgreedWholesalePrice is > 0m
-                ? primarySp.AgreedWholesalePrice.Value
-                : Math.Round(x.CostPrice * safeRate, 2);
-            avgCostLookup.TryGetValue((x.BranchId, x.ProductId), out var stockAvgCost);
-            var averageCost = stockAvgCost > 0m ? stockAvgCost : baseUnitFallbackCost;
 
-            var supplierSources = sourcing.Select(sp => new BranchProductSupplierSourceDto
-            {
-                SupplierId = sp.SupplierId,
-                SupplierCode = sp.Supplier?.Code ?? string.Empty,
-                SupplierName = sp.Supplier?.Name ?? string.Empty,
-                CostPrice = MT_GRMS.Application.Suppliers.SupplierProductPricing.ResolveEffectivePurchasePrice(
-                    sp.AgreedWholesalePrice,
-                    x.CostPrice),
-                MinOrderQuantity = sp.MinimumOrderQuantity > 0 ? (int)sp.MinimumOrderQuantity : 0,
-                IsPrimarySupplier = sp.IsPrimarySupplier,
-                DeliveryUoM = sp.DeliveryUoM
-            }).ToList();
+            avgCostLookup.TryGetValue((x.BranchId, x.ProductId), out var stockAvgCost);
+            var averageCost = stockAvgCost > 0m ? stockAvgCost : latestImportCost;
 
             dtos.Add(new BranchProductDto
             {
@@ -541,19 +463,16 @@ public class BranchProductRepository : IBranchProductRepository
                 PurchaseToStockRate = purchaseToStockRate,
                 ImageUrl = extra?.ImageUrl,
                 RetailPrice = x.RetailPrice,
-                CostPrice = cost,
+                CostPrice = latestImportCost,
                 AverageCost = averageCost,
                 CurrentStock = currentStock,
                 MinStockLevel = x.MinStock,
-                SupplierId = primarySp?.SupplierId,
-                PrimarySupplierCode = primarySp?.Supplier?.Code ?? string.Empty,
-                PrimarySupplierName = primarySp?.Supplier?.Name ?? string.Empty,
-                IsPrimarySupplier = primarySp?.IsPrimarySupplier ?? false,
-                HasActiveSupplierSource = hasSource,
-                LostSupplierSource = !hasSource,
-                Suppliers = supplierSources,
-                SupplierCount = supplierSources.Count,
-                MinOrderQuantity = moq,
+                SupplierId = latestImport?.SupplierId,
+                PrimarySupplierCode = latestImport?.SupplierCode ?? string.Empty,
+                PrimarySupplierName = latestImport?.SupplierName ?? string.Empty,
+                HasActiveSupplierSource = true,
+                LostSupplierSource = false,
+                MinOrderQuantity = 0,
                 Status = x.ProductStatus,
                 ShelfLocation = x.ShelfLocation,
                 AssignedDate = x.AssignedDate,
@@ -669,12 +588,19 @@ public class BranchProductRepository : IBranchProductRepository
             return new List<Guid>();
         }
 
-        return await _context.SupplierProducts
+        var fromStocks = await _context.BranchStocks
             .AsNoTracking()
-            .Where(sp => !sp.IsDeleted && supplierIds.Contains(sp.SupplierId))
-            .Select(sp => sp.ProductId)
-            .Distinct()
+            .Where(bs => !bs.IsDeleted && bs.SupplierId.HasValue && supplierIds.Contains(bs.SupplierId.Value))
+            .Select(bs => bs.ProductId)
             .ToListAsync(cancellationToken);
+
+        var fromReceipts = await _context.GoodsReceiptLines
+            .AsNoTracking()
+            .Where(l => !l.IsDeleted && l.GoodsReceipt != null && !l.GoodsReceipt.IsDeleted && supplierIds.Contains(l.GoodsReceipt.SupplierId))
+            .Select(l => l.ProductId)
+            .ToListAsync(cancellationToken);
+
+        return fromStocks.Concat(fromReceipts).Distinct().ToList();
     }
 
     private static List<string> CleanTerms(IReadOnlyList<string>? values)
@@ -851,131 +777,72 @@ public class BranchProductRepository : IBranchProductRepository
         }
     }
 
-    public async Task<SupplierProduct?> GetSupplierProductAsync(
-        Guid productId,
-        Guid? supplierId,
-        CancellationToken cancellationToken = default)
-    {
-        var query = _context.SupplierProducts
-            .Include(sp => sp.Supplier)
-            .Where(sp => sp.ProductId == productId && !sp.IsDeleted && sp.Supplier != null && !sp.Supplier.IsDeleted);
-
-        if (supplierId.HasValue && supplierId.Value != Guid.Empty)
-        {
-            return await query.FirstOrDefaultAsync(sp => sp.SupplierId == supplierId.Value, cancellationToken);
-        }
-
-        var matches = await query
-            .OrderBy(sp => sp.CreatedAt)
-            .ToListAsync(cancellationToken);
-
-        return matches.Count == 1 ? matches[0] : null;
-    }
-
-    public async Task<IReadOnlyList<Guid>> GetActiveSupplierIdsForBranchAsync(
+    public async Task<decimal?> GetLatestImportCostAsync(
         Guid branchId,
+        Guid productId,
         CancellationToken cancellationToken = default)
     {
-        return await _context.SupplierBranchAssignments
+        var line = await _context.GoodsReceiptLines
             .AsNoTracking()
-            .Where(a =>
-                a.BranchId == branchId
-                && !a.IsDeleted
-                && a.Status == SupplierStatus.Active
-                && a.Supplier != null
-                && !a.Supplier.IsDeleted
-                && a.Supplier.Status == SupplierStatus.Active)
-            .Select(a => a.SupplierId)
-            .Distinct()
-            .ToListAsync(cancellationToken);
+            .Where(l => !l.IsDeleted
+                        && l.ProductId == productId
+                        && l.GoodsReceipt != null
+                        && !l.GoodsReceipt.IsDeleted
+                        && l.GoodsReceipt.Status == "COMPLETED"
+                        && l.GoodsReceipt.BranchId == branchId)
+            .OrderByDescending(l => l.GoodsReceipt!.ConfirmedAtUtc ?? l.GoodsReceipt.ReceivedAtUtc)
+            .ThenByDescending(l => l.CreatedAt)
+            .Select(l => new { l.PurchaseUnitCost, l.ConversionRate })
+            .FirstOrDefaultAsync(cancellationToken);
+
+        if (line == null) return null;
+        return line.ConversionRate > 0m
+            ? Math.Round(line.PurchaseUnitCost / line.ConversionRate, 2)
+            : line.PurchaseUnitCost;
     }
 
     public async Task<IReadOnlyList<AssignableBranchProductDto>> GetAssignableProductsForBranchAsync(
         Guid branchId,
         CancellationToken cancellationToken = default)
     {
-        var supplierIds = await GetActiveSupplierIdsForBranchAsync(branchId, cancellationToken);
-        if (supplierIds.Count == 0)
-        {
-            return Array.Empty<AssignableBranchProductDto>();
-        }
-
-        var existingBranchProducts = await _context.BranchProducts
+        var assignedProductIds = (await _context.BranchProducts
             .AsNoTracking()
-            .Where(bp => bp.BranchId == branchId)
-            .Select(bp => new { bp.ProductId, bp.AllowedSupplierIdsJson })
-            .ToListAsync(cancellationToken);
-        var allowedByProduct = existingBranchProducts
-            .GroupBy(bp => bp.ProductId)
-            .ToDictionary(
-                g => g.Key,
-                g => BranchProduct.ParseAllowedSupplierIds(g.First().AllowedSupplierIdsJson));
+            .Where(bp => bp.BranchId == branchId && !bp.IsDeleted)
+            .Select(bp => bp.ProductId)
+            .ToListAsync(cancellationToken)).ToHashSet();
 
-        var supplierProducts = await _context.SupplierProducts
+        var products = await _context.Products
             .AsNoTracking()
-            .Include(sp => sp.Product)!.ThenInclude(p => p!.Category)
-            .Include(sp => sp.Product)!.ThenInclude(p => p!.Units)
-            .Include(sp => sp.Supplier)
-            .Where(sp =>
-                supplierIds.Contains(sp.SupplierId)
-                && !sp.IsDeleted
-                && sp.Status == SupplierProductStatus.Active
-                && sp.Product != null
-                && !sp.Product.IsDeleted
-                && sp.Product.Status == ProductStatus.Active
-                && sp.Supplier != null
-                && !sp.Supplier.IsDeleted
-                && sp.Supplier.Status == SupplierStatus.Active)
-            .OrderByDescending(sp => sp.IsPrimarySupplier)
-            .ThenBy(sp => sp.CreatedAt)
+            .Include(p => p.Category)
+            .Include(p => p.Units)
+            .Where(p => !p.IsDeleted && p.Status == ProductStatus.Active)
+            .OrderBy(p => p.Name)
             .ToListAsync(cancellationToken);
 
-        var result = new List<AssignableBranchProductDto>();
-        var seenPairs = new HashSet<(Guid ProductId, Guid SupplierId)>();
-
-        foreach (var sp in supplierProducts)
+        return products.Select(p =>
         {
-            if (sp.Product == null || !seenPairs.Add((sp.ProductId, sp.SupplierId)))
-            {
-                continue;
-            }
-
-            var isAlreadyAssigned = allowedByProduct.TryGetValue(sp.ProductId, out var allowedIds)
-                && (allowedIds == null || allowedIds.Contains(sp.SupplierId));
-
-            var cost = MT_GRMS.Application.Suppliers.SupplierProductPricing.ResolveEffectivePurchasePrice(
-                sp.AgreedWholesalePrice,
-                sp.Product.CostPrice);
-            var selling = sp.Product.SellingPrice;
+            var selling = p.SellingPrice;
             var unitPrices = BuildUnitPrices(
-                sp.Product.Units.Select(u => (u.Id, u.UnitName, u.ConversionRate, u.Price, u.IsBaseUnit)),
-                sp.Product.BaseUnit ?? "Cái",
+                p.Units.Where(u => !u.IsDeleted).Select(u => (u.Id, u.UnitName, u.ConversionRate, u.Price, u.IsBaseUnit)),
+                p.BaseUnit ?? "Cái",
                 selling);
 
-            result.Add(new AssignableBranchProductDto
+            return new AssignableBranchProductDto
             {
-                ProductId = sp.ProductId,
-                Sku = sp.Product.ProductCode,
-                Barcode = sp.Product.Barcode ?? string.Empty,
-                Name = sp.Product.Name,
-                CategoryName = sp.Product.Category?.Name ?? "Khác",
-                BaseUoM = sp.Product.BaseUnit ?? "Cái",
-                ImageUrl = sp.Product.ImageUrl,
-                CostPrice = cost,
+                ProductId = p.Id,
+                Sku = p.ProductCode,
+                Barcode = p.Barcode ?? string.Empty,
+                Name = p.Name,
+                CategoryName = p.Category?.Name ?? "Khác",
+                BaseUoM = p.BaseUnit ?? "Cái",
+                ImageUrl = p.ImageUrl,
+                CostPrice = p.CostPrice ?? 0m,
                 SellingPrice = selling,
-                Moq = sp.MinimumOrderQuantity > 0 ? sp.MinimumOrderQuantity : 1,
-                SupplierId = sp.SupplierId,
-                SupplierCode = sp.Supplier?.Code ?? string.Empty,
-                SupplierName = sp.Supplier?.Name ?? string.Empty,
-                IsAlreadyAssigned = isAlreadyAssigned,
+                Moq = 1,
+                IsAlreadyAssigned = assignedProductIds.Contains(p.Id),
                 UnitPrices = unitPrices
-            });
-        }
-
-        return result
-            .OrderBy(x => x.Name)
-            .ThenBy(x => x.SupplierName)
-            .ToList();
+            };
+        }).ToList();
     }
 
     public async Task<Product?> GetProductByIdAsync(

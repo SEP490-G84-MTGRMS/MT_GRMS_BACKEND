@@ -245,8 +245,6 @@ public class TaxExportService : ITaxExportService
             var baseReceiptQuery = _context.GoodsReceipts
                 .Include(g => g.Supplier)
                 .Include(g => g.Lines)
-                    .ThenInclude(l => l.PurchaseOrderDetail)
-                .Include(g => g.Lines)
                     .ThenInclude(l => l.Product)
                         .ThenInclude(p => p!.Units)
                 .AsNoTracking()
@@ -2473,12 +2471,12 @@ public class TaxExportService : ITaxExportService
             AddSummaryRow(2, "2. Doanh thu hàng hóa giảm 20% thuế GTGT (NQ 204/2025)", summary.VatBreakdown.RevenueReducedRate08, "0.8%", summary.VatBreakdown.TaxAmountReducedRate08, "Giảm 20% mức tỷ lệ GTGT đến 31/12/2026");
             AddSummaryRow(3, "3. Tổng thuế Giá trị gia tăng (GTGT) phát sinh", summary.TaxableRevenueInPeriod, "-", summary.VatAmount, "GTGT trực tiếp trên toàn bộ doanh thu", true);
 
-            var pitRatePercent = $"{summary.PitRate:0.##}%";
+            var pitRatePercent = FormattableString.Invariant($"{summary.PitRate:0.##}%");
             var stt = 4;
             if (summary.IsPitReduced && summary.PitReductionAmount > 0m)
             {
                 AddSummaryRow(stt++, "4. Thuế TNCN trước giảm 30% (trên phần vượt ngưỡng 1 tỷ)", summary.PitTaxableRevenue, pitRatePercent, summary.PitBeforeReduction, "Ngưỡng trừ 1 tỷ chỉ áp dụng một lần cho cả hộ");
-                AddSummaryRow(stt++, $"5. Giảm {summary.PitReductionPercentage:0.##}% thuế TNCN (NQ 43/2026 & NĐ 398/2026)", null, $"-{summary.PitReductionPercentage:0.##}%", -summary.PitReductionAmount, "Áp dụng cho hộ kinh doanh có doanh thu năm ≤ 10 tỷ (Mẫu số 01)");
+                AddSummaryRow(stt++, FormattableString.Invariant($"5. Giảm {summary.PitReductionPercentage:0.##}% thuế TNCN (NQ 43/2026 & NĐ 398/2026)"), null, FormattableString.Invariant($"-{summary.PitReductionPercentage:0.##}%"), -summary.PitReductionAmount, "Áp dụng cho hộ kinh doanh có doanh thu năm ≤ 10 tỷ (Mẫu số 01)");
                 AddSummaryRow(stt++, "6. Thuế Thu nhập cá nhân (TNCN) thực nộp", summary.PitTaxableRevenue, pitRatePercent, summary.PitAmount, "Số thuế TNCN sau giảm 30%", true);
             }
             else
@@ -2490,7 +2488,7 @@ public class TaxExportService : ITaxExportService
         else
         {
             AddSummaryRow(1, "1. Tổng doanh thu bán hàng hóa", summary.TaxableRevenueInPeriod, "-", 0m, "Doanh thu thuần tính thuế trong kỳ");
-            AddSummaryRow(2, "2. Thuế GTGT trực tiếp trên doanh thu", summary.TaxableRevenueInPeriod, $"{summary.VatRate:0.##}%", summary.VatAmount, "GTGT trực tiếp theo tỷ lệ %", true);
+            AddSummaryRow(2, "2. Thuế GTGT trực tiếp trên doanh thu", summary.TaxableRevenueInPeriod, FormattableString.Invariant($"{summary.VatRate:0.##}%"), summary.VatAmount, "GTGT trực tiếp theo tỷ lệ %", true);
             var riskyCount = summary.RiskyGoodsReceipts?.Count ?? 0;
             var riskyTotal = summary.RiskyGoodsReceipts?.Sum(r => r.GrandTotal) ?? 0m;
             var cogsNote = summary.IsCogsEstimated
@@ -2512,9 +2510,9 @@ public class TaxExportService : ITaxExportService
             var netProfit = summary.TaxableIncomeYtd > 0m ? summary.TaxableIncomeYtd : Math.Max(0m, summary.TaxableRevenueInPeriod - totalDeductible);
             AddSummaryRow(5, "5. Thu nhập tính thuế TNCN lũy kế (Doanh thu - Chi phí hợp lệ)", netProfit, "-", 0m, "Lợi nhuận kinh doanh làm căn cứ quyết toán năm");
             var pitLabel = summary.IsProvisionalPitPeriod
-                ? $"6. Thuế TNCN tạm nộp kỳ này (Khoản 2 Điều 10 NĐ 68{(summary.IsPitReduced ? $" - đã giảm {summary.PitReductionPercentage:0.##}% NĐ 398" : string.Empty)})"
-                : $"6. Thuế TNCN quyết toán kê khai{(summary.IsPitReduced ? $" (đã giảm {summary.PitReductionPercentage:0.##}% NĐ 398)" : string.Empty)}";
-            AddSummaryRow(6, pitLabel, summary.PitTaxableRevenue, $"{summary.PitRate:0.##}%", summary.PitAmount, summary.IsProvisionalPitPeriod ? $"Dự kiến quyết toán năm ({summary.AnnualSettlementPitRate:0.##}%): {summary.EstimatedAnnualSettlementPit:N0}đ" : "Quyết toán năm hạn 31/03 năm sau", true);
+                ? FormattableString.Invariant($"6. Thuế TNCN tạm nộp kỳ này (Khoản 2 Điều 10 NĐ 68{(summary.IsPitReduced ? $" - đã giảm {summary.PitReductionPercentage:0.##}% NĐ 398" : string.Empty)})")
+                : FormattableString.Invariant($"6. Thuế TNCN quyết toán kê khai{(summary.IsPitReduced ? $" (đã giảm {summary.PitReductionPercentage:0.##}% NĐ 398)" : string.Empty)}");
+            AddSummaryRow(6, pitLabel, summary.PitTaxableRevenue, FormattableString.Invariant($"{summary.PitRate:0.##}%"), summary.PitAmount, summary.IsProvisionalPitPeriod ? FormattableString.Invariant($"Dự kiến quyết toán năm ({summary.AnnualSettlementPitRate:0.##}%): {summary.EstimatedAnnualSettlementPit:N0}đ") : "Quyết toán năm hạn 31/03 năm sau", true);
             AddSummaryRow(7, "7. TỔNG CỘNG NGHĨA VỤ THUẾ ƯỚC TÍNH", summary.TaxableRevenueInPeriod, "-", summary.TotalTaxAmount, "⚠️ Dữ liệu ước tính, mang tính tham khảo", true);
             if (riskyCount > 0)
             {

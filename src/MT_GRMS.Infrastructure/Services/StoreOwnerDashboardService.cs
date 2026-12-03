@@ -65,11 +65,10 @@ public sealed class StoreOwnerDashboardService : IStoreOwnerDashboardService
             ? Math.Round((summary.NetRevenue - previous.NetRevenue) / previous.NetRevenue * 100m, 2, MidpointRounding.AwayFromZero)
             : null;
 
-        var orders = _db.PurchaseOrders.AsNoTracking()
-            .Where(po => po.TenantId == tenantId && !po.IsDeleted && (!branchId.HasValue || po.BranchId == branchId.Value));
-        var pendingApproval = await orders.CountAsync(po => po.Status == "PENDING_APPROVAL", ct);
-        var awaitingReceipt = await orders.CountAsync(po => po.Status == "APPROVED" || po.Status == "DISPATCHED" ||
-            po.Status == "SENT" || po.Status == "CONFIRMED" || po.Status == "PARTIALLY_RECEIVED", ct);
+        var pendingApproval = 0;
+        var awaitingReceipt = await _db.GoodsReceipts.AsNoTracking()
+            .CountAsync(grn => grn.TenantId == tenantId && !grn.IsDeleted && grn.Status == "DRAFT" &&
+                (!branchId.HasValue || grn.BranchId == branchId.Value), ct);
         var receivedAmount = await _db.GoodsReceipts.AsNoTracking()
             .Where(grn => grn.TenantId == tenantId && !grn.IsDeleted && grn.Status == "COMPLETED" &&
                 grn.ConfirmedAtUtc >= fromUtc && grn.ConfirmedAtUtc < toUtc &&

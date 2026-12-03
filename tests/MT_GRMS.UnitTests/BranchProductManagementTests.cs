@@ -100,28 +100,6 @@ public class BranchProductManagementTests
             ShelfLocation = "Kệ A1-02",
             LandedCostPerUnit = 160000m
         });
-
-        // Default: chi nhánh đã liên kết NCC và cả 2 SP đều thuộc NCC đó
-        _repo.ActiveSupplierIdsForBranch.Add(_defaultSupplierId);
-        _repo.SupplierProducts.AddRange(new[]
-        {
-            new SupplierProduct
-            {
-                Id = Guid.NewGuid(),
-                ProductId = _prod1Id,
-                SupplierId = _defaultSupplierId,
-                AgreedWholesalePrice = 160000m,
-                MinimumOrderQuantity = 5
-            },
-            new SupplierProduct
-            {
-                Id = Guid.NewGuid(),
-                ProductId = _prod2Id,
-                SupplierId = _defaultSupplierId,
-                AgreedWholesalePrice = 30000m,
-                MinimumOrderQuantity = 8
-            }
-        });
     }
 
     [Fact]
@@ -174,97 +152,6 @@ public class BranchProductManagementTests
         Assert.Single(stocks);
         Assert.Equal(0m, stocks[0].QuantityOnHand);
         Assert.Equal("Kệ B2-01", stocks[0].ShelfLocation);
-    }
-
-    [Fact]
-    public async Task REQ_STOREPROD_03c_ManualAssignSecondSupplier_AppendsToAllowedSupplierIds()
-    {
-        // Arrange: Product 1 đã gán tại _branchId với _defaultSupplierId (NCC B); thêm NCC C cũng cung cấp Product 1
-        var supplierCId = Guid.NewGuid();
-        var existingBp = _repo.BranchProducts.First(bp => bp.BranchId == _branchId && bp.ProductId == _prod1Id);
-        existingBp.SetAllowedSupplierIds(new[] { _defaultSupplierId });
-
-        _repo.ActiveSupplierIdsForBranch.Add(supplierCId);
-        _repo.SupplierProducts.Add(new SupplierProduct
-        {
-            Id = Guid.NewGuid(),
-            ProductId = _prod1Id,
-            SupplierId = supplierCId,
-            Supplier = new Domain.Entities.Supplier.Supplier { Id = supplierCId, Code = "NCC-C", Name = "Nhà cung cấp C" },
-            AgreedWholesalePrice = 155000m,
-            MinimumOrderQuantity = 6,
-            Status = SupplierProductStatus.Active
-        });
-
-        // Verify GetAssignableProducts trả cả 2 cặp: NCC B (Đã gán), NCC C (Chưa gán)
-        var assignable = await _service.GetAssignableProductsAsync(_branchId);
-        var prod1Pairs = assignable.Where(x => x.ProductId == _prod1Id).ToList();
-        Assert.Equal(2, prod1Pairs.Count);
-        Assert.True(prod1Pairs.Single(x => x.SupplierId == _defaultSupplierId).IsAlreadyAssigned);
-        Assert.False(prod1Pairs.Single(x => x.SupplierId == supplierCId).IsAlreadyAssigned);
-
-        // Act: User add tay cặp (Product 1, NCC C)
-        var result = await _service.AssignProductsAsync(_branchId, new AssignBranchProductsCommand
-        {
-            Items = new List<BranchProductAssignItemCommand>
-            {
-                new() { ProductId = _prod1Id, SupplierId = supplierCId }
-            }
-        });
-
-        // Assert
-        Assert.Single(result);
-        Assert.Equal(supplierCId, result[0].SupplierId);
-        Assert.Equal(new[] { _defaultSupplierId, supplierCId }, existingBp.GetAllowedSupplierIds());
-    }
-
-    [Fact]
-    public async Task REQ_STOREPROD_03b_AssignProducts_ReusesSupplierProductTerms_DoesNotWriteMoq()
-    {
-        var prod3Id = Guid.NewGuid();
-        var supplierId = Guid.NewGuid();
-        _repo.Products.Add(new Product
-        {
-            Id = prod3Id,
-            TenantId = "tenant-test-1",
-            ProductCode = "SP0003",
-            Name = "Bánh Quy Bơ Danisa 454g",
-            BaseUnit = "Hộp",
-            CostPrice = 90000m,
-            SellingPrice = 120000m,
-            MinStock = 5m,
-            Status = ProductStatus.Active
-        });
-        var sp = new SupplierProduct
-        {
-            Id = Guid.NewGuid(),
-            ProductId = prod3Id,
-            SupplierId = supplierId,
-            AgreedWholesalePrice = 100000m,
-            MinimumOrderQuantity = 10
-        };
-        _repo.SupplierProducts.Add(sp);
-        _repo.ActiveSupplierIdsForBranch.Add(supplierId);
-
-        var command = new AssignBranchProductsCommand
-        {
-            ProductIds = new List<Guid> { prod3Id },
-            DefaultRetailPrice = 125000m,
-            DefaultMinStock = 8m,
-            DefaultMinOrderQuantity = 15,
-            ShelfLocation = "Kệ C1-03"
-        };
-
-        var result = await _service.AssignProductsAsync(_branchId, command);
-
-        Assert.Single(result);
-        Assert.Equal("SP0003", result[0].Sku);
-        Assert.Equal(10, result[0].MinOrderQuantity);
-        Assert.Equal(100000m, result[0].CostPrice);
-        Assert.Equal(10, sp.MinimumOrderQuantity);
-        Assert.Equal(120000m, _repo.Products.First(p => p.Id == prod3Id).SellingPrice);
-        Assert.Equal(5m, _repo.Products.First(p => p.Id == prod3Id).MinStock);
-        Assert.True(_uow.HasSaved);
     }
 
     [Fact]
@@ -323,39 +210,6 @@ public class BranchProductManagementTests
         // Assert
         var stocks = await _repo.GetBranchStocksByProductAsync(_branchId, _prod2Id);
         Assert.Empty(stocks);
-        Assert.True(_uow.HasSaved);
-    }
-
-    [Fact]
-    public async Task REQ_STOREPROD_08_UpdateProduct_DoesNotWriteSupplierMoq()
-    {
-        var supplierId = Guid.NewGuid();
-        _repo.SupplierProducts.RemoveAll(sp => sp.ProductId == _prod1Id);
-        var sp = new SupplierProduct
-        {
-            Id = Guid.NewGuid(),
-            ProductId = _prod1Id,
-            SupplierId = supplierId,
-            MinimumOrderQuantity = 5,
-            AgreedWholesalePrice = 150000m,
-            IsPrimarySupplier = true
-        };
-        _repo.SupplierProducts.Add(sp);
-        var stock = _repo.BranchStocks.First(s => s.BranchId == _branchId && s.ProductId == _prod1Id);
-        stock.SupplierId = supplierId;
-
-        var command = new UpdateBranchProductCommand
-        {
-            RetailPrice = 210000m,
-            MinStockLevel = 10m,
-            MinOrderQuantity = 25,
-            SupplierId = supplierId
-        };
-        var result = await _service.UpdateProductAsync(_branchId, _prod1Id, command);
-
-        Assert.Equal(5, result.MinOrderQuantity);
-        Assert.Equal(5, sp.MinimumOrderQuantity);
-        Assert.Equal(150000m, result.CostPrice);
         Assert.True(_uow.HasSaved);
     }
 
@@ -435,60 +289,6 @@ public class BranchProductManagementTests
     }
 
     [Fact]
-    public async Task REQ_STOREPROD_09_AssignThenSupplierPriceChange_BranchReadsLiveTerms_DoesNotTouchPoSnapshot()
-    {
-        var supplierAId = Guid.NewGuid();
-        var supplierBId = Guid.NewGuid();
-        _repo.ActiveSupplierIdsForBranch.Clear();
-        _repo.ActiveSupplierIdsForBranch.Add(supplierAId);
-        _repo.SupplierProducts.RemoveAll(sp => sp.ProductId == _prod2Id);
-        _repo.SupplierProducts.Add(new SupplierProduct
-        {
-            Id = Guid.NewGuid(),
-            ProductId = _prod2Id,
-            SupplierId = supplierAId,
-            AgreedWholesalePrice = 100000m,
-            MinimumOrderQuantity = 10
-        });
-
-        var assigned = await _service.AssignProductsAsync(_branchId, new AssignBranchProductsCommand
-        {
-            ProductIds = new List<Guid> { _prod2Id }
-        });
-
-        Assert.Single(assigned);
-        Assert.Equal(100000m, assigned[0].CostPrice);
-        Assert.Equal(10, assigned[0].MinOrderQuantity);
-        Assert.Equal(0m, (await _repo.GetBranchStocksByProductAsync(_branchId, _prod2Id)).First().QuantityOnHand);
-
-        var spA = _repo.SupplierProducts.Single(x => x.SupplierId == supplierAId);
-        spA.AgreedWholesalePrice = 110000m;
-        spA.MinimumOrderQuantity = 20;
-
-        var listed = await _service.GetBranchProductsAsync(_branchId, new BranchProductQueryFilter { PageIndex = 1, PageSize = 20 });
-        var row = listed.Items.Single(x => x.ProductId == _prod2Id);
-        Assert.Equal(110000m, row.CostPrice);
-        Assert.Equal(20, row.MinOrderQuantity);
-
-        const decimal historicalPoUnitPrice = 100000m;
-        Assert.Equal(100000m, historicalPoUnitPrice);
-        Assert.Equal(110000m, spA.AgreedWholesalePrice);
-
-        _repo.SupplierProducts.Add(new SupplierProduct
-        {
-            Id = Guid.NewGuid(),
-            ProductId = _prod2Id,
-            SupplierId = supplierBId,
-            AgreedWholesalePrice = 88000m,
-            MinimumOrderQuantity = 6
-        });
-
-        Assert.Equal(2, _repo.SupplierProducts.Count(x => x.ProductId == _prod2Id));
-        Assert.Equal(110000m, _repo.SupplierProducts.Single(x => x.SupplierId == supplierAId).AgreedWholesalePrice);
-        Assert.Equal(88000m, _repo.SupplierProducts.Single(x => x.SupplierId == supplierBId).AgreedWholesalePrice);
-    }
-
-    [Fact]
     public async Task REQ_STOREPROD_10_AssignExistingProduct_DoesNotOverwriteStockQty()
     {
         var existingQty = (await _repo.GetBranchStocksByProductAsync(_branchId, _prod1Id)).First().QuantityOnHand;
@@ -539,28 +339,6 @@ public class BranchProductManagementTests
         await Assert.ThrowsAsync<NotFoundException>(() =>
             _service.AssignProductsAsync(Guid.NewGuid(), cmdValid));
 
-        // No linked supplier
-        _repo.ActiveSupplierIdsForBranch.Clear();
-        var exNoSup = await Assert.ThrowsAsync<BusinessException>(() =>
-            _service.AssignProductsAsync(_branchId, cmdValid));
-        Assert.Equal("NO_SUPPLIER_LINKED", exNoSup.ErrorCode);
-
-        // Product not supplied to branch
-        _repo.ActiveSupplierIdsForBranch.Add(_defaultSupplierId);
-        var unsuppliedId = Guid.NewGuid();
-        _repo.Products.Add(new Product
-        {
-            Id = unsuppliedId,
-            TenantId = "tenant-test-1",
-            ProductCode = "SP-UNSUP",
-            Name = "Unsupplied Product",
-            Status = ProductStatus.Active
-        });
-        var cmdUnsup = new AssignBranchProductsCommand { ProductIds = new List<Guid> { unsuppliedId } };
-        var exUnsup = await Assert.ThrowsAsync<BusinessException>(() =>
-            _service.AssignProductsAsync(_branchId, cmdUnsup));
-        Assert.Equal("PRODUCT_NOT_SUPPLIED_TO_BRANCH", exUnsup.ErrorCode);
-
         // Product inactive
         var inactiveProdId = Guid.NewGuid();
         _repo.Products.Add(new Product
@@ -570,13 +348,6 @@ public class BranchProductManagementTests
             ProductCode = "SP-INACT",
             Name = "Inactive Product",
             Status = ProductStatus.Inactive
-        });
-        _repo.SupplierProducts.Add(new SupplierProduct
-        {
-            Id = Guid.NewGuid(),
-            ProductId = inactiveProdId,
-            SupplierId = _defaultSupplierId,
-            AgreedWholesalePrice = 50000m
         });
         var cmdInact = new AssignBranchProductsCommand { ProductIds = new List<Guid> { inactiveProdId } };
         var exInact = await Assert.ThrowsAsync<BusinessException>(() =>
@@ -607,7 +378,7 @@ public class BranchProductManagementTests
         var masterProd = _repo.Products.First(p => p.Id == _prod1Id);
         masterProd.Status = ProductStatus.Inactive;
         var exInact = await Assert.ThrowsAsync<BusinessException>(() =>
-            _service.UpdateProductAsync(_branchId, _prod1Id, new UpdateBranchProductCommand { Status = "Active" }));
+            _service.UpdateProductAsync(_branchId, _prod1Id, new UpdateBranchProductCommand { Status = "Active", RetailPrice = 100000m }));
         Assert.Equal("PRODUCT_INACTIVE", exInact.ErrorCode);
         masterProd.Status = ProductStatus.Active;
     }
@@ -719,7 +490,6 @@ public class BranchProductManagementTests
         public List<Product> Products { get; } = new();
         public List<BranchProduct> BranchProducts { get; } = new();
         public List<BranchStock> BranchStocks { get; } = new();
-        public List<SupplierProduct> SupplierProducts { get; } = new();
 
         public Task<(IReadOnlyList<BranchProductDto> Items, int TotalCount)> GetPagedBranchProductsAsync(
             Guid branchId,
@@ -737,16 +507,10 @@ public class BranchProductManagementTests
                 var stocks = BranchStocks.Where(s => s.BranchId == bp.BranchId && s.ProductId == bp.ProductId).ToList();
                 var lotSupplierIds = stocks.Where(x => x.SupplierId.HasValue).Select(x => x.SupplierId!.Value).Distinct().ToList();
                 Guid? displaySupplierId = lotSupplierIds.Count == 1 ? lotSupplierIds[0] : null;
-                var spMatches = SupplierProducts.Where(sp => sp.ProductId == bp.ProductId).ToList();
-                SupplierProduct? sp = null;
-                if (displaySupplierId.HasValue)
-                {
-                    sp = spMatches.FirstOrDefault(x => x.SupplierId == displaySupplierId.Value);
-                }
-                else if (lotSupplierIds.Count == 0 && spMatches.Count == 1)
-                {
-                    sp = spMatches[0];
-                }
+                var unitCost = prod?.CostPrice ?? 0m;
+                var totalQty = stocks.Sum(x => x.QuantityOnHand);
+                var totalValue = stocks.Sum(x => x.QuantityOnHand * (x.LandedCostPerUnit > 0 ? x.LandedCostPerUnit : unitCost));
+                var avgCost = totalQty > 0 ? Math.Round(totalValue / totalQty, 2) : unitCost;
 
                 return new BranchProductDto
                 {
@@ -761,18 +525,11 @@ public class BranchProductManagementTests
                     Category = "Lương thực",
                     Unit = prod?.BaseUnit ?? "Gói",
                     RetailPrice = bp.SellingPriceOverride ?? prod?.SellingPrice ?? 0m,
-                    CostPrice = sp != null
-                        ? MT_GRMS.Application.Suppliers.SupplierProductPricing.ResolveEffectivePurchasePrice(
-                            sp.AgreedWholesalePrice,
-                            prod?.CostPrice)
-                        : (prod?.CostPrice ?? 0m),
-                    HasActiveSupplierSource = sp != null,
-                    LostSupplierSource = sp == null,
-                    CurrentStock = stocks.Sum(x => x.QuantityOnHand),
+                    CostPrice = unitCost,
+                    AverageCost = avgCost,
+                    CurrentStock = totalQty,
                     MinStockLevel = prod?.MinStock ?? 0m,
-                    SupplierId = sp?.SupplierId ?? displaySupplierId,
-                    PrimarySupplierName = sp?.Supplier?.Name ?? string.Empty,
-                    MinOrderQuantity = sp != null && sp.MinimumOrderQuantity > 0 ? (int)sp.MinimumOrderQuantity : 0,
+                    SupplierId = displaySupplierId,
                     Status = bp.Status,
                     ShelfLocation = bp.ShelfLocation,
                     AssignedDate = bp.CreatedAt
@@ -905,29 +662,7 @@ public class BranchProductManagementTests
             return Task.FromResult(Branches.FirstOrDefault(b => b.Id == branchId));
         }
 
-        public Task<SupplierProduct?> GetSupplierProductAsync(
-            Guid productId,
-            Guid? supplierId,
-            CancellationToken cancellationToken = default)
-        {
-            var query = SupplierProducts.Where(sp => sp.ProductId == productId).ToList();
-            if (supplierId.HasValue && supplierId.Value != Guid.Empty)
-            {
-                return Task.FromResult(query.FirstOrDefault(sp => sp.SupplierId == supplierId.Value));
-            }
-
-            return Task.FromResult(query.Count == 1 ? query[0] : null);
-        }
-
-        public List<Guid> ActiveSupplierIdsForBranch { get; set; } = new();
         public List<AssignableBranchProductDto> AssignableProducts { get; set; } = new();
-
-        public Task<IReadOnlyList<Guid>> GetActiveSupplierIdsForBranchAsync(
-            Guid branchId,
-            CancellationToken cancellationToken = default)
-        {
-            return Task.FromResult((IReadOnlyList<Guid>)ActiveSupplierIdsForBranch);
-        }
 
         public Task<IReadOnlyList<AssignableBranchProductDto>> GetAssignableProductsForBranchAsync(
             Guid branchId,
@@ -938,31 +673,23 @@ public class BranchProductManagementTests
                 return Task.FromResult((IReadOnlyList<AssignableBranchProductDto>)AssignableProducts);
             }
 
-            // Default: mọi cặp (Product × Supplier) Active đều khả dụng nếu chi nhánh có NCC liên kết
-            var items = SupplierProducts
-                .Where(sp => ActiveSupplierIdsForBranch.Contains(sp.SupplierId))
-                .GroupBy(sp => (sp.ProductId, sp.SupplierId))
-                .Select(g =>
+            var items = Products
+                .Where(p => !p.IsDeleted && p.Status == ProductStatus.Active)
+                .Select(prod =>
                 {
-                    var sp = g.First();
-                    var prod = Products.FirstOrDefault(p => p.Id == sp.ProductId);
                     var existingBp = BranchProducts.FirstOrDefault(bp =>
-                        bp.BranchId == branchId && bp.ProductId == sp.ProductId && !bp.IsDeleted);
-                    var allowed = existingBp?.GetAllowedSupplierIds();
-                    var isAssigned = existingBp != null && (allowed == null || allowed.Contains(sp.SupplierId));
+                        bp.BranchId == branchId && bp.ProductId == prod.Id && !bp.IsDeleted);
                     return new AssignableBranchProductDto
                     {
-                        ProductId = sp.ProductId,
-                        Sku = prod?.ProductCode ?? string.Empty,
-                        Name = prod?.Name ?? string.Empty,
+                        ProductId = prod.Id,
+                        Sku = prod.ProductCode,
+                        Name = prod.Name,
                         CategoryName = "Lương thực",
-                        BaseUoM = prod?.BaseUnit ?? "Cái",
-                        CostPrice = sp.AgreedWholesalePrice > 0 ? sp.AgreedWholesalePrice.Value : (prod?.CostPrice ?? 0m),
-                        Moq = sp.MinimumOrderQuantity > 0 ? sp.MinimumOrderQuantity : 1,
-                        SupplierId = sp.SupplierId,
-                        SupplierCode = sp.Supplier?.Code ?? string.Empty,
-                        SupplierName = sp.Supplier?.Name ?? string.Empty,
-                        IsAlreadyAssigned = isAssigned
+                        BaseUoM = prod.BaseUnit,
+                        CostPrice = prod.CostPrice ?? 0m,
+                        SellingPrice = prod.SellingPrice,
+                        Moq = 1,
+                        IsAlreadyAssigned = existingBp != null
                     };
                 })
                 .ToList();

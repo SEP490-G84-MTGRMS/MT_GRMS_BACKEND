@@ -145,20 +145,4 @@ public record ReviewStocktakeCommand(
     List<ReviewStocktakeLineActionDto>? LineActions = null
 );
 
-public record CreateReturnFromStocktakeLineItemDto(
-    Guid StocktakeLineId,
-    Guid? GoodsReceiptId,
-    Guid? GoodsReceiptLineId,
-    decimal RequestedQty,
-    string? Notes
-);
-
-public record CreateReturnFromStocktakeCommand(
-    Guid GoodsReceiptId,
-    string? ResolutionType, // REDUCE_PAYABLE, REFUND, EXCHANGE, OTHER
-    string? ReasonNotes,
-    string? AttachmentUrl,
-    List<CreateReturnFromStocktakeLineItemDto> Lines,
-    bool AutoSubmit = true
-);
 
