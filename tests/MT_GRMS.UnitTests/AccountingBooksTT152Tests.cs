@@ -446,7 +446,7 @@ public class AccountingBooksTT152Tests
       ReceivedAtUtc = new DateTime(2026, 1, 5, 8, 0, 0, DateTimeKind.Utc),
       InvoiceNo = "HD-NCC-888"
     };
-    grn.Lines.Add(new GoodsReceiptLine
+    grn.Lines.Add(new GoodsReceiptDetail
     {
       Id = Guid.NewGuid(),
       GoodsReceiptId = grn.Id,

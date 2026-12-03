@@ -177,7 +177,7 @@ public class ProductionService : IProductionService
             .Where(bs => bs.TenantId == tenantId && bs.BranchId == branchId && allProductIds.Contains(bs.ProductId) && !bs.IsDeleted)
             .ToListAsync(cancellationToken);
 
-        var orderComponents = new List<ProductionOrderComponent>();
+        var orderComponents = new List<ProductionOrderDetail>();
         decimal totalCost = 0m;
 
         foreach (var comp in requestedComponents)
@@ -228,7 +228,7 @@ public class ProductionService : IProductionService
                 : (compProd.CostPrice ?? comp.FallbackCost ?? 0m);
             totalCost += Math.Round(deductedCost, 2);
 
-            orderComponents.Add(new ProductionOrderComponent
+            orderComponents.Add(new ProductionOrderDetail
             {
                 Id = Guid.NewGuid(),
                 TenantId = tenantId,

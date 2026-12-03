@@ -60,6 +60,18 @@ BEGIN
        AND to_regclass('public.""SupplierDebtHistories""') IS NULL THEN
         ALTER TABLE ""SupplierAPLedgers"" RENAME TO ""SupplierDebtHistories"";
     END IF;
+    IF to_regclass('public.""GoodsReceiptLines""') IS NOT NULL
+       AND to_regclass('public.""GoodsReceiptDetails""') IS NULL THEN
+        ALTER TABLE ""GoodsReceiptLines"" RENAME TO ""GoodsReceiptDetails"";
+    END IF;
+    IF to_regclass('public.""StocktakeLines""') IS NOT NULL
+       AND to_regclass('public.""StocktakeDetails""') IS NULL THEN
+        ALTER TABLE ""StocktakeLines"" RENAME TO ""StocktakeDetails"";
+    END IF;
+    IF to_regclass('public.""ProductionOrderComponents""') IS NOT NULL
+       AND to_regclass('public.""ProductionOrderDetails""') IS NULL THEN
+        ALTER TABLE ""ProductionOrderComponents"" RENAME TO ""ProductionOrderDetails"";
+    END IF;
 END $$;
 ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""GoodsReceiptId"" uuid NULL;");
 
@@ -402,7 +414,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS ""IX_OutboxMessages_TenantId_IdempotencyKey""
                 CREATE UNIQUE INDEX IF NOT EXISTS ""IX_Stocktakes_TenantId_Code"" ON ""Stocktakes"" (""TenantId"", ""Code"");
                 CREATE INDEX IF NOT EXISTS ""IX_Stocktakes_TenantId_BranchId_Status"" ON ""Stocktakes"" (""TenantId"", ""BranchId"", ""Status"");
 
-                CREATE TABLE IF NOT EXISTS ""StocktakeLines"" (
+                CREATE TABLE IF NOT EXISTS ""StocktakeDetails"" (
                     ""Id"" uuid NOT NULL PRIMARY KEY,
                     ""TenantId"" character varying(50) NOT NULL,
                     ""StocktakeId"" uuid NOT NULL REFERENCES ""Stocktakes""(""Id"") ON DELETE CASCADE,
@@ -435,11 +447,11 @@ CREATE UNIQUE INDEX IF NOT EXISTS ""IX_OutboxMessages_TenantId_IdempotencyKey""
                     ""IsDeleted"" boolean NOT NULL DEFAULT false
                 );
 
-                CREATE INDEX IF NOT EXISTS ""IX_StocktakeLines_StocktakeId"" ON ""StocktakeLines"" (""StocktakeId"");
-                CREATE INDEX IF NOT EXISTS ""IX_StocktakeLines_BranchStockId"" ON ""StocktakeLines"" (""BranchStockId"");
-                CREATE INDEX IF NOT EXISTS ""IX_StocktakeLines_ProductId"" ON ""StocktakeLines"" (""ProductId"");
+                CREATE INDEX IF NOT EXISTS ""IX_StocktakeLines_StocktakeId"" ON ""StocktakeDetails"" (""StocktakeId"");
+                CREATE INDEX IF NOT EXISTS ""IX_StocktakeLines_BranchStockId"" ON ""StocktakeDetails"" (""BranchStockId"");
+                CREATE INDEX IF NOT EXISTS ""IX_StocktakeLines_ProductId"" ON ""StocktakeDetails"" (""ProductId"");
             ");
-            logger?.LogInformation("[MT-GRMS] Đã đồng bộ bảng Stocktakes, StocktakeLines và các cột mở rộng BranchStocks/SupplierReturns.");
+            logger?.LogInformation("[MT-GRMS] Đã đồng bộ bảng Stocktakes, StocktakeDetails và các cột mở rộng BranchStocks/SupplierReturns.");
         }
         catch (Exception ex)
         {
@@ -1547,6 +1559,18 @@ BEGIN
        AND to_regclass('public.""SupplierDebtHistories""') IS NULL THEN
         ALTER TABLE ""SupplierAPLedgers"" RENAME TO ""SupplierDebtHistories"";
     END IF;
+    IF to_regclass('public.""GoodsReceiptLines""') IS NOT NULL
+       AND to_regclass('public.""GoodsReceiptDetails""') IS NULL THEN
+        ALTER TABLE ""GoodsReceiptLines"" RENAME TO ""GoodsReceiptDetails"";
+    END IF;
+    IF to_regclass('public.""StocktakeLines""') IS NOT NULL
+       AND to_regclass('public.""StocktakeDetails""') IS NULL THEN
+        ALTER TABLE ""StocktakeLines"" RENAME TO ""StocktakeDetails"";
+    END IF;
+    IF to_regclass('public.""ProductionOrderComponents""') IS NOT NULL
+       AND to_regclass('public.""ProductionOrderDetails""') IS NULL THEN
+        ALTER TABLE ""ProductionOrderComponents"" RENAME TO ""ProductionOrderDetails"";
+    END IF;
 END $$;
 ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""GoodsReceiptId"" uuid NULL;");
                 }
@@ -2328,7 +2352,7 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
                     CreateApOnConfirm = true,
                     Note = isCompleted ? "Nhập trực tiếp đầu kỳ từ NCC" : "Phiếu nháp kiểm hàng buổi chiều"
                 };
-                var line = new GoodsReceiptLine
+                var line = new GoodsReceiptDetail
                 {
                     TenantId = tenantId,
                     GoodsReceiptId = receipt.Id,
@@ -2542,7 +2566,7 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
             {
                 var rawProd = rawByCode[rawCode];
                 var req = Math.Round(perQty * qtyProduced, 3);
-                poOrder.Components.Add(new ProductionOrderComponent
+                poOrder.Components.Add(new ProductionOrderDetail
                 {
                     TenantId = tenantId,
                     ProductionOrderId = poOrder.Id,

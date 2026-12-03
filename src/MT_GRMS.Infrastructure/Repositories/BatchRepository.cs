@@ -67,7 +67,7 @@ public class BatchRepository : IBatchRepository
 
         var stockIds = stocks.Select(s => s.Id).ToList();
 
-        var grnByStockId = await _appContext.GoodsReceiptLines.AsNoTracking()
+        var grnByStockId = await _appContext.GoodsReceiptDetails.AsNoTracking()
             .Where(l => l.BranchStockId != null && stockIds.Contains(l.BranchStockId.Value) && !l.IsDeleted)
             .Select(l => new
             {
@@ -303,7 +303,7 @@ public class BatchRepository : IBatchRepository
                 branchStock.ExpiryDate = null;
             }
 
-            var grnInfo = await _appContext.GoodsReceiptLines.AsNoTracking()
+            var grnInfo = await _appContext.GoodsReceiptDetails.AsNoTracking()
                 .Where(l => l.BranchStockId == branchStock.Id && !l.IsDeleted)
                 .Select(l => new
                 {

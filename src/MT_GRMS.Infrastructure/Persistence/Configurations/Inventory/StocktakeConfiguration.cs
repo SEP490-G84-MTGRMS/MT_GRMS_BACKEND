@@ -38,11 +38,11 @@ public class StocktakeConfiguration : IEntityTypeConfiguration<Stocktake>
     }
 }
 
-public class StocktakeLineConfiguration : IEntityTypeConfiguration<StocktakeLine>
+public class StocktakeDetailConfiguration : IEntityTypeConfiguration<StocktakeDetail>
 {
-    public void Configure(EntityTypeBuilder<StocktakeLine> builder)
+    public void Configure(EntityTypeBuilder<StocktakeDetail> builder)
     {
-        builder.ToTable("StocktakeLines");
+        builder.ToTable("StocktakeDetails");
 
         builder.HasKey(x => x.Id);
 

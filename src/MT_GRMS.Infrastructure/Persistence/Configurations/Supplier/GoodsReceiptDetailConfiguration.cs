@@ -4,11 +4,11 @@ using MT_GRMS.Domain.Entities.Supplier;
 
 namespace MT_GRMS.Infrastructure.Persistence.Configurations.Supplier;
 
-public class GoodsReceiptLineConfiguration : IEntityTypeConfiguration<GoodsReceiptLine>
+public class GoodsReceiptDetailConfiguration : IEntityTypeConfiguration<GoodsReceiptDetail>
 {
-    public void Configure(EntityTypeBuilder<GoodsReceiptLine> builder)
+    public void Configure(EntityTypeBuilder<GoodsReceiptDetail> builder)
     {
-        builder.ToTable("GoodsReceiptLines");
+        builder.ToTable("GoodsReceiptDetails");
 
         builder.HasKey(x => x.Id);
 

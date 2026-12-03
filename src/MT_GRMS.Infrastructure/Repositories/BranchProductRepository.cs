@@ -237,7 +237,7 @@ public class BranchProductRepository : IBranchProductRepository
                                  && branchIds.Contains(bs.BranchId) && ids.Contains(bs.ProductId))
                     .Select(bs => new { bs.BranchId, bs.ProductId })
                     .ToListAsync(cancellationToken);
-                var fromReceipts = await _context.GoodsReceiptLines
+                var fromReceipts = await _context.GoodsReceiptDetails
                     .AsNoTracking()
                     .Where(l => !l.IsDeleted && l.GoodsReceipt != null && !l.GoodsReceipt.IsDeleted
                                 && matchedSupIdSet.Contains(l.GoodsReceipt.SupplierId)
@@ -352,7 +352,7 @@ public class BranchProductRepository : IBranchProductRepository
                 });
 
         // Giá nhập gần nhất (theo ĐVT cơ sở) từ phiếu nhập COMPLETED gần nhất
-        var recentReceiptLines = await _context.GoodsReceiptLines
+        var recentReceiptLines = await _context.GoodsReceiptDetails
             .AsNoTracking()
             .Where(l => !l.IsDeleted
                         && l.GoodsReceipt != null
@@ -594,7 +594,7 @@ public class BranchProductRepository : IBranchProductRepository
             .Select(bs => bs.ProductId)
             .ToListAsync(cancellationToken);
 
-        var fromReceipts = await _context.GoodsReceiptLines
+        var fromReceipts = await _context.GoodsReceiptDetails
             .AsNoTracking()
             .Where(l => !l.IsDeleted && l.GoodsReceipt != null && !l.GoodsReceipt.IsDeleted && supplierIds.Contains(l.GoodsReceipt.SupplierId))
             .Select(l => l.ProductId)
@@ -782,7 +782,7 @@ public class BranchProductRepository : IBranchProductRepository
         Guid productId,
         CancellationToken cancellationToken = default)
     {
-        var line = await _context.GoodsReceiptLines
+        var line = await _context.GoodsReceiptDetails
             .AsNoTracking()
             .Where(l => !l.IsDeleted
                         && l.ProductId == productId

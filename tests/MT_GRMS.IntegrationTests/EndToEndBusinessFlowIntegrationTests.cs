@@ -206,7 +206,7 @@ public class EndToEndBusinessFlowIntegrationTests
             GrandTotal = 1_000_000m,
             PaymentMethod = "AP",
             CreatedAt = testTxDate,
-            Lines = new List<GoodsReceiptLine>
+            Lines = new List<GoodsReceiptDetail>
             {
                 new()
                 {

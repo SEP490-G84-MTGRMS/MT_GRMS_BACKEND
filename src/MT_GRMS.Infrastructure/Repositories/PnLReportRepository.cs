@@ -110,7 +110,7 @@ public class PnLReportRepository : IPnLReportRepository
             .ToDictionaryAsync(p => p.Id, p => p.CostPrice, ct);
 
         // Truy vấn giá nhập bình quân gia quyền theo đơn vị gốc (BaseUnit) đã trừ chiết khấu & cộng VAT đầu vào, lọc đúng chi nhánh
-        var grnQuery = _context.GoodsReceiptLines
+        var grnQuery = _context.GoodsReceiptDetails
             .AsNoTracking()
             .Include(l => l.GoodsReceipt)
             .Include(l => l.Product)

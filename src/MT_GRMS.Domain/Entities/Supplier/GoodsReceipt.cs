@@ -86,5 +86,5 @@ public class GoodsReceipt : ITenantEntity
     [ForeignKey(nameof(RejectedByUserId))]
     public User? RejectedByUser { get; set; }
 
-    public ICollection<GoodsReceiptLine> Lines { get; set; } = new List<GoodsReceiptLine>();
+    public ICollection<GoodsReceiptDetail> Lines { get; set; } = new List<GoodsReceiptDetail>();
 }

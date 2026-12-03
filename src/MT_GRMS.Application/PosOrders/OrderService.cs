@@ -2386,7 +2386,7 @@ public class OrderService : IOrderService
                 Scope = "LOT", ReasonType = "CUSTOMER_RETURN", Status = "DRAFT",
                 StartedAt = DateTime.UtcNow, CreatedByName = exchangeCashierName,
                 Note = $"Hàng lỗi đổi/trả từ đơn {originalOrder.OrderCode}; phiếu {exchangeOrder.OrderCode}. Đã cách ly trong tồn kho.",
-                Lines = damagedReturns.Values.Select(x => new StocktakeLine
+                Lines = damagedReturns.Values.Select(x => new StocktakeDetail
                 {
                     Id = Guid.NewGuid(), TenantId = originalOrder.TenantId,
                     ProductId = x.Stock.ProductId, BranchStockId = x.Stock.Id,

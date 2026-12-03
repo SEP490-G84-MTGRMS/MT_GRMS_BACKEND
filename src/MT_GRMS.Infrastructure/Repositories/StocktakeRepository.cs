@@ -337,7 +337,7 @@ public class StocktakeRepository : GenericRepository<Stocktake>, IStocktakeRepos
         if (!branchStockIds.Any())
             return new Dictionary<Guid, (Guid, Guid, string, Guid)>();
 
-        var grnLines = await _appContext.GoodsReceiptLines.AsNoTracking()
+        var grnLines = await _appContext.GoodsReceiptDetails.AsNoTracking()
             .Include(l => l.GoodsReceipt)
             .Where(l => l.TenantId == tenantId &&
                         l.BranchStockId.HasValue &&

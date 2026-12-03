@@ -468,9 +468,9 @@ public class HouseholdTaxDatabaseIntegrationTests
             Status = "CONFIRMED",
             GrandTotal = 50_000_000m,
             ReceivedAtUtc = new DateTime(2026, 1, 15, 8, 0, 0, DateTimeKind.Utc),
-            Lines = new List<MT_GRMS.Domain.Entities.Supplier.GoodsReceiptLine>
+            Lines = new List<MT_GRMS.Domain.Entities.Supplier.GoodsReceiptDetail>
             {
-                new MT_GRMS.Domain.Entities.Supplier.GoodsReceiptLine
+                new MT_GRMS.Domain.Entities.Supplier.GoodsReceiptDetail
                 {
                     AcceptedQty = 100,
                     DeliveredQty = 100,

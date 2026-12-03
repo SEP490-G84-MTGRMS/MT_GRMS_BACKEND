@@ -71,7 +71,7 @@ internal static class CogsCalculationHelper
     /// <summary>
     /// Returns the raw purchase quantity on a goods receipt line.
     /// </summary>
-    public static decimal GetReceiptLineQuantity(GoodsReceiptLine line)
+    public static decimal GetReceiptLineQuantity(GoodsReceiptDetail line)
     {
         return line.AcceptedQty > 0m
             ? line.AcceptedQty
@@ -81,7 +81,7 @@ internal static class CogsCalculationHelper
     /// <summary>
     /// Returns the goods receipt line quantity converted to the product base unit.
     /// </summary>
-    public static decimal CalculateReceiptBaseQuantity(GoodsReceiptLine line)
+    public static decimal CalculateReceiptBaseQuantity(GoodsReceiptDetail line)
     {
         var qty = GetReceiptLineQuantity(line);
         decimal rate;
@@ -105,7 +105,7 @@ internal static class CogsCalculationHelper
     /// Calculates the actual landed purchase cost of a goods receipt line for a direct-tax
     /// household business: LineAmount - DiscountAllocated + VatAllocated.
     /// </summary>
-    public static decimal CalculateNetReceiptLineCost(GoodsReceiptLine line)
+    public static decimal CalculateNetReceiptLineCost(GoodsReceiptDetail line)
     {
         var qty = GetReceiptLineQuantity(line);
         var grossLineAmt = line.LineAmount > 0m ? line.LineAmount : (line.UnitPrice * qty);

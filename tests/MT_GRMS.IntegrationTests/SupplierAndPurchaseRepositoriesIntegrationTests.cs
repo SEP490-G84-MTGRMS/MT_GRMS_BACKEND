@@ -342,7 +342,7 @@ public class SupplierAndPurchaseRepositoriesIntegrationTests
                 Supplier = supplier,
                 Branch = branch,
                 ReceivedAtUtc = DateTime.UtcNow,
-                Lines = new List<GoodsReceiptLine>
+                Lines = new List<GoodsReceiptDetail>
                 {
                     new()
                     {

@@ -188,7 +188,7 @@ public class InventoryAndStockRepositoriesIntegrationTests
                 Status = "Draft",
                 Scope = "ALL",
                 ReasonType = "PERIODIC",
-                Lines = new List<StocktakeLine>(),
+                Lines = new List<StocktakeDetail>(),
                 CreatedAt = DateTime.UtcNow
             };
             await context.Branches.AddAsync(branch);
@@ -238,7 +238,7 @@ public class InventoryAndStockRepositoriesIntegrationTests
                 BatchCode = "LOT-ST-01",
                 CreatedAt = DateTime.UtcNow
             };
-            var stLine = new StocktakeLine
+            var stLine = new StocktakeDetail
             {
                 Id = Guid.NewGuid(),
                 TenantId = TenantId,
@@ -253,7 +253,7 @@ public class InventoryAndStockRepositoriesIntegrationTests
             };
             await context.Products.AddAsync(prod);
             await context.BranchStocks.AddAsync(bStock);
-            await context.StocktakeLines.AddAsync(stLine);
+            await context.StocktakeDetails.AddAsync(stLine);
             await context.SaveChangesAsync();
 
             // 6. GetDetailDtoByIdAsync

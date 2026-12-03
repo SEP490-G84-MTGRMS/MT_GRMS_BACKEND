@@ -39,11 +39,11 @@ public class ProductionOrderConfiguration : IEntityTypeConfiguration<ProductionO
     }
 }
 
-public class ProductionOrderComponentConfiguration : IEntityTypeConfiguration<ProductionOrderComponent>
+public class ProductionOrderDetailConfiguration : IEntityTypeConfiguration<ProductionOrderDetail>
 {
-    public void Configure(EntityTypeBuilder<ProductionOrderComponent> builder)
+    public void Configure(EntityTypeBuilder<ProductionOrderDetail> builder)
     {
-        builder.ToTable("ProductionOrderComponents");
+        builder.ToTable("ProductionOrderDetails");
 
         builder.HasKey(x => x.Id);
 

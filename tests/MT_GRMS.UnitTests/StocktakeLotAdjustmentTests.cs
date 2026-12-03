@@ -97,7 +97,7 @@ public class StocktakeLotAdjustmentTests
             Code = "KK-TEST-001",
             BranchId = branchId,
             Status = "PENDING_APPROVAL",
-            Lines = new List<StocktakeLine>
+            Lines = new List<StocktakeDetail>
             {
                 new()
                 {
@@ -203,7 +203,7 @@ public class StocktakeLotAdjustmentTests
             Status = "DRAFT",
             Lines =
             [
-                new StocktakeLine
+                new StocktakeDetail
                 {
                     Id = Guid.NewGuid(),
                     BranchStockId = stockId,
@@ -452,7 +452,7 @@ public class StocktakeLotAdjustmentTests
     public void StaticHelpers_EvaluateQuantitiesAndDispositions()
     {
         // Eligible return qty: DamagedQty (when DamagedAction is RETURN_SUPPLIER) + ExpiredQty (when ExpiredAction is RETURN_SUPPLIER)
-        var line1 = new StocktakeLine
+        var line1 = new StocktakeDetail
         {
             DamagedQty = 5m,
             DamagedAction = "RETURN_SUPPLIER",
@@ -463,7 +463,7 @@ public class StocktakeLotAdjustmentTests
         Assert.Equal(8m, StocktakeService.GetLineEligibleReturnQty(line1)); // 5 + 3 = 8
 
         // Write-off qty: DamagedQty (when WRITE_OFF) + ExpiredQty (when WRITE_OFF)
-        var line2 = new StocktakeLine
+        var line2 = new StocktakeDetail
         {
             DamagedQty = 5m,
             DamagedAction = "WRITE_OFF",

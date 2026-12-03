@@ -431,7 +431,7 @@ public class StocktakeServiceFullTests
             TenantId = TenantId,
             BranchId = branchId,
             Status = "NEEDS_RECOUNT",
-            Lines = new List<StocktakeLine>
+            Lines = new List<StocktakeDetail>
             {
                 new()
                 {
@@ -500,7 +500,7 @@ public class StocktakeServiceFullTests
             TenantId = TenantId,
             BranchId = branchId,
             Status = "PENDING_APPROVAL",
-            Lines = new List<StocktakeLine>
+            Lines = new List<StocktakeDetail>
             {
                 new()
                 {
@@ -540,7 +540,7 @@ public class StocktakeServiceFullTests
             QuantityQuarantined = 0
         };
 
-        var line = new StocktakeLine
+        var line = new StocktakeDetail
         {
             Id = Guid.NewGuid(),
             BranchStockId = stockId,
@@ -563,7 +563,7 @@ public class StocktakeServiceFullTests
             TenantId = TenantId,
             BranchId = branchId,
             Status = "PENDING_APPROVAL",
-            Lines = new List<StocktakeLine> { line }
+            Lines = new List<StocktakeDetail> { line }
         };
 
         _mockRepo.Setup(r => r.GetByIdAsync(TenantId, id, It.IsAny<CancellationToken>()))

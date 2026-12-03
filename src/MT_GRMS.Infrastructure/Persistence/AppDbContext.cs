@@ -60,15 +60,15 @@ public partial class AppDbContext : DbContext
     public virtual DbSet<TransferRequestDetail> TransferRequestDetails { get; set; } = null!;
     public virtual DbSet<TransferStatusHistory> TransferStatusHistories { get; set; } = null!;
     public virtual DbSet<Stocktake> Stocktakes { get; set; } = null!;
-    public virtual DbSet<StocktakeLine> StocktakeLines { get; set; } = null!;
+    public virtual DbSet<StocktakeDetail> StocktakeDetails { get; set; } = null!;
     public virtual DbSet<ProductionOrder> ProductionOrders { get; set; } = null!;
-    public virtual DbSet<ProductionOrderComponent> ProductionOrderComponents { get; set; } = null!;
+    public virtual DbSet<ProductionOrderDetail> ProductionOrderDetails { get; set; } = null!;
 
     // 4. Phân hệ Nhà cung cấp & Nhập kho trực tiếp (GRN)
     public virtual DbSet<Domain.Entities.Supplier.Supplier> Suppliers { get; set; } = null!;
     public virtual DbSet<SupplierDebtHistory> SupplierDebtHistories { get; set; } = null!;
     public virtual DbSet<GoodsReceipt> GoodsReceipts { get; set; } = null!;
-    public virtual DbSet<GoodsReceiptLine> GoodsReceiptLines { get; set; } = null!;
+    public virtual DbSet<GoodsReceiptDetail> GoodsReceiptDetails { get; set; } = null!;
     public virtual DbSet<OutboxMessage> OutboxMessages { get; set; } = null!;
     public virtual DbSet<Notification> Notifications { get; set; } = null!;
 

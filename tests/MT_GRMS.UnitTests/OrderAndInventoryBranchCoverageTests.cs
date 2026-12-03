@@ -393,9 +393,9 @@ public class OrderAndInventoryBranchCoverageTests
             TenantId = tenantContext.CurrentTenantId,
             BranchId = branchId,
             Status = "PENDING_APPROVAL",
-            Lines = new List<StocktakeLine>
+            Lines = new List<StocktakeDetail>
             {
-                new StocktakeLine
+                new StocktakeDetail
                 {
                     Id = Guid.NewGuid(),
                     TenantId = tenantContext.CurrentTenantId,

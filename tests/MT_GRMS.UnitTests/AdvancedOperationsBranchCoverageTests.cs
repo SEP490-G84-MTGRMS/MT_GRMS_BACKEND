@@ -574,7 +574,7 @@ public class AdvancedOperationsBranchCoverageTests
             TenantId = "tenant-stk-cov",
             BranchId = Guid.NewGuid(),
             Status = "PENDING_APPROVAL",
-            Lines = new List<StocktakeLine>()
+            Lines = new List<StocktakeDetail>()
         };
         stRepoMock.Setup(r => r.GetByIdAsync("tenant-stk-cov", stId, It.IsAny<CancellationToken>()))
             .ReturnsAsync(pendingStk);
@@ -597,7 +597,7 @@ public class AdvancedOperationsBranchCoverageTests
 
         // 9. ReviewAsync: decision APPROVE with surplus and ConfirmSurplusFound = false -> SURPLUS_CONFIRM_REQUIRED
         pendingStk.Status = "PENDING_APPROVAL";
-        pendingStk.Lines = new List<StocktakeLine>
+        pendingStk.Lines = new List<StocktakeDetail>
         {
             new() { Id = Guid.NewGuid(), SystemQty = 10m, GoodQty = 15m, VarianceQty = 5m }
         };

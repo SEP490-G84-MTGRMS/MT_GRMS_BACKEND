@@ -85,7 +85,7 @@ public class PnLAndTaxCogsAccuracyTests
             Status = "COMPLETED",
             ReceivedAtUtc = now.AddDays(-2),
             GrandTotal = 2_090_000m,
-            Lines = new List<GoodsReceiptLine>
+            Lines = new List<GoodsReceiptDetail>
             {
                 new()
                 {
@@ -114,7 +114,7 @@ public class PnLAndTaxCogsAccuracyTests
             Status = "COMPLETED",
             ReceivedAtUtc = now.AddDays(-2),
             GrandTotal = 5_000_000m,
-            Lines = new List<GoodsReceiptLine>
+            Lines = new List<GoodsReceiptDetail>
             {
                 new()
                 {
@@ -525,7 +525,7 @@ public class PnLAndTaxCogsAccuracyTests
             GrandTotal = 6_000_000m,
             PaymentMethod = "CASH",
             InvoiceNo = null,
-            Lines = new List<GoodsReceiptLine>
+            Lines = new List<GoodsReceiptDetail>
             {
                 new() { Id = Guid.NewGuid(), TenantId = tenant.CurrentTenantId, ProductId = prodId, AcceptedQty = 10m, DeliveredQty = 10m }
             }
@@ -544,7 +544,7 @@ public class PnLAndTaxCogsAccuracyTests
             GrandTotal = 1_000_000m,
             PaymentMethod = "BANK",
             InvoiceNo = "HD-Q2",
-            Lines = new List<GoodsReceiptLine>
+            Lines = new List<GoodsReceiptDetail>
             {
                 new() { Id = Guid.NewGuid(), TenantId = tenant.CurrentTenantId, ProductId = prodId, AcceptedQty = 1m }
             }

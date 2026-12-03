@@ -320,7 +320,7 @@ public class GoodsReceiptService : IGoodsReceiptService
         List<CreateGoodsReceiptLineCommand> commandLines,
         IReadOnlyDictionary<Guid, Product> productsById)
     {
-        var builtLines = new List<GoodsReceiptLine>();
+        var builtLines = new List<GoodsReceiptDetail>();
 
         foreach (var cmd in commandLines)
         {
@@ -345,7 +345,7 @@ public class GoodsReceiptService : IGoodsReceiptService
                 {
                     var qty = Math.Round(batch.AcceptedQty, 3);
                     var lineAmount = Math.Round(qty * unitPrice, 2);
-                    builtLines.Add(new GoodsReceiptLine
+                    builtLines.Add(new GoodsReceiptDetail
                     {
                         Id = Guid.NewGuid(),
                         TenantId = tenantId,
@@ -373,7 +373,7 @@ public class GoodsReceiptService : IGoodsReceiptService
                 var delivered = cmd.DeliveredQty > 0 ? cmd.DeliveredQty : accepted;
                 var lineAmount = Math.Round(accepted * unitPrice, 2);
 
-                builtLines.Add(new GoodsReceiptLine
+                builtLines.Add(new GoodsReceiptDetail
                 {
                     Id = Guid.NewGuid(),
                     TenantId = tenantId,

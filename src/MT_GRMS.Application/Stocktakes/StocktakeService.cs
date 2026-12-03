@@ -97,7 +97,7 @@ public class StocktakeService : IStocktakeService
                 g => g.Key,
                 g => g.First());
 
-        var lines = new List<StocktakeLine>();
+        var lines = new List<StocktakeDetail>();
         foreach (var stock in stocks)
         {
             inputLookup.TryGetValue(stock.Id, out var input);
@@ -120,7 +120,7 @@ public class StocktakeService : IStocktakeService
 
             grnTraces.TryGetValue(stock.Id, out var trace);
 
-            lines.Add(new StocktakeLine
+            lines.Add(new StocktakeDetail
             {
                 TenantId = tenantId,
                 ProductId = stock.ProductId,
@@ -239,7 +239,7 @@ public class StocktakeService : IStocktakeService
 
                     newGrnTraces.TryGetValue(stock.Id, out var trace);
                     var newActual = input.GoodQty + input.DefectiveQty + input.DamagedQty + input.NearExpiryQty + input.ExpiredQty;
-                    var newLine = new StocktakeLine
+                    var newLine = new StocktakeDetail
                     {
                         TenantId = tenantId,
                         StocktakeId = entity.Id,
@@ -456,7 +456,7 @@ public class StocktakeService : IStocktakeService
         return await GetByIdAsync(entity.Id, cancellationToken);
     }
 
-    public static decimal GetLineEligibleReturnQty(StocktakeLine line)
+    public static decimal GetLineEligibleReturnQty(StocktakeDetail line)
     {
         var nearExpiryReturnable = line.NearExpiryAction == "NEAR_EXPIRY_RETURN" ? line.NearExpiryQty : 0m;
         var damagedReturnable = IsReturnDisposition(line.DamagedAction) ? line.DamagedQty : 0m;
@@ -464,7 +464,7 @@ public class StocktakeService : IStocktakeService
         return line.DefectiveQty + nearExpiryReturnable + damagedReturnable + expiredReturnable;
     }
 
-    public static decimal GetLineWriteOffQty(StocktakeLine line)
+    public static decimal GetLineWriteOffQty(StocktakeDetail line)
     {
         var damaged = IsReturnDisposition(line.DamagedAction) ? 0m : line.DamagedQty;
         var expired = IsReturnDisposition(line.ExpiredAction) ? 0m : line.ExpiredQty;

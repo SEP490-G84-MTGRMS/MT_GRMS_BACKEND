@@ -151,7 +151,7 @@ public class Circular152TaxExportServiceTests
             ReceivedAtUtc = new DateTime(2026, 1, 10, 9, 0, 0, DateTimeKind.Utc),
             GrandTotal = 800000m
         };
-        receipt1.Lines.Add(new GoodsReceiptLine
+        receipt1.Lines.Add(new GoodsReceiptDetail
         {
             Id = Guid.NewGuid(),
             GoodsReceiptId = receipt1.Id,
@@ -171,7 +171,7 @@ public class Circular152TaxExportServiceTests
             ReceivedAtUtc = new DateTime(2026, 4, 12, 9, 0, 0, DateTimeKind.Utc),
             GrandTotal = 1600000m
         };
-        receipt2.Lines.Add(new GoodsReceiptLine
+        receipt2.Lines.Add(new GoodsReceiptDetail
         {
             Id = Guid.NewGuid(),
             GoodsReceiptId = receipt2.Id,
@@ -816,7 +816,7 @@ public class Circular152TaxExportServiceTests
             ReceivedAtUtc = new DateTime(2026, 1, 10, 9, 0, 0, DateTimeKind.Utc),
             GrandTotal = 800000m
         };
-        receiptQ1.Lines.Add(new GoodsReceiptLine { Id = Guid.NewGuid(), GoodsReceiptId = receiptQ1.Id, ProductId = product.Id, AcceptedQty = 100m, DeliveredQty = 100m });
+        receiptQ1.Lines.Add(new GoodsReceiptDetail { Id = Guid.NewGuid(), GoodsReceiptId = receiptQ1.Id, ProductId = product.Id, AcceptedQty = 100m, DeliveredQty = 100m });
         tenantDb.GoodsReceipts.Add(receiptQ1);
 
         var orderQ1 = new Order
