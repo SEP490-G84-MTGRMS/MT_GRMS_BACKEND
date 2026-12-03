@@ -40,7 +40,7 @@ public class SupplierManagementTests
     private class FakeSupplierRepository : ISupplierRepository
     {
         public List<Supplier> Suppliers { get; } = new();
-        public List<SupplierAPLedger> Ledgers { get; } = new();
+        public List<SupplierDebtHistory> Ledgers { get; } = new();
 
         public Task AddAsync(Supplier entity, CancellationToken cancellationToken = default)
         {
@@ -154,18 +154,18 @@ public class SupplierManagementTests
             return Task.FromResult(Ledgers.Any(l => l.SupplierId == supplierId && l.DocType == docType));
         }
 
-        public Task<SupplierAPLedger?> GetLedgerByIdempotencyKeyAsync(string idempotencyKey, CancellationToken cancellationToken = default)
+        public Task<SupplierDebtHistory?> GetLedgerByIdempotencyKeyAsync(string idempotencyKey, CancellationToken cancellationToken = default)
         {
             return Task.FromResult(Ledgers.FirstOrDefault(l => l.IdempotencyKey == idempotencyKey));
         }
 
-        public Task AddLedgerAsync(SupplierAPLedger ledger, CancellationToken cancellationToken = default)
+        public Task AddLedgerAsync(SupplierDebtHistory ledger, CancellationToken cancellationToken = default)
         {
             Ledgers.Add(ledger);
             return Task.CompletedTask;
         }
 
-        public Task<(IReadOnlyList<SupplierAPLedger> Items, int TotalCount)> GetPagedLedgerAsync(
+        public Task<(IReadOnlyList<SupplierDebtHistory> Items, int TotalCount)> GetPagedLedgerAsync(
             Guid supplierId,
             DateTime? fromDate,
             DateTime? toDate,
@@ -181,7 +181,7 @@ public class SupplierManagementTests
 
             var list = query.OrderByDescending(l => l.TransactionDate).ToList();
             var paged = list.Skip((pageIndex - 1) * pageSize).Take(pageSize).ToList();
-            return Task.FromResult(((IReadOnlyList<SupplierAPLedger>)paged, list.Count));
+            return Task.FromResult(((IReadOnlyList<SupplierDebtHistory>)paged, list.Count));
         }
 
         public Task<int> CountLedgersByDocNoPrefixAsync(string docNoPrefix, CancellationToken cancellationToken = default)
@@ -191,9 +191,9 @@ public class SupplierManagementTests
 
         public Dictionary<string, DateTime?> ConfirmedGrnDueDates { get; } = new(StringComparer.OrdinalIgnoreCase);
 
-        public Task<IReadOnlyList<SupplierAPLedger>> GetAllLedgersForSupplierAsync(Guid supplierId, CancellationToken cancellationToken = default)
+        public Task<IReadOnlyList<SupplierDebtHistory>> GetAllLedgersForSupplierAsync(Guid supplierId, CancellationToken cancellationToken = default)
         {
-            IReadOnlyList<SupplierAPLedger> list = Ledgers
+            IReadOnlyList<SupplierDebtHistory> list = Ledgers
                 .Where(l => l.SupplierId == supplierId)
                 .OrderBy(l => l.TransactionDate)
                 .ThenBy(l => l.CreatedAt)
@@ -378,7 +378,7 @@ public class SupplierManagementTests
         await repo.AddAsync(supplier);
 
         // Đã từng phát sinh hóa đơn dịch vụ
-        await repo.AddLedgerAsync(new SupplierAPLedger
+        await repo.AddLedgerAsync(new SupplierDebtHistory
         {
             SupplierId = supplierId,
             DocType = APDocType.ServiceInvoice,
@@ -587,7 +587,7 @@ public class SupplierManagementTests
         await repo.AddAsync(supplier);
 
         // Đã có transaction trước đó
-        await repo.AddLedgerAsync(new SupplierAPLedger
+        await repo.AddLedgerAsync(new SupplierDebtHistory
         {
             Id = Guid.NewGuid(),
             SupplierId = supplier.Id,
@@ -1188,7 +1188,7 @@ public class SupplierManagementTests
 
         // 4. Ledger history > 0: BusinessException
         supp.CurrentDebt = 0m;
-        await repo.AddLedgerAsync(new SupplierAPLedger
+        await repo.AddLedgerAsync(new SupplierDebtHistory
         {
             Id = Guid.NewGuid(),
             SupplierId = suppId,
@@ -1238,7 +1238,7 @@ public class SupplierManagementTests
         Assert.Equal(500_000m, summary.OverdueDebt);
 
         // 2. GetAPLedgerAsync
-        await repo.AddLedgerAsync(new SupplierAPLedger
+        await repo.AddLedgerAsync(new SupplierDebtHistory
         {
             Id = Guid.NewGuid(),
             SupplierId = suppId,
@@ -1247,7 +1247,7 @@ public class SupplierManagementTests
             DocNo = "INV-001",
             Amount = 1_000_000m
         });
-        await repo.AddLedgerAsync(new SupplierAPLedger
+        await repo.AddLedgerAsync(new SupplierDebtHistory
         {
             Id = Guid.NewGuid(),
             SupplierId = suppId,
@@ -1315,7 +1315,7 @@ public class SupplierManagementTests
         await repo.AddAsync(supplier);
 
         // Add PurchaseInvoice ledger
-        repo.Ledgers.Add(new SupplierAPLedger
+        repo.Ledgers.Add(new SupplierDebtHistory
         {
             Id = Guid.NewGuid(),
             SupplierId = suppId,
@@ -1426,7 +1426,7 @@ public class SupplierManagementTests
         // GRN-CURR: tx 2 days ago + term 10 -> due in 8 days -> Current (5M)
         repo.ConfirmedGrnDueDates["GRN-1-30"] = today.AddDays(-15);
 
-        await repo.AddLedgerAsync(new SupplierAPLedger
+        await repo.AddLedgerAsync(new SupplierDebtHistory
         {
             Id = Guid.NewGuid(),
             SupplierId = supplier.Id,
@@ -1438,7 +1438,7 @@ public class SupplierManagementTests
             BalanceAfter = 1_000_000m,
             IdempotencyKey = "GRN-OVER90"
         });
-        await repo.AddLedgerAsync(new SupplierAPLedger
+        await repo.AddLedgerAsync(new SupplierDebtHistory
         {
             Id = Guid.NewGuid(),
             SupplierId = supplier.Id,
@@ -1450,7 +1450,7 @@ public class SupplierManagementTests
             BalanceAfter = 3_000_000m,
             IdempotencyKey = "GRN-61-90"
         });
-        await repo.AddLedgerAsync(new SupplierAPLedger
+        await repo.AddLedgerAsync(new SupplierDebtHistory
         {
             Id = Guid.NewGuid(),
             SupplierId = supplier.Id,
@@ -1462,7 +1462,7 @@ public class SupplierManagementTests
             BalanceAfter = 6_000_000m,
             IdempotencyKey = "GRN-31-60"
         });
-        await repo.AddLedgerAsync(new SupplierAPLedger
+        await repo.AddLedgerAsync(new SupplierDebtHistory
         {
             Id = Guid.NewGuid(),
             SupplierId = supplier.Id,
@@ -1474,7 +1474,7 @@ public class SupplierManagementTests
             BalanceAfter = 10_000_000m,
             IdempotencyKey = "GRN-1-30"
         });
-        await repo.AddLedgerAsync(new SupplierAPLedger
+        await repo.AddLedgerAsync(new SupplierDebtHistory
         {
             Id = Guid.NewGuid(),
             SupplierId = supplier.Id,
@@ -1522,7 +1522,7 @@ public class SupplierManagementTests
         await repo.AddAsync(supplier);
 
         // Oldest invoice: overdue 45 days (3M)
-        await repo.AddLedgerAsync(new SupplierAPLedger
+        await repo.AddLedgerAsync(new SupplierDebtHistory
         {
             Id = Guid.NewGuid(),
             SupplierId = supplier.Id,
@@ -1535,7 +1535,7 @@ public class SupplierManagementTests
             IdempotencyKey = "GRN-OLD"
         });
         // Newer invoice: current (2M)
-        await repo.AddLedgerAsync(new SupplierAPLedger
+        await repo.AddLedgerAsync(new SupplierDebtHistory
         {
             Id = Guid.NewGuid(),
             SupplierId = supplier.Id,

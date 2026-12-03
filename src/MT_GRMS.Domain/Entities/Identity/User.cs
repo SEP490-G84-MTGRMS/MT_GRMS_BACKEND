@@ -109,25 +109,3 @@ public class User : IAuditableEntity, ISoftDeletable
     // Navigations
     public ICollection<TenantUser> TenantUsers { get; set; } = new List<TenantUser>();
 }
-
-public class Role : ITenantEntity
-{
-    [Key]
-    public Guid Id { get; set; } = Uuid7.NewGuid();
-
-    [Required, MaxLength(50)]
-    public string TenantId { get; set; } = string.Empty;
-
-    [Required, MaxLength(100)]
-    public string RoleName { get; set; } = string.Empty;
-
-    [MaxLength(500)]
-    public string Description { get; set; } = string.Empty;
-
-    public string PermissionsJson { get; set; } = "[]";
-
-    public Guid? CreatedBy { get; set; }
-    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
-    public DateTime? UpdatedAt { get; set; }
-    public bool IsDeleted { get; set; } = false;
-}

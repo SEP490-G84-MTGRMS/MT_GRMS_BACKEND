@@ -241,7 +241,7 @@ public class EndToEndBusinessFlowIntegrationTests
         };
 
         // Ghi nhận công nợ nhà cung cấp AP Ledger
-        var supplierDebt = new SupplierAPLedger
+        var supplierDebt = new SupplierDebtHistory
         {
             Id = Guid.NewGuid(),
             SupplierId = supplierId,
@@ -258,7 +258,7 @@ public class EndToEndBusinessFlowIntegrationTests
 
         context.GoodsReceipts.Add(receipt);
         context.BranchStocks.Add(branchStock);
-        context.SupplierAPLedgers.Add(supplierDebt);
+        context.SupplierDebtHistories.Add(supplierDebt);
         await context.SaveChangesAsync();
 
         // Kiểm tra xác nhận Bước 1

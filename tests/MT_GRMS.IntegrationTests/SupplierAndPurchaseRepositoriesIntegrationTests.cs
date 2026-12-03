@@ -113,7 +113,7 @@ public class SupplierAndPurchaseRepositoriesIntegrationTests
             Assert.NotEmpty(contactSuggestions.ContactPersons);
 
             // 6. Ledger methods
-            var ledger = new SupplierAPLedger
+            var ledger = new SupplierDebtHistory
             {
                 Id = Guid.NewGuid(),
                 TenantId = TenantId,
@@ -466,7 +466,7 @@ public class SupplierAndPurchaseRepositoriesIntegrationTests
             var fetchedSup = await repo.GetSupplierByIdAsync(TenantId, supplier.Id);
             Assert.NotNull(fetchedSup);
 
-            var supLedger = new SupplierAPLedger
+            var supLedger = new SupplierDebtHistory
             {
                 Id = Guid.NewGuid(),
                 TenantId = TenantId,

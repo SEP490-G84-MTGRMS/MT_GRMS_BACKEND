@@ -17,7 +17,6 @@ public enum APDocType
 {
     PurchaseInvoice = 1,
     ServiceInvoice = 2,
-    PaymentVoucher = 3,
-    ReturnAdjustment = 4
+    PaymentVoucher = 3
 }
 

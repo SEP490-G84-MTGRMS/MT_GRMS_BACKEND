@@ -284,9 +284,9 @@ public class GoodsReceiptRepository : IGoodsReceiptRepository
             .FirstOrDefaultAsync(s => s.Id == supplierId && s.TenantId == tenantId && !s.IsDeleted, cancellationToken);
     }
 
-    public async Task AddSupplierLedgerAsync(SupplierAPLedger ledger, CancellationToken cancellationToken = default)
+    public async Task AddSupplierLedgerAsync(SupplierDebtHistory ledger, CancellationToken cancellationToken = default)
     {
-        await _context.SupplierAPLedgers.AddAsync(ledger, cancellationToken);
+        await _context.SupplierDebtHistories.AddAsync(ledger, cancellationToken);
     }
 
     public async Task<bool> UserExistsAsync(string userId, CancellationToken cancellationToken = default)

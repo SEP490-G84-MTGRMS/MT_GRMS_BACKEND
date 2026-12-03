@@ -94,6 +94,19 @@ public class BatchRepositoryMappingBranchTests
         {
             [supplierId] = new() { Id = supplierId, Name = "Supplier mapped" }
         };
+        var stock = new BranchStock
+        {
+            Id = Guid.NewGuid(),
+            ProductId = productId,
+            BranchId = branchId,
+            SupplierId = supplierId,
+            BatchCode = "LOT-EXPIRED",
+            ExpiryDate = now.AddDays(-1),
+            QuantityOnHand = 8,
+            QuantityReserved = 1,
+            QuantityQuarantined = 1,
+            LandedCostPerUnit = 0
+        };
         var expired = Map(stock, products, branches, suppliers, now, true, 20, 4, 3, "Unknown unit");
         Assert.Equal("Expired", expired.Status);
         Assert.Equal(0, expired.QtyAvailable);

@@ -91,5 +91,5 @@ public class Supplier : ITenantEntity
     public DateTime? UpdatedAt { get; set; }
     public bool IsDeleted { get; set; } = false;
 
-    public ICollection<SupplierAPLedger> APLedgers { get; set; } = new List<SupplierAPLedger>();
+    public ICollection<SupplierDebtHistory> DebtHistories { get; set; } = new List<SupplierDebtHistory>();
 }

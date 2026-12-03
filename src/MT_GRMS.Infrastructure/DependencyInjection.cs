@@ -121,8 +121,6 @@ public static class DependencyInjection
         services.AddScoped<ISubscriptionPlanRepository, SubscriptionPlanRepository>();
         services.AddScoped<TenantSubscriptionService>();
         services.AddScoped<ITenantRepository, TenantRepository>();
-        services.AddScoped<IMasterProductRepository, MasterProductRepository>();
-        services.AddScoped<Application.Admin.Services.IMasterCatalogExcelService, Services.MasterCatalogExcelService>();
         services.AddScoped<Application.Admin.Services.IPlatformSettingService, Services.PlatformSettingService>();
 
         // Đăng ký dịch vụ máy in nhiệt hóa đơn POS-58 (khổ in 43mm siêu thị mini)

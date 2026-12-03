@@ -245,7 +245,7 @@ public class GoodsReceiptTests
         public List<Branch> Branches { get; } = new();
         public List<Product> Products { get; } = new();
         public List<BranchStock> BranchStocks { get; } = new();
-        public List<SupplierAPLedger> Ledgers { get; } = new();
+        public List<SupplierDebtHistory> Ledgers { get; } = new();
         public List<(Guid BranchId, Guid ProductId)> EnsuredBranchProducts { get; } = new();
 
         public Task<PagedResult<GoodsReceiptDto>> GetPagedAsync(string tenantId, GoodsReceiptFilterQuery query, CancellationToken cancellationToken = default)
@@ -329,7 +329,7 @@ public class GoodsReceiptTests
             return Task.FromResult(Suppliers.FirstOrDefault(s => s.Id == supplierId && !s.IsDeleted));
         }
 
-        public Task AddSupplierLedgerAsync(SupplierAPLedger ledger, CancellationToken cancellationToken = default)
+        public Task AddSupplierLedgerAsync(SupplierDebtHistory ledger, CancellationToken cancellationToken = default)
         {
             Ledgers.Add(ledger);
             return Task.CompletedTask;

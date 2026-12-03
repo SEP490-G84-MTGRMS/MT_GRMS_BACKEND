@@ -162,14 +162,14 @@ public class SupplierAPLedgerDto
 {
     public Guid Id { get; set; }
     public Guid SupplierId { get; set; }
+    public Guid? GoodsReceiptId { get; set; }
     public DateTime TransactionDate { get; set; }
     public APDocType DocType { get; set; }
     public string DocTypeName => DocType switch
     {
-        APDocType.PurchaseInvoice => "Hóa đơn mua hàng",
+        APDocType.PurchaseInvoice => "Nhập hàng",
         APDocType.ServiceInvoice => "Hóa đơn dịch vụ",
-        APDocType.PaymentVoucher => "Phiếu chi",
-        APDocType.ReturnAdjustment => "Điều chỉnh công nợ",
+        APDocType.PaymentVoucher => "Phiếu chi trả nợ",
         _ => "Khác"
     };
     public string DocNo { get; set; } = string.Empty;
@@ -187,6 +187,7 @@ public class SupplierAPLedgerDto
 public class RecordAPTransactionCommand
 {
     public Guid SupplierId { get; set; }
+    public Guid? GoodsReceiptId { get; set; }
     public DateTime? TransactionDate { get; set; }
     public APDocType DocType { get; set; } = APDocType.PurchaseInvoice;
     public string DocNo { get; set; } = string.Empty;

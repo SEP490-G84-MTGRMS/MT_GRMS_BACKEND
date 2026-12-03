@@ -50,8 +50,6 @@ public partial class AppDbContext : DbContext
     public virtual DbSet<BranchProduct> BranchProducts { get; set; } = null!;
     public virtual DbSet<BranchProductUnitPrice> BranchProductUnitPrices { get; set; } = null!;
     public virtual DbSet<ProductPriceHistory> ProductPriceHistories { get; set; } = null!;
-    public virtual DbSet<MasterProduct> MasterProducts { get; set; } = null!;
-    public virtual DbSet<MasterProductUnit> MasterProductUnits { get; set; } = null!;
 
     // 3. Phân hệ Chi nhánh, Kho & Điều chuyển (tồn theo lô)
     public virtual DbSet<Branch> Branches { get; set; } = null!;
@@ -70,7 +68,7 @@ public partial class AppDbContext : DbContext
 
     // 4. Phân hệ Nhà cung cấp & Nhập kho trực tiếp (GRN)
     public virtual DbSet<Domain.Entities.Supplier.Supplier> Suppliers { get; set; } = null!;
-    public virtual DbSet<SupplierAPLedger> SupplierAPLedgers { get; set; } = null!;
+    public virtual DbSet<SupplierDebtHistory> SupplierDebtHistories { get; set; } = null!;
     public virtual DbSet<GoodsReceipt> GoodsReceipts { get; set; } = null!;
     public virtual DbSet<GoodsReceiptLine> GoodsReceiptLines { get; set; } = null!;
     public virtual DbSet<OutboxMessage> OutboxMessages { get; set; } = null!;

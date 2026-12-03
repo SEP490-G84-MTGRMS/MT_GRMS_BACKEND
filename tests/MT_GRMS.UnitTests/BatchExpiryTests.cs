@@ -81,11 +81,6 @@ public class BatchExpiryTests
         public Task<BranchStock?> GetBranchStockForUpdateAsync(string tenantId, Guid id, CancellationToken cancellationToken = default)
             => Task.FromResult<BranchStock?>(null);
 
-        public Task<Batch> AddBatchAsync(Batch batch, CancellationToken cancellationToken = default)
-        {
-            return Task.FromResult(batch);
-        }
-
         public Task<IReadOnlyList<ExpiryAlertDto>> GetNearExpiryBatchesAsync(string tenantId, int daysThreshold, Guid? branchId, CancellationToken cancellationToken = default)
         {
             IReadOnlyList<ExpiryAlertDto> list = new List<ExpiryAlertDto>

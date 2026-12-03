@@ -500,9 +500,10 @@ public class SupplierService : ISupplierService
                 resolvedCreatorName = await ResolveCurrentActorDisplayNameAsync(token);
             }
 
-            var ledger = new SupplierAPLedger
+            var ledger = new SupplierDebtHistory
             {
                 SupplierId = command.SupplierId,
+                GoodsReceiptId = command.GoodsReceiptId,
                 TransactionDate = command.TransactionDate ?? DateTime.UtcNow,
                 DocType = command.DocType,
                 DocNo = docNo,
@@ -603,10 +604,11 @@ public class SupplierService : ISupplierService
         return $"{prefix}{(count + 1):D4}";
     }
 
-    private static SupplierAPLedgerDto MapLedgerDto(SupplierAPLedger ledger) => new()
+    private static SupplierAPLedgerDto MapLedgerDto(SupplierDebtHistory ledger) => new()
     {
         Id = ledger.Id,
         SupplierId = ledger.SupplierId,
+        GoodsReceiptId = ledger.GoodsReceiptId,
         TransactionDate = ledger.TransactionDate,
         DocType = ledger.DocType,
         DocNo = ledger.DocNo,
@@ -653,7 +655,7 @@ public class SupplierService : ISupplierService
 
     private async Task<SupplierApAgingDto> ComputeAgingForSupplierAsync(
         Supplier supplier,
-        SupplierAPLedger? pendingLedger,
+        SupplierDebtHistory? pendingLedger,
         CancellationToken cancellationToken)
     {
         if (supplier.CurrentDebt <= 0)
@@ -699,7 +701,7 @@ public class SupplierService : ISupplierService
     internal static SupplierApAgingDto CalculateAgingBuckets(
         decimal currentDebt,
         int paymentTermDays,
-        IEnumerable<SupplierAPLedger> ledgers,
+        IEnumerable<SupplierDebtHistory> ledgers,
         IReadOnlyDictionary<string, DateTime?> grnDueDates,
         DateTime asOfDateUtc)
     {

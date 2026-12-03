@@ -228,22 +228,22 @@ public class SupplierRepository : GenericRepository<Supplier>, ISupplierReposito
 
     public async Task<bool> HasLedgerTransactionsAsync(Guid supplierId, APDocType docType, CancellationToken cancellationToken = default)
     {
-        return await _context.SupplierAPLedgers
+        return await _context.SupplierDebtHistories
             .AnyAsync(l => l.SupplierId == supplierId && l.DocType == docType, cancellationToken);
     }
 
-    public async Task<SupplierAPLedger?> GetLedgerByIdempotencyKeyAsync(string idempotencyKey, CancellationToken cancellationToken = default)
+    public async Task<SupplierDebtHistory?> GetLedgerByIdempotencyKeyAsync(string idempotencyKey, CancellationToken cancellationToken = default)
     {
-        return await _context.SupplierAPLedgers
+        return await _context.SupplierDebtHistories
             .FirstOrDefaultAsync(l => l.IdempotencyKey == idempotencyKey, cancellationToken);
     }
 
-    public async Task AddLedgerAsync(SupplierAPLedger ledger, CancellationToken cancellationToken = default)
+    public async Task AddLedgerAsync(SupplierDebtHistory ledger, CancellationToken cancellationToken = default)
     {
-        await _context.SupplierAPLedgers.AddAsync(ledger, cancellationToken);
+        await _context.SupplierDebtHistories.AddAsync(ledger, cancellationToken);
     }
 
-    public async Task<(IReadOnlyList<SupplierAPLedger> Items, int TotalCount)> GetPagedLedgerAsync(
+    public async Task<(IReadOnlyList<SupplierDebtHistory> Items, int TotalCount)> GetPagedLedgerAsync(
         Guid supplierId,
         DateTime? fromDate,
         DateTime? toDate,
@@ -252,7 +252,7 @@ public class SupplierRepository : GenericRepository<Supplier>, ISupplierReposito
         CancellationToken cancellationToken = default,
         APDocType? docType = null)
     {
-        var query = _context.SupplierAPLedgers
+        var query = _context.SupplierDebtHistories
             .Where(l => l.SupplierId == supplierId)
             .AsNoTracking();
 
@@ -288,16 +288,16 @@ public class SupplierRepository : GenericRepository<Supplier>, ISupplierReposito
 
     public async Task<int> CountLedgersByDocNoPrefixAsync(string docNoPrefix, CancellationToken cancellationToken = default)
     {
-        return await _context.SupplierAPLedgers
+        return await _context.SupplierDebtHistories
             .AsNoTracking()
             .CountAsync(l => l.DocNo.StartsWith(docNoPrefix), cancellationToken);
     }
 
-    public async Task<IReadOnlyList<SupplierAPLedger>> GetAllLedgersForSupplierAsync(
+    public async Task<IReadOnlyList<SupplierDebtHistory>> GetAllLedgersForSupplierAsync(
         Guid supplierId,
         CancellationToken cancellationToken = default)
     {
-        return await _context.SupplierAPLedgers
+        return await _context.SupplierDebtHistories
             .Where(l => l.SupplierId == supplierId)
             .AsNoTracking()
             .OrderBy(l => l.TransactionDate)

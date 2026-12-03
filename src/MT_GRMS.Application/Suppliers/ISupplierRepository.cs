@@ -38,9 +38,9 @@ public interface ISupplierRepository : IRepository<Supplier>
         CancellationToken cancellationToken = default);
 
     Task<bool> HasLedgerTransactionsAsync(Guid supplierId, APDocType docType, CancellationToken cancellationToken = default);
-    Task<SupplierAPLedger?> GetLedgerByIdempotencyKeyAsync(string idempotencyKey, CancellationToken cancellationToken = default);
-    Task AddLedgerAsync(SupplierAPLedger ledger, CancellationToken cancellationToken = default);
-    Task<(IReadOnlyList<SupplierAPLedger> Items, int TotalCount)> GetPagedLedgerAsync(
+    Task<SupplierDebtHistory?> GetLedgerByIdempotencyKeyAsync(string idempotencyKey, CancellationToken cancellationToken = default);
+    Task AddLedgerAsync(SupplierDebtHistory ledger, CancellationToken cancellationToken = default);
+    Task<(IReadOnlyList<SupplierDebtHistory> Items, int TotalCount)> GetPagedLedgerAsync(
         Guid supplierId,
         DateTime? fromDate,
         DateTime? toDate,
@@ -51,10 +51,10 @@ public interface ISupplierRepository : IRepository<Supplier>
 
     Task<int> CountLedgersByDocNoPrefixAsync(string docNoPrefix, CancellationToken cancellationToken = default);
 
-    Task<IReadOnlyList<SupplierAPLedger>> GetAllLedgersForSupplierAsync(
+    Task<IReadOnlyList<SupplierDebtHistory>> GetAllLedgersForSupplierAsync(
         Guid supplierId,
         CancellationToken cancellationToken = default)
-        => Task.FromResult<IReadOnlyList<SupplierAPLedger>>(Array.Empty<SupplierAPLedger>());
+        => Task.FromResult<IReadOnlyList<SupplierDebtHistory>>(Array.Empty<SupplierDebtHistory>());
 
     Task<IReadOnlyDictionary<string, DateTime?>> GetConfirmedGrnDueDatesByCodesAsync(
         Guid supplierId,

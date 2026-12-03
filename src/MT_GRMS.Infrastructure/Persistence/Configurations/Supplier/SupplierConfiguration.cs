@@ -44,7 +44,7 @@ public class SupplierConfiguration : IEntityTypeConfiguration<Domain.Entities.Su
         builder.HasIndex(x => new { x.TenantId, x.Status });
 
         // Relationships
-        builder.HasMany(x => x.APLedgers)
+        builder.HasMany(x => x.DebtHistories)
             .WithOne(a => a.Supplier)
             .HasForeignKey(a => a.SupplierId)
             .OnDelete(DeleteBehavior.Cascade);

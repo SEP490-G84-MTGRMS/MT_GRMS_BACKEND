@@ -72,24 +72,6 @@ public class ProductsController : BaseApiController
     }
 
     /// <summary>
-    /// Tra cứu sản phẩm mẫu từ Thư viện Toàn cầu (Global Master Catalog) theo mã vạch phục vụ Auto-fill khi Onboard
-    /// </summary>
-    [HttpGet("lookup-master")]
-    public async Task<IActionResult> LookupMaster(
-        [FromQuery] string barcode,
-        [FromServices] IMasterCatalogService masterCatalogService,
-        CancellationToken cancellationToken)
-    {
-        if (string.IsNullOrWhiteSpace(barcode))
-        {
-            return Ok(ApiResponse<MasterProductSuggestionDto?>.Ok(null));
-        }
-
-        var suggestion = await masterCatalogService.LookupByBarcodeAsync(barcode, cancellationToken);
-        return Ok(ApiResponse<MasterProductSuggestionDto?>.Ok(suggestion));
-    }
-
-    /// <summary>
     /// Tạo mới một sản phẩm
     /// </summary>
     [HttpPost]

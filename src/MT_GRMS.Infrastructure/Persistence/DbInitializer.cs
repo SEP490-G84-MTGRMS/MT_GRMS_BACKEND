@@ -52,6 +52,16 @@ public static class DbInitializer
         await context.Database.ExecuteSqlRawAsync(Migrations.AddProductImageUrlsJson.UpSql);
         await context.Database.ExecuteSqlRawAsync(Migrations.AddBranchProductProcessedPrice.UpSql);
         await context.Database.ExecuteSqlRawAsync(@"DROP TABLE IF EXISTS ""TenantMedia"";");
+        await context.Database.ExecuteSqlRawAsync(@"DROP TABLE IF EXISTS ""MasterProductUnits""; DROP TABLE IF EXISTS ""MasterProducts"";");
+        await context.Database.ExecuteSqlRawAsync(@"
+DO $$
+BEGIN
+    IF to_regclass('public.""SupplierAPLedgers""') IS NOT NULL
+       AND to_regclass('public.""SupplierDebtHistories""') IS NULL THEN
+        ALTER TABLE ""SupplierAPLedgers"" RENAME TO ""SupplierDebtHistories"";
+    END IF;
+END $$;
+ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""GoodsReceiptId"" uuid NULL;");
 
         await EnsureMissingModelSchemaAsync(context, logger);
         await SyncMissingColumnsAsync(context, logger);
@@ -1593,6 +1603,16 @@ END $$;
                     await context.Database.ExecuteSqlRawAsync(Migrations.AddProductImageUrlsJson.UpSql);
                     await context.Database.ExecuteSqlRawAsync(Migrations.AddBranchProductProcessedPrice.UpSql);
         await context.Database.ExecuteSqlRawAsync(@"DROP TABLE IF EXISTS ""TenantMedia"";");
+        await context.Database.ExecuteSqlRawAsync(@"DROP TABLE IF EXISTS ""MasterProductUnits""; DROP TABLE IF EXISTS ""MasterProducts"";");
+        await context.Database.ExecuteSqlRawAsync(@"
+DO $$
+BEGIN
+    IF to_regclass('public.""SupplierAPLedgers""') IS NOT NULL
+       AND to_regclass('public.""SupplierDebtHistories""') IS NULL THEN
+        ALTER TABLE ""SupplierAPLedgers"" RENAME TO ""SupplierDebtHistories"";
+    END IF;
+END $$;
+ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""GoodsReceiptId"" uuid NULL;");
                 }
                 catch (Exception ex)
                 {
@@ -2411,10 +2431,11 @@ END $$;
                     if (receipt.PaymentMethod == "AP")
                     {
                         supplierB.CurrentDebt += lineAmount;
-                        db.SupplierAPLedgers.Add(new SupplierAPLedger
+                        db.SupplierDebtHistories.Add(new SupplierDebtHistory
                         {
                             TenantId = tenantId,
                             SupplierId = supplierB.Id,
+                            GoodsReceiptId = receipt.Id,
                             TransactionDate = receiptTime,
                             DocType = APDocType.PurchaseInvoice,
                             DocNo = code,

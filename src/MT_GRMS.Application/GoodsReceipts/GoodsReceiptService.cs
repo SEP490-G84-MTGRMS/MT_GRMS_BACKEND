@@ -614,11 +614,12 @@ public class GoodsReceiptService : IGoodsReceiptService
                 var actor = await ResolveActorDisplayNameAsync(receipt.ConfirmedByUserId, receipt.ConfirmedByUser, cancellationToken);
                 var debtAfterInvoice = supplier.CurrentDebt + receipt.GrandTotal;
 
-                await _repository.AddSupplierLedgerAsync(new SupplierAPLedger
+                await _repository.AddSupplierLedgerAsync(new SupplierDebtHistory
                 {
                     Id = Guid.NewGuid(),
                     TenantId = tenantId,
                     SupplierId = supplier.Id,
+                    GoodsReceiptId = receipt.Id,
                     TransactionDate = txDate,
                     DocType = APDocType.PurchaseInvoice,
                     DocNo = receipt.Code,
@@ -637,11 +638,12 @@ public class GoodsReceiptService : IGoodsReceiptService
                         ? "CASH"
                         : "BANK_TRANSFER";
 
-                    await _repository.AddSupplierLedgerAsync(new SupplierAPLedger
+                    await _repository.AddSupplierLedgerAsync(new SupplierDebtHistory
                     {
                         Id = Guid.NewGuid(),
                         TenantId = tenantId,
                         SupplierId = supplier.Id,
+                        GoodsReceiptId = receipt.Id,
                         TransactionDate = txDate,
                         DocType = APDocType.PaymentVoucher,
                         DocNo = $"PAY-{receipt.Code}",

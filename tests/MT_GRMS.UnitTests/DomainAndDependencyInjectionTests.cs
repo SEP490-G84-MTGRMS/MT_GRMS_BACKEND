@@ -105,9 +105,6 @@ public class DomainAndDependencyInjectionTests
         Assert.Equal("VietQR", tx.Gateway);
         Assert.True(tx.VerifiedBySepayApi);
 
-        var role = new Role { RoleName = "Staff", Description = "Staff Role", PermissionsJson = "[]" };
-        Assert.Equal("Staff", role.RoleName);
-
         var outbox = new OutboxMessage
         {
             Type = "OrderCreated",

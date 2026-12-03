@@ -35,6 +35,6 @@ public interface IGoodsReceiptRepository
     Task<Product?> GetProductByIdAsync(string tenantId, Guid productId, CancellationToken cancellationToken = default);
     Task<decimal> GetTotalProductStockAsync(string tenantId, Guid productId, CancellationToken cancellationToken = default);
     Task<Supplier?> GetSupplierByIdAsync(string tenantId, Guid supplierId, CancellationToken cancellationToken = default);
-    Task AddSupplierLedgerAsync(SupplierAPLedger ledger, CancellationToken cancellationToken = default);
+    Task AddSupplierLedgerAsync(SupplierDebtHistory ledger, CancellationToken cancellationToken = default);
     Task<bool> UserExistsAsync(string userId, CancellationToken cancellationToken = default);
 }
