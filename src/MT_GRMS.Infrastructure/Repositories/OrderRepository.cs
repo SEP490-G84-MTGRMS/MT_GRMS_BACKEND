@@ -95,30 +95,6 @@ public class OrderRepository : GenericRepository<Order>, IOrderRepository
             cancellationToken);
     }
 
-    public async Task<Dictionary<Guid, decimal>> GetActivePackageWeightsAsync(Guid branchId, Guid productId, CancellationToken cancellationToken = default)
-    {
-        var rows = await _context.Packages
-            .Where(p => p.BranchId == branchId && p.ProductId == productId && !p.IsDeleted
-                && (p.Status == "AVAILABLE" || p.Status == "QUARANTINED"))
-            .GroupBy(p => p.BranchStockId)
-            .Select(g => new { g.Key, TotalWeight = g.Sum(p => p.NetWeight) })
-            .ToListAsync(cancellationToken);
-        return rows.ToDictionary(x => x.Key, x => x.TotalWeight);
-    }
-
-    public async Task<Package?> GetPackageForSaleAsync(Guid branchId, Guid productId, Guid packageId, CancellationToken cancellationToken = default)
-    {
-        if (_context.Database.IsNpgsql())
-            return await _context.Packages.FromSqlInterpolated($@"
-                SELECT * FROM ""Packages""
-                WHERE ""Id"" = {packageId} AND ""BranchId"" = {branchId}
-                  AND ""ProductId"" = {productId} AND NOT ""IsDeleted""
-                FOR UPDATE").FirstOrDefaultAsync(cancellationToken);
-
-        return await _context.Packages.FirstOrDefaultAsync(p => p.Id == packageId && p.BranchId == branchId
-            && p.ProductId == productId && !p.IsDeleted, cancellationToken);
-    }
-
     public async Task<Order?> GetOrderWithDetailsAsync(Guid id, CancellationToken cancellationToken = default)
     {
         return await _dbSet

@@ -155,9 +155,7 @@ public class GoodsReceiptRepository : IGoodsReceiptRepository
             && bs.BranchId == branchId && bs.ProductId == productId && !bs.IsDeleted, cancellationToken);
 
     public Task<decimal> GetActivePackageWeightAsync(string tenantId, Guid branchStockId, CancellationToken cancellationToken = default)
-        => _context.Packages.Where(p => p.TenantId == tenantId && p.BranchStockId == branchStockId && !p.IsDeleted
-            && (p.Status == "AVAILABLE" || p.Status == "QUARANTINED"))
-            .SumAsync(p => p.NetWeight, cancellationToken);
+        => Task.FromResult(0m);
 
     public async Task<BranchStock?> GetBranchStockAsync(
         string tenantId,

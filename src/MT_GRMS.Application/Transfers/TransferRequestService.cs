@@ -23,7 +23,6 @@ public sealed class TransferRequestService(
     ITenantContext tenant,
     IUnitOfWork unitOfWork,
     NotificationOutbox? notificationOutbox = null,
-    IRepository<Package>? packages = null,
     IRepository<ProductUnit>? productUnits = null,
     IRepository<Order>? orders = null,
     ITransferRepository? transferRepository = null) : ITransferRequestService
@@ -71,24 +70,12 @@ public sealed class TransferRequestService(
 
         if (candidateStocks.Count == 0) return [];
 
-        var stockIds = candidateStocks.Select(s => s.Id).Distinct().ToList();
-        var packageWeights = packages == null
-            ? new Dictionary<Guid, decimal>()
-            : (await packages.FindAsync(
-                p => p.TenantId == tenant.CurrentTenantId
-                    && stockIds.Contains(p.BranchStockId)
-                    && !p.IsDeleted
-                    && (p.Status == "AVAILABLE" || p.Status == "QUARANTINED"),
-                ct))
-                .GroupBy(p => p.BranchStockId)
-                .ToDictionary(g => g.Key, g => g.Sum(p => p.NetWeight));
-
         var todayVn = TodayVnDate;
         var availableByProduct = candidateStocks
             .Select(stock => new
             {
                 stock.ProductId,
-                Available = BranchStockAvailability.GetRawSellableKg(stock, packageWeights.GetValueOrDefault(stock.Id), todayVn)
+                Available = BranchStockAvailability.GetRawSellableKg(stock, 0m, todayVn)
             })
             .Where(x => x.Available > 0)
             .GroupBy(x => x.ProductId)
@@ -382,17 +369,13 @@ public sealed class TransferRequestService(
         var result = new List<Allocation>();
         foreach (var demand in demands)
         {
-            var packageWeights = packages == null ? new Dictionary<Guid, decimal>() : (await packages.FindAsync(p => p.TenantId == tenant.CurrentTenantId
-                && p.ProductId == demand.Product.Id && !p.IsDeleted && (p.Status == "AVAILABLE" || p.Status == "QUARANTINED"), ct))
-                .GroupBy(p => p.BranchStockId).ToDictionary(g => g.Key, g => g.Sum(p => p.NetWeight));
-
             var rawStocks = lockForUpdate && transferRepository != null
                 ? await transferRepository.GetBranchStocksByProductForUpdateAsync(tenant.CurrentTenantId, demand.Product.Id, toBranchId, ct)
                 : await stocks.FindAsync(x => x.TenantId == tenant.CurrentTenantId && x.ProductId == demand.Product.Id && x.BranchId != toBranchId, ct);
 
             var candidates = rawStocks
                 .Where(x => activeBranches.ContainsKey(x.BranchId) && (!x.ExpiryDate.HasValue || x.ExpiryDate.Value.Date >= todayVn))
-                .Select(x => new { Stock = x, Available = BranchStockAvailability.GetRawSellableKg(x, packageWeights.GetValueOrDefault(x.Id), todayVn) })
+                .Select(x => new { Stock = x, Available = BranchStockAvailability.GetRawSellableKg(x, 0m, todayVn) })
                 .Where(x => x.Available > 0)
                 .GroupBy(x => x.Stock.BranchId)
                 .OrderByDescending(group => group.Sum(x => x.Available))

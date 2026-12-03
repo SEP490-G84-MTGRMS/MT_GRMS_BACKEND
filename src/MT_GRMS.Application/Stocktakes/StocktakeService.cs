@@ -16,20 +16,17 @@ public class StocktakeService : IStocktakeService
     private readonly IStocktakeRepository _repository;
     private readonly ITenantContext _tenantContext;
     private readonly IUnitOfWork _unitOfWork;
-    private readonly IRepository<Package>? _packages;
     private readonly IUserRepository? _userRepository;
 
     public StocktakeService(
         IStocktakeRepository repository,
         ITenantContext tenantContext,
         IUnitOfWork unitOfWork,
-        IRepository<Package>? packages = null,
         IUserRepository? userRepository = null)
     {
         _repository = repository;
         _tenantContext = tenantContext;
         _unitOfWork = unitOfWork;
-        _packages = packages;
         _userRepository = userRepository;
     }
 
@@ -434,10 +431,8 @@ public class StocktakeService : IStocktakeService
                     stock.QuantityOnHand += line.VarianceQty;
                 }
 
-                var packageWeight = _packages == null ? 0m : (await _packages.FindAsync(p => p.TenantId == tenantId
-                    && p.BranchStockId == stock.Id && !p.IsDeleted && (p.Status == "AVAILABLE" || p.Status == "QUARANTINED"), cancellationToken)).Sum(p => p.NetWeight);
-                if (stock.QuantityOnHand < stock.QuantityReserved + stock.QuantityQuarantined + packageWeight)
-                    throw new BusinessException("STOCKTAKE_COMMITTED_STOCK", "Kiểm kê làm tồn thấp hơn lượng khay, cách ly hoặc giữ chỗ; cần đối soát từng phần trước khi duyệt.");
+                if (stock.QuantityOnHand < stock.QuantityReserved + stock.QuantityQuarantined)
+                    throw new BusinessException("STOCKTAKE_COMMITTED_STOCK", "Kiểm kê làm tồn thấp hơn lượng cách ly hoặc giữ chỗ; cần đối soát từng phần trước khi duyệt.");
 
                 stock.UpdatedAt = DateTime.UtcNow;
             }

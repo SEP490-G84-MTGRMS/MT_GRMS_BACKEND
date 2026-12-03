@@ -61,8 +61,6 @@ public partial class AppDbContext : DbContext
     public virtual DbSet<TransferStatusHistory> TransferStatusHistories { get; set; } = null!;
     public virtual DbSet<Stocktake> Stocktakes { get; set; } = null!;
     public virtual DbSet<StocktakeLine> StocktakeLines { get; set; } = null!;
-    public virtual DbSet<RepackOrder> RepackOrders { get; set; } = null!;
-    public virtual DbSet<Package> Packages { get; set; } = null!;
     public virtual DbSet<ProductionOrder> ProductionOrders { get; set; } = null!;
     public virtual DbSet<ProductionOrderComponent> ProductionOrderComponents { get; set; } = null!;
 

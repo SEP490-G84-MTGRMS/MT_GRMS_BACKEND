@@ -67,14 +67,6 @@ public class BatchRepository : IBatchRepository
 
         var stockIds = stocks.Select(s => s.Id).ToList();
 
-        var packageStats = await _appContext.Packages.AsNoTracking()
-            .Where(p => !p.IsDeleted
-                && stockIds.Contains(p.BranchStockId)
-                && (p.Status == "AVAILABLE" || p.Status == "QUARANTINED"))
-            .GroupBy(p => p.BranchStockId)
-            .Select(g => new { BranchStockId = g.Key, Weight = g.Sum(x => x.NetWeight), Count = g.Count() })
-            .ToDictionaryAsync(x => x.BranchStockId, cancellationToken);
-
         var grnByStockId = await _appContext.GoodsReceiptLines.AsNoTracking()
             .Where(l => l.BranchStockId != null && stockIds.Contains(l.BranchStockId.Value) && !l.IsDeleted)
             .Select(l => new
@@ -118,11 +110,6 @@ public class BatchRepository : IBatchRepository
 
             decimal packagedQty = 0m;
             var packageCount = 0;
-            if (packageStats.TryGetValue(stock.Id, out var ps))
-            {
-                packagedQty = ps.Weight;
-                packageCount = ps.Count;
-            }
 
             allItems.Add(MapBranchStockToListItem(
                 stock,
@@ -188,14 +175,6 @@ public class BatchRepository : IBatchRepository
 
             decimal packagedQty = 0m;
             var packageCount = 0;
-            foreach (var s in group)
-            {
-                if (packageStats.TryGetValue(s.Id, out var ps))
-                {
-                    packagedQty += ps.Weight;
-                    packageCount += ps.Count;
-                }
-            }
 
             allItems.Add(MapBranchStockToListItem(
                 mergedNonBatchStock,
@@ -336,12 +315,8 @@ public class BatchRepository : IBatchRepository
                 })
                 .FirstOrDefaultAsync(cancellationToken);
 
-            var activePackages = await _appContext.Packages.AsNoTracking()
-                .Where(p => p.BranchStockId == branchStock.Id && !p.IsDeleted && (p.Status == "AVAILABLE" || p.Status == "QUARANTINED"))
-                .Select(p => p.NetWeight)
-                .ToListAsync(cancellationToken);
-            var packagedQty = activePackages.Sum();
-            var packageCount = activePackages.Count;
+            var packagedQty = 0m;
+            var packageCount = 0;
 
             return MapBranchStockToListItem(
                 branchStock,

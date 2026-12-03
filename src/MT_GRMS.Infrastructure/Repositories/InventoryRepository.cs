@@ -116,7 +116,6 @@ public class InventoryRepository : IInventoryRepository
                     && branchIds.Contains(bs.BranchId)
                     && productIds.Contains(bs.ProductId))
                 .ToListAsync(cancellationToken);
-        var packageWeights = await GetActivePackageWeightsAsync(tenantId, branchStocks.Select(s => s.Id).ToList(), cancellationToken);
 
         var allItems = new List<InventoryStockItemDto>();
         var branchById = branches.ToDictionary(b => b.Id);
@@ -137,7 +136,7 @@ public class InventoryRepository : IInventoryRepository
             var expiredQty = stocks
                 .Where(s => s.ExpiryDate.HasValue && s.ExpiryDate.Value.Date < now)
                 .Sum(s => s.QuantityOnHand);
-            var availableQty = stocks.Sum(s => BranchStockAvailability.GetSellableAvailable(s, now, packageWeights.GetValueOrDefault(s.Id)));
+            var availableQty = stocks.Sum(s => BranchStockAvailability.GetSellableAvailable(s, now, 0m));
             var pendingQty = 0m;
             var onOrderQty = 0m;
 
@@ -156,7 +155,7 @@ public class InventoryRepository : IInventoryRepository
                 .Where(s => !string.IsNullOrWhiteSpace(s.BatchCode) || s.ExpiryDate.HasValue)
                 .OrderBy(s => s.ExpiryDate ?? DateTime.MaxValue)
                 .ThenBy(s => s.ManufactureDate ?? DateTime.MaxValue)
-                .Select(s => MapBranchStockToBatchSummary(s, now, packageWeights.GetValueOrDefault(s.Id)))
+                .Select(s => MapBranchStockToBatchSummary(s, now, 0m))
                 .ToList();
 
             string status;
@@ -291,20 +290,7 @@ public class InventoryRepository : IInventoryRepository
             .ThenBy(stock => stock.ManufactureDate ?? DateTime.MaxValue)
             .ToListAsync(cancellationToken);
 
-        var packageWeights = await GetActivePackageWeightsAsync(tenantId, batchStocks.Select(s => s.Id).ToList(), cancellationToken);
-        return batchStocks.Select(stock => MapBranchStockToBatchSummary(stock, now, packageWeights.GetValueOrDefault(stock.Id))).ToList();
-    }
-
-    private async Task<Dictionary<Guid, decimal>> GetActivePackageWeightsAsync(string tenantId, List<Guid> stockIds, CancellationToken ct)
-    {
-        if (stockIds.Count == 0) return new Dictionary<Guid, decimal>();
-        var rows = await _appContext.Packages.AsNoTracking()
-            .Where(p => p.TenantId == tenantId && stockIds.Contains(p.BranchStockId) && !p.IsDeleted
-                && (p.Status == "AVAILABLE" || p.Status == "QUARANTINED"))
-            .GroupBy(p => p.BranchStockId)
-            .Select(g => new { g.Key, TotalWeight = g.Sum(p => p.NetWeight) })
-            .ToListAsync(ct);
-        return rows.ToDictionary(x => x.Key, x => x.TotalWeight);
+        return batchStocks.Select(stock => MapBranchStockToBatchSummary(stock, now, 0m)).ToList();
     }
 
     private static InventoryBatchSummaryDto MapBranchStockToBatchSummary(BranchStock stock, DateTime now, decimal packageWeight)

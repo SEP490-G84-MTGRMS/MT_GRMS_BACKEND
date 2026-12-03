@@ -20,7 +20,6 @@ public sealed class TransferService(
     ITenantContext tenant,
     IUnitOfWork unitOfWork,
     NotificationOutbox? notificationOutbox = null,
-    IRepository<Package>? packages = null,
     IRepository<ProductUnit>? productUnits = null,
     IRepository<TransferRequest>? transferRequests = null,
     IRepository<TransferRequestDetail>? transferRequestDetails = null,
@@ -54,12 +53,8 @@ public sealed class TransferService(
 
         return (Math.Round(requestedQuantity * matched.ConversionRate, 3), baseUnit);
     }
-    private async Task<decimal> RawAvailableAsync(BranchStock stock, CancellationToken ct)
-    {
-        var active = packages == null ? 0m : (await packages.FindAsync(p => p.TenantId == tenant.CurrentTenantId
-            && p.BranchStockId == stock.Id && !p.IsDeleted && (p.Status == "AVAILABLE" || p.Status == "QUARANTINED"), ct)).Sum(p => p.NetWeight);
-        return BranchStockAvailability.GetRawSellableKg(stock, active, TodayVnDate);
-    }
+    private Task<decimal> RawAvailableAsync(BranchStock stock, CancellationToken ct)
+        => Task.FromResult(BranchStockAvailability.GetRawSellableKg(stock, 0m, TodayVnDate));
 
     private bool IsOwner => tenant.CurrentRole == SystemRoles.StoreOwner;
     private bool IsStaff => tenant.CurrentRole == SystemRoles.Staff;
@@ -151,22 +146,12 @@ public sealed class TransferService(
         var stock = await stocks.FindAsync(x => x.TenantId == tenant.CurrentTenantId && x.BranchId == branchId && x.QuantityOnHand > 0, ct);
         if (stock.Count == 0) return [];
 
-        var stockIds = stock.Select(s => s.Id).ToHashSet();
-        var packageWeights = packages == null
-            ? new Dictionary<Guid, decimal>()
-            : (await packages.FindAsync(p => p.TenantId == tenant.CurrentTenantId
-                && stockIds.Contains(p.BranchStockId)
-                && !p.IsDeleted
-                && (p.Status == "AVAILABLE" || p.Status == "QUARANTINED"), ct))
-                .GroupBy(p => p.BranchStockId)
-                .ToDictionary(g => g.Key, g => g.Sum(p => p.NetWeight));
-
         return stock
             .Select(item => new TransferStockBatchDto(
                 item.ProductId,
                 item.BatchCode,
                 item.ExpiryDate,
-                BranchStockAvailability.GetRawSellableKg(item, packageWeights.GetValueOrDefault(item.Id), TodayVnDate)))
+                BranchStockAvailability.GetRawSellableKg(item, 0m, TodayVnDate)))
             .Where(dto => dto.AvailableQuantity > 0)
             .ToList();
     }

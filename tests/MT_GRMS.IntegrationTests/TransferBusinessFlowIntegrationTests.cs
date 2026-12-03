@@ -81,7 +81,6 @@ public class TransferBusinessFlowIntegrationTests
             tenantContext,
             uow,
             new NotificationOutbox(new GenericRepository<OutboxMessage>(context)),
-            packages: new GenericRepository<Package>(context),
             productUnits: new GenericRepository<ProductUnit>(context),
             transferRequests: new GenericRepository<TransferRequest>(context),
             transferRequestDetails: new GenericRepository<TransferRequestDetail>(context),
@@ -784,7 +783,6 @@ public class TransferBusinessFlowIntegrationTests
             transferService,
             tenant,
             new UnitOfWork(context),
-            packages: new GenericRepository<Package>(context),
             productUnits: new GenericRepository<ProductUnit>(context),
             orders: new GenericRepository<Order>(context),
             transferRepository: new TransferRepository(context));

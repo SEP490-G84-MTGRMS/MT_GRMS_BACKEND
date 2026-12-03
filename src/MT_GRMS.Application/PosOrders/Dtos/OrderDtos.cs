@@ -42,8 +42,7 @@ public record OrderItemCreateDto(
     bool IsGift = false,
     Guid? PromotionId = null,
     decimal ConversionRate = 1.00m,
-    Guid? BatchId = null,
-    Guid? PackageId = null
+    Guid? BatchId = null
 );
 
 public record OrderResponse(

@@ -4339,7 +4339,6 @@ public class FakeOrderRepository : IOrderRepository
     public List<Customer> Customers { get; } = new();
     public List<Product> Products { get; } = new();
     public List<BranchStock> BranchStocks { get; } = new();
-    public List<Package> Packages { get; } = new();
     public List<BranchProduct> BranchProducts { get; } = new();
 
     public Task<Dictionary<Guid, BranchProduct>> GetBranchProductsByProductIdsAsync(Guid branchId, IEnumerable<Guid> productIds, CancellationToken cancellationToken = default)
@@ -4381,14 +4380,6 @@ public class FakeOrderRepository : IOrderRepository
 
     public Task<BranchStock?> GetBranchStockByIdAsync(Guid branchId, Guid productId, Guid batchId, CancellationToken cancellationToken = default)
         => Task.FromResult(BranchStocks.FirstOrDefault(s => s.Id == batchId && s.BranchId == branchId && s.ProductId == productId));
-
-    public Task<Dictionary<Guid, decimal>> GetActivePackageWeightsAsync(Guid branchId, Guid productId, CancellationToken cancellationToken = default)
-        => Task.FromResult(Packages.Where(p => p.BranchId == branchId && p.ProductId == productId && !p.IsDeleted
-            && (p.Status == "AVAILABLE" || p.Status == "QUARANTINED"))
-            .GroupBy(p => p.BranchStockId).ToDictionary(g => g.Key, g => g.Sum(p => p.NetWeight)));
-
-    public Task<Package?> GetPackageForSaleAsync(Guid branchId, Guid productId, Guid packageId, CancellationToken cancellationToken = default)
-        => Task.FromResult(Packages.FirstOrDefault(p => p.Id == packageId && p.BranchId == branchId && p.ProductId == productId && !p.IsDeleted));
 
     public Task<Order?> GetOrderWithDetailsAsync(Guid id, CancellationToken cancellationToken = default)
     {

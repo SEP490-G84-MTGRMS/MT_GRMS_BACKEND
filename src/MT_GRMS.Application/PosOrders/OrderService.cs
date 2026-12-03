@@ -321,65 +321,10 @@ public class OrderService : IOrderService
         }
 
         var allocationsByItem = new Dictionary<int, List<OrderStockAllocationDto>>();
-        var soldPackagesByItem = new Dictionary<int, Package>();
-        // Kg khay đã đánh dấu SOLD trong đơn này (chưa SaveChanges) — trừ khỏi trọng số active khi check invariant.
-        var soldPackageWeightInTxn = new Dictionary<Guid, decimal>();
-        var packageWeightsByProduct = new Dictionary<Guid, Dictionary<Guid, decimal>>();
         for (var itemIndex = 0; itemIndex < request.Items.Count; itemIndex++)
         {
             var item = request.Items[itemIndex];
-            if (!item.PackageId.HasValue) continue;
-            if (item.IsGift || item.Quantity != 1m)
-                throw new BusinessException("PACKAGE_QUANTITY", "Mỗi khay phải là một dòng bán với số lượng 1.");
-
-            var package = await _orderRepository.GetPackageForSaleAsync(branchId, item.ProductId, item.PackageId.Value, cancellationToken)
-                ?? throw new BusinessException("PACKAGE_NOT_FOUND", "Khay không thuộc sản phẩm/chi nhánh hiện tại.");
-            if (package.Status != "AVAILABLE" || package.NetWeight <= 0m)
-                throw new BusinessException("PACKAGE_NOT_AVAILABLE", "Khay đã bán, cách ly hoặc không còn khả dụng.");
-            if (package.ExpiryDate?.Date < BranchStockAvailability.StoreToday)
-                throw new BusinessException("PACKAGE_EXPIRED", "Khay đã hết hạn sử dụng.");
-            if (item.BatchId.HasValue && item.BatchId.Value != package.BranchStockId)
-                throw new BusinessException("PACKAGE_BATCH_MISMATCH", "Khay không thuộc lô đã chọn.");
-
-            if (!selectedStocks.TryGetValue(package.BranchStockId, out var stock))
-            {
-                stock = await _orderRepository.GetBranchStockByIdAsync(branchId, item.ProductId, package.BranchStockId, cancellationToken)
-                    ?? throw new BusinessException("PACKAGE_BATCH_NOT_FOUND", "Lô của khay không còn tồn tại.");
-                selectedStocks[stock.Id] = stock;
-            }
-
-            if (stock.ExpiryDate.HasValue && stock.ExpiryDate.Value.Date < BranchStockAvailability.StoreToday)
-                throw new BusinessException("PACKAGE_BATCH_EXPIRED", "Lô gốc của khay đã hết hạn sử dụng.");
-
-            if (!packageWeightsByProduct.TryGetValue(item.ProductId, out var packageWeights))
-            {
-                packageWeights = await _orderRepository.GetActivePackageWeightsAsync(branchId, item.ProductId, cancellationToken)
-                    ?? new Dictionary<Guid, decimal>();
-                packageWeightsByProduct[item.ProductId] = packageWeights;
-            }
-
-            // Active packaged còn lại sau các khay đã bán trong cùng đơn (DB vẫn thấy AVAILABLE).
-            var dbPackaged = packageWeights.GetValueOrDefault(stock.Id);
-            var remainingPackaged = Math.Max(0m, dbPackaged - soldPackageWeightInTxn.GetValueOrDefault(stock.Id));
-            if (!BranchStockAvailability.MeetsPackageInvariant(stock.QuantityOnHand, remainingPackaged))
-            {
-                throw new BusinessException(
-                    "PACKAGE_STOCK_INVARIANT",
-                    $"Sổ tồn không còn đủ để giao khay '{package.InternalCode}' (tồn {stock.QuantityOnHand:0.###} kg, khay đang giữ {remainingPackaged:0.###} kg).");
-            }
-
-            stock.QuantityOnHand -= package.NetWeight;
-            stock.UpdatedAt = DateTime.UtcNow;
-            package.Status = "SOLD";
-            package.SoldAt = DateTime.UtcNow;
-            soldPackagesByItem[itemIndex] = package;
-            soldPackageWeightInTxn[stock.Id] = soldPackageWeightInTxn.GetValueOrDefault(stock.Id) + package.NetWeight;
-            allocationsByItem[itemIndex] = new List<OrderStockAllocationDto> { new(stock.Id, stock.BatchCode, package.NetWeight, CostPerBase: stock.LandedCostPerUnit) };
-        }
-        for (var itemIndex = 0; itemIndex < request.Items.Count; itemIndex++)
-        {
-            var item = request.Items[itemIndex];
-            if (item.IsGift || item.PackageId.HasValue || !item.BatchId.HasValue) continue;
+            if (item.IsGift || !item.BatchId.HasValue) continue;
             var batchId = item.BatchId!.Value;
             if (!selectedStocks.TryGetValue(batchId, out var selectedStock))
             {
@@ -396,8 +341,7 @@ public class OrderService : IOrderService
                 throw new BusinessException("BATCH_EXPIRED", $"Lô {selectedStock.BatchCode} đã hết hạn và không được phép bán.");
 
             var required = item.Quantity * GetConversionRate(item);
-            var packageWeights = await _orderRepository.GetActivePackageWeightsAsync(branchId, item.ProductId, cancellationToken) ?? new Dictionary<Guid, decimal>();
-            var available = BranchStockAvailability.GetSellableAvailable(selectedStock, packagedWeight: packageWeights.GetValueOrDefault(selectedStock.Id));
+            var available = BranchStockAvailability.GetSellableAvailable(selectedStock, packagedWeight: 0m);
             if (available < required)
                 throw new BusinessException("BATCH_INSUFFICIENT_STOCK", $"Lô {selectedStock.BatchCode} không đủ tồn khả dụng (còn {available:0.##}, cần {required:0.##}).");
 
@@ -409,14 +353,13 @@ public class OrderService : IOrderService
         for (var itemIndex = 0; itemIndex < request.Items.Count; itemIndex++)
         {
             var item = request.Items[itemIndex];
-            if (item.IsGift || item.BatchId.HasValue || item.PackageId.HasValue) continue;
+            if (item.IsGift || item.BatchId.HasValue) continue;
             var pId = item.ProductId;
             var requiredBaseQty = item.Quantity * GetConversionRate(item);
             var prod = products[pId];
 
             var branchStocks = await GetStocksCachedAsync(pId);
-            var packageWeights = await _orderRepository.GetActivePackageWeightsAsync(branchId, pId, cancellationToken) ?? new Dictionary<Guid, decimal>();
-            allocationsByItem[itemIndex] = DeductSellableFefo(branchStocks, requiredBaseQty, prod.Name, "bán", packageWeights);
+            allocationsByItem[itemIndex] = DeductSellableFefo(branchStocks, requiredBaseQty, prod.Name, "bán");
         }
 
         // 5. Tính toán chi tiết đơn hàng (Phân giải giá BranchProduct & xử lý dòng quà tặng IsGift = 0đ) (REQ-POS-09, REQ-POS-10, REQ-ORD-BOGO-02)
@@ -469,8 +412,7 @@ public class OrderService : IOrderService
 
                 var rate = GetConversionRate(item);
                 var giftStocks = await GetStocksCachedAsync(item.ProductId);
-                var giftPackageWeights = await _orderRepository.GetActivePackageWeightsAsync(branchId, item.ProductId, cancellationToken) ?? new Dictionary<Guid, decimal>();
-                var remainingBaseStock = SumRawSellable(giftStocks, giftPackageWeights);
+                var remainingBaseStock = SumRawSellable(giftStocks);
                 var availableGiftUnits = Math.Floor(remainingBaseStock / rate);
                 var actualGiftQty = Math.Min(item.Quantity, Math.Max(0m, availableGiftUnits));
 
@@ -486,7 +428,7 @@ public class OrderService : IOrderService
                     continue;
                 }
 
-                var giftAllocations = DeductSellableFefo(giftStocks, actualGiftQty * rate, prod.Name, "xuất quà", giftPackageWeights, throwIfInsufficient: false);
+                var giftAllocations = DeductSellableFefo(giftStocks, actualGiftQty * rate, prod.Name, "xuất quà", throwIfInsufficient: false);
 
                 var refGiftValue = resolvedUnitPrice * actualGiftQty;
                 giftEquivalenceTotal += refGiftValue;
@@ -536,15 +478,13 @@ public class OrderService : IOrderService
                 effectiveUnitPrice = item.UnitPrice > 0 ? item.UnitPrice : resolvedUnitPrice;
             }
 
-            if (soldPackagesByItem.TryGetValue(itemIndex, out var soldPackage))
-                effectiveUnitPrice = soldPackage.SellingPrice;
             decimal lineTotal = item.Quantity * effectiveUnitPrice;
             var lineAllocations = allocationsByItem[itemIndex];
             var allocatedStocks = lineAllocations.Select(a => selectedStocks.GetValueOrDefault(a.BranchStockId)
                 ?? stocksCache.GetValueOrDefault(item.ProductId)?.FirstOrDefault(s => s.Id == a.BranchStockId)).ToList();
             var allocatedBase = lineAllocations.Sum(a => a.QuantityBase);
             var pricingUtcNow = DateTime.UtcNow;
-            decimal fefoDiscount = soldPackage != null || allocatedBase <= 0m ? 0m : Math.Round(
+            decimal fefoDiscount = allocatedBase <= 0m ? 0m : Math.Round(
                 lineAllocations.Select((a, i) =>
                     FefoDiscountWindow.IsEffective(allocatedStocks[i], pricingUtcNow)
                         ? lineTotal * a.QuantityBase / allocatedBase * allocatedStocks[i]!.FefoDiscountPercent / 100m
@@ -559,10 +499,9 @@ public class OrderService : IOrderService
             totalAmount += lineTotal;
             itemDiscountTotal += itemDiscount;
 
-            var itemConvRate = soldPackage?.NetWeight ?? GetConversionRate(item);
+            var itemConvRate = GetConversionRate(item);
             var itemUnitName = !string.IsNullOrWhiteSpace(item.UnitName)
                 ? item.UnitName
-                : soldPackage != null ? "Khay"
                 : (item.UnitId.HasValue && item.UnitId.Value != Guid.Empty
                     ? prod.Units?.FirstOrDefault(u => u.Id == item.UnitId.Value && !u.IsDeleted)?.UnitName ?? prod.BaseUnit
                     : prod.BaseUnit);
@@ -583,7 +522,6 @@ public class OrderService : IOrderService
                 BatchId = lineAllocations.Count == 1 ? lineAllocations[0].BranchStockId : null,
                 BatchCode = lineAllocations.Count == 1 ? lineAllocations[0].BatchCode : null,
                 BatchExpiryDate = lineAllocations.Count == 1 ? allocatedStocks[0]?.ExpiryDate : null,
-                PackageId = soldPackage?.Id,
                 StockAllocationsJson = JsonSerializer.Serialize(allocationsByItem[itemIndex]),
                 IsGift = false,
                 AppliedVatRate = vatRate,
@@ -594,8 +532,6 @@ public class OrderService : IOrderService
                 ConversionRate = itemConvRate,
                 Product = prod
             };
-            if (soldPackage != null)
-                soldPackage.SoldOrderDetailId = detail.Id;
             orderDetails.Add(detail);
         }
 
@@ -849,8 +785,6 @@ public class OrderService : IOrderService
         {
             d.OrderId = order.Id;
         }
-        foreach (var package in soldPackagesByItem.Values)
-            package.SoldOrderId = order.Id;
 
         // Tự động cộng tiền mặt vào Két sắt chi nhánh nếu Chủ cửa hàng bán trực tiếp không mở ca (Realtime cash into safe)
         bool isShiftlessOwnerCash = !shiftId.HasValue && string.Equals(paymentMethodUpper, "CASH", StringComparison.OrdinalIgnoreCase) && finalAmount > 0m && !request.IsPendingPayment;
@@ -1227,8 +1161,7 @@ public class OrderService : IOrderService
                 var prod = products[pId];
 
                 var branchStocks = await GetPreOrderStocksCachedAsync(pId);
-                var packageWeights = await _orderRepository.GetActivePackageWeightsAsync(request.BranchId, pId, ct) ?? new Dictionary<Guid, decimal>();
-                preOrderAllocationsByItem[itemIndex] = DeductSellableFefo(branchStocks, baseQty, prod.Name, "giữ đặt trước", packageWeights, reserveOnly: true);
+                preOrderAllocationsByItem[itemIndex] = DeductSellableFefo(branchStocks, baseQty, prod.Name, "giữ đặt trước", reserveOnly: true);
             }
 
             // 2. Tạo chi tiết đơn hàng (OrderDetails) độc lập theo từng dòng request.Items
@@ -1281,8 +1214,7 @@ public class OrderService : IOrderService
                     }
 
                     var giftStocks = await GetPreOrderStocksCachedAsync(item.ProductId);
-                    var giftPackageWeights = await _orderRepository.GetActivePackageWeightsAsync(request.BranchId, item.ProductId, ct) ?? new Dictionary<Guid, decimal>();
-                    var remainingBaseStock = SumRawSellable(giftStocks, giftPackageWeights);
+                    var remainingBaseStock = SumRawSellable(giftStocks);
                     var availableGiftUnits = Math.Floor(remainingBaseStock / rate);
                     var actualGiftQty = Math.Min(item.Quantity, Math.Max(0m, availableGiftUnits));
 
@@ -1295,7 +1227,7 @@ public class OrderService : IOrderService
 
                     if (actualGiftQty <= 0m) continue;
 
-                    var giftAllocations = DeductSellableFefo(giftStocks, actualGiftQty * rate, prod.Name, "giữ quà đặt trước", giftPackageWeights, throwIfInsufficient: false, reserveOnly: true);
+                    var giftAllocations = DeductSellableFefo(giftStocks, actualGiftQty * rate, prod.Name, "giữ quà đặt trước", throwIfInsufficient: false, reserveOnly: true);
 
                     var refGiftValue = resolvedUnitPrice * actualGiftQty;
                     giftEquivalenceTotal += refGiftValue;
@@ -1824,15 +1756,6 @@ public class OrderService : IOrderService
                     stock.QuantityOnHand += allocation.QuantityBase - allocation.ReturnedBase;
                 stock.UpdatedAt = DateTime.UtcNow;
             }
-            if (detail.PackageId.HasValue)
-            {
-                var package = await _orderRepository.GetPackageForSaleAsync(order.BranchId, detail.ProductId, detail.PackageId.Value, cancellationToken)
-                    ?? throw new BusinessException("PACKAGE_NOT_FOUND", "Không tìm thấy khay đã bán của hóa đơn.");
-                package.Status = "AVAILABLE";
-                package.SoldOrderId = null;
-                package.SoldOrderDetailId = null;
-                package.SoldAt = null;
-            }
         }
 
         // Nếu là đơn bán nợ thì hoàn nợ cho khách, hoặc hoàn điểm đã quy đổi nếu hủy đơn
@@ -2244,18 +2167,6 @@ public class OrderService : IOrderService
             }
             stock.UpdatedAt = DateTime.UtcNow;
 
-            if (origDetail.PackageId.HasValue)
-            {
-                if (retItem.Quantity != 1m)
-                    throw new BusinessException("PACKAGE_RETURN_QUANTITY", "Khay chỉ được trả nguyên khay.");
-                var package = await _orderRepository.GetPackageForSaleAsync(originalOrder.BranchId, retItem.ProductId, origDetail.PackageId.Value, cancellationToken)
-                    ?? throw new BusinessException("PACKAGE_NOT_FOUND", "Không tìm thấy khay đã bán của hóa đơn.");
-                package.Status = isDamaged ? "QUARANTINED" : "AVAILABLE";
-                package.SoldOrderId = null;
-                package.SoldOrderDetailId = null;
-                package.SoldAt = null;
-            }
-
             allocations[allocationIndex] = allocations[allocationIndex] with { ReturnedBase = allocations[allocationIndex].ReturnedBase + baseQty };
             origDetail.StockAllocationsJson = JsonSerializer.Serialize(allocations);
         }
@@ -2269,9 +2180,8 @@ public class OrderService : IOrderService
             {
                 var item = request.NewItems[itemIndex];
                 var (productId, pName, _, branchStocks) = fefoDeductions.First(x => x.ProductId == item.ProductId);
-                var packageWeights = await _orderRepository.GetActivePackageWeightsAsync(originalOrder.BranchId, productId, cancellationToken) ?? new Dictionary<Guid, decimal>();
                 var rate = item.ConversionRate > 0m ? item.ConversionRate : (newProducts[productId].Units?.FirstOrDefault(u => u.Id == item.UnitId)?.ConversionRate ?? 1m);
-                exchangeAllocations[itemIndex] = DeductSellableFefo(branchStocks, item.Quantity * rate, pName, "đổi hàng", packageWeights);
+                exchangeAllocations[itemIndex] = DeductSellableFefo(branchStocks, item.Quantity * rate, pName, "đổi hàng");
             }
 
             int line = 1;
@@ -2924,22 +2834,21 @@ public class OrderService : IOrderService
         return weightedBaseCost * conversionRate;
     }
 
-    private static decimal SumRawSellable(IReadOnlyList<BranchStock> stocks, IReadOnlyDictionary<Guid, decimal> packageWeights)
-        => stocks.Sum(stock => BranchStockAvailability.GetSellableAvailable(stock, packagedWeight: packageWeights.GetValueOrDefault(stock.Id)));
+    private static decimal SumRawSellable(IReadOnlyList<BranchStock> stocks)
+        => stocks.Sum(stock => BranchStockAvailability.GetSellableAvailable(stock, packagedWeight: 0m));
 
     private static List<OrderStockAllocationDto> DeductSellableFefo(
         IReadOnlyList<BranchStock> stocks,
         decimal requiredBaseQty,
         string productName,
         string actionLabel,
-        IReadOnlyDictionary<Guid, decimal> packageWeights,
         bool throwIfInsufficient = true,
         bool reserveOnly = false)
     {
         var allocations = new List<OrderStockAllocationDto>();
         if (requiredBaseQty <= 0) return allocations;
 
-        var totalAvailable = SumRawSellable(stocks, packageWeights);
+        var totalAvailable = SumRawSellable(stocks);
         if (totalAvailable < requiredBaseQty)
         {
             if (throwIfInsufficient)
@@ -2953,7 +2862,7 @@ public class OrderService : IOrderService
         foreach (var stock in stocks)
         {
             if (remainingToDeduct <= 0) break;
-            var sellable = BranchStockAvailability.GetSellableAvailable(stock, packagedWeight: packageWeights.GetValueOrDefault(stock.Id));
+            var sellable = BranchStockAvailability.GetSellableAvailable(stock, packagedWeight: 0m);
             if (sellable <= 0) continue;
 
             var deduct = Math.Min(sellable, remainingToDeduct);
