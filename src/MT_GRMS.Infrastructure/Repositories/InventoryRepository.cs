@@ -138,7 +138,6 @@ public class InventoryRepository : IInventoryRepository
                 .Sum(s => s.QuantityOnHand);
             var availableQty = stocks.Sum(s => BranchStockAvailability.GetSellableAvailable(s, now, 0m));
             var pendingQty = 0m;
-            var onOrderQty = 0m;
 
             var minStock = product.MinStock > 0 ? product.MinStock : 10;
             var weightedCost = physicalQty > 0
