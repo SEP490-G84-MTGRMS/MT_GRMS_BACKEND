@@ -43,11 +43,7 @@ public class User : IAuditableEntity, ISoftDeletable
     public string? NormalizedPhone { get; set; }
 
     public DateTime? TrialConsumedAt { get; set; }
-    public bool MustChangePassword { get; set; } = false;
     public DateTime? LastLoginAt { get; set; }
-
-    [MaxLength(100)]
-    public string? LastLoginIp { get; set; }
 
     [MaxLength(100)]
     public string? SecurityStamp { get; set; }
@@ -55,24 +51,10 @@ public class User : IAuditableEntity, ISoftDeletable
     [MaxLength(20)]
     public string? PasswordResetOtp { get; set; }
 
-    public DateTime? OtpExpiry { get; set; }
-
     [MaxLength(500)]
     public string? RefreshToken { get; set; }
 
     public DateTime? RefreshTokenExpiryTime { get; set; }
-    public int AccessFailedCount { get; set; } = 0;
-    public DateTime? LockoutEnd { get; set; }
-
-    // Security PIN (PBKDF2 >= 600.000 iterations)
-    [MaxLength(500)]
-    public string? SecurityPinHash { get; set; }
-
-    [MaxLength(200)]
-    public string? SecurityPinSalt { get; set; }
-
-    public int FailedPinAttempts { get; set; } = 0;
-    public DateTime? PinLockedUntilUtc { get; set; }
 
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime? UpdatedAt { get; set; }

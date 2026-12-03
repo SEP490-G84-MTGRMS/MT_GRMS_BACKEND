@@ -24,7 +24,7 @@ public class TransferDetailConfiguration : IEntityTypeConfiguration<TransferDeta
         builder.Property(x => x.BranchStockId);
         builder.Property(x => x.UnitPrice).HasColumnType("decimal(18,2)").HasDefaultValue(0.00m);
         builder.Property(x => x.Amount).HasColumnType("decimal(18,2)").HasDefaultValue(0.00m);
-        builder.Property(x => x.LineStatus).HasConversion<string>().HasMaxLength(20).HasDefaultValue(TransferLineStatus.Pending);
+        builder.Property(x => x.LineStatus).HasConversion<string>().HasMaxLength(20).HasDefaultValue(TransferDetailStatus.Pending);
         builder.Property(x => x.DiscrepancyReason).HasMaxLength(255);
         builder.Property(x => x.Note).HasMaxLength(255);
 

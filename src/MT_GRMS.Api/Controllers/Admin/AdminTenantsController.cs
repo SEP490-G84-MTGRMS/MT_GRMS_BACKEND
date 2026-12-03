@@ -10,7 +10,7 @@ namespace MT_GRMS.Api.Controllers;
 
 [ApiController]
 [Route("api/admin/tenants")]
-[Authorize(Roles = RoleConstants.AdminOnly)]
+[Authorize(Roles = SystemRoles.Admin)]
 public class AdminTenantsController : BaseApiController
 {
     private readonly ITenantService _tenantService;

@@ -62,7 +62,6 @@ public class CatalogService : ICatalogService
         var purchaseUnitName = purchaseUnitEntity?.UnitName ?? p.BaseUnit;
 
         var effectiveSellingPrice = branchOverride?.SellingPriceOverride ?? p.SellingPrice;
-        var effectiveProcessedPrice = branchOverride?.ProcessedSellingPricePerKg ?? p.ProcessedSellingPricePerKg;
         var effectiveStatus = !string.IsNullOrWhiteSpace(branchOverride?.Status) ? branchOverride!.Status : p.Status.ToString();
 
         var unitPrices = new List<ProductUnitResponse>
@@ -147,9 +146,7 @@ public class CatalogService : ICatalogService
             isBaseUnitPurchaseUnit,
             purchaseUnitName,
             unitPrices,
-            p.AllowRepack,
             p.SellRawByWeight,
-            effectiveProcessedPrice,
             p.NearExpiryThresholdDays,
             p.IsRawMaterial,
             comboComponents
@@ -234,12 +231,6 @@ public class CatalogService : ICatalogService
         if (request.NearExpiryThresholdDays.HasValue && (request.NearExpiryThresholdDays.Value < 1 || request.NearExpiryThresholdDays.Value > 3650))
         {
             throw new ArgumentException("Số ngày cảnh báo cận hạn phải nằm trong khoảng từ 1 đến 3650 ngày.");
-        }
-
-        if (request.AllowRepack && request.ProcessedSellingPricePerKg.HasValue &&
-            (request.ProcessedSellingPricePerKg.Value <= 0 || request.ProcessedSellingPricePerKg.Value > MaxAllowedPrice))
-        {
-            throw new ArgumentException("Giá khi đóng khay (đ/kg) phải lớn hơn 0 và không vượt quá 1.000.000.000 đ.");
         }
 
         if (!string.IsNullOrWhiteSpace(request.Status) && !Enum.TryParse<ProductStatus>(request.Status.Trim(), true, out _))
@@ -373,12 +364,10 @@ public class CatalogService : ICatalogService
             ImageUrls = imageUrls,
             Description = trimmedDescription,
             InternalNote = trimmedInternalNote,
-            HasBatches = request.HasBatches || request.AllowRepack,
+            HasBatches = request.HasBatches,
             NearExpiryThresholdDays = NormalizeNearExpiryDays(request.NearExpiryThresholdDays),
-            AllowRepack = request.AllowRepack,
             IsRawMaterial = request.IsRawMaterial,
             SellRawByWeight = request.SellRawByWeight,
-            ProcessedSellingPricePerKg = ResolveProcessedPrice(request.AllowRepack, request.ProcessedSellingPricePerKg, request.SellingPrice),
             IsFavorite = request.IsFavorite,
             IsActive = true,
             TaxCategory = string.IsNullOrWhiteSpace(request.TaxCategory) ? "STANDARD_1PCT" : request.TaxCategory.Trim().ToUpperInvariant(),
@@ -454,12 +443,6 @@ public class CatalogService : ICatalogService
         if (request.NearExpiryThresholdDays.HasValue && (request.NearExpiryThresholdDays.Value < 1 || request.NearExpiryThresholdDays.Value > 3650))
         {
             throw new ArgumentException("Số ngày cảnh báo cận hạn phải nằm trong khoảng từ 1 đến 3650 ngày.");
-        }
-
-        if (request.AllowRepack && request.ProcessedSellingPricePerKg.HasValue &&
-            (request.ProcessedSellingPricePerKg.Value <= 0 || request.ProcessedSellingPricePerKg.Value > MaxAllowedPrice))
-        {
-            throw new ArgumentException("Giá khi đóng khay (đ/kg) phải lớn hơn 0 và không vượt quá 1.000.000.000 đ.");
         }
 
         if (!string.IsNullOrWhiteSpace(request.Status) && !Enum.TryParse<ProductStatus>(request.Status.Trim(), true, out _))
@@ -582,12 +565,10 @@ public class CatalogService : ICatalogService
         }
         product.Description = trimmedDescription;
         product.InternalNote = trimmedInternalNote;
-        product.HasBatches = request.HasBatches || request.AllowRepack;
+        product.HasBatches = request.HasBatches;
         product.NearExpiryThresholdDays = NormalizeNearExpiryDays(request.NearExpiryThresholdDays);
-        product.AllowRepack = request.AllowRepack;
         product.IsRawMaterial = request.IsRawMaterial;
         product.SellRawByWeight = request.SellRawByWeight;
-        product.ProcessedSellingPricePerKg = ResolveProcessedPrice(request.AllowRepack, request.ProcessedSellingPricePerKg, request.SellingPrice);
         product.IsFavorite = request.IsFavorite;
         product.TaxCategory = request.TaxCategory ?? product.TaxCategory ?? "STANDARD_1PCT";
         product.EligibleForVatReduction = request.EligibleForVatReduction;
@@ -845,24 +826,6 @@ public class CatalogService : ICatalogService
     {
         var role = _tenantContext.CurrentRole;
         return role is "SUPER_ADMIN" or "STORE_OWNER" or "BRANCH_MANAGER" or "StoreOwner" or "Manager";
-    }
-
-    /// <summary>
-    /// AllowRepack tắt → null. Bật mà không gửi / ≤ 0 → mặc định = RAW (SellingPrice).
-    /// </summary>
-    private static decimal? ResolveProcessedPrice(bool allowRepack, decimal? processed, decimal sellingPrice)
-    {
-        if (!allowRepack)
-        {
-            return null;
-        }
-
-        if (processed is > 0)
-        {
-            return processed;
-        }
-
-        return sellingPrice > 0 ? sellingPrice : null;
     }
 
     private async Task<(List<ProductComponent> Components, decimal TotalCost)> BuildBomComponentsAsync(

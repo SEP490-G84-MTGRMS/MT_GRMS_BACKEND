@@ -26,17 +26,8 @@ public class PnLReportRepository : IPnLReportRepository
 
     public async Task<RevenueAggregation> GetRevenueAsync(Guid? branchId, DateTime fromDate, DateTime toDate, CancellationToken ct = default)
     {
-        var query = _context.Orders.AsQueryable();
-
-        if (branchId.HasValue)
-        {
-            query = query.Where(o => o.BranchId == branchId.Value);
-        }
-
         // Bao gồm cả đơn đã thanh toán (PAID) và đơn bán nợ (DEBT) theo nguyên tắc dồn tích doanh thu
-        query = query.Where(o => o.CreatedAt >= fromDate && o.CreatedAt <= toDate &&
-                                 (o.PaymentStatus == "PAID" || o.PaymentStatus == "Paid" || o.PaymentStatus == "DEBT" || o.PaymentStatus == "Debt") &&
-                                 o.Status != "Cancelled");
+        var query = BuildBillableOrdersQuery(branchId, fromDate, toDate, includeDetails: false);
 
         var gross = await query.SumAsync(o => (decimal?)o.TotalAmount, ct) ?? 0m;
         var discounts = await query.SumAsync(o => (decimal?)o.DiscountAmount, ct) ?? 0m;
@@ -89,55 +80,12 @@ public class PnLReportRepository : IPnLReportRepository
 
     public async Task<CogsAggregation> GetCogsAsync(Guid? branchId, DateTime fromDate, DateTime toDate, CancellationToken ct = default)
     {
-        var query = _context.Orders.AsNoTracking().Include(o => o.Details).AsQueryable();
-
-        if (branchId.HasValue)
-        {
-            query = query.Where(o => o.BranchId == branchId.Value);
-        }
-
-        var orders = await query
-            .Where(o => o.CreatedAt >= fromDate && o.CreatedAt <= toDate &&
-                        (o.PaymentStatus == "PAID" || o.PaymentStatus == "Paid" || o.PaymentStatus == "DEBT" || o.PaymentStatus == "Debt") &&
-                        o.Status != "Cancelled")
+        var orders = await BuildBillableOrdersQuery(branchId, fromDate, toDate, includeDetails: true)
             .ToListAsync(ct);
 
         var productIds = orders.SelectMany(o => o.Details).Select(i => i.ProductId).Distinct().ToList();
-        var productCostDict = await _context.Products
-            .AsNoTracking()
-            .Where(p => productIds.Contains(p.Id))
-            .Select(p => new { p.Id, CostPrice = p.CostPrice ?? 0m })
-            .ToDictionaryAsync(p => p.Id, p => p.CostPrice, ct);
-
-        // Truy vấn giá nhập bình quân gia quyền theo đơn vị gốc (BaseUnit) đã trừ chiết khấu & cộng VAT đầu vào, lọc đúng chi nhánh
-        var grnQuery = _context.GoodsReceiptDetails
-            .AsNoTracking()
-            .Include(l => l.GoodsReceipt)
-            .Include(l => l.Product)
-                .ThenInclude(p => p!.Units)
-            .Where(l => productIds.Contains(l.ProductId) &&
-                        l.GoodsReceipt != null &&
-                        l.GoodsReceipt.ReceivedAtUtc <= toDate &&
-                        (l.GoodsReceipt.Status == "CONFIRMED" || l.GoodsReceipt.Status == "COMPLETED"));
-
-        if (branchId.HasValue)
-        {
-            grnQuery = grnQuery.Where(l => l.GoodsReceipt!.BranchId == branchId.Value);
-        }
-
-        var grnLines = await grnQuery.ToListAsync(ct);
-
-        var weightedBaseCostByProduct = grnLines
-            .GroupBy(l => l.ProductId)
-            .ToDictionary(
-                g => g.Key,
-                g =>
-                {
-                    var totalBaseQty = g.Sum(CogsCalculationHelper.CalculateReceiptBaseQuantity);
-                    var totalNetAmt = g.Sum(CogsCalculationHelper.CalculateNetReceiptLineCost);
-                    return totalBaseQty > 0m ? Math.Round(totalNetAmt / totalBaseQty, 4, MidpointRounding.AwayFromZero) : 0m;
-                }
-            );
+        var productCostDict = await LoadProductCostMapAsync(productIds, ct);
+        var weightedBaseCostByProduct = await LoadWeightedBaseCostByProductAsync(productIds, branchId, toDate, ct);
 
         decimal actualCogs = 0m;
         decimal weightedAvgRawCogs = 0m;
@@ -321,16 +269,7 @@ public class PnLReportRepository : IPnLReportRepository
 
     public async Task<List<TopProductPnLItem>> GetTopProductsAsync(Guid? branchId, DateTime fromDate, DateTime toDate, int limit = 10, CancellationToken ct = default)
     {
-        var orderQuery = _context.Orders.Include(o => o.Details).AsQueryable();
-        if (branchId.HasValue)
-        {
-            orderQuery = orderQuery.Where(o => o.BranchId == branchId.Value);
-        }
-
-        var orders = await orderQuery
-            .Where(o => o.CreatedAt >= fromDate && o.CreatedAt <= toDate &&
-                        (o.PaymentStatus == "PAID" || o.PaymentStatus == "Paid" || o.PaymentStatus == "DEBT" || o.PaymentStatus == "Debt") &&
-                        o.Status != "Cancelled")
+        var orders = await BuildBillableOrdersQuery(branchId, fromDate, toDate, includeDetails: true)
             .ToListAsync(ct);
 
         var allDetails = orders.SelectMany(o => o.Details).ToList();
@@ -416,26 +355,14 @@ public class PnLReportRepository : IPnLReportRepository
 
     public async Task<List<DailyPnLItem>> GetDailyTrendAsync(Guid? branchId, DateTime fromDate, DateTime toDate, CancellationToken ct = default)
     {
-        // 1. Gom Orders trong toàn kỳ (1 query)
-        var orderQuery = _context.Orders.Include(o => o.Details).AsQueryable();
-        if (branchId.HasValue) orderQuery = orderQuery.Where(o => o.BranchId == branchId.Value);
-
-        var orders = await orderQuery
-            .Where(o => o.CreatedAt >= fromDate && o.CreatedAt <= toDate &&
-                        (o.PaymentStatus == "PAID" || o.PaymentStatus == "Paid" || o.PaymentStatus == "DEBT" || o.PaymentStatus == "Debt") &&
-                        o.Status != "Cancelled")
+        // 1. Gom Orders & bảng giá vốn trong toàn kỳ
+        var orders = await BuildBillableOrdersQuery(branchId, fromDate, toDate, includeDetails: true)
             .ToListAsync(ct);
-
-        // Lấy bảng giá vốn cho các sản phẩm liên quan (1 query)
         var productIds = orders.SelectMany(o => o.Details).Select(i => i.ProductId).Distinct().ToList();
-        var productCostDict = await _context.Products
-            .AsNoTracking()
-            .Where(p => productIds.Contains(p.Id))
-            .Select(p => new { p.Id, CostPrice = p.CostPrice ?? 0m })
-            .ToDictionaryAsync(p => p.Id, p => p.CostPrice, ct);
+        var productCostDict = await LoadProductCostMapAsync(productIds, ct);
 
         // 2. Gom chi phí trong toàn kỳ (1 query)
-        var expenseQuery = _context.ExpenseVouchers.AsQueryable();
+        var expenseQuery = _context.ExpenseVouchers.AsNoTracking().AsQueryable();
         if (branchId.HasValue) expenseQuery = expenseQuery.Where(e => e.BranchId == branchId.Value);
         var expenses = await expenseQuery
             .Where(e =>
@@ -666,5 +593,67 @@ public class PnLReportRepository : IPnLReportRepository
         }
 
         return Math.Round(totalLoss, 0, MidpointRounding.AwayFromZero);
+    }
+
+    private IQueryable<Domain.Entities.Sales.Order> BuildBillableOrdersQuery(
+        Guid? branchId,
+        DateTime fromDate,
+        DateTime toDate,
+        bool includeDetails)
+    {
+        IQueryable<Domain.Entities.Sales.Order> query = _context.Orders.AsNoTracking();
+        if (includeDetails)
+            query = query.Include(o => o.Details);
+        if (branchId.HasValue)
+            query = query.Where(o => o.BranchId == branchId.Value);
+
+        return query.Where(o =>
+            o.CreatedAt >= fromDate && o.CreatedAt <= toDate &&
+            (o.PaymentStatus == "PAID" || o.PaymentStatus == "Paid" || o.PaymentStatus == "DEBT" || o.PaymentStatus == "Debt") &&
+            o.Status != "Cancelled");
+    }
+
+    private Task<Dictionary<Guid, decimal>> LoadProductCostMapAsync(
+        IReadOnlyCollection<Guid> productIds,
+        CancellationToken ct)
+    {
+        return _context.Products
+            .AsNoTracking()
+            .Where(p => productIds.Contains(p.Id))
+            .Select(p => new { p.Id, CostPrice = p.CostPrice ?? 0m })
+            .ToDictionaryAsync(p => p.Id, p => p.CostPrice, ct);
+    }
+
+    private async Task<Dictionary<Guid, decimal>> LoadWeightedBaseCostByProductAsync(
+        IReadOnlyCollection<Guid> productIds,
+        Guid? branchId,
+        DateTime toDate,
+        CancellationToken ct)
+    {
+        var grnQuery = _context.GoodsReceiptDetails
+            .AsNoTracking()
+            .Include(l => l.GoodsReceipt)
+            .Include(l => l.Product)
+                .ThenInclude(p => p!.Units)
+            .Where(l => productIds.Contains(l.ProductId) &&
+                        l.GoodsReceipt != null &&
+                        l.GoodsReceipt.ReceivedAtUtc <= toDate &&
+                        (l.GoodsReceipt.Status == "CONFIRMED" || l.GoodsReceipt.Status == "COMPLETED"));
+
+        if (branchId.HasValue)
+            grnQuery = grnQuery.Where(l => l.GoodsReceipt!.BranchId == branchId.Value);
+
+        var grnLines = await grnQuery.ToListAsync(ct);
+
+        return grnLines
+            .GroupBy(l => l.ProductId)
+            .ToDictionary(
+                g => g.Key,
+                g =>
+                {
+                    var totalBaseQty = g.Sum(CogsCalculationHelper.CalculateReceiptBaseQuantity);
+                    var totalNetAmt = g.Sum(CogsCalculationHelper.CalculateNetReceiptLineCost);
+                    return totalBaseQty > 0m ? Math.Round(totalNetAmt / totalBaseQty, 4, MidpointRounding.AwayFromZero) : 0m;
+                });
     }
 }

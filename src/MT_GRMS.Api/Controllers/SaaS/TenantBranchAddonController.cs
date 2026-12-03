@@ -14,7 +14,7 @@ public record BranchAddonQuote(int ExtraBranches, decimal Subtotal, decimal Vat,
 
 [ApiController]
 [Route("api/tenant/branch-addon")]
-[Authorize(Roles = RoleConstants.StoreOwnerOrAdmin)]
+[Authorize(Roles = SystemRoles.StoreOwnerOrAdmin)]
 public class TenantBranchAddonController(AppDbContext context) : BaseApiController
 {
     private const decimal DefaultPricePerBranchMonth = 80000m;

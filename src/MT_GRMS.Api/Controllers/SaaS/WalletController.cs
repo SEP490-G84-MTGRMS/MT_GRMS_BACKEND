@@ -9,7 +9,7 @@ namespace MT_GRMS.Api.Controllers;
 
 [ApiController]
 [Route("api/tenant/wallet")]
-[Authorize(Roles = RoleConstants.StoreOwnerOrAdmin)]
+[Authorize(Roles = SystemRoles.StoreOwnerOrAdmin)]
 public class WalletController : BaseApiController
 {
     private readonly IWalletService _walletService;

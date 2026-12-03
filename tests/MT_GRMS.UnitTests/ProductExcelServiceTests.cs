@@ -93,8 +93,7 @@ public class ProductExcelServiceTests
                     p.SellingPrice, p.CostPrice, p.MinStock, p.MaxStock, p.VatRate,
                     p.ProductType, p.Status.ToString(), p.ImageUrl, p.Description, p.InternalNote,
                     p.HasBatches, p.IsFavorite, p.CreatedAt, p.UpdatedAt,
-                    AllowRepack: p.AllowRepack, SellRawByWeight: p.SellRawByWeight,
-                    ProcessedSellingPricePerKg: p.ProcessedSellingPricePerKg,
+                    SellRawByWeight: p.SellRawByWeight,
                     NearExpiryThresholdDays: p.NearExpiryThresholdDays)).ToList();
                 return new PagedResult<ProductResponse>
                 {
@@ -127,7 +126,7 @@ public class ProductExcelServiceTests
         Assert.True(wb.Worksheets.Contains(ProductExcelService.GuideSheetName));
 
         var ws = wb.Worksheet(ProductExcelService.ProductSheetName);
-        var headers = Enumerable.Range(1, 16).Select(c => ws.Cell(1, c).GetString()).ToList();
+        var headers = Enumerable.Range(1, 14).Select(c => ws.Cell(1, c).GetString()).ToList();
 
         Assert.DoesNotContain(headers, h => h.Contains("Tồn tối thiểu", StringComparison.OrdinalIgnoreCase));
         Assert.DoesNotContain(headers, h => h.Contains("Tồn tối đa", StringComparison.OrdinalIgnoreCase));
@@ -139,7 +138,7 @@ public class ProductExcelServiceTests
         Assert.Equal("Thùng:24:225000:8935049500568", ws.Cell(2, 7).GetString());
         Assert.Equal("Thùng", ws.Cell(2, 8).GetString());
         Assert.Equal("45", ws.Cell(2, 12).GetString());
-        Assert.Equal("Đang kinh doanh", ws.Cell(2, 15).GetString());
+        Assert.Equal("Đang kinh doanh", ws.Cell(2, 13).GetString());
     }
 
     [Fact]
@@ -189,10 +188,8 @@ public class ProductExcelServiceTests
         ws.Cell(3, 7).Value = "Kg";
         ws.Cell(3, 8).Value = 150000;
         ws.Cell(3, 9).Value = 120000;
-        ws.Cell(3, 10).Value = "Không"; // Tự bật HasBatches vì Cho chia khay = Có
+        ws.Cell(3, 10).Value = "Có";
         ws.Cell(3, 11).Value = 5;
-        ws.Cell(3, 12).Value = "Có";
-        ws.Cell(3, 13).Value = 160000;
         ws.Cell(3, 14).Value = "Đang kinh doanh";
 
         using var ms = new MemoryStream();
@@ -225,10 +222,8 @@ public class ProductExcelServiceTests
         Assert.Contains(updatedCola.Units, u => u.UnitName == "Lốc" && u.ConversionRate == 6m);
 
         var createdMeat = await db.Products.Include(p => p.Units).FirstAsync(p => p.ProductCode == "SP000002");
-        Assert.True(createdMeat.AllowRepack);
         Assert.True(createdMeat.HasBatches);
         Assert.Equal(5, createdMeat.NearExpiryThresholdDays);
-        Assert.Equal(160000m, createdMeat.ProcessedSellingPricePerKg);
     }
 
     [Fact]
@@ -275,7 +270,6 @@ public class ProductExcelServiceTests
         Assert.Equal(3, preview.Summary.ErrorCount);
         Assert.Equal(0, preview.Summary.ApplicableCount);
         Assert.Contains("không tồn tại", preview.Rows[0].Message);
-        Assert.Contains("KG", preview.Rows[0].Message);
         Assert.Contains("đã được dùng", preview.Rows[1].Message);
         Assert.Contains("E+", preview.Rows[2].Message);
     }

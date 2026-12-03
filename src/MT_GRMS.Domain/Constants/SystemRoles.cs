@@ -19,6 +19,11 @@ public static class SystemRoles
     public const string OwnerOrAdmin = "STORE_OWNER,ADMIN";
 
     /// <summary>
+    /// Quyền dành cho Chủ hộ kinh doanh và Quản trị viên hệ thống (tương thích ngược token cũ / Manager)
+    /// </summary>
+    public const string StoreOwnerOrAdmin = "StoreOwner,STORE_OWNER,Admin,ADMIN,Manager";
+
+    /// <summary>
     /// Quyền dành cho tất cả người dùng phân hệ Nhân sự (Chủ cửa hàng, Quản trị viên và Nhân viên)
     /// Hỗ trợ fallback EMPLOYEE cho các token cũ chưa hết hạn
     /// </summary>

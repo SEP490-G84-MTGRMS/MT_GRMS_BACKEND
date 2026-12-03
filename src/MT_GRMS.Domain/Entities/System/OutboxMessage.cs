@@ -30,7 +30,6 @@ public class OutboxMessage : ITenantEntity
     public int AttemptCount { get; set; }
     public DateTime? NextAttemptAtUtc { get; set; }
     public DateTime? ProcessedAtUtc { get; set; }
-    public DateTime? LockedUntilUtc { get; set; }
 
     [MaxLength(100)]
     public string? LockedBy { get; set; }

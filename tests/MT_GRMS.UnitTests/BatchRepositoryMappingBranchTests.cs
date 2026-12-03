@@ -18,8 +18,6 @@ public class BatchRepositoryMappingBranchTests
         DateTime now,
         bool? isBatchManaged = null,
         decimal? initialQty = null,
-        decimal packagedQty = 0,
-        int packageCount = 0,
         string? inboundUnitOverride = null)
     {
         var method = typeof(BatchRepository).GetMethod(
@@ -29,7 +27,7 @@ public class BatchRepositoryMappingBranchTests
         return Assert.IsType<BatchListItemDto>(method.Invoke(null, new object?[]
         {
             stock, products, branches, suppliers, now, "GRN-TEST", isBatchManaged,
-            Guid.NewGuid(), initialQty, packagedQty, packageCount, inboundUnitOverride
+            Guid.NewGuid(), initialQty, inboundUnitOverride
         }));
     }
 
@@ -61,7 +59,6 @@ public class BatchRepositoryMappingBranchTests
         Assert.Equal(0, result.QtyAvailable);
         Assert.Equal(5, result.QtyInitial);
         Assert.False(result.IsWeightProduct);
-        Assert.Equal(0, result.PackageCount);
     }
 
     [Fact]
@@ -107,7 +104,7 @@ public class BatchRepositoryMappingBranchTests
             QuantityQuarantined = 1,
             LandedCostPerUnit = 0
         };
-        var expired = Map(stock, products, branches, suppliers, now, true, 20, 4, 3, "Unknown unit");
+        var expired = Map(stock, products, branches, suppliers, now, true, 20, "Unknown unit");
         Assert.Equal("Expired", expired.Status);
         Assert.Equal(0, expired.QtyAvailable);
         Assert.Equal(20, expired.QtyInitial);
@@ -137,7 +134,6 @@ public class BatchRepositoryMappingBranchTests
             Name = "Weight product",
             BaseUnit = "kg",
             HasBatches = false,
-            AllowRepack = false,
             Units = new List<ProductUnit>()
         };
         var stock = new BranchStock
@@ -151,13 +147,9 @@ public class BatchRepositoryMappingBranchTests
             new Dictionary<Guid, Branch>(),
             new Dictionary<Guid, Supplier>(),
             now,
-            isBatchManaged: false,
-            packagedQty: -5,
-            packageCount: 4);
+            isBatchManaged: false);
 
         Assert.True(result.IsWeightProduct);
-        Assert.False(result.AllowRepack);
-        Assert.Equal(0, result.PackagedQty);
-        Assert.Equal(4, result.PackageCount);
+        Assert.Equal(7, result.QtyAvailable);
     }
 }

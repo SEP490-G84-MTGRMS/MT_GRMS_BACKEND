@@ -97,7 +97,7 @@ public class TenantStoreController : BaseApiController
     /// Cập nhật thông tin gian hàng của khách thuê (Tên chuỗi, MST, Hotline, Địa chỉ, Thành phố)
     /// </summary>
     [HttpPut("store-info")]
-    [Authorize(Roles = RoleConstants.StoreOwnerOrAdmin)]
+    [Authorize(Roles = SystemRoles.StoreOwnerOrAdmin)]
     public async Task<IActionResult> UpdateStoreInfo([FromBody] UpdateTenantRequest request, CancellationToken cancellationToken)
     {
         var tenant = await ResolveCurrentTenantAsync(cancellationToken);
@@ -196,14 +196,14 @@ public class TenantStoreController : BaseApiController
     /// Đặt mua hoặc nâng cấp / gia hạn gói dịch vụ SaaS cho gian hàng
     /// </summary>
     [HttpPost("subscriptions/pro-quote")]
-    [Authorize(Roles = RoleConstants.StoreOwnerOrAdmin)]
+    [Authorize(Roles = SystemRoles.StoreOwnerOrAdmin)]
     public async Task<IActionResult> QuoteProUpgrade(PurchaseSubscriptionRequest request, CancellationToken cancellationToken)
     {
         return SubscriptionResponse(await _subscriptions.QuoteProUpgradeAsync(GetSubscriptionActor(), request, cancellationToken));
     }
 
     [HttpPost("subscriptions/purchase")]
-    [Authorize(Roles = RoleConstants.StoreOwnerOrAdmin)]
+    [Authorize(Roles = SystemRoles.StoreOwnerOrAdmin)]
     public async Task<IActionResult> PurchaseSubscription([FromBody] PurchaseSubscriptionRequest request, CancellationToken cancellationToken)
     {
         return SubscriptionResponse(await _subscriptions.PurchaseSubscriptionAsync(GetSubscriptionActor(), request, cancellationToken));
@@ -216,7 +216,7 @@ public class TenantStoreController : BaseApiController
     /// </summary>
     [HttpPost("subscriptions/trial")]
     [RequireIdempotency(useProblemDetails: true)]
-    [Authorize(Roles = RoleConstants.StoreOwnerOrAdmin)]
+    [Authorize(Roles = SystemRoles.StoreOwnerOrAdmin)]
     public async Task<IActionResult> ActivateTrialSubscription(CancellationToken cancellationToken)
     {
         var tenantId = User.FindFirst("tenant_id")?.Value;
@@ -341,7 +341,7 @@ public class TenantStoreController : BaseApiController
     }
 
     [HttpGet("subscriptions/trial-status")]
-    [Authorize(Roles = RoleConstants.StoreOwnerOrAdmin)]
+    [Authorize(Roles = SystemRoles.StoreOwnerOrAdmin)]
     public Task<IActionResult> GetTrialStatus(CancellationToken cancellationToken)
         => BuildSubscriptionAccessStatusAsync(cancellationToken);
 
@@ -423,7 +423,7 @@ public class TenantStoreController : BaseApiController
     /// Lấy danh sách lịch sử mua hàng, đăng ký và gia hạn các gói dịch vụ của gian hàng
     /// </summary>
     [HttpGet("subscriptions/history")]
-    [Authorize(Roles = RoleConstants.StoreOwnerOrAdmin)]
+    [Authorize(Roles = SystemRoles.StoreOwnerOrAdmin)]
     public async Task<IActionResult> GetSubscriptionOrderHistory(CancellationToken cancellationToken)
     {
         return SubscriptionResponse(await _subscriptions.GetSubscriptionOrderHistoryAsync(GetSubscriptionActor(), cancellationToken));

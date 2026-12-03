@@ -10,7 +10,7 @@ namespace MT_GRMS.Api.Controllers;
 
 [ApiController]
 [Route("api/admin/settings")]
-[Authorize(Roles = RoleConstants.AdminOnly)]
+[Authorize(Roles = SystemRoles.Admin)]
 public class AdminSettingsController : BaseApiController
 {
     private readonly IPlatformSettingService _settingService;

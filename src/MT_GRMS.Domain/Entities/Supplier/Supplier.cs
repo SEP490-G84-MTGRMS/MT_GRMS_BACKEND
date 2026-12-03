@@ -30,9 +30,6 @@ public class Supplier : ITenantEntity
     [Required, MaxLength(30)]
     public string Phone { get; set; } = string.Empty;
 
-    [NotMapped]
-    public string? ContactPhone { get; set; }
-
     [MaxLength(150)]
     public string? Email { get; set; }
 
@@ -41,10 +38,6 @@ public class Supplier : ITenantEntity
 
     [NotMapped]
     public string? Ward { get; set; }
-    [NotMapped]
-    public string? District { get; set; }
-    [NotMapped]
-    public string? Province { get; set; }
 
     public int PaymentTermDays { get; set; } = 0;
     public decimal CreditLimit { get; set; } = 0;

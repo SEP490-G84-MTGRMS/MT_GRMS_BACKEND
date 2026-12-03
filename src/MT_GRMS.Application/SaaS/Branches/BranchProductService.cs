@@ -306,54 +306,6 @@ public class BranchProductService : IBranchProductService
             catalog.ShelfLocation = command.ShelfLocation.Trim();
         }
 
-        // Giá đóng khay (đ/kg): chỉnh từ popup CH → cập nhật Master (AllowRepack).
-        if (product.AllowRepack && command.ProcessedSellingPricePerKg.HasValue)
-        {
-            var processed = command.ProcessedSellingPricePerKg.Value;
-            if (processed <= 0)
-            {
-                throw new BusinessException(
-                    "VALIDATION_ERROR",
-                    "Giá khi đóng khay (đ/kg) phải lớn hơn 0.");
-            }
-
-            if (processed > 1_000_000_000m)
-            {
-                throw new BusinessException(
-                    "VALIDATION_ERROR",
-                    "Giá khi đóng khay không được vượt quá 1.000.000.000 đ.");
-            }
-
-            var oldProcessed = catalog.ProcessedSellingPricePerKg ?? product.ProcessedSellingPricePerKg;
-            catalog.ProcessedSellingPricePerKg = processed == product.ProcessedSellingPricePerKg ? null : processed;
-
-            if (_priceHistoryRepository != null
-                && oldProcessed.GetValueOrDefault() != processed)
-            {
-                var costSnapshot = product.CostPrice;
-                await _priceHistoryRepository.AddAsync(new ProductPriceHistory
-                {
-                    TenantId = _tenantContext.CurrentTenantId,
-                    ProductId = product.Id,
-                    BranchId = branchId,
-                    PriceScope = "BRANCH",
-                    PriceType = "PROCESSED_SELLING_PRICE",
-                    OldPrice = oldProcessed ?? 0m,
-                    NewPrice = processed,
-                    CostPriceSnapshot = costSnapshot,
-                    IsBelowCost = costSnapshot.HasValue && processed < costSnapshot.Value,
-                    ChangedByUserId = !string.IsNullOrWhiteSpace(_tenantContext.CurrentRawUserId)
-                        ? _tenantContext.CurrentRawUserId
-                        : (_tenantContext.CurrentUserId != Guid.Empty ? _tenantContext.CurrentUserId.ToString() : "SYSTEM"),
-                    ChangedByUserName = !string.IsNullOrWhiteSpace(_tenantContext.CurrentUserName)
-                        ? _tenantContext.CurrentUserName
-                        : (!string.IsNullOrEmpty(_tenantContext.CurrentRole) ? $"{_tenantContext.CurrentRole} ({branch.Name})" : branch.Name),
-                    Reason = "Điều chỉnh giá đóng khay (đ/kg) từ chi nhánh",
-                    CreatedAt = DateTime.UtcNow
-                }, cancellationToken);
-            }
-        }
-
         catalog.UpdatedAt = DateTime.UtcNow;
 
         var effectiveRetail = catalog.SellingPriceOverride ?? product.SellingPrice;
@@ -608,9 +560,7 @@ public class BranchProductService : IBranchProductService
             MinOrderQuantity = 0,
             Status = catalog.Status,
             ShelfLocation = catalog.ShelfLocation,
-            AssignedDate = catalog.CreatedAt,
-            AllowRepack = product.AllowRepack,
-            ProcessedSellingPricePerKg = catalog.ProcessedSellingPricePerKg ?? product.ProcessedSellingPricePerKg
+            AssignedDate = catalog.CreatedAt
         };
     }
 

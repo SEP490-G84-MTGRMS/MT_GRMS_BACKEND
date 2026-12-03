@@ -8,7 +8,7 @@ namespace MT_GRMS.Api.Controllers;
 
 [ApiController]
 [Route("api/admin/dashboard/overview")]
-[Authorize(Roles = RoleConstants.AdminOnly)]
+[Authorize(Roles = SystemRoles.Admin)]
 public class AdminDashboardOverviewController(AppDbContext context) : ControllerBase
 {
     [HttpGet]

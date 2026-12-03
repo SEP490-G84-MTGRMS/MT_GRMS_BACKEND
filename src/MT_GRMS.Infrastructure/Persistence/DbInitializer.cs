@@ -117,7 +117,6 @@ CREATE TABLE IF NOT EXISTS ""OutboxMessages"" (
     ""AttemptCount"" integer NOT NULL DEFAULT 0,
     ""NextAttemptAtUtc"" timestamp without time zone NULL,
     ""ProcessedAtUtc"" timestamp without time zone NULL,
-    ""LockedUntilUtc"" timestamp without time zone NULL,
     ""LockedBy"" character varying(100) NULL,
     ""LastError"" character varying(2000) NULL,
     ""CreatedBy"" uuid NULL,
@@ -367,10 +366,11 @@ CREATE UNIQUE INDEX IF NOT EXISTS ""IX_OutboxMessages_TenantId_IdempotencyKey""
         try
         {
             await context.Database.ExecuteSqlRawAsync(@"
-                ALTER TABLE IF EXISTS ""Products"" ADD COLUMN IF NOT EXISTS ""AllowRepack"" boolean NOT NULL DEFAULT FALSE;
                 ALTER TABLE IF EXISTS ""Products"" ADD COLUMN IF NOT EXISTS ""SellRawByWeight"" boolean NOT NULL DEFAULT TRUE;
-                ALTER TABLE IF EXISTS ""Products"" ADD COLUMN IF NOT EXISTS ""ProcessedSellingPricePerKg"" numeric(18,2) NULL;
                 ALTER TABLE IF EXISTS ""Products"" ADD COLUMN IF NOT EXISTS ""NearExpiryThresholdDays"" integer NULL;
+                ALTER TABLE IF EXISTS ""Products"" DROP COLUMN IF EXISTS ""AllowRepack"";
+                ALTER TABLE IF EXISTS ""Products"" DROP COLUMN IF EXISTS ""ProcessedSellingPricePerKg"";
+                ALTER TABLE IF EXISTS ""BranchProducts"" DROP COLUMN IF EXISTS ""ProcessedSellingPricePerKg"";
                 DROP TABLE IF EXISTS ""Packages"";
                 DROP TABLE IF EXISTS ""RepackOrders"";
                 ALTER TABLE IF EXISTS ""OrderDetails"" DROP COLUMN IF EXISTS ""PackageId"";
@@ -834,7 +834,11 @@ ON ""HouseholdTaxSnapshots"" (
         await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""OrderDetails"" ADD COLUMN IF NOT EXISTS ""UnitId"" uuid;", logger);
         await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""OrderDetails"" ADD COLUMN IF NOT EXISTS ""UnitName"" character varying(50);", logger);
 
-        await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""OrderDetails"" ADD COLUMN IF NOT EXISTS ""VatDiscountAmount"" numeric(18,2) NOT NULL DEFAULT 0.00;", logger);
+        await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""OrderDetails"" DROP COLUMN IF EXISTS ""VatDiscountAmount"";", logger);
+        await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""GoodsReceipts"" DROP COLUMN IF EXISTS ""AttachmentUrlsJson"";", logger);
+        await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""FinanceAccounts"" DROP COLUMN IF EXISTS ""ManagerUserId"";", logger);
+        await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""WalletTransactions"" DROP COLUMN IF EXISTS ""TopupDetails"";", logger);
+        await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""OutboxMessages"" DROP COLUMN IF EXISTS ""LockedUntilUtc"";", logger);
 
         await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""BranchStocks"" ADD COLUMN IF NOT EXISTS ""Status"" character varying(20) NOT NULL DEFAULT 'Active';", logger);
         await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""BranchStocks"" ADD COLUMN IF NOT EXISTS ""RetailPrice"" numeric(18,2) NULL;", logger);
@@ -976,20 +980,20 @@ END $$;
                         ALTER TABLE IF EXISTS ""Users"" ADD COLUMN IF NOT EXISTS ""IsEmailVerified"" boolean DEFAULT false;
                         ALTER TABLE IF EXISTS ""Users"" ADD COLUMN IF NOT EXISTS ""IsTwoFactorEnabled"" boolean NOT NULL DEFAULT false;
                         UPDATE ""Users"" SET ""IsTwoFactorEnabled"" = false WHERE ""IsTwoFactorEnabled"" IS NULL;
-                        ALTER TABLE IF EXISTS ""Users"" ADD COLUMN IF NOT EXISTS ""MustChangePassword"" boolean DEFAULT false;
                         ALTER TABLE IF EXISTS ""Users"" ADD COLUMN IF NOT EXISTS ""LastLoginAt"" timestamp without time zone;
-                        ALTER TABLE IF EXISTS ""Users"" ADD COLUMN IF NOT EXISTS ""LastLoginIp"" text;
                         ALTER TABLE IF EXISTS ""Users"" ADD COLUMN IF NOT EXISTS ""SecurityStamp"" text;
                         ALTER TABLE IF EXISTS ""Users"" ADD COLUMN IF NOT EXISTS ""PasswordResetOtp"" text;
-                        ALTER TABLE IF EXISTS ""Users"" ADD COLUMN IF NOT EXISTS ""OtpExpiry"" timestamp without time zone;
                         ALTER TABLE IF EXISTS ""Users"" ADD COLUMN IF NOT EXISTS ""RefreshToken"" text;
                         ALTER TABLE IF EXISTS ""Users"" ADD COLUMN IF NOT EXISTS ""RefreshTokenExpiryTime"" timestamp without time zone;
-                        ALTER TABLE IF EXISTS ""Users"" ADD COLUMN IF NOT EXISTS ""AccessFailedCount"" integer DEFAULT 0;
-                        ALTER TABLE IF EXISTS ""Users"" ADD COLUMN IF NOT EXISTS ""LockoutEnd"" timestamp without time zone;
-                        ALTER TABLE IF EXISTS ""Users"" ADD COLUMN IF NOT EXISTS ""SecurityPinHash"" text;
-                        ALTER TABLE IF EXISTS ""Users"" ADD COLUMN IF NOT EXISTS ""SecurityPinSalt"" text;
-                        ALTER TABLE IF EXISTS ""Users"" ADD COLUMN IF NOT EXISTS ""FailedPinAttempts"" integer DEFAULT 0;
-                        ALTER TABLE IF EXISTS ""Users"" ADD COLUMN IF NOT EXISTS ""PinLockedUntilUtc"" timestamp without time zone;
+                        ALTER TABLE IF EXISTS ""Users"" DROP COLUMN IF EXISTS ""MustChangePassword"";
+                        ALTER TABLE IF EXISTS ""Users"" DROP COLUMN IF EXISTS ""LastLoginIp"";
+                        ALTER TABLE IF EXISTS ""Users"" DROP COLUMN IF EXISTS ""OtpExpiry"";
+                        ALTER TABLE IF EXISTS ""Users"" DROP COLUMN IF EXISTS ""AccessFailedCount"";
+                        ALTER TABLE IF EXISTS ""Users"" DROP COLUMN IF EXISTS ""LockoutEnd"";
+                        ALTER TABLE IF EXISTS ""Users"" DROP COLUMN IF EXISTS ""SecurityPinHash"";
+                        ALTER TABLE IF EXISTS ""Users"" DROP COLUMN IF EXISTS ""SecurityPinSalt"";
+                        ALTER TABLE IF EXISTS ""Users"" DROP COLUMN IF EXISTS ""FailedPinAttempts"";
+                        ALTER TABLE IF EXISTS ""Users"" DROP COLUMN IF EXISTS ""PinLockedUntilUtc"";
                     ");
                 }
                 catch (Exception ex)
@@ -1082,7 +1086,7 @@ END $$;
                         ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""DestinationFundId"" uuid;
                         UPDATE ""ShiftZReports"" SET ""BusinessDate"" = (""OpenedAtUtc"" + interval '7 hours' - interval '6 hours')::date WHERE ""BusinessDate"" IS NULL;
                         ALTER TABLE IF EXISTS ""ShiftZReports"" ALTER COLUMN ""BusinessDate"" SET NOT NULL;
-                        ALTER TABLE IF EXISTS ""ShiftCashMovements"" ADD COLUMN IF NOT EXISTS ""PostedCashbookEntryId"" uuid;
+                        ALTER TABLE IF EXISTS ""ShiftCashMovements"" DROP COLUMN IF EXISTS ""PostedCashbookEntryId"";
                         ALTER TABLE IF EXISTS ""ShiftCashMovements"" ADD COLUMN IF NOT EXISTS ""PostedAtUtc"" timestamp without time zone;
 
                         CREATE TABLE IF NOT EXISTS ""BusinessDayClosings"" (

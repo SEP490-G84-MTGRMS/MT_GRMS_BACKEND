@@ -45,7 +45,6 @@ public class OrderDetail : IAuditableEntity, ISoftDeletable
     // Thuế GTGT từng dòng hàng theo TT 152/2025/TT-BTC
     public decimal AppliedVatRate { get; set; } = 0.01m;
     public decimal VatAmount { get; set; } = 0m;
-    public decimal VatDiscountAmount { get; set; } = 0m;
 
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime? UpdatedAt { get; set; }

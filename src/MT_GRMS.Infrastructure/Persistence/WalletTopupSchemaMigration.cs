@@ -32,7 +32,6 @@ internal static class WalletTopupSchemaMigration
           ADD COLUMN IF NOT EXISTS "OrderCode" varchar(50),
           ADD COLUMN IF NOT EXISTS "RequestedAmount" numeric(18,2),
           ADD COLUMN IF NOT EXISTS "TransferContent" varchar(100),
-          ADD COLUMN IF NOT EXISTS "TopupDetails" text,
           ADD COLUMN IF NOT EXISTS "ExpiresAt" timestamptz,
           ADD COLUMN IF NOT EXISTS "CompletedAt" timestamptz,
           ADD COLUMN IF NOT EXISTS "SepayTransactionId" bigint,

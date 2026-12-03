@@ -10,7 +10,7 @@ namespace MT_GRMS.Api.Controllers;
 
 [ApiController]
 [Route("api/admin/plans")]
-[Authorize(Roles = RoleConstants.AdminOnly)]
+[Authorize(Roles = SystemRoles.Admin)]
 public class AdminPlansController : BaseApiController
 {
     private readonly ISubscriptionPlanService _planService;

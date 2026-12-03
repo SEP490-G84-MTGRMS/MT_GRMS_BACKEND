@@ -39,10 +39,8 @@ public class ProductExcelService : IProductExcelService
         "Giá vốn",                                    // 10 J
         "Quản lý lô & HSD",                           // 11 K
         "Cận hạn (ngày)",                             // 12 L
-        "Cho chia khay",                              // 13 M
-        "Giá đóng khay (đ/kg)",                       // 14 N
-        "Trạng thái",                                 // 15 O
-        "Mô tả / Ghi chú",                            // 16 P
+        "Trạng thái",                                 // 13 M
+        "Mô tả / Ghi chú",                            // 14 N
     ];
 
     private static readonly XLColor HeaderBg = XLColor.FromHtml("#0F766E");
@@ -130,8 +128,6 @@ public class ProductExcelService : IProductExcelService
                 costPrice: canViewCost ? p.CostPrice : null,
                 hasBatches: p.HasBatches,
                 nearExpiryDays: p.HasBatches ? p.NearExpiryThresholdDays : null,
-                allowRepack: p.AllowRepack,
-                processedPricePerKg: p.AllowRepack ? p.ProcessedSellingPricePerKg : null,
                 isActive: isActive,
                 description: p.Description ?? string.Empty);
 
@@ -182,8 +178,6 @@ public class ProductExcelService : IProductExcelService
             costPrice: 8200m,
             hasBatches: true,
             nearExpiryDays: 30,
-            allowRepack: false,
-            processedPricePerKg: null,
             isActive: true,
             description: "Để trống Mã hàng để hệ thống tự sinh mã SP mới; xóa 2 dòng ví dụ trước khi nhập thật.");
 
@@ -191,7 +185,7 @@ public class ProductExcelService : IProductExcelService
             ws,
             3,
             productCode: string.Empty,
-            name: "Thịt ba rọi heo tươi (Ví dụ chia khay)",
+            name: "Thịt ba rọi heo tươi (Ví dụ hàng cân kg)",
             categoryCode: sampleCat2?.CategoryCode ?? "DM002",
             categoryName: sampleCat2?.Name ?? "Thực phẩm tươi sống",
             barcode: string.Empty,
@@ -202,10 +196,8 @@ public class ProductExcelService : IProductExcelService
             costPrice: 118000m,
             hasBatches: true,
             nearExpiryDays: 3,
-            allowRepack: true,
-            processedPricePerKg: 155000m,
             isActive: true,
-            description: "Bật chia khay yêu cầu Đơn vị nhập là Kg và tự động bật Quản lý lô & HSD.");
+            description: "Hàng cân theo Kg có quản lý lô & HSD.");
 
         FinalizeProductSheet(ws, 3, categories.Count, hasRows: true);
         BuildGuideSheet(workbook);
@@ -330,8 +322,6 @@ public class ProductExcelService : IProductExcelService
                 var rawCostPrice = GetCellString(ws, r, headerMap, "CostPrice");
                 var rawHasBatches = GetCellString(ws, r, headerMap, "HasBatches");
                 var rawNearExpiry = GetCellString(ws, r, headerMap, "NearExpiryDays");
-                var rawAllowRepack = GetCellString(ws, r, headerMap, "AllowRepack");
-                var rawProcessedPrice = GetCellString(ws, r, headerMap, "ProcessedPrice");
                 var rawStatus = GetCellString(ws, r, headerMap, "Status");
                 var rawDescription = GetCellString(ws, r, headerMap, "Description");
 
@@ -477,16 +467,9 @@ public class ProductExcelService : IProductExcelService
                 }
 
                 var isBaseUnitPurchaseUnit = string.Equals(effectivePurchaseUnit, baseUnit, StringComparison.OrdinalIgnoreCase);
-                var isPurchaseUnitKg = IsKgUnit(effectivePurchaseUnit);
 
-                // Chia khay & Lô/HSD
-                var allowRepack = ParseBoolean(rawAllowRepack, existing?.AllowRepack ?? false);
-                if (allowRepack && !isPurchaseUnitKg)
-                {
-                    errors.Add($"Chỉ được bật 'Cho chia khay' khi Đơn vị nhập là KG (hiện tại: '{effectivePurchaseUnit}').");
-                }
-
-                var hasBatches = ParseBoolean(rawHasBatches, existing?.HasBatches ?? false) || allowRepack;
+                // Lô/HSD
+                var hasBatches = ParseBoolean(rawHasBatches, existing?.HasBatches ?? false);
 
                 int? nearExpiryDays = existing?.NearExpiryThresholdDays;
                 if (!hasBatches)
@@ -499,19 +482,6 @@ public class ProductExcelService : IProductExcelService
                         errors.Add($"Cận hạn (ngày) '{rawNearExpiry}' phải là số nguyên dương (> 0).");
                     else
                         nearExpiryDays = (int)parsedDays;
-                }
-
-                decimal? processedPrice = existing?.ProcessedSellingPricePerKg;
-                if (!allowRepack)
-                {
-                    processedPrice = null;
-                }
-                else if (!string.IsNullOrWhiteSpace(rawProcessedPrice))
-                {
-                    if (!TryParseDecimal(rawProcessedPrice, out var parsedProc) || parsedProc < 0m)
-                        errors.Add($"Giá đóng khay (đ/kg) '{rawProcessedPrice}' không hợp lệ (phải ≥ 0).");
-                    else
-                        processedPrice = parsedProc > 0m ? parsedProc : null;
                 }
 
                 // Trạng thái
@@ -564,8 +534,6 @@ public class ProductExcelService : IProductExcelService
                     CostPrice: costPrice,
                     HasBatches: hasBatches,
                     NearExpiryThresholdDays: nearExpiryDays,
-                    AllowRepack: allowRepack,
-                    ProcessedSellingPricePerKg: processedPrice,
                     Status: status,
                     Description: description,
                     ConversionUnits: parsedUnits,
@@ -671,9 +639,7 @@ public class ProductExcelService : IProductExcelService
                                 Description = op.Description,
                                 HasBatches = op.HasBatches,
                                 NearExpiryThresholdDays = op.NearExpiryThresholdDays,
-                                AllowRepack = op.AllowRepack,
                                 SellRawByWeight = true,
-                                ProcessedSellingPricePerKg = op.ProcessedSellingPricePerKg,
                                 IsFavorite = false,
                                 EligibleForVatReduction = false,
                                 CreatedAt = nowUtc,
@@ -743,8 +709,6 @@ public class ProductExcelService : IProductExcelService
                             prod.Description = op.Description;
                             prod.HasBatches = op.HasBatches;
                             prod.NearExpiryThresholdDays = op.NearExpiryThresholdDays;
-                            prod.AllowRepack = op.AllowRepack;
-                            prod.ProcessedSellingPricePerKg = op.ProcessedSellingPricePerKg;
                             prod.UpdatedAt = nowUtc;
 
                             // Đồng bộ ĐVT cơ bản
@@ -958,8 +922,6 @@ public class ProductExcelService : IProductExcelService
         decimal? costPrice,
         bool hasBatches,
         int? nearExpiryDays,
-        bool allowRepack,
-        decimal? processedPricePerKg,
         bool isActive,
         string description)
     {
@@ -979,11 +941,8 @@ public class ProductExcelService : IProductExcelService
         ws.Cell(rowIdx, 11).Value = hasBatches ? "Có" : "Không";
         if (nearExpiryDays.HasValue && nearExpiryDays.Value > 0) ws.Cell(rowIdx, 12).Value = nearExpiryDays.Value;
         else ws.Cell(rowIdx, 12).Value = string.Empty;
-        ws.Cell(rowIdx, 13).Value = allowRepack ? "Có" : "Không";
-        if (processedPricePerKg.HasValue && processedPricePerKg.Value > 0) ws.Cell(rowIdx, 14).Value = processedPricePerKg.Value;
-        else ws.Cell(rowIdx, 14).Value = string.Empty;
-        ws.Cell(rowIdx, 15).Value = isActive ? "Đang kinh doanh" : "Ngừng kinh doanh";
-        ws.Cell(rowIdx, 16).Value = description;
+        ws.Cell(rowIdx, 13).Value = isActive ? "Đang kinh doanh" : "Ngừng kinh doanh";
+        ws.Cell(rowIdx, 14).Value = description;
 
         for (var c = 1; c <= Headers.Length; c++)
         {
@@ -1000,12 +959,12 @@ public class ProductExcelService : IProductExcelService
                 cell.Style.NumberFormat.Format = "@";
                 cell.Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Left;
             }
-            else if (c is 9 or 10 or 12 or 14)
+            else if (c is 9 or 10 or 12)
             {
                 cell.Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Right;
                 cell.Style.NumberFormat.Format = "#,##0";
             }
-            else if (c is 11 or 13 or 15)
+            else if (c is 11 or 13)
             {
                 cell.Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Center;
             }
@@ -1014,14 +973,14 @@ public class ProductExcelService : IProductExcelService
                 cell.Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Left;
             }
 
-            if (c is 2 or 4 or 7 or 16)
+            if (c is 2 or 4 or 7 or 14)
             {
                 cell.Style.Alignment.WrapText = true;
             }
         }
 
-        ws.Cell(rowIdx, 15).Style.Font.Bold = true;
-        ws.Cell(rowIdx, 15).Style.Font.FontColor = isActive
+        ws.Cell(rowIdx, 13).Style.Font.Bold = true;
+        ws.Cell(rowIdx, 13).Style.Font.FontColor = isActive
             ? XLColor.FromHtml("#047857")
             : XLColor.FromHtml("#B91C1C");
 
@@ -1030,7 +989,7 @@ public class ProductExcelService : IProductExcelService
 
     private static void FinalizeProductSheet(IXLWorksheet ws, int lastDataRow, int categoryCount, bool hasRows)
     {
-        double[] widths = [16, 34, 18, 22, 18, 14, 34, 14, 15, 15, 16, 15, 15, 18, 18, 32];
+        double[] widths = [16, 34, 18, 22, 18, 14, 34, 14, 15, 15, 16, 15, 18, 32];
         for (var i = 0; i < widths.Length; i++)
         {
             ws.Column(i + 1).Width = widths[i];
@@ -1052,9 +1011,7 @@ public class ProductExcelService : IProductExcelService
 
         var yesNo1 = ws.Range(2, 11, validationEndRow, 11).CreateDataValidation();
         yesNo1.List("\"Có,Không\"", true);
-        var yesNo2 = ws.Range(2, 13, validationEndRow, 13).CreateDataValidation();
-        yesNo2.List("\"Có,Không\"", true);
-        var statusDv = ws.Range(2, 15, validationEndRow, 15).CreateDataValidation();
+        var statusDv = ws.Range(2, 13, validationEndRow, 13).CreateDataValidation();
         statusDv.List("\"Đang kinh doanh,Ngừng kinh doanh\"", true);
 
         ws.SheetView.FreezeRows(1);
@@ -1270,8 +1227,6 @@ public class ProductExcelService : IProductExcelService
         if (!string.Equals(existing.Description ?? string.Empty, op.Description ?? string.Empty, StringComparison.Ordinal)) return true;
         if (existing.HasBatches != op.HasBatches) return true;
         if (existing.NearExpiryThresholdDays != op.NearExpiryThresholdDays) return true;
-        if (existing.AllowRepack != op.AllowRepack) return true;
-        if (existing.ProcessedSellingPricePerKg != op.ProcessedSellingPricePerKg) return true;
 
         var existingPurchaseUnit = existing.Units.FirstOrDefault(u => !u.IsDeleted && u.IsPurchaseUnit)?.UnitName ?? existing.BaseUnit;
         if (!string.Equals(existingPurchaseUnit, op.PurchaseUnit, StringComparison.OrdinalIgnoreCase)) return true;
@@ -1338,10 +1293,6 @@ public class ProductExcelService : IProductExcelService
                 map.TryAdd("HasBatches", c);
             else if (norm.StartsWith("can han") || norm.StartsWith("thoi gian can han") || norm is "nearexpirythresholddays" or "nearexpirydays")
                 map.TryAdd("NearExpiryDays", c);
-            else if (norm.StartsWith("cho chia khay") || norm.StartsWith("cho phep dong goi") || norm is "allowrepack")
-                map.TryAdd("AllowRepack", c);
-            else if (norm.StartsWith("gia dong khay") || norm.StartsWith("gia ban hang dong goi") || norm is "processedsellingpriceperkg")
-                map.TryAdd("ProcessedPrice", c);
             else if (norm is "trang thai" or "trangthai" or "status")
                 map.TryAdd("Status", c);
             else if (norm.StartsWith("mo ta") || norm is "description" or "ghi chu")
@@ -1490,8 +1441,6 @@ public class ProductExcelService : IProductExcelService
         decimal? CostPrice,
         bool HasBatches,
         int? NearExpiryThresholdDays,
-        bool AllowRepack,
-        decimal? ProcessedSellingPricePerKg,
         ProductStatus Status,
         string? Description,
         List<ParsedConversionUnit> ConversionUnits,

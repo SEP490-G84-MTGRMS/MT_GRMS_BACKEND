@@ -81,8 +81,6 @@ public class BranchProductExcelServiceTests
                     PrimarySupplierCode = "NCC-01",
                     PrimarySupplierName = "Nhà cung cấp 1",
                     CostPrice = 12000m,
-                    AllowRepack = true,
-                    ProcessedSellingPricePerKg = 25000m,
                     UnitPrices = new List<BranchProductUnitPriceDto>
                     {
                         new() { UnitId = Guid.NewGuid(), UnitName = "Chai", Price = 15000m, IsBaseUnit = true, ConversionRate = 1m },

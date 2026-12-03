@@ -47,7 +47,6 @@ public class WalletTransaction : IAuditableEntity, ISoftDeletable
     [MaxLength(500)]
     public string? TransferContent { get; set; }
 
-    public string? TopupDetails { get; set; }
     public DateTime? ExpiresAt { get; set; }
     public DateTime? CompletedAt { get; set; }
     public long? SepayTransactionId { get; set; }

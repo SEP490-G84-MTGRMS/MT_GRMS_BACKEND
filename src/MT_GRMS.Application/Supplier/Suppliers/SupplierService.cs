@@ -146,10 +146,7 @@ public class SupplierService : ISupplierService
             Email = command.Email?.Trim(),
             Address = command.Address?.Trim(),
             Ward = command.Ward?.Trim(),
-            District = command.District?.Trim(),
-            Province = command.Province?.Trim(),
             ContactPerson = command.ContactPerson?.Trim() ?? string.Empty,
-            ContactPhone = command.ContactPhone?.Trim(),
             PaymentTermDays = command.PaymentTermDays,
             CreditLimit = command.CreditLimit,
             CurrentDebt = 0,
@@ -214,10 +211,7 @@ public class SupplierService : ISupplierService
         supplier.Email = command.Email?.Trim();
         supplier.Address = command.Address?.Trim();
         supplier.Ward = command.Ward?.Trim();
-        supplier.District = command.District?.Trim();
-        supplier.Province = command.Province?.Trim();
         supplier.ContactPerson = command.ContactPerson?.Trim() ?? string.Empty;
-        supplier.ContactPhone = command.ContactPhone?.Trim();
         supplier.PaymentTermDays = command.PaymentTermDays;
         supplier.CreditLimit = command.CreditLimit;
         supplier.BankName = command.BankName?.Trim();
@@ -815,10 +809,7 @@ public class SupplierService : ISupplierService
         TaxCode = s.TaxCode,
         Address = s.Address,
         Ward = s.Ward,
-        District = s.District,
-        Province = s.Province,
         ContactPerson = s.ContactPerson,
-        ContactPhone = s.ContactPhone,
         BankName = s.BankName,
         BankAccountNumber = s.BankAccount ?? s.BankAccountNumber,
         BankAccountHolder = s.AccountHolder ?? s.BankAccountHolder,

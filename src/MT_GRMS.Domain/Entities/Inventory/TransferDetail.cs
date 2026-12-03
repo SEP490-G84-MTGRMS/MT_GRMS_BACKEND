@@ -33,7 +33,7 @@ public class TransferDetail : ITenantEntity
     public DateTime? ExpiryDate { get; set; }
     public decimal UnitPrice { get; set; } = 0.00m;
     public decimal Amount { get; set; } = 0.00m;
-    public TransferLineStatus LineStatus { get; set; } = TransferLineStatus.Pending;
+    public TransferDetailStatus LineStatus { get; set; } = TransferDetailStatus.Pending;
 
     [MaxLength(500)]
     public string? DiscrepancyReason { get; set; }
@@ -48,7 +48,7 @@ public class TransferDetail : ITenantEntity
 
     // Backward compatibility aliases & computed status
     [NotMapped]
-    public TransferLineStatus Status { get => LineStatus; set => LineStatus = value; }
+    public TransferDetailStatus Status { get => LineStatus; set => LineStatus = value; }
 
     // Navigations
     [ForeignKey(nameof(TransferId))]

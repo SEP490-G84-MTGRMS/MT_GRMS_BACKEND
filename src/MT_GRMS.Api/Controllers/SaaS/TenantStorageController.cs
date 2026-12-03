@@ -47,7 +47,7 @@ public class TenantStorageController(AppDbContext context) : BaseApiController
     }
 
     [HttpGet("quote")]
-    [Authorize(Roles = RoleConstants.StoreOwnerOrAdmin)]
+    [Authorize(Roles = SystemRoles.StoreOwnerOrAdmin)]
     public async Task<IActionResult> Quote([FromQuery] int extraGb, CancellationToken cancellationToken)
     {
         var (_, quote) = await QuoteAsync(extraGb, cancellationToken);
@@ -55,7 +55,7 @@ public class TenantStorageController(AppDbContext context) : BaseApiController
     }
 
     [HttpPost("purchase")]
-    [Authorize(Roles = RoleConstants.StoreOwnerOrAdmin)]
+    [Authorize(Roles = SystemRoles.StoreOwnerOrAdmin)]
     public async Task<IActionResult> Purchase([FromBody] StoragePurchaseRequest request, CancellationToken cancellationToken)
     {
         if (request.RequestId == Guid.Empty || request.ExtraGb is < 1 or > 100 || string.IsNullOrWhiteSpace(TenantId)) return BadRequest();

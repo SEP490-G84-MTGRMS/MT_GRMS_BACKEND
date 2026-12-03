@@ -311,7 +311,7 @@ public class AdvancedOperationsBranchCoverageTests
             TenantId = tenantId,
             UserId = userId,
             IsActive = true,
-            Role = RoleConstants.StoreOwner
+            Role = SystemRoles.StoreOwner
         };
         var user = new User
         {
@@ -333,7 +333,7 @@ public class AdvancedOperationsBranchCoverageTests
         {
             new(ClaimTypes.NameIdentifier, userId),
             new("tenant_id", tenantId),
-            new(ClaimTypes.Role, RoleConstants.StoreOwner)
+            new(ClaimTypes.Role, SystemRoles.StoreOwner)
         };
         controller.ControllerContext = new ControllerContext
         {
@@ -442,7 +442,7 @@ public class AdvancedOperationsBranchCoverageTests
             TenantId = tenantId,
             UserId = userId,
             IsActive = true,
-            Role = RoleConstants.StoreOwner
+            Role = SystemRoles.StoreOwner
         };
         var user = new User
         {
@@ -460,7 +460,7 @@ public class AdvancedOperationsBranchCoverageTests
         {
             new(ClaimTypes.NameIdentifier, userId),
             new("tenant_id", tenantId),
-            new(ClaimTypes.Role, RoleConstants.StoreOwner)
+            new(ClaimTypes.Role, SystemRoles.StoreOwner)
         };
         controller.ControllerContext.HttpContext.User = new ClaimsPrincipal(new ClaimsIdentity(claims, "TestAuth"));
 

@@ -45,9 +45,6 @@ public class SupplierSummaryDto
 public class SupplierDetailDto : SupplierSummaryDto
 {
     public string? Ward { get; set; }
-    public string? District { get; set; }
-    public string? Province { get; set; }
-    public string? ContactPhone { get; set; }
 }
 
 public class CreateSupplierCommand
@@ -61,10 +58,7 @@ public class CreateSupplierCommand
     public string? Email { get; set; }
     public string? Address { get; set; }
     public string? Ward { get; set; }
-    public string? District { get; set; }
-    public string? Province { get; set; }
     public string? ContactPerson { get; set; }
-    public string? ContactPhone { get; set; }
     public int PaymentTermDays { get; set; } = 30;
     public decimal CreditLimit { get; set; } = 0;
     public string? BankName { get; set; }
@@ -96,10 +90,7 @@ public class UpdateSupplierCommand
     public string? Email { get; set; }
     public string? Address { get; set; }
     public string? Ward { get; set; }
-    public string? District { get; set; }
-    public string? Province { get; set; }
     public string? ContactPerson { get; set; }
-    public string? ContactPhone { get; set; }
     public int PaymentTermDays { get; set; }
     public decimal CreditLimit { get; set; }
     public string? BankName { get; set; }

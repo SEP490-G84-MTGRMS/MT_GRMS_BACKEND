@@ -57,11 +57,5 @@ public class ProductCreateRequestValidator : AbstractValidator<ProductCreateRequ
         RuleFor(x => x.NearExpiryThresholdDays)
             .InclusiveBetween(1, 3650).When(x => x.NearExpiryThresholdDays.HasValue)
             .WithMessage("Số ngày cảnh báo cận hạn phải nằm trong khoảng từ 1 đến 3650 ngày.");
-
-        RuleFor(x => x.ProcessedSellingPricePerKg)
-            .GreaterThan(0m).When(x => x.AllowRepack && x.ProcessedSellingPricePerKg.HasValue)
-            .WithMessage("Giá khi đóng khay (đ/kg) phải lớn hơn 0.")
-            .LessThanOrEqualTo(1_000_000_000m).When(x => x.AllowRepack && x.ProcessedSellingPricePerKg.HasValue)
-            .WithMessage("Giá khi đóng khay (đ/kg) không được vượt quá 1.000.000.000 đ.");
     }
 }

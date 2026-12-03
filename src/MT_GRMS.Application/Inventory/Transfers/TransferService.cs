@@ -357,10 +357,10 @@ public sealed class TransferService(
                     ? input.DiscrepancyReason.Trim()
                     : (input.ReceivedQuantity + input.DamagedQuantity < line.SentQuantity ? request.Note?.Trim() : null);
                 line.LineStatus = input.DamagedQuantity > 0
-                    ? TransferLineStatus.Damaged
+                    ? TransferDetailStatus.Damaged
                     : input.ReceivedQuantity == line.SentQuantity
-                        ? TransferLineStatus.Matched
-                        : TransferLineStatus.Deficit;
+                        ? TransferDetailStatus.Matched
+                        : TransferDetailStatus.Deficit;
                 details.Update(line);
 
                 var receivedTotal = input.ReceivedQuantity + input.DamagedQuantity;

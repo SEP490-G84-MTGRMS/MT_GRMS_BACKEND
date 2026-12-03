@@ -83,7 +83,7 @@ public class BranchesController : BaseApiController
     /// Tạo mới một chi nhánh trong chuỗi cửa hàng (REQ-BR-02)
     /// </summary>
     [HttpPost]
-    [Authorize(Roles = RoleConstants.StoreOwnerOrAdmin)]
+    [Authorize(Roles = SystemRoles.StoreOwnerOrAdmin)]
     public async Task<IActionResult> Create([FromBody] CreateBranchRequest request, CancellationToken cancellationToken)
     {
         var result = await _branchService.CreateBranchAsync(request, cancellationToken);
@@ -94,7 +94,7 @@ public class BranchesController : BaseApiController
     /// Cập nhật thông tin chi nhánh (REQ-BR-03)
     /// </summary>
     [HttpPut("{id:guid}")]
-    [Authorize(Roles = RoleConstants.StoreOwnerOrAdmin)]
+    [Authorize(Roles = SystemRoles.StoreOwnerOrAdmin)]
     public async Task<IActionResult> Update(Guid id, [FromBody] UpdateBranchRequest request, CancellationToken cancellationToken)
     {
         var result = await _branchService.UpdateBranchAsync(id, request, cancellationToken);
@@ -105,7 +105,7 @@ public class BranchesController : BaseApiController
     /// Bật / Tắt trạng thái hoạt động của chi nhánh (REQ-BR-04)
     /// </summary>
     [HttpPatch("{id:guid}/status")]
-    [Authorize(Roles = RoleConstants.StoreOwnerOrAdmin)]
+    [Authorize(Roles = SystemRoles.StoreOwnerOrAdmin)]
     public async Task<IActionResult> ToggleStatus(Guid id, [FromBody] UpdateBranchStatusRequest request, CancellationToken cancellationToken)
     {
         var result = await _branchService.ToggleBranchStatusAsync(id, request, cancellationToken);
@@ -116,7 +116,7 @@ public class BranchesController : BaseApiController
     /// Xóa chi nhánh khỏi chuỗi cửa hàng (Soft Delete)
     /// </summary>
     [HttpDelete("{id:guid}")]
-    [Authorize(Roles = RoleConstants.StoreOwnerOrAdmin)]
+    [Authorize(Roles = SystemRoles.StoreOwnerOrAdmin)]
     public async Task<IActionResult> Delete(Guid id, CancellationToken cancellationToken)
     {
         await _branchService.DeleteBranchAsync(id, cancellationToken);
@@ -179,7 +179,7 @@ public class BranchesController : BaseApiController
     /// Gán một hoặc nhiều sản phẩm từ Master Catalog vào Chi nhánh
     /// </summary>
     [HttpPost("{id:guid}/products")]
-    [Authorize(Roles = RoleConstants.StoreOwnerOrAdmin)]
+    [Authorize(Roles = SystemRoles.StoreOwnerOrAdmin)]
     public async Task<IActionResult> AssignProducts(
         Guid id,
         [FromBody] AssignBranchProductsCommand command,
@@ -193,7 +193,7 @@ public class BranchesController : BaseApiController
     /// Cập nhật giá bán lẻ niêm yết, định mức tồn tối thiểu và vị trí quầy kệ tại chi nhánh
     /// </summary>
     [HttpPut("{id:guid}/products/{productId:guid}")]
-    [Authorize(Roles = RoleConstants.StoreOwnerOrAdmin)]
+    [Authorize(Roles = SystemRoles.StoreOwnerOrAdmin)]
     public async Task<IActionResult> UpdateProduct(
         Guid id,
         Guid productId,
@@ -208,7 +208,7 @@ public class BranchesController : BaseApiController
     /// Chuyển đổi trạng thái kinh doanh (Active / Inactive) của sản phẩm tại chi nhánh
     /// </summary>
     [HttpPatch("{id:guid}/products/{productId:guid}/status")]
-    [Authorize(Roles = RoleConstants.StoreOwnerOrAdmin)]
+    [Authorize(Roles = SystemRoles.StoreOwnerOrAdmin)]
     public async Task<IActionResult> ToggleProductStatus(
         Guid id,
         Guid productId,
@@ -223,7 +223,7 @@ public class BranchesController : BaseApiController
     /// Gỡ sản phẩm khỏi danh mục kinh doanh của chi nhánh (chặn nếu tồn kho thực tế SOH > 0)
     /// </summary>
     [HttpDelete("{id:guid}/products/{productId:guid}")]
-    [Authorize(Roles = RoleConstants.StoreOwnerOrAdmin)]
+    [Authorize(Roles = SystemRoles.StoreOwnerOrAdmin)]
     public async Task<IActionResult> RemoveProduct(
         Guid id,
         Guid productId,
@@ -237,7 +237,7 @@ public class BranchesController : BaseApiController
     /// Xuất Excel SP đã gán chi nhánh theo bộ lọc màn hình (giá bán theo từng ĐVT).
     /// </summary>
     [HttpGet("{id:guid}/products/export")]
-    [Authorize(Roles = RoleConstants.StoreOwnerOrAdmin)]
+    [Authorize(Roles = SystemRoles.StoreOwnerOrAdmin)]
     public async Task<IActionResult> ExportBranchProducts(
         Guid id,
         [FromQuery] BranchProductQueryFilter filter,
@@ -252,7 +252,7 @@ public class BranchesController : BaseApiController
     /// Import Excel: validate theo bộ lọc màn hình + override giá bán theo ĐVT (partial success).
     /// </summary>
     [HttpPost("{id:guid}/products/import")]
-    [Authorize(Roles = RoleConstants.StoreOwnerOrAdmin)]
+    [Authorize(Roles = SystemRoles.StoreOwnerOrAdmin)]
     [Consumes("multipart/form-data")]
     [RequestSizeLimit(10_000_000)]
     public async Task<IActionResult> ImportBranchProducts(

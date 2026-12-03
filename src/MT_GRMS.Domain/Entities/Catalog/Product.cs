@@ -66,17 +66,8 @@ public class Product : ITenantEntity
     /// <summary>True nếu là hàng nguyên liệu phục vụ sản xuất/chế biến (BOM).</summary>
     public bool IsRawMaterial { get; set; } = false;
 
-    /// <summary>Cho phép chia khay / sơ chế (chỉ có ý nghĩa với SP cân kg).</summary>
-    public bool AllowRepack { get; set; } = false;
-
     /// <summary>Cho bán nguyên quả (cân kg tại quầy). Chỉ có ý nghĩa với SP cân kg.</summary>
     public bool SellRawByWeight { get; set; } = true;
-
-    /// <summary>
-    /// Giá bán đ/kg khi đóng khay / sau chế biến (PROCESSED).
-    /// Null = dùng SellingPrice (RAW) — case chia khay không đổi giá (vd. thịt CP).
-    /// </summary>
-    public decimal? ProcessedSellingPricePerKg { get; set; }
 
     /// <summary>
     /// True nếu hàng hóa thuộc nhóm đủ điều kiện giảm 20% thuế GTGT

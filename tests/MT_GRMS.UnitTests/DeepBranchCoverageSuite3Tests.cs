@@ -841,7 +841,7 @@ public class DeepBranchCoverageSuite3Tests
             SentQuantity = 10m,
             ReceivedQuantity = 10m,
             DamagedQuantity = 0m,
-            LineStatus = TransferLineStatus.Matched
+            LineStatus = TransferDetailStatus.Matched
         });
 
         // 1. Filter by FromBranchId and ToBranchId

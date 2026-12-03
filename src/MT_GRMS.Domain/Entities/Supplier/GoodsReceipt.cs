@@ -58,7 +58,6 @@ public class GoodsReceipt : ITenantEntity
 
     public DateTime? PaymentDueDate { get; set; }
     public bool CreateApOnConfirm { get; set; } = true;
-    public string? AttachmentUrlsJson { get; set; }
 
     [MaxLength(1000)]
     public string? Note { get; set; }

@@ -108,9 +108,6 @@ public class BatchRepository : IBatchRepository
             var grnUnit = grnUnitLookup.TryGetValue(stock.Id, out var u) ? u : null;
             var initQty = initialQtyLookup.TryGetValue(stock.Id, out var iq) ? iq : stock.QuantityOnHand;
 
-            decimal packagedQty = 0m;
-            var packageCount = 0;
-
             allItems.Add(MapBranchStockToListItem(
                 stock,
                 products,
@@ -121,8 +118,6 @@ public class BatchRepository : IBatchRepository
                 isBatchManaged: true,
                 originalGrnId: grnId,
                 initialQtyOverride: initQty,
-                packagedQty: packagedQty,
-                packageCount: packageCount,
                 inboundUnitOverride: grnUnit));
         }
 
@@ -173,9 +168,6 @@ public class BatchRepository : IBatchRepository
                 UpdatedAt = representative.UpdatedAt
             };
 
-            decimal packagedQty = 0m;
-            var packageCount = 0;
-
             allItems.Add(MapBranchStockToListItem(
                 mergedNonBatchStock,
                 products,
@@ -186,8 +178,6 @@ public class BatchRepository : IBatchRepository
                 isBatchManaged: false,
                 originalGrnId: grnId,
                 initialQtyOverride: initQty,
-                packagedQty: packagedQty,
-                packageCount: packageCount,
                 inboundUnitOverride: grnUnit));
         }
 
@@ -315,9 +305,6 @@ public class BatchRepository : IBatchRepository
                 })
                 .FirstOrDefaultAsync(cancellationToken);
 
-            var packagedQty = 0m;
-            var packageCount = 0;
-
             return MapBranchStockToListItem(
                 branchStock,
                 products,
@@ -328,8 +315,6 @@ public class BatchRepository : IBatchRepository
                 isBatchManaged,
                 originalGrnId: grnInfo?.GoodsReceiptId,
                 initialQtyOverride: grnInfo != null ? Math.Round(grnInfo.AcceptedQty * (grnInfo.ConversionRate > 0 ? grnInfo.ConversionRate : 1m), 3) : null,
-                packagedQty: packagedQty,
-                packageCount: packageCount,
                 inboundUnitOverride: grnInfo?.UnitName);
         }
 
@@ -418,38 +403,6 @@ public class BatchRepository : IBatchRepository
         return "Warning";
     }
 
-    /// <summary>
-    /// ĐVT nhập: DeliveryUoM (SupplierProduct) → IsPurchaseUnit → BaseUnit (giống màn SP cửa hàng).
-    /// Rate lấy theo ĐVT trùng tên; không khớp thì dùng IsPurchaseUnit.
-    /// </summary>
-    private static (string Unit, decimal Rate) ResolveInboundUnitAndRate(
-        string? deliveryUoM,
-        Domain.Entities.Catalog.Product? product)
-    {
-        var stockUnit = string.IsNullOrWhiteSpace(product?.BaseUnit) ? "Cái" : product!.BaseUnit.Trim();
-        var activeUnits = product?.Units?.Where(u => !u.IsDeleted).ToList() ?? [];
-        var purchase = activeUnits.FirstOrDefault(u => u.IsPurchaseUnit)
-            ?? activeUnits.FirstOrDefault(u => u.IsBaseUnit);
-
-        string inboundName;
-        if (!string.IsNullOrWhiteSpace(deliveryUoM))
-            inboundName = deliveryUoM.Trim();
-        else if (purchase != null && !string.IsNullOrWhiteSpace(purchase.UnitName))
-            inboundName = purchase.UnitName.Trim();
-        else
-            inboundName = stockUnit;
-
-        var matched = activeUnits.FirstOrDefault(u =>
-            string.Equals((u.UnitName ?? string.Empty).Trim(), inboundName, StringComparison.OrdinalIgnoreCase));
-        if (matched != null)
-            return (inboundName, matched.ConversionRate > 0 ? matched.ConversionRate : 1m);
-
-        if (purchase != null)
-            return (inboundName, purchase.ConversionRate > 0 ? purchase.ConversionRate : 1m);
-
-        return (inboundName, 1m);
-    }
-
     private static BatchListItemDto MapBranchStockToListItem(
         BranchStock bs,
         IReadOnlyDictionary<Guid, Domain.Entities.Catalog.Product> products,
@@ -460,8 +413,6 @@ public class BatchRepository : IBatchRepository
         bool? isBatchManaged = null,
         Guid? originalGrnId = null,
         decimal? initialQtyOverride = null,
-        decimal packagedQty = 0m,
-        int packageCount = 0,
         string? inboundUnitOverride = null)
     {
         products.TryGetValue(bs.ProductId, out var product);
@@ -469,7 +420,6 @@ public class BatchRepository : IBatchRepository
 
         bool hasBatches = isBatchManaged ?? (product?.HasBatches == true);
         var isWeight = product != null && WeightProductHelper.IsWeightProduct(product);
-        var allowRepack = isWeight && product!.AllowRepack;
 
         string supplierName = "—";
         if (bs.SupplierId.HasValue && suppliers.TryGetValue(bs.SupplierId.Value, out var supplier))
@@ -491,9 +441,8 @@ public class BatchRepository : IBatchRepository
         var qty = bs.QuantityOnHand;
         var reservedQty = bs.QuantityReserved;
         var quarantinedQty = bs.QuantityQuarantined;
-        var effectivePackaged = isWeight ? Math.Max(0m, packagedQty) : 0m;
         var availableQty = isWeight
-            ? BranchStockAvailability.GetRawSellableKg(bs, effectivePackaged, now)
+            ? BranchStockAvailability.GetRawSellableKg(bs, 0m, now)
             : ((hasBatches && bs.ExpiryDate.HasValue && bs.ExpiryDate.Value.Date < now)
                 ? 0m
                 : Math.Max(0, qty - reservedQty - quarantinedQty));
@@ -505,7 +454,7 @@ public class BatchRepository : IBatchRepository
             : bs.BatchCode!;
 
         var stockUnit = string.IsNullOrWhiteSpace(product?.BaseUnit) ? "Cái" : product!.BaseUnit.Trim();
-        var (purchaseUnit, purchaseToStockRate) = ResolveInboundUnitAndRate(inboundUnitOverride, product);
+        var (purchaseUnit, purchaseToStockRate) = InboundUnitResolver.Resolve(inboundUnitOverride, product);
 
         return new BatchListItemDto(
             Id: bs.Id,
@@ -539,9 +488,6 @@ public class BatchRepository : IBatchRepository
             FefoDiscountPercent: bs.FefoDiscountPercent,
             IsFefoDiscountActive: bs.IsFefoDiscountActive,
             IsWeightProduct: isWeight,
-            AllowRepack: allowRepack,
-            PackagedQty: effectivePackaged,
-            PackageCount: isWeight ? packageCount : 0,
             RawSellableQty: availableQty,
             FefoDiscountStartAtUtc: bs.FefoDiscountStartAtUtc,
             FefoDiscountEndAtUtc: bs.FefoDiscountEndAtUtc,

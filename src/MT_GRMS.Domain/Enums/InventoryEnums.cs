@@ -51,24 +51,12 @@ public enum TransferRequestStatus
 /// Trạng thái dòng kiểm hàng chi tiết phiếu điều chuyển (TransferDetails)
 /// Phản ánh kết quả đối soát giữa số lượng xuất gửi (SentQty) và số lượng nhận thực tế (ReceivedQty)
 /// </summary>
-public enum TransferLineStatus
+public enum TransferDetailStatus
 {
     Pending = 0,    // Chưa kiểm đếm (phiếu ở trạng thái Draft hoặc InTransit)
     Matched = 1,    // Khớp đủ 100% (SentQty == ReceivedQty và không bể vỡ)
     Deficit = 2,    // Nhận thiếu (ReceivedQty < SentQty)
     Surplus = 3,    // Nhận thừa (ReceivedQty > SentQty)
     Damaged = 4     // Hư hỏng / Bể vỡ trong quá trình vận chuyển (DamagedQty > 0)
-}
-
-/// <summary>
-/// Bí danh cho TransferLineStatus
-/// </summary>
-public enum TransferDetailStatus
-{
-    Pending = 0,
-    Matched = 1,
-    Deficit = 2,
-    Surplus = 3,
-    Damaged = 4
 }
 

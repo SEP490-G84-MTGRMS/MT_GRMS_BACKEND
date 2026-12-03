@@ -19,7 +19,7 @@ public sealed class SubscriptionAccessMiddleware(RequestDelegate next)
     public async Task InvokeAsync(HttpContext context, AppDbContext db)
     {
         if (context.User.Identity?.IsAuthenticated != true ||
-            context.User.IsInRole(RoleConstants.AdminOnly) ||
+            context.User.IsInRole(SystemRoles.Admin) ||
             HttpMethods.IsOptions(context.Request.Method) ||
             AllowedPrefixes.Any(prefix => context.Request.Path.StartsWithSegments(prefix)))
         {

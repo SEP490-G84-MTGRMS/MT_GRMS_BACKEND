@@ -76,10 +76,6 @@ public class BranchProductDto
     public string? ShelfLocation { get; set; }
     public DateTime AssignedDate { get; set; }
     public List<BranchProductUnitPriceDto> UnitPrices { get; set; } = new();
-    /// <summary>Master AllowRepack — bật giá đóng khay (PROCESSED đ/kg).</summary>
-    public bool AllowRepack { get; set; }
-    /// <summary>Giá đ/kg khi đóng khay. Null/≤0 → dùng RetailPrice (RAW).</summary>
-    public decimal? ProcessedSellingPricePerKg { get; set; }
     /// <summary>Phần trăm giảm giá cận date FEFO đang hiệu lực của lô bán tự động ưu tiên đầu tiên (0 nếu không có).</summary>
     public decimal AutoFefoDiscountPercent { get; set; }
 }
@@ -162,11 +158,6 @@ public class UpdateBranchProductCommand
     /// (khác Master → lưu override; trùng Master → xóa override).
     /// </summary>
     public List<BranchProductUnitPriceDto>? UnitPrices { get; set; }
-    /// <summary>
-    /// Giá đóng khay đ/kg (PROCESSED). Chỉ áp khi Product.AllowRepack.
-    /// Hiện lưu trên Master Product (cùng giá khay mọi CN) — null = không đổi.
-    /// </summary>
-    public decimal? ProcessedSellingPricePerKg { get; set; }
 }
 
 /// <summary>

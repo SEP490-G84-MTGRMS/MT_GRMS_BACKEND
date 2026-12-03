@@ -10,7 +10,7 @@ namespace MT_GRMS.Api.Controllers;
 
 [ApiController]
 [Route("api/admin/audit-logs")]
-[Authorize(Roles = RoleConstants.AdminOnly)]
+[Authorize(Roles = SystemRoles.Admin)]
 public class AdminAuditLogsController(AppDbContext context) : ControllerBase
 {
     [HttpGet]

@@ -40,7 +40,6 @@ public class ShiftCashMovement : ITenantEntity
 
     public bool IsConfirmedByOwner { get; set; } = false;
     public DateTime? ConfirmedByOwnerAtUtc { get; set; }
-    public Guid? PostedCashbookEntryId { get; set; }
     public DateTime? PostedAtUtc { get; set; }
 
     public Guid? CreatedBy { get; set; }

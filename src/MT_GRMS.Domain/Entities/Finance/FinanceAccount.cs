@@ -55,7 +55,6 @@ public class FinanceAccount : ITenantEntity
     public string? SepayLastError { get; set; }
 
     public Guid? ActiveShiftId { get; set; }
-    public Guid? ManagerUserId { get; set; }
     public bool IsActive { get; set; } = true;
     public byte[]? RowVersion { get; set; }
 
