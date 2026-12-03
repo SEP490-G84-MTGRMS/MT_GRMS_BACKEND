@@ -5633,11 +5633,6 @@ namespace MT_GRMS.Infrastructure.Persistence.Migrations
                         .HasMaxLength(500)
                         .HasColumnType("character varying(500)");
 
-                    b.Property<bool>("AllowUrgent")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("boolean")
-                        .HasDefaultValue(false);
-
                     b.Property<string>("BankAccount")
                         .HasMaxLength(50)
                         .HasColumnType("character varying(50)");
@@ -5676,30 +5671,6 @@ namespace MT_GRMS.Infrastructure.Persistence.Migrations
                         .HasColumnType("decimal(18,2)")
                         .HasDefaultValue(0m);
 
-                    b.Property<int>("CutoffDayOffset")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("integer")
-                        .HasDefaultValue(1);
-
-                    b.Property<string>("CutoffTime")
-                        .IsRequired()
-                        .ValueGeneratedOnAdd()
-                        .HasMaxLength(10)
-                        .HasColumnType("character varying(10)")
-                        .HasDefaultValue("17:00");
-
-                    b.Property<string>("DeliveryDaysJson")
-                        .IsRequired()
-                        .ValueGeneratedOnAdd()
-                        .HasMaxLength(500)
-                        .HasColumnType("character varying(500)")
-                        .HasDefaultValue("[\"Mon\",\"Tue\",\"Wed\",\"Thu\",\"Fri\",\"Sat\"]");
-
-                    b.Property<int>("DeliveryWeekdaysMask")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("integer")
-                        .HasDefaultValue(127);
-
                     b.Property<string>("Email")
                         .HasMaxLength(150)
                         .HasColumnType("character varying(150)");
@@ -5714,11 +5685,6 @@ namespace MT_GRMS.Infrastructure.Persistence.Migrations
                     b.Property<string>("LinkedCustomerId")
                         .HasMaxLength(64)
                         .HasColumnType("character varying(64)");
-
-                    b.Property<int>("MinOrderQuantity")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("integer")
-                        .HasDefaultValue(0);
 
                     b.Property<string>("Name")
                         .IsRequired()
@@ -5769,16 +5735,6 @@ namespace MT_GRMS.Infrastructure.Persistence.Migrations
 
                     b.Property<DateTime?>("UpdatedAt")
                         .HasColumnType("timestamp without time zone");
-
-                    b.Property<decimal>("UrgentFeePercent")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("decimal(5,2)")
-                        .HasDefaultValue(0m);
-
-                    b.Property<int>("UrgentLeadTimeHours")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("integer")
-                        .HasDefaultValue(4);
 
                     b.HasKey("Id");
 
@@ -5870,110 +5826,6 @@ namespace MT_GRMS.Infrastructure.Persistence.Migrations
                     b.HasIndex("TenantId", "SupplierId", "TransactionDate");
 
                     b.ToTable("SupplierAPLedgers", (string)null);
-                });
-
-            modelBuilder.Entity("MT_GRMS.Domain.Entities.Supplier.SupplierBlackoutDate", b =>
-                {
-                    b.Property<Guid>("Id")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("uuid");
-
-                    b.Property<DateTime>("CreatedAt")
-                        .HasColumnType("timestamp without time zone");
-
-                    b.Property<Guid?>("CreatedBy")
-                        .HasColumnType("uuid");
-
-                    b.Property<DateTime>("EndDate")
-                        .HasColumnType("timestamp without time zone");
-
-                    b.Property<bool>("IsDeleted")
-                        .HasColumnType("boolean");
-
-                    b.Property<bool>("IsRecurringAnnual")
-                        .HasColumnType("boolean");
-
-                    b.Property<string>("Reason")
-                        .IsRequired()
-                        .HasMaxLength(255)
-                        .HasColumnType("character varying(255)");
-
-                    b.Property<DateTime>("StartDate")
-                        .HasColumnType("timestamp without time zone");
-
-                    b.Property<Guid>("SupplierId")
-                        .HasColumnType("uuid");
-
-                    b.Property<string>("TenantId")
-                        .IsRequired()
-                        .HasColumnType("text");
-
-                    b.Property<DateTime?>("UpdatedAt")
-                        .HasColumnType("timestamp without time zone");
-
-                    b.HasKey("Id");
-
-                    b.HasIndex("SupplierId");
-
-                    b.HasIndex("TenantId", "SupplierId", "StartDate", "EndDate");
-
-                    b.ToTable("SupplierBlackoutDates", (string)null);
-                });
-
-            modelBuilder.Entity("MT_GRMS.Domain.Entities.Supplier.SupplierBranchAssignment", b =>
-                {
-                    b.Property<Guid>("Id")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("uuid");
-
-                    b.Property<Guid>("BranchId")
-                        .HasColumnType("uuid");
-
-                    b.Property<DateTime>("CreatedAt")
-                        .HasColumnType("timestamp without time zone");
-
-                    b.Property<Guid?>("CreatedBy")
-                        .HasColumnType("uuid");
-
-                    b.Property<string>("DeliveryDaysJson")
-                        .HasMaxLength(500)
-                        .HasColumnType("character varying(500)");
-
-                    b.Property<int?>("DeliveryWeekdaysMask")
-                        .HasColumnType("integer");
-
-                    b.Property<string>("InactiveReason")
-                        .HasMaxLength(500)
-                        .HasColumnType("character varying(500)");
-
-                    b.Property<bool>("IsDeleted")
-                        .HasColumnType("boolean");
-
-                    b.Property<int>("Status")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("integer")
-                        .HasDefaultValue(1);
-
-                    b.Property<Guid>("SupplierId")
-                        .HasColumnType("uuid");
-
-                    b.Property<string>("TenantId")
-                        .IsRequired()
-                        .HasColumnType("text");
-
-                    b.Property<DateTime?>("UpdatedAt")
-                        .HasColumnType("timestamp without time zone");
-
-                    b.HasKey("Id");
-
-                    b.HasIndex("BranchId");
-
-                    b.HasIndex("SupplierId");
-
-                    b.HasIndex("TenantId", "SupplierId", "BranchId")
-                        .IsUnique();
-
-                    b.ToTable("SupplierBranch", (string)null);
                 });
 
             modelBuilder.Entity("MT_GRMS.Domain.Entities.Supplier.SupplierDispatchPackage", b =>
@@ -6147,94 +5999,6 @@ namespace MT_GRMS.Infrastructure.Persistence.Migrations
                         .IsUnique();
 
                     b.ToTable("SupplierDispatchPackageItems", (string)null);
-                });
-
-            modelBuilder.Entity("MT_GRMS.Domain.Entities.Supplier.SupplierProduct", b =>
-                {
-                    b.Property<Guid>("Id")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("uuid");
-
-                    b.Property<decimal?>("AgreedWholesalePrice")
-                        .HasColumnType("decimal(18,2)");
-
-                    b.Property<int>("AllowedShortageQuantity")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("integer")
-                        .HasDefaultValue(0);
-
-                    b.Property<decimal>("ConversionRate")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("decimal(18,3)")
-                        .HasDefaultValue(1.000m);
-
-                    b.Property<DateTime>("CreatedAt")
-                        .HasColumnType("timestamp without time zone");
-
-                    b.Property<Guid?>("CreatedBy")
-                        .HasColumnType("uuid");
-
-                    b.Property<string>("DeliveryUoM")
-                        .IsRequired()
-                        .HasMaxLength(50)
-                        .HasColumnType("character varying(50)");
-
-                    b.Property<Guid?>("DeliveryUomId")
-                        .HasColumnType("uuid");
-
-                    b.Property<bool>("IsDeleted")
-                        .HasColumnType("boolean");
-
-                    b.Property<bool>("IsPrimarySupplier")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("boolean")
-                        .HasDefaultValue(false);
-
-                    b.Property<decimal>("MinimumOrderQuantity")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("decimal(18,3)")
-                        .HasDefaultValue(1m);
-
-                    b.Property<Guid>("ProductId")
-                        .HasColumnType("uuid");
-
-                    b.Property<int>("RowVersion")
-                        .IsConcurrencyToken()
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("integer")
-                        .HasDefaultValue(1);
-
-                    b.Property<int>("Status")
-                        .HasColumnType("integer");
-
-                    b.Property<Guid>("SupplierId")
-                        .HasColumnType("uuid");
-
-                    b.Property<string>("SupplierProductCode")
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
-
-                    b.Property<string>("TenantId")
-                        .IsRequired()
-                        .HasColumnType("text");
-
-                    b.Property<DateTime?>("UpdatedAt")
-                        .HasColumnType("timestamp without time zone");
-
-                    b.HasKey("Id");
-
-                    b.HasIndex("DeliveryUomId");
-
-                    b.HasIndex("ProductId");
-
-                    b.HasIndex("SupplierId");
-
-                    b.HasIndex("TenantId", "ProductId", "IsPrimarySupplier");
-
-                    b.HasIndex("TenantId", "SupplierId", "ProductId")
-                        .IsUnique();
-
-                    b.ToTable("SupplierProducts", (string)null);
                 });
 
             modelBuilder.Entity("MT_GRMS.Domain.Entities.Supplier.SupplierReturn", b =>
@@ -6540,147 +6304,6 @@ namespace MT_GRMS.Infrastructure.Persistence.Migrations
                     b.HasIndex("TenantId", "ProductId", "BatchCode");
 
                     b.ToTable("SupplierReturnLines", (string)null);
-                });
-
-            modelBuilder.Entity("MT_GRMS.Domain.Entities.Supplier.SupplierReturnPolicy", b =>
-                {
-                    b.Property<Guid>("Id")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("uuid");
-
-                    b.Property<bool>("AllowReturn")
-                        .HasColumnType("boolean");
-
-                    b.Property<string>("AllowedResolutionTypesJson")
-                        .IsRequired()
-                        .HasMaxLength(1000)
-                        .HasColumnType("character varying(1000)");
-
-                    b.Property<string>("AllowedReturnTypesJson")
-                        .IsRequired()
-                        .HasMaxLength(1000)
-                        .HasColumnType("character varying(1000)");
-
-                    b.Property<string>("CostShareBase")
-                        .IsRequired()
-                        .HasMaxLength(32)
-                        .HasColumnType("character varying(32)");
-
-                    b.Property<bool>("CostShareByCategoryEnabled")
-                        .HasColumnType("boolean");
-
-                    b.Property<bool>("CostShareEnabled")
-                        .HasColumnType("boolean");
-
-                    b.Property<DateTime>("CreatedAt")
-                        .HasColumnType("timestamp without time zone");
-
-                    b.Property<Guid?>("CreatedBy")
-                        .HasColumnType("uuid");
-
-                    b.Property<string>("DefaultResolutionType")
-                        .IsRequired()
-                        .HasMaxLength(50)
-                        .HasColumnType("character varying(50)");
-
-                    b.Property<bool>("IsActive")
-                        .HasColumnType("boolean");
-
-                    b.Property<bool>("IsDeleted")
-                        .HasColumnType("boolean");
-
-                    b.Property<int?>("MaxReturnDaysAfterReceipt")
-                        .HasColumnType("integer");
-
-                    b.Property<int?>("NearExpiryMinDaysLeft")
-                        .HasColumnType("integer");
-
-                    b.Property<string>("Notes")
-                        .HasMaxLength(2000)
-                        .HasColumnType("character varying(2000)");
-
-                    b.Property<bool>("RequireEvidenceImage")
-                        .HasColumnType("boolean");
-
-                    b.Property<bool>("RequireStorePaymentBeforeReplacement")
-                        .HasColumnType("boolean");
-
-                    b.Property<decimal?>("StoreCostSharePercent")
-                        .HasColumnType("decimal(5,2)");
-
-                    b.Property<decimal?>("SupplierCostSharePercent")
-                        .HasColumnType("decimal(5,2)");
-
-                    b.Property<Guid>("SupplierId")
-                        .HasColumnType("uuid");
-
-                    b.Property<string>("TenantId")
-                        .IsRequired()
-                        .HasMaxLength(50)
-                        .HasColumnType("character varying(50)");
-
-                    b.Property<DateTime?>("UpdatedAt")
-                        .HasColumnType("timestamp without time zone");
-
-                    b.HasKey("Id");
-
-                    b.HasIndex("SupplierId");
-
-                    b.HasIndex("TenantId", "SupplierId")
-                        .IsUnique()
-                        .HasFilter("\"IsActive\" = true");
-
-                    b.HasIndex("TenantId", "SupplierId", "IsActive");
-
-                    b.ToTable("SupplierReturnPolicies", (string)null);
-                });
-
-            modelBuilder.Entity("MT_GRMS.Domain.Entities.Supplier.SupplierReturnPolicyCategoryCostShare", b =>
-                {
-                    b.Property<Guid>("Id")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("uuid");
-
-                    b.Property<Guid>("CategoryId")
-                        .HasColumnType("uuid");
-
-                    b.Property<DateTime>("CreatedAt")
-                        .HasColumnType("timestamp without time zone");
-
-                    b.Property<Guid?>("CreatedBy")
-                        .HasColumnType("uuid");
-
-                    b.Property<bool>("IsDeleted")
-                        .HasColumnType("boolean");
-
-                    b.Property<Guid>("PolicyId")
-                        .HasColumnType("uuid");
-
-                    b.Property<decimal>("StoreCostSharePercent")
-                        .HasColumnType("decimal(5,2)");
-
-                    b.Property<decimal>("SupplierCostSharePercent")
-                        .HasColumnType("decimal(5,2)");
-
-                    b.Property<string>("TenantId")
-                        .IsRequired()
-                        .HasMaxLength(50)
-                        .HasColumnType("character varying(50)");
-
-                    b.Property<DateTime?>("UpdatedAt")
-                        .HasColumnType("timestamp without time zone");
-
-                    b.HasKey("Id");
-
-                    b.HasIndex("CategoryId");
-
-                    b.HasIndex("PolicyId");
-
-                    b.HasIndex("TenantId", "PolicyId", "CategoryId")
-                        .IsUnique()
-                        .HasFilter("\"IsDeleted\" = FALSE");
-
-                    b.ToTable("SupplierReturnPolicyCategoryCostShares", (string)null);
                 });
 
             modelBuilder.Entity("MT_GRMS.Domain.Entities.System.AuditLog", b =>
@@ -7853,36 +7476,6 @@ namespace MT_GRMS.Infrastructure.Persistence.Migrations
                     b.Navigation("Supplier");
                 });
 
-            modelBuilder.Entity("MT_GRMS.Domain.Entities.Supplier.SupplierBlackoutDate", b =>
-                {
-                    b.HasOne("MT_GRMS.Domain.Entities.Supplier.Supplier", "Supplier")
-                        .WithMany("BlackoutDates")
-                        .HasForeignKey("SupplierId")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
-
-                    b.Navigation("Supplier");
-                });
-
-            modelBuilder.Entity("MT_GRMS.Domain.Entities.Supplier.SupplierBranchAssignment", b =>
-                {
-                    b.HasOne("MT_GRMS.Domain.Entities.SaaS.Branch", "Branch")
-                        .WithMany()
-                        .HasForeignKey("BranchId")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
-
-                    b.HasOne("MT_GRMS.Domain.Entities.Supplier.Supplier", "Supplier")
-                        .WithMany("BranchAssignments")
-                        .HasForeignKey("SupplierId")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
-
-                    b.Navigation("Branch");
-
-                    b.Navigation("Supplier");
-                });
-
             modelBuilder.Entity("MT_GRMS.Domain.Entities.Supplier.SupplierDispatchPackage", b =>
                 {
                     b.HasOne("MT_GRMS.Domain.Entities.Supplier.Supplier", "Supplier")
@@ -7911,32 +7504,6 @@ namespace MT_GRMS.Infrastructure.Persistence.Migrations
                     b.Navigation("Package");
 
                     b.Navigation("PurchaseOrder");
-                });
-
-            modelBuilder.Entity("MT_GRMS.Domain.Entities.Supplier.SupplierProduct", b =>
-                {
-                    b.HasOne("MT_GRMS.Domain.Entities.Catalog.ProductUnit", "DeliveryUnit")
-                        .WithMany()
-                        .HasForeignKey("DeliveryUomId")
-                        .OnDelete(DeleteBehavior.Restrict);
-
-                    b.HasOne("MT_GRMS.Domain.Entities.Catalog.Product", "Product")
-                        .WithMany()
-                        .HasForeignKey("ProductId")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
-
-                    b.HasOne("MT_GRMS.Domain.Entities.Supplier.Supplier", "Supplier")
-                        .WithMany()
-                        .HasForeignKey("SupplierId")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
-
-                    b.Navigation("DeliveryUnit");
-
-                    b.Navigation("Product");
-
-                    b.Navigation("Supplier");
                 });
 
             modelBuilder.Entity("MT_GRMS.Domain.Entities.Supplier.SupplierReturn", b =>
@@ -7983,36 +7550,6 @@ namespace MT_GRMS.Infrastructure.Persistence.Migrations
                     b.Navigation("Product");
 
                     b.Navigation("SupplierReturn");
-                });
-
-            modelBuilder.Entity("MT_GRMS.Domain.Entities.Supplier.SupplierReturnPolicy", b =>
-                {
-                    b.HasOne("MT_GRMS.Domain.Entities.Supplier.Supplier", "Supplier")
-                        .WithMany()
-                        .HasForeignKey("SupplierId")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
-
-                    b.Navigation("Supplier");
-                });
-
-            modelBuilder.Entity("MT_GRMS.Domain.Entities.Supplier.SupplierReturnPolicyCategoryCostShare", b =>
-                {
-                    b.HasOne("MT_GRMS.Domain.Entities.Catalog.Category", "Category")
-                        .WithMany()
-                        .HasForeignKey("CategoryId")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
-
-                    b.HasOne("MT_GRMS.Domain.Entities.Supplier.SupplierReturnPolicy", "Policy")
-                        .WithMany("CategoryCostShares")
-                        .HasForeignKey("PolicyId")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
-
-                    b.Navigation("Category");
-
-                    b.Navigation("Policy");
                 });
 
             modelBuilder.Entity("MT_GRMS.Domain.Entities.System.AuditLog", b =>
@@ -8159,10 +7696,6 @@ namespace MT_GRMS.Infrastructure.Persistence.Migrations
             modelBuilder.Entity("MT_GRMS.Domain.Entities.Supplier.Supplier", b =>
                 {
                     b.Navigation("APLedgers");
-
-                    b.Navigation("BlackoutDates");
-
-                    b.Navigation("BranchAssignments");
                 });
 
             modelBuilder.Entity("MT_GRMS.Domain.Entities.Supplier.SupplierDispatchPackage", b =>
@@ -8175,10 +7708,6 @@ namespace MT_GRMS.Infrastructure.Persistence.Migrations
                     b.Navigation("Lines");
                 });
 
-            modelBuilder.Entity("MT_GRMS.Domain.Entities.Supplier.SupplierReturnPolicy", b =>
-                {
-                    b.Navigation("CategoryCostShares");
-                });
 #pragma warning restore 612, 618
         }
     }

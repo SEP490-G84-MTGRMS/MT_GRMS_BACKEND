@@ -144,7 +144,7 @@ public class DeepBranchCoverageSuite3Tests
         }
     }
 
-    private class FakeRepository<T> : IRepository<T> where T : BaseTenantEntity
+    private class FakeRepository<T> : IRepository<T> where T : class, ITenantEntity
     {
         public List<T> Items { get; } = new();
 

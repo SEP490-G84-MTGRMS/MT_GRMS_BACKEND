@@ -96,7 +96,7 @@ public class SupplierAndTransferBranchCoverageTests
         }
     }
 
-    private class MemoryRepository<T> : IRepository<T> where T : BaseTenantEntity
+    private class MemoryRepository<T> : IRepository<T> where T : class, ITenantEntity
     {
         public List<T> Items { get; } = new();
 

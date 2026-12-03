@@ -101,7 +101,7 @@ public class AccountingInvariantsTests
         public void Delete(CashbookEntry entity) => Entries.Remove(entity);
     }
 
-    private class FakeGenericRepository<T> : IRepository<T> where T : BaseTenantEntity
+    private class FakeGenericRepository<T> : IRepository<T> where T : class, ITenantEntity
     {
         public List<T> Items { get; } = new();
         public Task AddAsync(T entity, CancellationToken cancellationToken = default)

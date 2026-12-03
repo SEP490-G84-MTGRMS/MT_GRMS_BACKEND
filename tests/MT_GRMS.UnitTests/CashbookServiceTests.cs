@@ -37,7 +37,7 @@ public class CashbookServiceTests
         }
     }
 
-    private class FakeGenericRepository<T> : IRepository<T> where T : MT_GRMS.Domain.Common.BaseTenantEntity
+    private class FakeGenericRepository<T> : IRepository<T> where T : class, MT_GRMS.Domain.Common.ITenantEntity
     {
         public List<T> Items { get; } = new();
 

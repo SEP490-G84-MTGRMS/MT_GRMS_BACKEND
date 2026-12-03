@@ -6,7 +6,7 @@ using MT_GRMS.Infrastructure.Persistence;
 
 namespace MT_GRMS.Infrastructure.Repositories;
 
-public class GenericRepository<T> : IRepository<T> where T : BaseTenantEntity
+public class GenericRepository<T> : IRepository<T> where T : class, ITenantEntity
 {
     protected readonly AppDbContext _context;
     protected readonly DbSet<T> _dbSet;

@@ -1,3 +1,5 @@
+using System.ComponentModel.DataAnnotations;
+using System.ComponentModel.DataAnnotations.Schema;
 using MT_GRMS.Domain.Common;
 using MT_GRMS.Domain.Entities.Finance;
 using MT_GRMS.Domain.Entities.SaaS;
@@ -6,19 +8,29 @@ using MT_GRMS.Domain.Enums;
 namespace MT_GRMS.Domain.Entities.HR;
 
 /// <summary>
-/// Bảng Payslips: Phiếu lương chi tiết của nhân viên theo kỳ tính lương (Hỗ trợ đa chi nhánh & đa hình thức trả lương)
+/// Bảng Payslips: Phiếu lương chi tiết của nhân viên theo kỳ tính lương (Hỗ trợ đa chi nhánh &amp; đa hình thức trả lương)
 /// </summary>
-public class Payslip : BaseTenantEntity
+public class Payslip : ITenantEntity
 {
+    [Key]
+    public Guid Id { get; set; } = Uuid7.NewGuid();
+
+    [Required, MaxLength(50)]
+    public string TenantId { get; set; } = string.Empty;
+
     public Guid EmployeeId { get; set; }
     public Guid BranchId { get; set; }                                  // Chi nhánh tính lương
+
+    [Required, MaxLength(50)]
     public string PayslipCode { get; set; } = string.Empty;             // Mã phiếu lương: PL-YYMM-XXXX
+
+    [Required, MaxLength(20)]
     public string PeriodMonth { get; set; } = string.Empty;             // Kỳ lương: "2026-10"
 
     // ─── 1. Snapshot Cấu hình lương tại thời điểm chốt công ───
     public SalaryType SalaryType { get; set; } = SalaryType.Monthly;    // Monthly, Hourly, Shift
     public decimal BaseRate { get; set; } = 0.00m;                      // Lương tháng hoặc đơn giá giờ/ca
-    public decimal InsuranceBaseSalary { get; set; } = 0.00m;         // Mức lương căn cứ đóng bảo hiểm tại thời điểm chốt công
+    public decimal InsuranceBaseSalary { get; set; } = 0.00m;           // Mức lương căn cứ đóng bảo hiểm tại thời điểm chốt công
     public decimal StandardDays { get; set; } = 26.00m;                 // Số ngày công chuẩn của tháng
     public decimal StandardDayHours { get; set; } = 8.00m;              // Giờ chuẩn 1 công (từ BranchAttendancePolicy)
 
@@ -51,22 +63,50 @@ public class Payslip : BaseTenantEntity
 
     // ─── 6. Thông tin thanh toán & Bút toán Sổ quỹ ───
     public DateTime? PaidAt { get; set; }
+
+    [MaxLength(30)]
     public string? PaymentMethod { get; set; }                          // CASH, BANK_TRANSFER, VIETQR
+
+    [MaxLength(150)]
     public string? PaidBy { get; set; }
+
+    [MaxLength(50)]
     public string? BankAccountNumber { get; set; }                      // Snapshot tài khoản nhận
+
+    [MaxLength(100)]
     public string? BankName { get; set; }
+
+    [MaxLength(150)]
     public string? BankAccountHolder { get; set; }
+
     public Guid? CashbookEntryId { get; set; }                          // Bút toán Phiếu chi tương ứng
+
+    [MaxLength(50)]
     public string? CashbookVoucherCode { get; set; }                    // Mã phiếu chi: PC-xxxxxx
 
     // ─── 7. Quy trình phê duyệt & Ghi chú ───
+    [MaxLength(150)]
     public string? ApprovedBy { get; set; }
+
     public DateTime? ApprovedAt { get; set; }
+
+    [MaxLength(1000)]
     public string? Note { get; set; }
 
+    public Guid? CreatedBy { get; set; }
+    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+    public DateTime? UpdatedAt { get; set; }
+    public bool IsDeleted { get; set; } = false;
+
     // ─── Navigations ───
+    [ForeignKey(nameof(EmployeeId))]
     public Employee? Employee { get; set; }
+
+    [ForeignKey(nameof(BranchId))]
     public Branch? Branch { get; set; }
+
+    [ForeignKey(nameof(CashbookEntryId))]
     public CashbookEntry? CashbookEntry { get; set; }
+
     public ICollection<EmployeeSchedule> Schedules { get; set; } = new List<EmployeeSchedule>();
 }

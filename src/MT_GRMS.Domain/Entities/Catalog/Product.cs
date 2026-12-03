@@ -1,3 +1,4 @@
+using System.ComponentModel.DataAnnotations;
 using System.ComponentModel.DataAnnotations.Schema;
 using System.Text.Json;
 using MT_GRMS.Domain.Common;
@@ -8,25 +9,53 @@ namespace MT_GRMS.Domain.Entities.Catalog;
 /// <summary>
 /// Bảng Products (Mặt hàng sản phẩm chuẩn 3NF)
 /// </summary>
-public class Product : BaseTenantEntity
+public class Product : ITenantEntity
 {
+    [Key]
+    public Guid Id { get; set; } = Uuid7.NewGuid();
+
+    [Required, MaxLength(50)]
+    public string TenantId { get; set; } = string.Empty;
+
     public Guid CategoryId { get; set; }
+
+    [Required, MaxLength(50)]
     public string ProductCode { get; set; } = string.Empty;
+
+    [MaxLength(50)]
     public string? Barcode { get; set; }
+
+    [Required, MaxLength(255)]
     public string Name { get; set; } = string.Empty;
+
+    [Required, MaxLength(50)]
     public string BaseUnit { get; set; } = "Cái";
+
     public decimal? CostPrice { get; set; }
     public decimal SellingPrice { get; set; } = 0.00m;
     public decimal MinStock { get; set; } = 0.00m;
     public decimal MaxStock { get; set; } = 1000.00m;
     public decimal VatRate { get; set; } = 0.00m;
+
+    [Required, MaxLength(50)]
     public string TaxCategory { get; set; } = "STANDARD_1PCT";
+
+    [Required, MaxLength(30)]
     public string ProductType { get; set; } = "STANDARD";
+
     public ProductStatus Status { get; set; } = ProductStatus.Active;
+
+    [MaxLength(500)]
     public string? ImageUrl { get; set; }
+
     public string? ImageUrlsJson { get; set; }
+
+    [MaxLength(2000)]
     public string? Description { get; set; }
+
+    [MaxLength(1000)]
     public string? InternalNote { get; set; }
+
     public bool HasBatches { get; set; } = false;
 
     /// <summary>Số ngày trước HSD được tính cận hạn. Null = mặc định 30 ngày.</summary>
@@ -51,10 +80,15 @@ public class Product : BaseTenantEntity
 
     /// <summary>
     /// True nếu hàng hóa thuộc nhóm đủ điều kiện giảm 20% thuế GTGT
-    /// theo NQ 204/2025/QH15 & khoản 3 Điều 9 Luật GTGT 48/2024.
+    /// theo NQ 204/2025/QH15 &amp; khoản 3 Điều 9 Luật GTGT 48/2024.
     /// Mặc định false — người dùng phải chủ động đánh dấu khi tạo/sửa sản phẩm.
     /// </summary>
     public bool EligibleForVatReduction { get; set; } = false;
+
+    public Guid? CreatedBy { get; set; }
+    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+    public DateTime? UpdatedAt { get; set; }
+    public bool IsDeleted { get; set; } = false;
 
     private List<string> _imageUrls = new();
 
@@ -118,7 +152,9 @@ public class Product : BaseTenantEntity
     public bool IsActive { get => Status == ProductStatus.Active; set => Status = value ? ProductStatus.Active : ProductStatus.Inactive; }
 
     // Navigations
+    [ForeignKey(nameof(CategoryId))]
     public Category? Category { get; set; }
+
     public ICollection<ProductUnit> Units { get; set; } = new List<ProductUnit>();
     public ICollection<ProductComponent> Components { get; set; } = new List<ProductComponent>();
 }

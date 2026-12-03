@@ -167,7 +167,7 @@ public class TaxPaymentCashbookServiceTests
         public bool VerifyEntryHash(string previousHash, CashbookEntry entry) => true;
     }
 
-    private class FakeRepository<T> : IRepository<T> where T : BaseTenantEntity
+    private class FakeRepository<T> : IRepository<T> where T : class, ITenantEntity
     {
         public List<T> Items { get; } = [];
         public Task<T?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default) => Task.FromResult(Items.SingleOrDefault(x => x.Id == id));

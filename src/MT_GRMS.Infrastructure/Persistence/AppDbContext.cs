@@ -36,7 +36,6 @@ public partial class AppDbContext : DbContext
     // 1. Phân hệ SaaS & Multi-Tenancy (6 bảng)
     public virtual DbSet<SubscriptionPlan> SubscriptionPlans { get; set; } = null!;
     public virtual DbSet<Tenant> Tenants { get; set; } = null!;
-    public virtual DbSet<TenantMedia> TenantMedia { get; set; } = null!;
     public virtual DbSet<User> Users { get; set; } = null!;
     public virtual DbSet<TenantUser> TenantUsers { get; set; } = null!;
     public virtual DbSet<AuditLog> AuditLogs { get; set; } = null!;
@@ -130,10 +129,10 @@ public partial class AppDbContext : DbContext
             }
         }
 
-        // Áp dụng Global Query Filter cho toàn bộ thực thể kế thừa BaseTenantEntity
+        // Áp dụng Global Query Filter cho toàn bộ thực thể triển khai ITenantEntity
         foreach (var entityType in modelBuilder.Model.GetEntityTypes())
         {
-            if (typeof(BaseTenantEntity).IsAssignableFrom(entityType.ClrType))
+            if (typeof(ITenantEntity).IsAssignableFrom(entityType.ClrType))
             {
                 var method = typeof(AppDbContext)
                     .GetMethod(nameof(ApplyTenantFilter), BindingFlags.NonPublic | BindingFlags.Instance)?
@@ -145,7 +144,7 @@ public partial class AppDbContext : DbContext
         OnModelCreatingPartial(modelBuilder);
     }
 
-    private void ApplyTenantFilter<T>(ModelBuilder modelBuilder) where T : BaseTenantEntity
+    private void ApplyTenantFilter<T>(ModelBuilder modelBuilder) where T : class, ITenantEntity
     {
         modelBuilder.Entity<T>().HasQueryFilter(e =>
             !e.IsDeleted &&
@@ -245,7 +244,7 @@ public partial class AppDbContext : DbContext
 
         var tenantId = _tenantContext?.CurrentTenantId;
 
-        foreach (var entry in ChangeTracker.Entries<BaseTenantEntity>())
+        foreach (var entry in ChangeTracker.Entries<ITenantEntity>())
         {
             if (entry.Entity is CashbookEntry || entry.Entity is HouseholdTaxSnapshot)
             {
@@ -298,10 +297,6 @@ public partial class AppDbContext : DbContext
                     entry.Entity.TenantId = tenantId;
                 }
 
-                if (entry.Entity.CreatedAt == default)
-                {
-                    entry.Entity.CreatedAt = DateTime.UtcNow;
-                }
                 if (entry.Entity is Customer addedCustomer && (addedCustomer.RowVersion == null || addedCustomer.RowVersion.Length == 0))
                 {
                     addedCustomer.RowVersion = Guid.NewGuid().ToByteArray();
@@ -313,7 +308,6 @@ public partial class AppDbContext : DbContext
             }
             else if (entry.State == EntityState.Modified)
             {
-                entry.Entity.UpdatedAt = DateTime.UtcNow;
                 if (entry.Entity is BranchStock branchStock)
                 {
                     // CONC-03: Optimistic Concurrency token increment for BranchStock
@@ -334,7 +328,7 @@ public partial class AppDbContext : DbContext
             }
         }
 
-        foreach (var entry in ChangeTracker.Entries<BaseEntity>())
+        foreach (var entry in ChangeTracker.Entries<IAuditableEntity>())
         {
             if (entry.State == EntityState.Added)
             {

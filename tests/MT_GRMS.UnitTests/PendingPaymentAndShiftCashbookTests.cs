@@ -53,7 +53,7 @@ public class PendingPaymentAndShiftCashbookTests
         public Task<int> SaveChangesAsync(CancellationToken cancellationToken = default) => Task.FromResult(1);
     }
 
-    private class TestGenericRepo<T> : IRepository<T> where T : BaseTenantEntity
+    private class TestGenericRepo<T> : IRepository<T> where T : class, ITenantEntity
     {
         public List<T> Items { get; } = new();
 

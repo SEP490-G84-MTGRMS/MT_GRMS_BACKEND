@@ -7,6 +7,7 @@ Toàn bộ các thay đổi của repository Backend được tổng hợp tại
 ## [Unreleased] - 2026-11-15
 
 ### Changed
+- Thu gọn NCC về hồ sơ, bỏ bảng và cột cấu hình đã ngừng sử dụng qua migration riêng. [Worklog](./docs/worklogs/2026-12-03_SUPPLIER-CLEANUP_AI_remove-obsolete-supplier-configuration.md)
 - Bổ sung dữ liệu demo Pro từ danh mục sẵn có cho cấu hình nhà cung cấp, ma trận đặt hàng, đơn mua, phiếu nhập và tồn theo lô. [Worklog](./docs/worklogs/2026-11-30_DEMO-SEED_AI_purchase-matrix-and-receipts.md)
 - Cho phép `Branches.Address` nhận giá trị `null`/rỗng khi tạo và cập nhật chi nhánh, đồng thời đồng bộ validate độ dài cột DB (`BranchCode` <= 30, `Name` 2–150, `Address` <= 255, `Phone` <= 20, `Email` <= 150, `ManagerName` <= 150) cho cả `CreateBranchAsync` và `UpdateBranchAsync`. [Worklog](./docs/worklogs/2026-11-29_BRANCH-VALIDATION_AI_allow-nullable-address-and-sync-db-length-validation.md)
 - Băm một chiều SHA-256 gắn salt theo `UserId` (Base64Url 120-bit) trước khi lưu `Users.PasswordResetOtp` thay vì lưu OTP 6 chữ số dạng thuần (`NHAT-V2-11`). [Worklog](./docs/worklogs/2026-11-25_NHAT-V2-RETEST2_Ortus24_hash-password-reset-otp.md)

@@ -838,7 +838,7 @@ public class TransferServiceTests
 
     #region Fakes
 
-    private class FakeRepository<T> : IRepository<T> where T : BaseTenantEntity
+    private class FakeRepository<T> : IRepository<T> where T : class, ITenantEntity
     {
         public List<T> Items { get; } = new();
 

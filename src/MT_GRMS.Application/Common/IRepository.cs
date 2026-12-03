@@ -4,9 +4,9 @@ using MT_GRMS.Domain.Common;
 namespace MT_GRMS.Application.Common;
 
 /// <summary>
-/// Interface Generic Repository chuẩn cho toàn bộ Entity kế thừa BaseTenantEntity
+/// Interface Generic Repository chuẩn cho toàn bộ Entity triển khai ITenantEntity
 /// </summary>
-public interface IRepository<T> where T : BaseTenantEntity
+public interface IRepository<T> where T : class, ITenantEntity
 {
     Task<T?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<T>> GetAllAsync(CancellationToken cancellationToken = default);

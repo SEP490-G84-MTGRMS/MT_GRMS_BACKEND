@@ -1,3 +1,4 @@
+using System.ComponentModel.DataAnnotations;
 using System.ComponentModel.DataAnnotations.Schema;
 using MT_GRMS.Domain.Common;
 
@@ -6,14 +7,32 @@ namespace MT_GRMS.Domain.Entities.SaaS;
 /// <summary>
 /// Bảng Branches (Chi nhánh / Cửa hàng siêu thị)
 /// </summary>
-public class Branch : BaseTenantEntity
+public class Branch : ITenantEntity
 {
+    [Key]
+    public Guid Id { get; set; } = Uuid7.NewGuid();
+
+    [Required, MaxLength(50)]
+    public string TenantId { get; set; } = string.Empty;
+
+    [Required, MaxLength(50)]
     public string BranchCode { get; set; } = string.Empty;
+
+    [Required, MaxLength(200)]
     public string Name { get; set; } = string.Empty;
+
+    [MaxLength(500)]
     public string? Address { get; set; }
+
+    [MaxLength(30)]
     public string? Phone { get; set; }
+
+    [MaxLength(150)]
     public string? Email { get; set; }
+
+    [MaxLength(150)]
     public string? ManagerName { get; set; }
+
     public bool IsHeadquarter { get; set; } = false;
     public bool IsActive { get; set; } = true;
     public Guid? CurrentBankFinanceAccountId { get; set; }
@@ -29,6 +48,11 @@ public class Branch : BaseTenantEntity
     public int EarlyLeaveThresholdMinutes { get; set; } = 0;
     public bool IsAttendancePolicyCustomized { get; set; } = false;
 
+    public Guid? CreatedBy { get; set; }
+    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+    public DateTime? UpdatedAt { get; set; }
+    public bool IsDeleted { get; set; } = false;
+
     // Backward compatibility aliases
     [NotMapped]
     public string Code { get => BranchCode; set => BranchCode = value; }
@@ -40,5 +64,6 @@ public class Branch : BaseTenantEntity
     public DateTime? LastOrderDate { get; set; }
 
     // Navigation
+    [ForeignKey(nameof(TenantId))]
     public Tenant? Tenant { get; set; }
 }

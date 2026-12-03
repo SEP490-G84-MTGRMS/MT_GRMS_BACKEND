@@ -105,29 +105,6 @@ public class DomainAndDependencyInjectionTests
         Assert.Equal("VietQR", tx.Gateway);
         Assert.True(tx.VerifiedBySepayApi);
 
-#pragma warning disable CS0618 // StockOnHand obsolete — domain helper still covered
-        var stock = new StockOnHand
-        {
-            BranchId = Guid.NewGuid(),
-            ProductId = Guid.NewGuid(),
-            BatchId = Guid.NewGuid(),
-            Quantity = 100m,
-            ReservedQuantity = 30m,
-            MinAlertThreshold = 15m
-        };
-        Assert.Equal(70m, stock.AvailableQuantity);
-#pragma warning restore CS0618
-
-        var media = new TenantMedia
-        {
-            TenantId = "tenant-01",
-            PublicId = "pub-01",
-            Url = "https://example.com/image.jpg",
-            Bytes = 1024
-        };
-        Assert.NotEmpty(media.Id);
-        Assert.Equal(1024, media.Bytes);
-
         var role = new Role { RoleName = "Staff", Description = "Staff Role", PermissionsJson = "[]" };
         Assert.Equal("Staff", role.RoleName);
 

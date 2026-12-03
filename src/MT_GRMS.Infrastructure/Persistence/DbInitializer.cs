@@ -51,11 +51,15 @@ public static class DbInitializer
         await context.Database.ExecuteSqlRawAsync(Migrations.RemoveGoodsReceiptFreight.UpSql);
         await context.Database.ExecuteSqlRawAsync(Migrations.AddProductImageUrlsJson.UpSql);
         await context.Database.ExecuteSqlRawAsync(Migrations.AddBranchProductProcessedPrice.UpSql);
+        await context.Database.ExecuteSqlRawAsync(@"DROP TABLE IF EXISTS ""TenantMedia"";");
 
         await EnsureMissingModelSchemaAsync(context, logger);
         await SyncMissingColumnsAsync(context, logger);
 
-        var pending = (await context.Database.GetPendingMigrationsAsync()).ToList();
+        // The supplier cleanup deletes legacy configuration data and is applied explicitly.
+        var pending = (await context.Database.GetPendingMigrationsAsync())
+            .Where(id => id != Migrations.RemoveObsoleteSupplierConfiguration.MigrationId)
+            .ToList();
         if (pending.Count > 0)
         {
             await context.Database.ExecuteSqlRawAsync("""
@@ -506,18 +510,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS ""IX_OutboxMessages_TenantId_IdempotencyKey""
                 ALTER TABLE ""Tenants"" ADD COLUMN IF NOT EXISTS ""ExtraStorageGb"" integer NOT NULL DEFAULT 0;
                 ALTER TABLE ""Tenants"" ADD COLUMN IF NOT EXISTS ""StorageAddonExpiresAt"" timestamp with time zone NULL;
                 ALTER TABLE ""Tenants"" ADD COLUMN IF NOT EXISTS ""StorageUsedBytes"" bigint NOT NULL DEFAULT 0;
-                CREATE TABLE IF NOT EXISTS ""TenantMedia"" (
-                    ""Id"" text NOT NULL PRIMARY KEY,
-                    ""TenantId"" text NOT NULL,
-                    ""PublicId"" text NOT NULL,
-                    ""Url"" text NOT NULL,
-                    ""Bytes"" bigint NOT NULL,
-                    ""CreatedAt"" timestamp with time zone NOT NULL DEFAULT now(),
-                    ""UpdatedAt"" timestamp with time zone NULL,
-                    ""IsDeleted"" boolean NOT NULL DEFAULT false
-                );
-                CREATE UNIQUE INDEX IF NOT EXISTS ""IX_TenantMedia_PublicId"" ON ""TenantMedia"" (""PublicId"");
-                CREATE INDEX IF NOT EXISTS ""IX_TenantMedia_TenantId"" ON ""TenantMedia"" (""TenantId"");
+                DROP TABLE IF EXISTS ""TenantMedia"";
                 ALTER TABLE ""Tenants"" ADD COLUMN IF NOT EXISTS ""HasStaffManagementAddon"" boolean NOT NULL DEFAULT false;
                 ALTER TABLE ""Tenants"" ADD COLUMN IF NOT EXISTS ""SubscriptionStatus"" character varying(30) NOT NULL DEFAULT 'NO_PLAN';
                 ALTER TABLE ""Tenants"" ADD COLUMN IF NOT EXISTS ""WalletBalance"" numeric(18,2) NOT NULL DEFAULT 0;
@@ -1014,26 +1007,6 @@ END $$;
                 else
                 {
                     await context.Database.EnsureCreatedAsync();
-                }
-
-                try
-                {
-                    await context.Database.ExecuteSqlRawAsync(@"
-                        CREATE TABLE IF NOT EXISTS supplier_branch_assignments (
-                            ""Id"" uuid NOT NULL PRIMARY KEY,
-                            ""BranchId"" uuid NOT NULL,
-                            ""SupplierId"" uuid NOT NULL,
-                            ""TenantId"" text NOT NULL,
-                            ""CreatedBy"" uuid,
-                            ""CreatedAt"" timestamp without time zone NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                            ""UpdatedAt"" timestamp without time zone,
-                            ""IsDeleted"" boolean NOT NULL DEFAULT false
-                        );
-                    ");
-                }
-                catch (Exception ex)
-                {
-                    logger?.LogError(ex, "Lỗi khi chạy SQL DDL bổ sung bảng HR");
                 }
 
                 // Tách riêng từng khối DDL độc lập để lỗi một bảng không rollback các bảng còn lại
@@ -1619,6 +1592,7 @@ END $$;
                     await context.Database.ExecuteSqlRawAsync(Migrations.ScheduleFefoDiscounts.UpSql);
                     await context.Database.ExecuteSqlRawAsync(Migrations.AddProductImageUrlsJson.UpSql);
                     await context.Database.ExecuteSqlRawAsync(Migrations.AddBranchProductProcessedPrice.UpSql);
+        await context.Database.ExecuteSqlRawAsync(@"DROP TABLE IF EXISTS ""TenantMedia"";");
                 }
                 catch (Exception ex)
                 {
@@ -1626,7 +1600,8 @@ END $$;
                 }
                 try
                 {
-                    var migrations = context.Database.GetMigrations();
+                    var migrations = context.Database.GetMigrations()
+                        .Where(id => id != Migrations.RemoveObsoleteSupplierConfiguration.MigrationId);
                     foreach (var m in migrations)
                     {
                         await context.Database.ExecuteSqlRawAsync(
