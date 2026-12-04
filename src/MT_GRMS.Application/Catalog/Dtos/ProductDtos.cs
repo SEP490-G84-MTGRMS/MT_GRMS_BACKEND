@@ -74,7 +74,8 @@ public record ProductCreateRequest(
     int? NearExpiryThresholdDays = null,
     bool IsRawMaterial = false,
     List<ComboComponentDto>? ComboComponents = null,
-    Guid? BranchId = null
+    Guid? BranchId = null,
+    List<ProductUnitCreateItem>? Units = null
 )
 {
     // Backward compatibility constructor
@@ -126,6 +127,14 @@ public record ProductUpdateRequest(
     bool IsRawMaterial = false,
     List<ComboComponentDto>? ComboComponents = null,
     string? ProductType = null
+);
+
+public record ProductUnitCreateItem(
+    string UnitName,
+    decimal ConversionRate,
+    decimal Price,
+    string? Barcode = null,
+    bool IsPurchaseUnit = false
 );
 
 public record ComboComponentDto(

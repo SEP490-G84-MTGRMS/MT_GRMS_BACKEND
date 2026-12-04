@@ -360,6 +360,12 @@ public class CatalogService : ICatalogService
             product.Components.Add(comp);
         }
 
+        var conversionUnits = (request.Units ?? [])
+            .Where(u => !string.IsNullOrWhiteSpace(u.UnitName))
+            .ToList();
+        var hasConversionPurchaseUnit = conversionUnits.Any(u => u.IsPurchaseUnit);
+        var baseIsPurchaseUnit = hasConversionPurchaseUnit ? false : request.IsBaseUnitPurchaseUnit;
+
         product.Units.Add(new ProductUnit(
             product.Id,
             product.BaseUnit,
@@ -367,10 +373,78 @@ public class CatalogService : ICatalogService
             request.SellingPrice,
             null,
             isBaseUnit: true,
-            isPurchaseUnit: request.IsBaseUnitPurchaseUnit)
+            isPurchaseUnit: baseIsPurchaseUnit)
         {
             TenantId = _tenantContext.CurrentTenantId
         });
+
+        if (conversionUnits.Count > 0)
+        {
+            var seenUnitNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { product.BaseUnit };
+            var seenBarcodes = new HashSet<string>(StringComparer.Ordinal);
+            if (!string.IsNullOrWhiteSpace(product.Barcode))
+            {
+                seenBarcodes.Add(product.Barcode);
+            }
+
+            var assignedPurchaseUnit = baseIsPurchaseUnit;
+            foreach (var u in conversionUnits)
+            {
+                var uName = u.UnitName.Trim();
+                if (uName.Length > 30)
+                {
+                    throw new ArgumentException($"Tên đơn vị tính '{uName}' không được vượt quá 30 ký tự.");
+                }
+                var lowerName = uName.ToLowerInvariant();
+                if (lowerName is "khay" or "tray" or "hộp khay" or "hop khay")
+                {
+                    throw new ArgumentException("Không sử dụng đơn vị quy đổi \"Khay/Tray\".");
+                }
+                if (!seenUnitNames.Add(uName))
+                {
+                    throw new ArgumentException($"Đơn vị tính '{uName}' bị trùng lặp.");
+                }
+                if (u.ConversionRate <= 0 || u.ConversionRate > 100_000m)
+                {
+                    throw new ArgumentException($"Tỷ lệ quy đổi của '{uName}' phải lớn hơn 0 và không vượt quá 100.000.");
+                }
+                if (u.Price <= 0 || u.Price > MaxAllowedPrice)
+                {
+                    throw new ArgumentException($"Giá bán của đơn vị '{uName}' phải lớn hơn 0 và không vượt quá 1.000.000.000 đ.");
+                }
+
+                var uBarcode = string.IsNullOrWhiteSpace(u.Barcode) ? null : u.Barcode.Trim();
+                if (!string.IsNullOrWhiteSpace(uBarcode))
+                {
+                    if (uBarcode.Length > 50 || uBarcode.Any(char.IsWhiteSpace))
+                    {
+                        throw new ArgumentException($"Mã vạch đơn vị '{uName}' không hợp lệ (tối đa 50 ký tự, không chứa khoảng trắng).");
+                    }
+                    if (!seenBarcodes.Add(uBarcode) || await _productRepository.ExistsByBarcodeAsync(uBarcode, null, cancellationToken))
+                    {
+                        throw new BusinessException("PRODUCT_BARCODE_EXISTS", $"Mã vạch '{uBarcode}' đã tồn tại trong hệ thống.");
+                    }
+                }
+
+                var isPurchase = !assignedPurchaseUnit && u.IsPurchaseUnit;
+                if (isPurchase)
+                {
+                    assignedPurchaseUnit = true;
+                }
+
+                product.Units.Add(new ProductUnit(
+                    product.Id,
+                    uName,
+                    u.ConversionRate,
+                    u.Price,
+                    uBarcode,
+                    isBaseUnit: false,
+                    isPurchaseUnit: isPurchase)
+                {
+                    TenantId = _tenantContext.CurrentTenantId
+                });
+            }
+        }
 
         await _productRepository.AddAsync(product, cancellationToken);
         await _unitOfWork.SaveChangesAsync(cancellationToken);
