@@ -41,8 +41,8 @@ public class GoodsReceiptTests
             Code = "SUP-01",
             Name = "Công ty Tươi Sạch",
             Status = SupplierStatus.Active,
-            PaymentTermDays = 15,
-            CurrentDebt = 0m
+
+
         });
 
         _repo.Branches.Add(new Branch
@@ -247,6 +247,9 @@ public class GoodsReceiptTests
         public List<BranchStock> BranchStocks { get; } = new();
         public List<SupplierDebtHistory> Ledgers { get; } = new();
         public List<(Guid BranchId, Guid ProductId)> EnsuredBranchProducts { get; } = new();
+
+        public Task<decimal> GetSupplierDebtAsync(string tenantId, Guid supplierId, CancellationToken cancellationToken = default)
+            => Task.FromResult(Ledgers.Where(l => l.SupplierId == supplierId && l.TenantId == tenantId && !l.IsDeleted).Sum(l => l.Amount * l.Direction));
 
         public Task<PagedResult<GoodsReceiptDto>> GetPagedAsync(string tenantId, GoodsReceiptFilterQuery query, CancellationToken cancellationToken = default)
         {

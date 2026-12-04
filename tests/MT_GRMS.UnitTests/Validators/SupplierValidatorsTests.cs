@@ -10,6 +10,50 @@ namespace MT_GRMS.UnitTests.Validators;
 
 public class SupplierValidatorsTests
 {
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData("   ", true)]
+    [InlineData(" contact@example.vn ", true)]
+    [InlineData("contact@example", false)]
+    [InlineData("a b@example.vn", false)]
+    public void SupplierEmail_ShouldBeOptionalAndConsistent(string? email, bool valid)
+    {
+        var results = new[] {
+            new CreateSupplierCommandValidator().Validate(new CreateSupplierCommand { Email = email }),
+            new UpdateBasicSupplierCommandValidator().Validate(new UpdateBasicSupplierCommand { Email = email }),
+            new UpdateSupplierCommandValidator().Validate(new UpdateSupplierCommand { Email = email })
+        };
+        foreach (var result in results)
+            Assert.Equal(valid, !result.Errors.Exists(e => e.PropertyName == "Email"));
+    }
+
+    [Theory]
+    [InlineData("", false)]
+    [InlineData("   ", false)]
+    [InlineData("Nhà cung cấp An Nhiên", true)]
+    public void SupplierName_ShouldBeRequired(string name, bool valid)
+    {
+        var result = new CreateSupplierCommandValidator().Validate(new CreateSupplierCommand { Name = name });
+        Assert.Equal(valid, !result.Errors.Exists(e => e.PropertyName == "Name"));
+    }
+
+    [Fact]
+    public void SupplierContact_ShouldRejectOverlongNameAndEmailOnAllWriteApis()
+    {
+        var name = new string('N', 201);
+        var email = new string('a', 140) + "@example.com";
+        var results = new[] {
+            new CreateSupplierCommandValidator().Validate(new CreateSupplierCommand { Name = name, Email = email }),
+            new UpdateBasicSupplierCommandValidator().Validate(new UpdateBasicSupplierCommand { Name = name, Email = email }),
+            new UpdateSupplierCommandValidator().Validate(new UpdateSupplierCommand { Name = name, Email = email })
+        };
+        foreach (var result in results)
+        {
+            Assert.Contains(result.Errors, e => e.PropertyName == "Name");
+            Assert.Contains(result.Errors, e => e.PropertyName == "Email");
+        }
+    }
+
     [Fact]
     public void CreateSupplierCommandValidator_ShouldValidate()
     {
@@ -17,25 +61,27 @@ public class SupplierValidatorsTests
 
         var valid = new CreateSupplierCommand
         {
+            BranchId = Guid.NewGuid(),
             Name = "Vinamilk Supplier",
             Phone = "0987654321",
             Status = SupplierStatus.Active,
             Email = "contact@vinamilk.vn",
             TaxCode = "0300588569",
-            PaymentTermDays = 30,
-            CreditLimit = 50000000m
+
+
         };
         validator.TestValidate(valid).ShouldNotHaveAnyValidationErrors();
 
         var invalid = new CreateSupplierCommand
         {
+            BranchId = Guid.NewGuid(),
             Name = "   ",
             Phone = "",
             Status = (SupplierStatus)99,
             Email = "invalid-email",
             TaxCode = new string('T', 51),
-            PaymentTermDays = -1,
-            CreditLimit = -100m
+
+
         };
         var res = validator.TestValidate(invalid);
         res.ShouldHaveValidationErrorFor(x => x.Name);
@@ -43,8 +89,8 @@ public class SupplierValidatorsTests
         res.ShouldHaveValidationErrorFor(x => x.Status);
         res.ShouldHaveValidationErrorFor(x => x.Email);
         res.ShouldHaveValidationErrorFor(x => x.TaxCode);
-        res.ShouldHaveValidationErrorFor(x => x.PaymentTermDays);
-        res.ShouldHaveValidationErrorFor(x => x.CreditLimit);
+
+
     }
 
     [Fact]
@@ -147,8 +193,8 @@ public class SupplierValidatorsTests
             Phone = "0987654321",
             Status = SupplierStatus.Active,
             Email = "test@sup.vn",
-            PaymentTermDays = 15,
-            CreditLimit = 10000000m
+
+
         };
         validator.TestValidate(valid).ShouldNotHaveAnyValidationErrors();
 
@@ -158,16 +204,16 @@ public class SupplierValidatorsTests
             Phone = "",
             Status = (SupplierStatus)99,
             Email = "not-valid",
-            PaymentTermDays = -1,
-            CreditLimit = -5m
+
+
         };
         var res = validator.TestValidate(invalid);
         res.ShouldHaveValidationErrorFor(x => x.Name);
         res.ShouldHaveValidationErrorFor(x => x.Phone);
         res.ShouldHaveValidationErrorFor("Status.Value");
         res.ShouldHaveValidationErrorFor(x => x.Email);
-        res.ShouldHaveValidationErrorFor(x => x.PaymentTermDays);
-        res.ShouldHaveValidationErrorFor(x => x.CreditLimit);
+
+
     }
 
     [Fact]

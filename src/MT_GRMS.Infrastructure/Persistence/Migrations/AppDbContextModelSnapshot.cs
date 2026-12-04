@@ -5641,6 +5641,8 @@ namespace MT_GRMS.Infrastructure.Persistence.Migrations
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
 
+                    b.Property<Guid?>("BranchId").HasColumnType("uuid");
+
                     b.Property<string>("Code")
                         .IsRequired()
                         .HasMaxLength(50)
@@ -5661,16 +5663,6 @@ namespace MT_GRMS.Infrastructure.Persistence.Migrations
                     b.Property<Guid?>("CreatedBy")
                         .HasColumnType("uuid");
 
-                    b.Property<decimal>("CreditLimit")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("decimal(18,2)")
-                        .HasDefaultValue(0m);
-
-                    b.Property<decimal>("CurrentDebt")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("decimal(18,2)")
-                        .HasDefaultValue(0m);
-
                     b.Property<string>("Email")
                         .HasMaxLength(150)
                         .HasColumnType("character varying(150)");
@@ -5682,10 +5674,6 @@ namespace MT_GRMS.Infrastructure.Persistence.Migrations
                     b.Property<bool>("IsDeleted")
                         .HasColumnType("boolean");
 
-                    b.Property<string>("LinkedCustomerId")
-                        .HasMaxLength(64)
-                        .HasColumnType("character varying(64)");
-
                     b.Property<string>("Name")
                         .IsRequired()
                         .HasMaxLength(255)
@@ -5695,30 +5683,12 @@ namespace MT_GRMS.Infrastructure.Persistence.Migrations
                         .HasMaxLength(1000)
                         .HasColumnType("character varying(1000)");
 
-                    b.Property<decimal>("OverdueDebt")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("decimal(18,2)")
-                        .HasDefaultValue(0m);
-
-                    b.Property<int>("PaymentTermDays")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("integer")
-                        .HasDefaultValue(0);
-
                     b.Property<string>("Phone")
                         .IsRequired()
                         .HasMaxLength(30)
                         .HasColumnType("character varying(30)");
 
-                    b.Property<decimal>("Rating")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("decimal(3,2)")
-                        .HasDefaultValue(5.0m);
-
                     b.Property<int>("Status")
-                        .HasColumnType("integer");
-
-                    b.Property<int>("SupplierType")
                         .HasColumnType("integer");
 
                     b.Property<string>("TaxCode")
@@ -5737,6 +5707,11 @@ namespace MT_GRMS.Infrastructure.Persistence.Migrations
                         .HasColumnType("timestamp without time zone");
 
                     b.HasKey("Id");
+                    b.HasIndex("BranchId");
+                    b.HasIndex("TenantId", "BranchId");
+                    b.HasIndex("TenantId", "BranchId", "Phone").IsUnique()
+                        .HasDatabaseName("IX_Suppliers_TenantId_BranchId_Phone_Active")
+                        .HasFilter("NOT \"IsDeleted\" AND \"BranchId\" IS NOT NULL");
 
                     b.HasIndex("TenantId", "Code")
                         .IsUnique();
@@ -5802,6 +5777,8 @@ namespace MT_GRMS.Infrastructure.Persistence.Migrations
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
 
+                    b.Property<Guid?>("BranchId").HasColumnType("uuid");
+
                     b.Property<Guid>("SupplierId")
                         .HasColumnType("uuid");
 
@@ -5816,6 +5793,7 @@ namespace MT_GRMS.Infrastructure.Persistence.Migrations
                         .HasColumnType("timestamp without time zone");
 
                     b.HasKey("Id");
+                    b.HasIndex("TenantId", "BranchId", "SupplierId");
 
                     b.HasIndex("SupplierId");
 
@@ -7691,6 +7669,13 @@ namespace MT_GRMS.Infrastructure.Persistence.Migrations
                     b.Navigation("Details");
 
                     b.Navigation("GoodsReceipts");
+                });
+
+            modelBuilder.Entity("MT_GRMS.Domain.Entities.Supplier.Supplier", b =>
+                {
+                    b.HasOne("MT_GRMS.Domain.Entities.SaaS.Branch", "Branch")
+                        .WithMany().HasForeignKey("BranchId").OnDelete(DeleteBehavior.Restrict);
+                    b.Navigation("Branch");
                 });
 
             modelBuilder.Entity("MT_GRMS.Domain.Entities.Supplier.Supplier", b =>
