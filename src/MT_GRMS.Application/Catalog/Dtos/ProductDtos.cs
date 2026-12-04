@@ -36,16 +36,7 @@ public record ProductResponse(
     bool IsRawMaterial = false,
     List<ComboComponentDto>? ComboComponents = null,
     Guid BranchId = default
-)
-{
-    // Backward compatibility aliases
-    public string SKU => ProductCode;
-    public string ProductName => Name;
-    public decimal BasePrice => SellingPrice;
-    public string UnitName => BaseUnit;
-    public bool IsActive => Status == "Active";
-    public bool HasTransactions => HasOrders;
-}
+);
 
 /// <summary>
 /// DTO danh sách sản phẩm dành cho Nhân viên / tra cứu chung (KHÔNG chứa Giá vốn CostPrice và Ghi chú nội bộ).
