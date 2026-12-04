@@ -2,7 +2,6 @@ using System.Linq.Expressions;
 using MT_GRMS.Application.Cashbook;
 using MT_GRMS.Application.Cashbook.Dtos;
 using MT_GRMS.Application.Common;
-using MT_GRMS.Application.Common.Services;
 using MT_GRMS.Application.Tax;
 using MT_GRMS.Domain.Common;
 using MT_GRMS.Domain.Entities.Finance;
@@ -139,7 +138,6 @@ public class TaxPaymentCashbookServiceTests
             cashbookRepo,
             accountRepo,
             new FakeRepository<ShiftZReport>(),
-            new FakeAuditHashService(),
             tenantContext,
             new FakeUnitOfWork(),
             expenseRepo,
@@ -159,12 +157,6 @@ public class TaxPaymentCashbookServiceTests
     private sealed class FakeUnitOfWork : IUnitOfWork
     {
         public Task<int> SaveChangesAsync(CancellationToken cancellationToken = default) => Task.FromResult(1);
-    }
-
-    private sealed class FakeAuditHashService : IAuditHashService
-    {
-        public string ComputeEntryHash(string previousHash, CashbookEntry entry) => $"hash:{previousHash}:{entry.Id}";
-        public bool VerifyEntryHash(string previousHash, CashbookEntry entry) => true;
     }
 
     private class FakeRepository<T> : IRepository<T> where T : class, ITenantEntity
@@ -187,7 +179,6 @@ public class TaxPaymentCashbookServiceTests
         public List<FinanceAccount> Accounts { get; } = [];
         public List<CashbookEntry> Entries => Items;
         public Task<FinanceAccount?> GetAccountWithLockAsync(Guid accountId, CancellationToken ct = default) => Task.FromResult(Accounts.SingleOrDefault(a => a.Id == accountId));
-        public Task<string> GetLastAuditHashAsync(Guid accountId, CancellationToken ct = default) => Task.FromResult(Items.LastOrDefault(e => e.AccountId == accountId)?.AuditHash ?? "GENESIS_HASH");
         public Task<ShiftZReport?> GetActiveShiftByTillIdAsync(Guid tillId, CancellationToken ct = default) => Task.FromResult<ShiftZReport?>(null);
         public Task<ShiftZReport?> GetLastClosedShiftByTillIdAsync(Guid tillId, CancellationToken ct = default) => Task.FromResult<ShiftZReport?>(null);
     }

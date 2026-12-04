@@ -31,7 +31,6 @@ using MT_GRMS.Application.Auth;
 using MT_GRMS.Application.Auth.Dtos;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Application.Common.Interfaces;
-using MT_GRMS.Application.Common.Services;
 using MT_GRMS.Application.Notifications;
 using MT_GRMS.Application.HR.Employees;
 using MT_GRMS.Application.Transfers;
@@ -427,7 +426,7 @@ public class DeepBranchCoverageSuite3Tests
         var mockLogger = new Mock<ILogger<PaymentsController>>();
 
         var controller = new PaymentsController(dbContext, mockFactory.Object, mockConfig.Object, mockLogger.Object, tenantContext,
-            new EphemeralDataProtectionProvider(), Mock.Of<IWebHostEnvironment>(), Mock.Of<IAuditHashService>(),
+            new EphemeralDataProtectionProvider(), Mock.Of<IWebHostEnvironment>(),
             Mock.Of<INotificationService>(), Mock.Of<IHubContext<NotificationHub>>());
         var claims = new List<Claim> { new(ClaimTypes.Role, SystemRoles.StoreOwner), new("tenant_id", tenantId) };
         controller.ControllerContext = new ControllerContext
@@ -547,7 +546,7 @@ public class DeepBranchCoverageSuite3Tests
         var mockConfig = new Mock<IConfiguration>();
         var mockLogger = new Mock<ILogger<PaymentsController>>();
         var controller = new PaymentsController(dbContext, mockFactory.Object, mockConfig.Object, mockLogger.Object, tenantContext,
-            new EphemeralDataProtectionProvider(), Mock.Of<IWebHostEnvironment>(), Mock.Of<IAuditHashService>(),
+            new EphemeralDataProtectionProvider(), Mock.Of<IWebHostEnvironment>(),
             Mock.Of<INotificationService>(), Mock.Of<IHubContext<NotificationHub>>());
 
         var httpContext = new DefaultHttpContext();

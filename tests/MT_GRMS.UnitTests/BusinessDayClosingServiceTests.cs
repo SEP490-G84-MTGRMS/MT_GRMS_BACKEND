@@ -65,7 +65,7 @@ public class BusinessDayClosingServiceTests
     }
 
     private static CashbookEntryResponse Entry(Guid accountId, FinanceAccountType type, decimal amount, string reference) =>
-        new(Guid.NewGuid(), "CB", accountId, type.ToString(), null, "Receipt", amount, amount, "BUSINESS_DAY_CLOSE", null, reference, "hash", "test", DateTime.UtcNow);
+        new(Guid.NewGuid(), "CB", accountId, type.ToString(), null, "Receipt", amount, amount, "BUSINESS_DAY_CLOSE", null, reference, "test", DateTime.UtcNow);
 
     private static (BusinessDayClosingService Service, Repository Repo, Mock<ICashbookService> Cashbook) Create()
     {

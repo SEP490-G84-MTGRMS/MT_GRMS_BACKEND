@@ -3,7 +3,9 @@ using System.Text.RegularExpressions;
 using MT_GRMS.Application.Admin.Repositories;
 using MT_GRMS.Application.Branches.Dtos;
 using MT_GRMS.Application.Common;
+using MT_GRMS.Domain.Entities.Finance;
 using MT_GRMS.Domain.Entities.SaaS;
+using MT_GRMS.Domain.Enums;
 using MT_GRMS.Domain.Exceptions;
 
 namespace MT_GRMS.Application.Branches;
@@ -15,19 +17,22 @@ public class BranchService : IBranchService
     private readonly ITenantContext _tenantContext;
     private readonly ITenantRepository _tenantRepo;
     private readonly ISubscriptionPlanRepository _planRepo;
+    private readonly IRepository<FinanceAccount>? _financeAccountRepo;
 
     public BranchService(
         IBranchRepository branchRepo,
         IUnitOfWork unitOfWork,
         ITenantContext tenantContext,
         ITenantRepository tenantRepo,
-        ISubscriptionPlanRepository planRepo)
+        ISubscriptionPlanRepository planRepo,
+        IRepository<FinanceAccount>? financeAccountRepo = null)
     {
         _branchRepo = branchRepo;
         _unitOfWork = unitOfWork;
         _tenantContext = tenantContext;
         _tenantRepo = tenantRepo;
         _planRepo = planRepo;
+        _financeAccountRepo = financeAccountRepo;
     }
 
     public async Task<PagedResult<BranchDto>> GetPagedBranchesAsync(
@@ -190,6 +195,31 @@ public class BranchService : IBranchService
         };
 
         await _branchRepo.AddAsync(branch, cancellationToken);
+
+        // Khởi tạo đủ 2 két mặc định (1 Két quầy Till + 1 Két sắt Safe, số dư 0) cho mỗi chi nhánh mới
+        if (_financeAccountRepo != null)
+        {
+            await _financeAccountRepo.AddAsync(new FinanceAccount
+            {
+                TenantId = branch.TenantId,
+                BranchId = branch.Id,
+                AccountType = FinanceAccountType.Till,
+                AccountName = $"Két quầy - {branch.Name}",
+                CurrentBalance = 0m,
+                IsActive = true
+            }, cancellationToken);
+
+            await _financeAccountRepo.AddAsync(new FinanceAccount
+            {
+                TenantId = branch.TenantId,
+                BranchId = branch.Id,
+                AccountType = FinanceAccountType.Safe,
+                AccountName = $"Két sắt - {branch.Name}",
+                CurrentBalance = 0m,
+                IsActive = true
+            }, cancellationToken);
+        }
+
         await _unitOfWork.SaveChangesAsync(cancellationToken);
 
         return MapToDto(branch);

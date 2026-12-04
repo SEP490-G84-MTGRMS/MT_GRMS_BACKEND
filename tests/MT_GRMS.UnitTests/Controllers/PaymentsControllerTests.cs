@@ -18,7 +18,6 @@ using Moq;
 using MT_GRMS.Api.Controllers;
 using MT_GRMS.Api.Hubs;
 using MT_GRMS.Application.Common;
-using MT_GRMS.Application.Common.Services;
 using MT_GRMS.Application.Notifications;
 using MT_GRMS.Domain.Entities.Finance;
 using MT_GRMS.Domain.Entities.SaaS;
@@ -1267,7 +1266,7 @@ internal static class PaymentTestSupport
         hubClients.Setup(clients => clients.Group(It.IsAny<string>())).Returns(Mock.Of<IClientProxy>());
         hub.SetupGet(value => value.Clients).Returns(hubClients.Object);
         return new PaymentsController(context, clients, configuration, logger, tenant, new EphemeralDataProtectionProvider(),
-            environment.Object, new AuditHashService(configuration), Mock.Of<INotificationService>(), hub.Object);
+            environment.Object, Mock.Of<INotificationService>(), hub.Object);
     }
 
     public static Tenant AddTenant(AppDbContext context, string id, bool enabled = false, string apiKey = "", string secret = "")

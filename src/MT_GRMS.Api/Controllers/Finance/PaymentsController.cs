@@ -26,7 +26,6 @@ using Microsoft.Extensions.Logging;
 using MT_GRMS.Api.Common;
 using MT_GRMS.Api.Hubs;
 using MT_GRMS.Application.Common;
-using MT_GRMS.Application.Common.Services;
 using MT_GRMS.Application.Notifications;
 using MT_GRMS.Domain.Enums;
 using MT_GRMS.Domain.Entities.Finance;
@@ -47,7 +46,6 @@ public class PaymentsController : BaseApiController
     private readonly ITenantContext _tenantContext;
     private readonly IDataProtector _sepayProtector;
     private readonly IWebHostEnvironment _environment;
-    private readonly IAuditHashService _auditHashService;
     private readonly INotificationService _notificationService;
     private readonly IHubContext<NotificationHub> _hubContext;
 
@@ -66,7 +64,6 @@ public class PaymentsController : BaseApiController
         ITenantContext tenantContext,
         IDataProtectionProvider dataProtectionProvider,
         IWebHostEnvironment environment,
-        IAuditHashService auditHashService,
         INotificationService notificationService,
         IHubContext<NotificationHub> hubContext)
     {
@@ -75,7 +72,6 @@ public class PaymentsController : BaseApiController
         _configuration = configuration;
         _logger = logger;
         _tenantContext = tenantContext;
-        _auditHashService = auditHashService;
         _sepayProtector = dataProtectionProvider.CreateProtector("MT_GRMS.SePay.ApiToken.v1");
         _environment = environment;
         _notificationService = notificationService;
@@ -1029,26 +1025,20 @@ public class PaymentsController : BaseApiController
         bankAccount.CurrentBalance += verifiedAmountIn;
         bankAccount.UpdatedAt = DateTime.UtcNow;
 
-        var previousHash = await _context.CashbookEntries.AsNoTracking()
-            .Where(e => e.TenantId == order.TenantId && e.AccountId == bankAccount.Id)
-            .OrderByDescending(e => e.OccurredAtUtc).ThenByDescending(e => e.Id)
-            .Select(e => e.AuditHash).FirstOrDefaultAsync(ct) ?? "GENESIS_HASH";
-
         var entryDescription = isFullPayment
             ? $"SePay thanh toán đơn {order.OrderCode}"
             : $"SePay thanh toán một phần đơn {order.OrderCode} (thiếu {remainingAmount:N0}đ)";
 
         var entry = new CashbookEntry {
             TenantId = order.TenantId, EntryCode = $"CB-SEPAY-{payload.Id}",
-            AccountId = bankAccount.Id, AccountType = FinanceAccountType.Bank, BranchId = order.BranchId,
+            AccountId = bankAccount.Id, BranchId = order.BranchId,
             EntryType = CashbookEntryType.Receipt, Amount = verifiedAmountIn,
             BalanceAfter = bankAccount.CurrentBalance, SourceType = "POS_SALE",
-            CategoryCode = "POS_SALE", FinancialNature = FinancialNature.OtherIncome,
+            CategoryCode = "POS_SALE", CategoryName = "Bán hàng POS",
             TaxTreatment = CashbookTaxTreatment.TaxableRevenue, SourceId = paymentTx.Id,
             ReferenceCode = order.OrderCode, Description = entryDescription,
             OccurredAtUtc = DateTime.UtcNow
         };
-        entry.AuditHash = _auditHashService.ComputeEntryHash(previousHash, entry);
         _context.CashbookEntries.Add(entry);
         await _context.SaveChangesAsync(ct);
         await settlement.CommitAsync(ct);

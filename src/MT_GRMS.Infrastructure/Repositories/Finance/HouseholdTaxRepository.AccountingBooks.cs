@@ -513,15 +513,18 @@ public partial class HouseholdTaxRepository
         Guid? branchId,
         CancellationToken cancellationToken)
     {
-        // Truy vấn số dư đầu kỳ trước fromDateUtc bằng 1 truy vấn gộp thay vì 4 roundtrip
-        var priorCashbookQuery = _context.CashbookEntries.AsNoTracking().AsQueryable();
+        // Truy vấn số dư đầu kỳ trước fromDateUtc bằng 1 truy vấn gộp, join FinanceAccounts để lấy AccountType chuẩn 3NF
+        var priorCashbookQuery = _context.CashbookEntries.AsNoTracking()
+            .Where(c => c.Account != null);
         if (branchId.HasValue)
         {
-            priorCashbookQuery = priorCashbookQuery.Where(c => c.BranchId == branchId.Value || (c.AccountType == FinanceAccountType.Bank && c.BranchId == null));
+            priorCashbookQuery = priorCashbookQuery.Where(c =>
+                c.BranchId == branchId.Value ||
+                (c.Account!.AccountType == FinanceAccountType.Bank && c.BranchId == null));
         }
         var priorGrouped = await priorCashbookQuery
             .Where(c => c.OccurredAtUtc < fromDateUtc)
-            .GroupBy(c => new { IsBank = c.AccountType == FinanceAccountType.Bank, c.EntryType })
+            .GroupBy(c => new { IsBank = c.Account!.AccountType == FinanceAccountType.Bank, c.EntryType })
             .Select(g => new { g.Key.IsBank, g.Key.EntryType, Total = g.Sum(x => x.Amount) })
             .ToListAsync(cancellationToken);
 
@@ -533,11 +536,15 @@ public partial class HouseholdTaxRepository
         var openingBankPayments = priorGrouped.Where(x => x.IsBank && x.EntryType == CashbookEntryType.Payment).Sum(x => x.Total);
         var openingBank = openingBankReceipts - openingBankPayments;
 
-        // Truy vấn phát sinh trong kỳ
-        var cashbookQuery = _context.CashbookEntries.AsNoTracking().AsQueryable();
+        // Truy vấn phát sinh trong kỳ kèm thông tin quỹ
+        var cashbookQuery = _context.CashbookEntries.AsNoTracking()
+            .Include(c => c.Account)
+            .AsQueryable();
         if (branchId.HasValue)
         {
-            cashbookQuery = cashbookQuery.Where(c => c.BranchId == branchId.Value || (c.AccountType == FinanceAccountType.Bank && c.BranchId == null));
+            cashbookQuery = cashbookQuery.Where(c =>
+                c.BranchId == branchId.Value ||
+                (c.Account != null && c.Account.AccountType == FinanceAccountType.Bank && c.BranchId == null));
         }
         cashbookQuery = cashbookQuery.Where(c => c.OccurredAtUtc >= fromDateUtc && c.OccurredAtUtc <= toDateUtc);
         var cashEntries = await cashbookQuery.OrderBy(c => c.OccurredAtUtc).ToListAsync(cancellationToken);
@@ -558,7 +565,7 @@ public partial class HouseholdTaxRepository
         });
 
         var cashTransactions = cashEntries
-            .Where(c => c.AccountType == FinanceAccountType.Till || c.AccountType == FinanceAccountType.Safe || c.AccountType != FinanceAccountType.Bank)
+            .Where(c => c.Account?.AccountType != FinanceAccountType.Bank)
             .ToList();
 
         decimal runningCash = openingCash;
@@ -569,7 +576,7 @@ public partial class HouseholdTaxRepository
             var outAmt = isReceipt ? 0m : c.Amount;
             runningCash += (inAmt - outAmt);
 
-            var accName = c.AccountType switch
+            var accName = c.Account?.AccountType switch
             {
                 FinanceAccountType.Till => "Két quầy",
                 FinanceAccountType.Safe => "Két sắt",
@@ -636,7 +643,7 @@ public partial class HouseholdTaxRepository
         });
 
         var bankTransactions = cashEntries
-            .Where(c => c.AccountType == FinanceAccountType.Bank)
+            .Where(c => c.Account?.AccountType == FinanceAccountType.Bank)
             .ToList();
 
         decimal runningBank = openingBank;

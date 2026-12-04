@@ -552,12 +552,17 @@ public class AccountingBooksTT152Tests
     // 1. Prior period cashbook entries before fromDate:
     // Cash: Receipt = 10,000,000, Payment = 2,000,000 -> Opening Cash = 8,000,000 VND
     // Bank: Receipt = 50,000,000, Payment = 10,000,000 -> Opening Bank = 40,000,000 VND
+    var tillAcc = new FinanceAccount { Id = Guid.NewGuid(), BranchId = branchId, AccountType = FinanceAccountType.Till, AccountName = "Két quầy S2e", IsActive = true };
+    var bankAcc = new FinanceAccount { Id = Guid.NewGuid(), BranchId = branchId, AccountType = FinanceAccountType.Bank, AccountName = "Ngân hàng S2e", IsActive = true };
+    context.FinanceAccounts.AddRange(tillAcc, bankAcc);
+
     context.CashbookEntries.AddRange(
       new CashbookEntry
       {
         EntryCode = "PT-PRIOR-CASH",
         BranchId = branchId,
-        AccountType = FinanceAccountType.Till,
+        AccountId = tillAcc.Id,
+        Account = tillAcc,
         EntryType = CashbookEntryType.Receipt,
         Amount = 10_000_000m,
         OccurredAtUtc = new DateTime(2026, 1, 10, 0, 0, 0, DateTimeKind.Utc)
@@ -566,7 +571,8 @@ public class AccountingBooksTT152Tests
       {
         EntryCode = "PC-PRIOR-CASH",
         BranchId = branchId,
-        AccountType = FinanceAccountType.Till,
+        AccountId = tillAcc.Id,
+        Account = tillAcc,
         EntryType = CashbookEntryType.Payment,
         Amount = 2_000_000m,
         OccurredAtUtc = new DateTime(2026, 1, 20, 0, 0, 0, DateTimeKind.Utc)
@@ -575,7 +581,8 @@ public class AccountingBooksTT152Tests
       {
         EntryCode = "PT-PRIOR-BANK",
         BranchId = branchId,
-        AccountType = FinanceAccountType.Bank,
+        AccountId = bankAcc.Id,
+        Account = bankAcc,
         EntryType = CashbookEntryType.Receipt,
         Amount = 50_000_000m,
         OccurredAtUtc = new DateTime(2026, 1, 12, 0, 0, 0, DateTimeKind.Utc)
@@ -584,7 +591,8 @@ public class AccountingBooksTT152Tests
       {
         EntryCode = "PC-PRIOR-BANK",
         BranchId = branchId,
-        AccountType = FinanceAccountType.Bank,
+        AccountId = bankAcc.Id,
+        Account = bankAcc,
         EntryType = CashbookEntryType.Payment,
         Amount = 10_000_000m,
         OccurredAtUtc = new DateTime(2026, 1, 25, 0, 0, 0, DateTimeKind.Utc)
@@ -599,7 +607,8 @@ public class AccountingBooksTT152Tests
       {
         EntryCode = "PT-FEB-001",
         BranchId = branchId,
-        AccountType = FinanceAccountType.Till,
+        AccountId = tillAcc.Id,
+        Account = tillAcc,
         EntryType = CashbookEntryType.Receipt,
         Amount = 3_000_000m,
         Description = "Thu tiền bán hàng POS",
@@ -609,7 +618,8 @@ public class AccountingBooksTT152Tests
       {
         EntryCode = "PC-FEB-002",
         BranchId = branchId,
-        AccountType = FinanceAccountType.Till,
+        AccountId = tillAcc.Id,
+        Account = tillAcc,
         EntryType = CashbookEntryType.Payment,
         Amount = 1_000_000m,
         Description = "Chi tiền điện nước quầy",
@@ -619,7 +629,8 @@ public class AccountingBooksTT152Tests
       {
         EntryCode = "PT-FEB-BANK",
         BranchId = branchId,
-        AccountType = FinanceAccountType.Bank,
+        AccountId = bankAcc.Id,
+        Account = bankAcc,
         EntryType = CashbookEntryType.Receipt,
         Amount = 5_000_000m,
         Description = "Khách chuyển khoản ngân hàng",
@@ -629,7 +640,8 @@ public class AccountingBooksTT152Tests
       {
         EntryCode = "PC-FEB-BANK",
         BranchId = branchId,
-        AccountType = FinanceAccountType.Bank,
+        AccountId = bankAcc.Id,
+        Account = bankAcc,
         EntryType = CashbookEntryType.Payment,
         Amount = 15_000_000m,
         Description = "Chuyển khoản thanh toán NCC",

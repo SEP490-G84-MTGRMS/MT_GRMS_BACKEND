@@ -264,7 +264,37 @@ public class PnLReportRepository : IPnLReportRepository
             .Select(g => new CategoryExpenseItem(g.Key, g.Sum(x => x.Amount)))
             .ToListAsync(ct);
 
-        return groups;
+        // Cộng thêm các phiếu chi chi phí dịch vụ lập trực tiếp từ Sổ quỹ (kiểu KiotViet, không đi qua ExpenseVouchers)
+        var manualOpexQuery = _context.CashbookEntries.AsNoTracking().Where(e =>
+            e.OccurredAtUtc >= fromDate && e.OccurredAtUtc <= toDate &&
+            (e.SourceType == "MANUAL" || e.SourceType == "COMPENSATING") &&
+            (e.TaxTreatment == CashbookTaxTreatment.DeductibleExpense || e.TaxTreatment == CashbookTaxTreatment.NonDeductibleExpense) &&
+            e.CategoryCode != "OWNER_DRAW" &&
+            e.CategoryCode != "ASSET_PURCHASE");
+        if (branchId.HasValue)
+        {
+            manualOpexQuery = manualOpexQuery.Where(e => e.BranchId == branchId.Value);
+        }
+
+        var manualOpexList = await manualOpexQuery
+            .Select(e => new { e.CategoryName, e.Description, e.EntryType, e.Amount })
+            .ToListAsync(ct);
+
+        var combined = groups.ToDictionary(x => x.Category, x => x.Amount, StringComparer.OrdinalIgnoreCase);
+        foreach (var item in manualOpexList)
+        {
+            var categoryLabel = !string.IsNullOrWhiteSpace(item.CategoryName)
+                ? item.CategoryName
+                : (!string.IsNullOrWhiteSpace(item.Description) ? item.Description : "Chi phí khác");
+            var signedAmount = item.EntryType == CashbookEntryType.Payment ? item.Amount : -item.Amount;
+            combined[categoryLabel] = combined.GetValueOrDefault(categoryLabel, 0m) + signedAmount;
+        }
+
+        return combined
+            .Where(kv => kv.Value > 0m)
+            .Select(kv => new CategoryExpenseItem(kv.Key, kv.Value))
+            .OrderByDescending(x => x.Amount)
+            .ToList();
     }
 
     public async Task<List<TopProductPnLItem>> GetTopProductsAsync(Guid? branchId, DateTime fromDate, DateTime toDate, int limit = 10, CancellationToken ct = default)
@@ -375,6 +405,18 @@ public class PnLReportRepository : IPnLReportRepository
                 !e.Category.ToLower().Contains("rút vốn"))
             .ToListAsync(ct);
 
+        // 2B. Cộng thêm phiếu chi chi phí vận hành lập trực tiếp từ Sổ quỹ (không cộng đúp ExpenseVouchers)
+        var manualOpexQuery = _context.CashbookEntries.AsNoTracking().Where(e =>
+            e.OccurredAtUtc >= fromDate && e.OccurredAtUtc <= toDate &&
+            (e.SourceType == "MANUAL" || e.SourceType == "COMPENSATING") &&
+            (e.TaxTreatment == CashbookTaxTreatment.DeductibleExpense || e.TaxTreatment == CashbookTaxTreatment.NonDeductibleExpense) &&
+            e.CategoryCode != "OWNER_DRAW" &&
+            e.CategoryCode != "ASSET_PURCHASE");
+        if (branchId.HasValue) manualOpexQuery = manualOpexQuery.Where(e => e.BranchId == branchId.Value);
+        var manualOpexEntries = await manualOpexQuery
+            .Select(e => new { e.OccurredAtUtc, e.EntryType, e.Amount })
+            .ToListAsync(ct);
+
         // 3. Gom doanh thu ngoài POS theo ngày (khớp 100% với GetRevenueAsync và S2c-HKD)
         var manualRevenueQuery = _context.CashbookEntries.AsNoTracking().Where(e =>
             e.OccurredAtUtc >= fromDate &&
@@ -399,6 +441,11 @@ public class PnLReportRepository : IPnLReportRepository
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         var ordersByDay = orders.GroupBy(o => ToReportDate(o.CreatedAt)).ToDictionary(g => g.Key, g => g.ToList());
         var expensesByDay = expenses.GroupBy(e => ToReportDate(GetEffectiveExpenseDate(e))).ToDictionary(g => g.Key, g => g.Sum(x => x.Amount));
+        foreach (var opexGroup in manualOpexEntries.GroupBy(e => ToReportDate(e.OccurredAtUtc)))
+        {
+            var netOpex = opexGroup.Sum(x => x.EntryType == CashbookEntryType.Payment ? x.Amount : -x.Amount);
+            expensesByDay[opexGroup.Key] = expensesByDay.GetValueOrDefault(opexGroup.Key, 0m) + netOpex;
+        }
         var manualRevByDay = manualRevenues
             .GroupBy(e => ToReportDate(e.OccurredAtUtc))
             .ToDictionary(g => g.Key, g => g.Sum(x => x.EntryType == CashbookEntryType.Receipt ? x.Amount : -x.Amount));

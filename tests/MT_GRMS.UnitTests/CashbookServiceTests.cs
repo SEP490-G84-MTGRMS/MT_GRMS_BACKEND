@@ -2,7 +2,6 @@ using System.Linq.Expressions;
 using MT_GRMS.Application.Cashbook;
 using MT_GRMS.Application.Cashbook.Dtos;
 using MT_GRMS.Application.Common;
-using MT_GRMS.Application.Common.Services;
 using MT_GRMS.Domain.Entities.Finance;
 using MT_GRMS.Domain.Enums;
 using MT_GRMS.Domain.Exceptions;
@@ -69,12 +68,6 @@ public class CashbookServiceTests
         public Task<FinanceAccount?> GetAccountWithLockAsync(Guid accountId, CancellationToken ct = default) =>
             Task.FromResult(Accounts.FirstOrDefault(a => a.Id == accountId));
 
-        public Task<string> GetLastAuditHashAsync(Guid accountId, CancellationToken ct = default)
-        {
-            var last = Items.Where(e => e.AccountId == accountId).OrderByDescending(e => e.OccurredAtUtc).FirstOrDefault();
-            return Task.FromResult(last?.AuditHash ?? "GENESIS_HASH");
-        }
-
         public Task<ShiftZReport?> GetActiveShiftByTillIdAsync(Guid tillId, CancellationToken ct = default) =>
             Task.FromResult(Shifts.FirstOrDefault(s => s.TillId == tillId && s.Status == ShiftState.Open));
 
@@ -82,18 +75,9 @@ public class CashbookServiceTests
             Task.FromResult(Shifts.Where(s => s.TillId == tillId && s.Status == ShiftState.Closed).OrderByDescending(s => s.ClosedAtUtc).FirstOrDefault());
     }
 
-    private class FakeAuditHashService : IAuditHashService
-    {
-        public string ComputeEntryHash(string prevHash, CashbookEntry entry) =>
-            $"HASH-{prevHash[..Math.Min(8, prevHash.Length)]}-{entry.Amount}-{entry.BalanceAfter}";
-
-        public bool VerifyEntryHash(string prevHash, CashbookEntry entry) => true;
-    }
-
     private readonly FakeCashbookRepository _cashbookRepo = new();
     private readonly FakeGenericRepository<FinanceAccount> _accountRepo = new();
     private readonly FakeGenericRepository<ShiftZReport> _shiftRepo = new();
-    private readonly FakeAuditHashService _auditHashService = new();
     private readonly FakeTenantContext _tenantContext = new();
     private readonly FakeUnitOfWork _unitOfWork = new();
     private readonly CashbookService _service;
@@ -104,7 +88,6 @@ public class CashbookServiceTests
             _cashbookRepo,
             _accountRepo,
             _shiftRepo,
-            _auditHashService,
             _tenantContext,
             _unitOfWork
         );
@@ -162,7 +145,7 @@ public class CashbookServiceTests
         Assert.Equal(ShiftState.Open.ToString(), response.Status);
         Assert.Equal(500_000m, response.OpeningFloat);
         Assert.Equal(till.Id, response.TillId);
-        Assert.Equal(_shiftRepo.Items.First().Id, till.ActiveShiftId);
+        Assert.Equal(ShiftState.Open, _shiftRepo.Items.First().Status);
     }
 
     [Fact]
@@ -216,7 +199,7 @@ public class CashbookServiceTests
         Assert.Equal(ShiftState.Closed.ToString(), response.Status);
         Assert.Equal(0, response.Discrepancy);
         Assert.Equal(300_000m, till.CurrentBalance); // Tiền để lại ca sau
-        Assert.Null(till.ActiveShiftId);
+        Assert.Equal(ShiftState.Closed, shift.Status);
     }
 
     [Fact]
@@ -333,12 +316,11 @@ public class CashbookServiceTests
         Assert.NotNull(response);
         Assert.Equal(300_000m, till.CurrentBalance);
         Assert.Equal(300_000m, response.BalanceAfter);
-        Assert.StartsWith("HASH-", response.AuditHash);
         Assert.Single(_cashbookRepo.Items);
     }
 
     [Fact]
-    public async Task ReceiveCashAsync_ShouldIncreaseBalanceAndComputeAuditHash()
+    public async Task ReceiveCashAsync_ShouldIncreaseBalanceAndRecordEntry()
     {
         var safe = new FinanceAccount { Id = Guid.NewGuid(), BranchId = Guid.NewGuid(), AccountType = FinanceAccountType.Safe, AccountName = "Két test", CurrentBalance = 1_000_000m };
         _cashbookRepo.Accounts.Add(safe);
@@ -349,7 +331,6 @@ public class CashbookServiceTests
         Assert.NotNull(response);
         Assert.Equal(1_500_000m, safe.CurrentBalance);
         Assert.Equal(1_500_000m, response.BalanceAfter);
-        Assert.StartsWith("HASH-", response.AuditHash);
         Assert.Single(_cashbookRepo.Items);
     }
 
@@ -358,8 +339,8 @@ public class CashbookServiceTests
     {
         var accountId = Guid.NewGuid();
         var branchId = Guid.NewGuid();
-        _cashbookRepo.Items.Add(new CashbookEntry { Id = Guid.NewGuid(), AccountId = accountId, BranchId = branchId, OccurredAtUtc = DateTime.UtcNow.AddMinutes(-10), AuditHash = "H1", EntryCode = "C1", Description = "D1" });
-        _cashbookRepo.Items.Add(new CashbookEntry { Id = Guid.NewGuid(), AccountId = accountId, BranchId = branchId, OccurredAtUtc = DateTime.UtcNow.AddMinutes(-5), AuditHash = "H2", EntryCode = "C2", Description = "D2" });
+        _cashbookRepo.Items.Add(new CashbookEntry { Id = Guid.NewGuid(), AccountId = accountId, BranchId = branchId, OccurredAtUtc = DateTime.UtcNow.AddMinutes(-10), EntryCode = "C1", Description = "D1" });
+        _cashbookRepo.Items.Add(new CashbookEntry { Id = Guid.NewGuid(), AccountId = accountId, BranchId = branchId, OccurredAtUtc = DateTime.UtcNow.AddMinutes(-5), EntryCode = "C2", Description = "D2" });
 
         var entries = await _service.GetEntriesAsync(accountId, branchId, null, null, 1, 10);
         Assert.Equal(2, entries.Count);
@@ -405,22 +386,22 @@ public class CashbookServiceTests
     [Fact]
     public async Task TransferFundsAsync_StandardTransfer_ShouldTransferBalancesCorrectly()
     {
-        var till = new FinanceAccount { Id = Guid.NewGuid(), AccountType = FinanceAccountType.Till, AccountName = "Quầy test", CurrentBalance = 5_000_000m };
-        var safe = new FinanceAccount { Id = Guid.NewGuid(), AccountType = FinanceAccountType.Safe, AccountName = "Két test", CurrentBalance = 10_000_000m };
+        var safe = new FinanceAccount { Id = Guid.NewGuid(), AccountType = FinanceAccountType.Safe, AccountName = "Két test", CurrentBalance = 5_000_000m };
+        var bank = new FinanceAccount { Id = Guid.NewGuid(), AccountType = FinanceAccountType.Bank, AccountName = "Ngân hàng test", CurrentBalance = 10_000_000m };
 
-        _cashbookRepo.Accounts.Add(till);
         _cashbookRepo.Accounts.Add(safe);
-        _accountRepo.Items.Add(till);
+        _cashbookRepo.Accounts.Add(bank);
         _accountRepo.Items.Add(safe);
+        _accountRepo.Items.Add(bank);
 
-        // Chuyển 2.000.000đ từ Két quầy sang Két sắt
-        var request = new TransferFundRequest(till.Id, safe.Id, 2_000_000m, "Chuyển tiền dư ca về két sắt");
+        // Chuyển 2.000.000đ từ Két sắt vào Ngân hàng (Safe <-> Bank)
+        var request = new TransferFundRequest(safe.Id, bank.Id, 2_000_000m, "Nộp tiền két sắt vào ngân hàng");
         var response = await _service.TransferFundsAsync(request);
 
         Assert.NotNull(response.Payment);
         Assert.NotNull(response.Receipt);
-        Assert.Equal(3_000_000m, till.CurrentBalance);
-        Assert.Equal(12_000_000m, safe.CurrentBalance);
+        Assert.Equal(3_000_000m, safe.CurrentBalance);
+        Assert.Equal(12_000_000m, bank.CurrentBalance);
     }
 
     [Fact]
@@ -455,14 +436,6 @@ public class CashbookServiceTests
     }
 
     [Fact]
-    public async Task VerifyChainIntegrityAsync_WhenEmptyOrValid_ShouldReturnTrue()
-    {
-        var accountId = Guid.NewGuid();
-        var isValid = await _service.VerifyChainIntegrityAsync(accountId);
-        Assert.True(isValid);
-    }
-
-    [Fact]
     public async Task GetAccounts_WhenOnlyTillConfigured_DoesNotInventBankOrRequireBranch()
     {
         var branchId = Guid.NewGuid();
@@ -480,8 +453,8 @@ public class CashbookServiceTests
     {
         var account = new FinanceAccount
         {
-            Id = Guid.NewGuid(), BranchId = Guid.NewGuid(), AccountType = FinanceAccountType.Till,
-            AccountName = "Két test", CurrentBalance = 1_000_000m
+            Id = Guid.NewGuid(), BranchId = Guid.NewGuid(), AccountType = FinanceAccountType.Safe,
+            AccountName = "Két sắt test", CurrentBalance = 1_000_000m
         };
         _accountRepo.Items.Add(account);
         _cashbookRepo.Accounts.Add(account);
@@ -492,7 +465,6 @@ public class CashbookServiceTests
 
         Assert.Equal("OFF_POS_SALE", response.CategoryCode);
         Assert.Equal(CashbookTaxTreatment.TaxableRevenue, response.TaxTreatment);
-        Assert.Equal(FinancialNature.OtherIncome, response.FinancialNature);
     }
 
     [Fact]
@@ -500,8 +472,8 @@ public class CashbookServiceTests
     {
         var account = new FinanceAccount
         {
-            Id = Guid.NewGuid(), AccountType = FinanceAccountType.Till,
-            AccountName = "Két test", CurrentBalance = 1_000_000m
+            Id = Guid.NewGuid(), AccountType = FinanceAccountType.Safe,
+            AccountName = "Két sắt test", CurrentBalance = 1_000_000m
         };
         _accountRepo.Items.Add(account);
         _cashbookRepo.Accounts.Add(account);
@@ -561,18 +533,17 @@ public class CashbookServiceTests
         _cashbookRepo.Accounts.Add(till);
 
         var expenseEntry = await _service.DisburseCashAsync(till.Id, FinanceAccountType.Till, 100_000m, "EXPENSE", Guid.NewGuid(), "EXP-01", "Chi điện");
-        Assert.Equal(FinancialNature.OperatingExpense, expenseEntry.FinancialNature);
         Assert.Equal(CashbookTaxTreatment.DeductibleExpense, expenseEntry.TaxTreatment);
 
         var debtEntry = new CashbookEntry
         {
             Id = Guid.NewGuid(), AccountId = till.Id, SourceType = "DEBT", EntryType = CashbookEntryType.Receipt,
-            Amount = 50_000m, OccurredAtUtc = DateTime.UtcNow, AuditHash = "H1"
+            Amount = 50_000m, OccurredAtUtc = DateTime.UtcNow
         };
         var refundEntry = new CashbookEntry
         {
             Id = Guid.NewGuid(), AccountId = till.Id, SourceType = "RETURN_REFUND", EntryType = CashbookEntryType.Payment,
-            Amount = 50_000m, OccurredAtUtc = DateTime.UtcNow, AuditHash = "H2"
+            Amount = 50_000m, OccurredAtUtc = DateTime.UtcNow
         };
         _cashbookRepo.Items.Add(debtEntry);
         _cashbookRepo.Items.Add(refundEntry);
@@ -593,7 +564,7 @@ public class CashbookServiceTests
         {
             Id = Guid.NewGuid(), AccountId = accountId, BranchId = branchId,
             OccurredAtUtc = new DateTime(2026, 11, 24, 15, 0, 0, DateTimeKind.Utc),
-            AuditHash = "H1", EntryCode = "C1", Description = "Late evening VN"
+            EntryCode = "C1", Description = "Late evening VN"
         });
 
         var dateOnly = new DateTime(2026, 11, 24, 0, 0, 0, DateTimeKind.Unspecified);
@@ -616,18 +587,18 @@ public class CashbookServiceTests
         var branchId = Guid.NewGuid();
         var acc1 = new FinanceAccount
         {
-            Id = Guid.NewGuid(), BranchId = branchId, AccountType = FinanceAccountType.Till,
-            AccountName = "Két 1", CurrentBalance = 1_000_000m, IsActive = true
+            Id = Guid.NewGuid(), BranchId = branchId, AccountType = FinanceAccountType.Safe,
+            AccountName = "Két sắt", CurrentBalance = 1_000_000m, IsActive = true
         };
         var acc2 = new FinanceAccount
         {
-            Id = Guid.NewGuid(), BranchId = branchId, AccountType = FinanceAccountType.Safe,
-            AccountName = "Két sắt", CurrentBalance = 500_000m, IsActive = true
+            Id = Guid.NewGuid(), BranchId = branchId, AccountType = FinanceAccountType.Bank,
+            AccountName = "Ngân hàng", CurrentBalance = 500_000m, IsActive = true
         };
         var manualEntry = new CashbookEntry
         {
             Id = Guid.NewGuid(), AccountId = acc1.Id, BranchId = branchId, SourceType = "MANUAL",
-            EntryType = CashbookEntryType.Receipt, Amount = 100_000m, OccurredAtUtc = DateTime.UtcNow, AuditHash = "H1"
+            EntryType = CashbookEntryType.Receipt, Amount = 100_000m, OccurredAtUtc = DateTime.UtcNow
         };
         _accountRepo.Items.AddRange(new[] { acc1, acc2 });
         _cashbookRepo.Accounts.AddRange(new[] { acc1, acc2 });
@@ -637,10 +608,8 @@ public class CashbookServiceTests
             _cashbookRepo,
             _accountRepo,
             _shiftRepo,
-            _auditHashService,
             _tenantContext,
-            _unitOfWork,
-            taxPeriodLockGuard: new AlwaysLockedTaxGuard());
+            _unitOfWork);
 
         var receipt = await service.CreateReceiptAsync(new CreateReceiptRequest(acc1.Id, 50_000m, "Nạp vốn", "Nạp vốn đầu kỳ", "PT-1", "OWNER_DEPOSIT", CashbookTaxTreatment.NonTaxableReceipt));
         var payment = await service.CreatePaymentAsync(new CreatePaymentRequest(acc1.Id, 50_000m, "Rút vốn", "Rút vốn chủ", "PC-1", "OWNER_DRAW", CashbookTaxTreatment.NonDeductibleExpense));
@@ -682,7 +651,6 @@ public class CashbookServiceTests
             _cashbookRepo,
             _accountRepo,
             _shiftRepo,
-            _auditHashService,
             _tenantContext,
             _unitOfWork,
             expenseVoucherRepo: expenseRepo);
@@ -690,7 +658,6 @@ public class CashbookServiceTests
         var entry = await serviceWithExpenses.DisburseCashAsync(
             till.Id, FinanceAccountType.Till, voucher.Amount, "EXPENSE", voucher.Id, voucher.VoucherCode, "Chi phạt");
 
-        Assert.Equal(FinancialNature.OperatingExpense, entry.FinancialNature);
         Assert.Equal(CashbookTaxTreatment.NonDeductibleExpense, entry.TaxTreatment);
     }
 
@@ -732,7 +699,6 @@ public class CashbookServiceTests
             _cashbookRepo,
             _accountRepo,
             _shiftRepo,
-            _auditHashService,
             _tenantContext,
             _unitOfWork,
             expenseVoucherRepo: expenseRepo);
@@ -798,8 +764,7 @@ public class CashbookServiceTests
             SourceType = sourceType,
             EntryType = CashbookEntryType.Payment,
             Amount = 100_000m,
-            OccurredAtUtc = DateTime.UtcNow,
-            AuditHash = "H-SYS"
+            OccurredAtUtc = DateTime.UtcNow
         };
         _cashbookRepo.Items.Add(sysEntry);
 
@@ -834,19 +799,14 @@ public class CashbookServiceTests
         var eodEntry = await _service.ReceiveCashAsync(
             till.Id, FinanceAccountType.Till, 1_000_000m, "BUSINESS_DAY_CLOSE", Guid.NewGuid(), "EOD-01", "Chốt doanh thu ngày");
 
-        Assert.Equal(FinancialNature.OperatingExpense, salaryEntry.FinancialNature);
         Assert.Equal(CashbookTaxTreatment.DeductibleExpense, salaryEntry.TaxTreatment);
 
-        Assert.Equal(FinancialNature.OperatingExpense, advanceEntry.FinancialNature);
         Assert.Equal(CashbookTaxTreatment.DeductibleExpense, advanceEntry.TaxTreatment);
 
-        Assert.Equal(FinancialNature.OtherIncome, refundEntry.FinancialNature);
         Assert.Equal(CashbookTaxTreatment.NonTaxableReceipt, refundEntry.TaxTreatment);
 
-        Assert.Equal(FinancialNature.OtherIncome, preorderEntry.FinancialNature);
         Assert.Equal(CashbookTaxTreatment.TaxableRevenue, preorderEntry.TaxTreatment);
 
-        Assert.Equal(FinancialNature.OtherIncome, eodEntry.FinancialNature);
         Assert.Equal(CashbookTaxTreatment.TaxableRevenue, eodEntry.TaxTreatment);
     }
 }

@@ -45,7 +45,8 @@ public class BusinessDayClosingRepository : IBusinessDayClosingRepository
     public async Task<IReadOnlyList<Guid>> GetPostedPosSaleOrderIdsAsync(string tenantId, Guid branchId, Guid[] orderIds, CancellationToken cancellationToken = default) =>
         await _context.CashbookEntries.AsNoTracking()
             .Where(entry => entry.TenantId == tenantId && entry.BranchId == branchId && !entry.IsDeleted &&
-                entry.AccountType == FinanceAccountType.Safe && entry.EntryType == CashbookEntryType.Receipt &&
+                entry.Account != null && entry.Account.AccountType == FinanceAccountType.Safe &&
+                entry.EntryType == CashbookEntryType.Receipt &&
                 (entry.SourceType == "POS_SALE" || entry.SourceType == "PREORDER_DEPOSIT" || entry.SourceType == "PREORDER_PICKUP") &&
                 entry.Amount > 0 &&
                 entry.SourceId.HasValue && orderIds.Contains(entry.SourceId.Value))
@@ -66,7 +67,7 @@ public class BusinessDayClosingRepository : IBusinessDayClosingRepository
     public Task<decimal> GetSafeRefundsAsync(string tenantId, Guid branchId, DateTime periodStartUtc, DateTime periodEndUtc, CancellationToken cancellationToken = default) =>
         _context.CashbookEntries.AsNoTracking()
             .Where(x => x.TenantId == tenantId && x.BranchId == branchId && !x.IsDeleted &&
-                x.AccountType == MT_GRMS.Domain.Enums.FinanceAccountType.Safe &&
+                x.Account != null && x.Account.AccountType == MT_GRMS.Domain.Enums.FinanceAccountType.Safe &&
                 x.EntryType == MT_GRMS.Domain.Enums.CashbookEntryType.Payment &&
                 x.SourceType == "RETURN_REFUND" && x.OccurredAtUtc >= periodStartUtc && x.OccurredAtUtc < periodEndUtc)
             .SumAsync(x => x.Amount, cancellationToken);

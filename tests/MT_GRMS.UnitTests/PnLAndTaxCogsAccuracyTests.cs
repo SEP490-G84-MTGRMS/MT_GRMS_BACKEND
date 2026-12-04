@@ -675,13 +675,23 @@ public class PnLAndTaxCogsAccuracyTests
                 new() { Id = Guid.NewGuid(), ProductId = prodId, Qty = 5m, UnitPrice = 100_000m, ActualPrice = 100_000m, CostPriceAtSale = 80_000m }
             }
         });
+        var safeAcc = new FinanceAccount
+        {
+            Id = Guid.NewGuid(),
+            TenantId = tenant.CurrentTenantId,
+            BranchId = branchId,
+            AccountType = FinanceAccountType.Safe,
+            AccountName = "Két sắt",
+            IsActive = true
+        };
+        db.FinanceAccounts.Add(safeAcc);
         db.CashbookEntries.Add(new CashbookEntry
         {
             Id = Guid.NewGuid(),
             TenantId = tenant.CurrentTenantId,
             BranchId = branchId,
-            AccountId = Guid.NewGuid(),
-            AccountType = FinanceAccountType.Safe,
+            AccountId = safeAcc.Id,
+            Account = safeAcc,
             EntryCode = "CB-MANUAL-01",
             EntryType = CashbookEntryType.Receipt,
             Amount = 2_500_000m,

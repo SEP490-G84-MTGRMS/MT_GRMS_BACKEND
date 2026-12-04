@@ -205,10 +205,12 @@ public partial class HouseholdTaxRepository : IHouseholdTaxRepository
                         (v.Amount < DefaultCashlessExpenseThreshold || v.PaymentSourceType == FinanceAccountType.Bank))
             .Sum(v => v.Amount);
 
-        var manualExpenseQuery = _context.CashbookEntries.AsNoTracking().Where(e =>
-            e.OccurredAtUtc >= fromDateUtc && e.OccurredAtUtc < toDateUtc &&
-            (e.SourceType == "MANUAL" || e.SourceType == "COMPENSATING") &&
-            e.TaxTreatment == CashbookTaxTreatment.DeductibleExpense);
+        var manualExpenseQuery = _context.CashbookEntries.AsNoTracking()
+            .Include(e => e.Account)
+            .Where(e =>
+                e.OccurredAtUtc >= fromDateUtc && e.OccurredAtUtc < toDateUtc &&
+                (e.SourceType == "MANUAL" || e.SourceType == "COMPENSATING") &&
+                e.TaxTreatment == CashbookTaxTreatment.DeductibleExpense);
         if (branchId.HasValue)
         {
             manualExpenseQuery = manualExpenseQuery.Where(e => e.BranchId == branchId.Value);
@@ -219,7 +221,7 @@ public partial class HouseholdTaxRepository : IHouseholdTaxRepository
             .Where(e => !IsOwnerOrFamilySalary(e.CategoryCode, e.Description) &&
                         (e.EntryType != CashbookEntryType.Payment ||
                          e.Amount < DefaultCashlessExpenseThreshold ||
-                         e.AccountType == FinanceAccountType.Bank))
+                         e.Account?.AccountType == FinanceAccountType.Bank))
             .Sum(e => e.EntryType == CashbookEntryType.Payment ? e.Amount : -e.Amount);
 
         return Math.Max(0m, voucherExpenses + manualDeductibleExpenses);
@@ -260,12 +262,14 @@ public partial class HouseholdTaxRepository : IHouseholdTaxRepository
             }
         }
 
-        var manualQuery = _context.CashbookEntries.AsNoTracking().Where(e =>
-            e.OccurredAtUtc >= fromDateUtc &&
-            e.OccurredAtUtc < toDateUtc &&
-            (e.SourceType == "MANUAL" || e.SourceType == "COMPENSATING") &&
-            e.TaxTreatment == CashbookTaxTreatment.DeductibleExpense &&
-            e.EntryType == CashbookEntryType.Payment);
+        var manualQuery = _context.CashbookEntries.AsNoTracking()
+            .Include(e => e.Account)
+            .Where(e =>
+                e.OccurredAtUtc >= fromDateUtc &&
+                e.OccurredAtUtc < toDateUtc &&
+                (e.SourceType == "MANUAL" || e.SourceType == "COMPENSATING") &&
+                e.TaxTreatment == CashbookTaxTreatment.DeductibleExpense &&
+                e.EntryType == CashbookEntryType.Payment);
         if (branchId.HasValue)
         {
             manualQuery = manualQuery.Where(e => e.BranchId == branchId.Value);
@@ -279,7 +283,7 @@ public partial class HouseholdTaxRepository : IHouseholdTaxRepository
                 summary.ExcludedOwnerSalaryAmount += e.Amount;
                 summary.ExcludedOwnerSalaryCount++;
             }
-            else if (e.Amount >= cashlessThreshold && e.AccountType != FinanceAccountType.Bank)
+            else if (e.Amount >= cashlessThreshold && e.Account?.AccountType != FinanceAccountType.Bank)
             {
                 summary.ExcludedCashExpensesAmount += e.Amount;
                 summary.ExcludedCashExpensesCount++;

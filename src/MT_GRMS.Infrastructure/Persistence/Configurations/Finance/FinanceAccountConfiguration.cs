@@ -29,8 +29,6 @@ public class FinanceAccountConfiguration : IEntityTypeConfiguration<FinanceAccou
 
         builder.Property(a => a.BankCode).HasMaxLength(30);
         builder.Property(a => a.Currency).HasMaxLength(3).HasDefaultValue("VND");
-        builder.Property(a => a.SepayApiKeyEncrypted).HasMaxLength(4000);
-        builder.Property(a => a.SepayWebhookSecret).HasMaxLength(200);
         builder.Property(a => a.SepayConnectionStatus).HasMaxLength(30).HasDefaultValue("NotConfigured");
         builder.Property(a => a.SepayLastError).HasMaxLength(500);
 

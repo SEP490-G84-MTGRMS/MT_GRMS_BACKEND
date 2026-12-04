@@ -106,6 +106,7 @@ public class CustomersController : BaseApiController
             .ToListAsync(ct);
 
         var rawRecentPayments = await _context.CashbookEntries.AsNoTracking()
+            .Include(e => e.Account)
             .Where(e => e.SourceId == id && e.TenantId == tenantId && !e.IsDeleted &&
                 (e.SourceType == "DEBT_REPAYMENT" || e.SourceType == "DEBT") &&
                 e.EntryType != CashbookEntryType.Payment)
@@ -131,7 +132,7 @@ public class CustomersController : BaseApiController
             .Select(e => new CustomerPaymentSummaryResponse(
                 string.IsNullOrEmpty(e.ReferenceCode) ? e.EntryCode : e.ReferenceCode,
                 e.OccurredAtUtc.ToString("yyyy-MM-dd HH:mm"), e.Amount,
-                e.AccountType.ToString(), "Chủ cửa hàng", e.Description))
+                (e.Account?.AccountType ?? FinanceAccountType.Safe).ToString(), "Chủ cửa hàng", e.Description))
             .ToList();
 
         var debtStats = await _context.Orders.AsNoTracking()

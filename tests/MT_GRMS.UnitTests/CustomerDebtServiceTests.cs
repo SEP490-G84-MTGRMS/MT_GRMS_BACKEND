@@ -61,7 +61,7 @@ public class CustomerDebtServiceTests
         {
             Received += amount;
             SourceId = sourceId;
-            return Task.FromResult(new CashbookEntryResponse(Guid.NewGuid(), "PT-001", accountId, accountType.ToString(), null, "Receipt", amount, amount, sourceType, sourceId, referenceCode, "HASH", description, DateTime.UtcNow));
+            return Task.FromResult(new CashbookEntryResponse(Guid.NewGuid(), "PT-001", accountId, accountType.ToString(), null, "Receipt", amount, amount, sourceType, sourceId, referenceCode, description, DateTime.UtcNow));
         }
         public Task<CashbookEntryResponse> DisburseCashAsync(Guid accountId, FinanceAccountType accountType, decimal amount, string sourceType, Guid? sourceId, string referenceCode, string description, CancellationToken ct = default) => throw new NotImplementedException();
         public Task<ShiftResponse> OpenShiftAsync(OpenShiftRequest request, CancellationToken ct = default) => throw new NotImplementedException();

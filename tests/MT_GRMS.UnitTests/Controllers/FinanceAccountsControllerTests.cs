@@ -168,10 +168,12 @@ public class FinanceAccountsControllerTests
         var preOrderId = Guid.NewGuid();
         var unpostedOrderId = Guid.NewGuid();
 
+        var safeAcc = new FinanceAccount { Id = Guid.NewGuid(), TenantId = TenantId, BranchId = branchId, AccountType = FinanceAccountType.Safe, AccountName = "Safe", IsActive = true };
+        db.FinanceAccounts.Add(safeAcc);
         db.CashbookEntries.AddRange(
-            new CashbookEntry { Id = Guid.NewGuid(), TenantId = TenantId, BranchId = branchId, AccountType = FinanceAccountType.Safe, EntryType = CashbookEntryType.Receipt, SourceType = "POS_SALE", SourceId = posOrderId, Amount = 50_000m, EntryCode = "CB-1", Description = "POS" },
-            new CashbookEntry { Id = Guid.NewGuid(), TenantId = TenantId, BranchId = branchId, AccountType = FinanceAccountType.Safe, EntryType = CashbookEntryType.Receipt, SourceType = "PREORDER_DEPOSIT", SourceId = preOrderId, Amount = 5_990m, EntryCode = "CB-2", Description = "Deposit" },
-            new CashbookEntry { Id = Guid.NewGuid(), TenantId = TenantId, BranchId = branchId, AccountType = FinanceAccountType.Safe, EntryType = CashbookEntryType.Receipt, SourceType = "PREORDER_PICKUP", SourceId = preOrderId, Amount = 23_960m, EntryCode = "CB-3", Description = "Pickup" }
+            new CashbookEntry { Id = Guid.NewGuid(), TenantId = TenantId, BranchId = branchId, AccountId = safeAcc.Id, Account = safeAcc, EntryType = CashbookEntryType.Receipt, SourceType = "POS_SALE", SourceId = posOrderId, Amount = 50_000m, EntryCode = "CB-1", Description = "POS" },
+            new CashbookEntry { Id = Guid.NewGuid(), TenantId = TenantId, BranchId = branchId, AccountId = safeAcc.Id, Account = safeAcc, EntryType = CashbookEntryType.Receipt, SourceType = "PREORDER_DEPOSIT", SourceId = preOrderId, Amount = 5_990m, EntryCode = "CB-2", Description = "Deposit" },
+            new CashbookEntry { Id = Guid.NewGuid(), TenantId = TenantId, BranchId = branchId, AccountId = safeAcc.Id, Account = safeAcc, EntryType = CashbookEntryType.Receipt, SourceType = "PREORDER_PICKUP", SourceId = preOrderId, Amount = 23_960m, EntryCode = "CB-3", Description = "Pickup" }
         );
         await db.SaveChangesAsync();
 
@@ -368,8 +370,16 @@ public class FinanceAccountsControllerTests
         Assert.Null(created.AccountHolderName);
         Assert.False(created.IsDefaultForVietQr);
 
-        var savedTill = await db.FinanceAccounts.SingleAsync(x => x.Id == created.Id);
-        savedTill.ActiveShiftId = Guid.NewGuid();
+        db.ShiftZReports.Add(new ShiftZReport
+        {
+            Id = Guid.NewGuid(),
+            TenantId = tenant.CurrentTenantId,
+            BranchId = branchId,
+            TillId = created.Id,
+            CashierUserId = Guid.NewGuid(),
+            ShiftCode = "CA-OPEN-TEST",
+            Status = ShiftState.Open
+        });
         await db.SaveChangesAsync();
 
         var secondTillResp = await controller.Create(
@@ -484,7 +494,6 @@ public class FinanceAccountsControllerTests
             Id = Guid.NewGuid(),
             TenantId = tenant.CurrentTenantId,
             AccountId = created.Id,
-            AccountType = FinanceAccountType.Bank,
             BranchId = branchId,
             EntryCode = "CB-001",
             EntryType = CashbookEntryType.Receipt,

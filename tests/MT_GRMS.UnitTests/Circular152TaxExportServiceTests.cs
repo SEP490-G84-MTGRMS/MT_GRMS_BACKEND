@@ -182,13 +182,18 @@ public class Circular152TaxExportServiceTests
         _context.GoodsReceipts.AddRange(receipt1, receipt2);
 
         // Seed Cashbook entries
+        var tillAcc = new FinanceAccount { Id = Guid.NewGuid(), TenantId = tenant.Id, BranchId = branch.Id, AccountType = FinanceAccountType.Till, AccountName = "Két quầy", IsActive = true };
+        var bankAcc = new FinanceAccount { Id = Guid.NewGuid(), TenantId = tenant.Id, BranchId = branch.Id, AccountType = FinanceAccountType.Bank, AccountName = "Ngân hàng", IsActive = true };
+        _context.FinanceAccounts.AddRange(tillAcc, bankAcc);
+
         var cash1 = new CashbookEntry
         {
             Id = Guid.NewGuid(),
             TenantId = tenant.Id,
             BranchId = branch.Id,
+            AccountId = tillAcc.Id,
+            Account = tillAcc,
             EntryCode = "PT-001",
-            AccountType = FinanceAccountType.Till,
             EntryType = CashbookEntryType.Receipt,
             Amount = 45000m,
             OccurredAtUtc = new DateTime(2026, 1, 15, 9, 0, 0, DateTimeKind.Utc),
@@ -201,8 +206,9 @@ public class Circular152TaxExportServiceTests
             Id = Guid.NewGuid(),
             TenantId = tenant.Id,
             BranchId = branch.Id,
+            AccountId = bankAcc.Id,
+            Account = bankAcc,
             EntryCode = "PC-001",
-            AccountType = FinanceAccountType.Bank,
             EntryType = CashbookEntryType.Payment,
             Amount = 15000000m,
             OccurredAtUtc = new DateTime(2026, 1, 16, 10, 0, 0, DateTimeKind.Utc),
@@ -215,8 +221,9 @@ public class Circular152TaxExportServiceTests
             Id = Guid.NewGuid(),
             TenantId = tenant.Id,
             BranchId = branch.Id,
+            AccountId = bankAcc.Id,
+            Account = bankAcc,
             EntryCode = "PT-002",
-            AccountType = FinanceAccountType.Bank,
             EntryType = CashbookEntryType.Receipt,
             Amount = 90000m,
             OccurredAtUtc = new DateTime(2026, 4, 20, 10, 30, 0, DateTimeKind.Utc),
@@ -834,25 +841,29 @@ public class Circular152TaxExportServiceTests
         orderQ1.Details.Add(new OrderDetail { Id = Guid.NewGuid(), OrderId = orderQ1.Id, ProductId = product.Id, ProductName = product.Name, UnitName = product.BaseUnit, Qty = 5m, UnitPrice = 10000m, CostPriceAtSale = 8000m });
         tenantDb.Orders.Add(orderQ1);
 
+        var tillAcc = new FinanceAccount { Id = Guid.NewGuid(), TenantId = tenantId, BranchId = branch.Id, AccountType = FinanceAccountType.Till, AccountName = "Két quầy", IsActive = true };
+        var bankAcc = new FinanceAccount { Id = Guid.NewGuid(), TenantId = tenantId, BranchId = branch.Id, AccountType = FinanceAccountType.Bank, AccountName = "Ngân hàng", IsActive = true };
+        tenantDb.FinanceAccounts.AddRange(tillAcc, bankAcc);
+
         tenantDb.CashbookEntries.AddRange(
             new CashbookEntry
             {
-                Id = Guid.NewGuid(), TenantId = tenantId, BranchId = branch.Id, EntryCode = "PT-001",
-                AccountType = FinanceAccountType.Till, EntryType = CashbookEntryType.Receipt,
+                Id = Guid.NewGuid(), TenantId = tenantId, BranchId = branch.Id, AccountId = tillAcc.Id, Account = tillAcc, EntryCode = "PT-001",
+                EntryType = CashbookEntryType.Receipt,
                 Amount = 45000m, OccurredAtUtc = new DateTime(2026, 1, 15, 9, 0, 0, DateTimeKind.Utc),
                 Description = "Thu tiền mặt Q1", SourceType = "POS", ReferenceCode = "DH-Q1-001"
             },
             new CashbookEntry
             {
-                Id = Guid.NewGuid(), TenantId = tenantId, BranchId = branch.Id, EntryCode = "PC-001",
-                AccountType = FinanceAccountType.Bank, EntryType = CashbookEntryType.Payment,
+                Id = Guid.NewGuid(), TenantId = tenantId, BranchId = branch.Id, AccountId = bankAcc.Id, Account = bankAcc, EntryCode = "PC-001",
+                EntryType = CashbookEntryType.Payment,
                 Amount = 15000000m, OccurredAtUtc = new DateTime(2026, 1, 16, 10, 0, 0, DateTimeKind.Utc),
                 Description = "Chi ngân hàng Q1", SourceType = "TAX", ReferenceCode = "TT-001"
             },
             new CashbookEntry
             {
-                Id = Guid.NewGuid(), TenantId = tenantId, BranchId = branch.Id, EntryCode = "PT-002",
-                AccountType = FinanceAccountType.Bank, EntryType = CashbookEntryType.Receipt,
+                Id = Guid.NewGuid(), TenantId = tenantId, BranchId = branch.Id, AccountId = bankAcc.Id, Account = bankAcc, EntryCode = "PT-002",
+                EntryType = CashbookEntryType.Receipt,
                 Amount = 90000m, OccurredAtUtc = new DateTime(2026, 4, 20, 10, 30, 0, DateTimeKind.Utc),
                 Description = "Thu ngân hàng Q2", SourceType = "POS", ReferenceCode = "DH-Q2-001"
             });

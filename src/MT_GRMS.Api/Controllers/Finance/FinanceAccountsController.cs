@@ -237,9 +237,7 @@ public class FinanceAccountsController : BaseApiController
             && account.BranchId.HasValue;
 
         if (isActivatingCashFund &&
-            await _db.FinanceAccounts.AnyAsync(
-                x => x.BranchId == account.BranchId && x.AccountType == account.AccountType && x.IsActive && !x.IsDeleted && x.ActiveShiftId.HasValue,
-                ct))
+            await HasOpenShiftOnBranchAsync(account.BranchId!.Value, null, ct))
         {
             return Conflict(ApiResponse<FinanceAccountDto>.Fail(
                 "FINANCE_ACCOUNT_SHIFT_OPEN",
@@ -305,10 +303,12 @@ public class FinanceAccountsController : BaseApiController
             (!string.Equals(normalizedOldBankCode, normalizedNewBankCode, StringComparison.OrdinalIgnoreCase) ||
              !string.Equals(account.AccountNumber ?? string.Empty, normalizedNewAccountNumber, StringComparison.Ordinal));
         var branchChanged = account.BranchId != request.BranchId;
-        if (account.ActiveShiftId.HasValue && (!request.IsActive || branchChanged))
+        var hasOwnOpenShift = account.AccountType == FinanceAccountType.Till && account.BranchId.HasValue
+            && await HasOpenShiftOnBranchAsync(account.BranchId.Value, account.Id, ct);
+        if (hasOwnOpenShift && (!request.IsActive || branchChanged))
             return Conflict(ApiResponse<FinanceAccountDto>.Fail("FINANCE_ACCOUNT_SHIFT_OPEN", "Không thể ngừng hoặc chuyển chi nhánh két đang có ca POS mở.", 409));
         if (request.IsActive && (account.AccountType == FinanceAccountType.Safe || account.AccountType == FinanceAccountType.Till) && request.BranchId.HasValue &&
-            await _db.FinanceAccounts.AnyAsync(x => x.Id != account.Id && x.BranchId == request.BranchId && x.AccountType == account.AccountType && x.IsActive && !x.IsDeleted && x.ActiveShiftId.HasValue, ct))
+            await HasOpenShiftOnBranchAsync(request.BranchId.Value, null, ct))
             return Conflict(ApiResponse<FinanceAccountDto>.Fail("FINANCE_ACCOUNT_SHIFT_OPEN", "Không thể kích hoạt két mới vì két hiện tại của chi nhánh đang có ca POS mở.", 409));
 
         var previousBranchId = account.BranchId;
@@ -424,18 +424,10 @@ public class FinanceAccountsController : BaseApiController
     {
         var account = await _db.FinanceAccounts.FirstOrDefaultAsync(x => x.Id == id && !x.IsDeleted, ct);
         if (account == null) return NotFound(ApiResponse<bool>.Fail("FINANCE_ACCOUNT_NOT_FOUND", "Không tìm thấy tài khoản/két quỹ."));
-        if (!request.IsActive && account.AccountType == FinanceAccountType.Till)
+        if (!request.IsActive && account.AccountType == FinanceAccountType.Till && account.BranchId.HasValue)
         {
-            var hasOpenPosShift = account.ActiveShiftId.HasValue || await _db.ShiftZReports.AsNoTracking().AnyAsync(s =>
-                !s.IsDeleted &&
-                (s.Status == ShiftState.Open || s.Status == ShiftState.Closing) &&
-                (s.TillId == account.Id || (account.BranchId.HasValue && s.BranchId == account.BranchId.Value && s.TillId == Guid.Empty)), ct);
-            if (hasOpenPosShift)
+            if (await HasOpenShiftOnBranchAsync(account.BranchId.Value, account.Id, ct))
                 return Conflict(ApiResponse<bool>.Fail("FINANCE_ACCOUNT_SHIFT_OPEN", "Không thể ngừng hoạt động két quầy đang có ca POS mở hoặc đang kiểm đếm.", 409));
-        }
-        else if (!request.IsActive && account.ActiveShiftId.HasValue)
-        {
-            return Conflict(ApiResponse<bool>.Fail("FINANCE_ACCOUNT_SHIFT_OPEN", "Không thể ngừng két đang có ca POS mở.", 409));
         }
 
         if (request.IsActive && account.AccountType == FinanceAccountType.Bank &&
@@ -452,17 +444,8 @@ public class FinanceAccountsController : BaseApiController
 
             if (account.AccountType == FinanceAccountType.Till && others.Count > 0)
             {
-                var otherIds = others.Select(o => o.Id).ToList();
-                var otherHasOpenShift = others.Any(o => o.ActiveShiftId.HasValue) || await _db.ShiftZReports.AsNoTracking().AnyAsync(s =>
-                    !s.IsDeleted &&
-                    (s.Status == ShiftState.Open || s.Status == ShiftState.Closing) &&
-                    (s.BranchId == account.BranchId.Value || otherIds.Contains(s.TillId)), ct);
-                if (otherHasOpenShift)
+                if (await HasOpenShiftOnBranchAsync(account.BranchId.Value, null, ct))
                     return Conflict(ApiResponse<bool>.Fail("FINANCE_ACCOUNT_SHIFT_OPEN", "Không thể đổi két quầy khi chi nhánh đang có ca POS mở hoặc đang kiểm đếm.", 409));
-            }
-            else if (others.Any(o => o.ActiveShiftId.HasValue))
-            {
-                return Conflict(ApiResponse<bool>.Fail("FINANCE_ACCOUNT_SHIFT_OPEN", "Không thể tắt két đang có ca POS mở để kích hoạt két mới.", 409));
             }
 
             await using var tx = _db.Database.IsRelational() ? await _db.Database.BeginTransactionAsync(ct) : null;
@@ -911,7 +894,18 @@ public class FinanceAccountsController : BaseApiController
 
         foreach (var a in accounts)
         {
-            if (a.CurrentBalance != 0m || a.ActiveShiftId.HasValue)
+            if (a.CurrentBalance != 0m)
+                used.Add(a.Id);
+        }
+
+        // Bổ sung đánh dấu các két thuộc chi nhánh đang có ca POS mở (đọc từ ShiftZReports thay cho ActiveShiftId)
+        var openShiftQuery = await _db.ShiftZReports.AsNoTracking()
+            .Where(s => !s.IsDeleted && (s.Status == ShiftState.Open || s.Status == ShiftState.Closing))
+            .Select(s => new { s.BranchId, s.TillId })
+            .ToListAsync(ct);
+        foreach (var a in accounts.Where(x => x.AccountType == FinanceAccountType.Till))
+        {
+            if (openShiftQuery.Any(s => s.TillId == a.Id || (a.BranchId.HasValue && s.BranchId == a.BranchId.Value)))
                 used.Add(a.Id);
         }
 
@@ -953,6 +947,15 @@ public class FinanceAccountsController : BaseApiController
 
         return used;
     }
+
+    /// <summary>
+    /// Kiểm tra từ bảng ShiftZReports xem chi nhánh hoặc két quầy có ca POS đang mở hay đang chốt kiểm đếm không.
+    /// </summary>
+    private Task<bool> HasOpenShiftOnBranchAsync(Guid branchId, Guid? tillId, CancellationToken ct) =>
+        _db.ShiftZReports.AsNoTracking().AnyAsync(s =>
+            !s.IsDeleted &&
+            (s.Status == ShiftState.Open || s.Status == ShiftState.Closing) &&
+            (s.BranchId == branchId || (tillId.HasValue && s.TillId == tillId.Value)), ct);
 
     private async Task<bool> HasTransactionsAsync(FinanceAccount account, CancellationToken ct)
     {

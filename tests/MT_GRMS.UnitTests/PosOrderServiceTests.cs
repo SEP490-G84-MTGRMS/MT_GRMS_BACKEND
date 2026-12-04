@@ -4037,7 +4037,7 @@ public class PosOrderServiceTests
                 null, _branchId, null, null, 1, 500, CashbookEntryType.Receipt, "POS_SALE", null, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new List<MT_GRMS.Application.Cashbook.Dtos.CashbookEntryResponse>
             {
-                new(Guid.NewGuid(), "CB-SEPAY-103274277", bankAcc.Id, "Bank", _branchId, "Receipt", 2450m, 4450m, "POS_SALE", null, "HD_SEPAY_OLD", "SePay", "SePay", DateTime.UtcNow)
+                new(Guid.NewGuid(), "CB-SEPAY-103274277", bankAcc.Id, "Bank", _branchId, "Receipt", 2450m, 4450m, "POS_SALE", null, "HD_SEPAY_OLD", "SePay", DateTime.UtcNow)
             });
 
         var ownerContext = new FakeTenantContext();

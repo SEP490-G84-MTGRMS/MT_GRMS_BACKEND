@@ -53,7 +53,7 @@ public class CustomerDebtRepository : GenericRepository<Customer>, ICustomerDebt
                 e.SourceId == customerId && !e.IsDeleted &&
                 e.EntryType != CashbookEntryType.Payment)
             .Select(e => new { e.Id, e.EntryCode, e.Amount, e.ReferenceCode,
-                e.Description, e.OccurredAtUtc, e.AccountType, e.AccountId }).ToListAsync(ct);
+                e.Description, e.OccurredAtUtc, AccountType = e.Account != null ? e.Account.AccountType : FinanceAccountType.Safe, e.AccountId }).ToListAsync(ct);
 
         var receiptIds = rawReceipts.Select(r => r.Id).ToList();
         var reversedReceiptIds = receiptIds.Count == 0

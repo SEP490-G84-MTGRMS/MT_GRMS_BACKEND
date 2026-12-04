@@ -25,8 +25,9 @@ internal static class ShiftCashbookPoster
             .ThenBy(m => m.Id)
             .ToList();
 
+        // Bỏ qua các khoản nạp đã được ghi sổ quỹ sẵn (như Chủ bù két TILL_TOP_UP) để tránh post trùng khi bàn giao
         var cashDeposits = recordedMovements
-            .Where(m => m.MovementType == CashMovementType.IN)
+            .Where(m => m.MovementType == CashMovementType.IN && !m.PostedAtUtc.HasValue)
             .ToList();
         var expenses = recordedMovements
             .Where(m => m.MovementType == CashMovementType.OUT && m.Category == CashMovementCategory.EXPENSE)

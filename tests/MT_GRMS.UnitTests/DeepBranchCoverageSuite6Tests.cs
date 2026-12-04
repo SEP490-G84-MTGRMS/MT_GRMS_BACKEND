@@ -19,7 +19,6 @@ using MT_GRMS.Api.Hubs;
 using MT_GRMS.Application.Auth;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Application.Common.Interfaces;
-using MT_GRMS.Application.Common.Services;
 using MT_GRMS.Application.Notifications;
 using MT_GRMS.Application.GoodsReceipts.Dtos;
 using MT_GRMS.Application.HR.Employees;
@@ -296,7 +295,6 @@ public class DeepBranchCoverageSuite6Tests
             tenantContext,
             new EphemeralDataProtectionProvider(),
             Mock.Of<IWebHostEnvironment>(),
-            Mock.Of<IAuditHashService>(),
             Mock.Of<INotificationService>(),
             Mock.Of<IHubContext<NotificationHub>>());
 

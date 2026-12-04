@@ -1,6 +1,5 @@
 using Microsoft.EntityFrameworkCore;
 using MT_GRMS.Application.Auth;
-using MT_GRMS.Application.Common.Services;
 using MT_GRMS.Domain.Entities.Catalog;
 using MT_GRMS.Domain.Entities.Finance;
 using MT_GRMS.Domain.Entities.HR;
@@ -837,6 +836,21 @@ ON ""HouseholdTaxSnapshots"" (
         await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""OrderDetails"" DROP COLUMN IF EXISTS ""VatDiscountAmount"";", logger);
         await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""GoodsReceipts"" DROP COLUMN IF EXISTS ""AttachmentUrlsJson"";", logger);
         await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""FinanceAccounts"" DROP COLUMN IF EXISTS ""ManagerUserId"";", logger);
+        await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""FinanceAccounts"" DROP COLUMN IF EXISTS ""SepayApiKeyEncrypted"";", logger);
+        await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""FinanceAccounts"" DROP COLUMN IF EXISTS ""SepayWebhookSecret"";", logger);
+        await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""FinanceAccounts"" DROP COLUMN IF EXISTS ""ActiveShiftId"";", logger);
+        await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""CashbookEntries"" DROP COLUMN IF EXISTS ""AuditHash"";", logger);
+        await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""CashbookEntries"" DROP COLUMN IF EXISTS ""AuditSchemaVersion"";", logger);
+        await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""CashbookEntries"" DROP COLUMN IF EXISTS ""FinancialNature"";", logger);
+        await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""CashbookEntries"" DROP COLUMN IF EXISTS ""TaxTreatmentReason"";", logger);
+        await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""CashbookEntries"" DROP COLUMN IF EXISTS ""AccountType"";", logger);
+        await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""CashbookEntries"" ADD COLUMN IF NOT EXISTS ""OperationId"" uuid NULL;", logger);
+        await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""CashbookEntries"" ADD COLUMN IF NOT EXISTS ""ShiftId"" uuid NULL;", logger);
+        await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""CashbookEntries"" ADD COLUMN IF NOT EXISTS ""CategoryName"" character varying(120) NULL;", logger);
+        await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""CashbookEntries"" ADD COLUMN IF NOT EXISTS ""CounterpartyType"" character varying(30) NULL;", logger);
+        await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""CashbookEntries"" ADD COLUMN IF NOT EXISTS ""CounterpartyName"" character varying(200) NULL;", logger);
+        await ExecuteSqlSafeAsync(context, @"CREATE INDEX IF NOT EXISTS ""IX_CashbookEntries_TenantId_ShiftId"" ON ""CashbookEntries"" (""TenantId"", ""ShiftId"") WHERE ""ShiftId"" IS NOT NULL;", logger);
+        await ExecuteSqlSafeAsync(context, @"CREATE UNIQUE INDEX IF NOT EXISTS ""UX_CashbookEntries_OperationLeg"" ON ""CashbookEntries"" (""TenantId"", ""OperationId"", ""EntryType"") WHERE ""OperationId"" IS NOT NULL AND NOT ""IsDeleted"";", logger);
         await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""WalletTransactions"" DROP COLUMN IF EXISTS ""TopupDetails"";", logger);
         await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""OutboxMessages"" DROP COLUMN IF EXISTS ""LockedUntilUtc"";", logger);
 
@@ -1757,8 +1771,6 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
 
     private static async Task SeedDemoFinanceTaxAndPayrollAsync(AppDbContext db, CancellationToken ct)
     {
-        var applicationServices = db.GetService<IDbContextOptions>().FindExtension<CoreOptionsExtension>()?.ApplicationServiceProvider;
-        var hashService = applicationServices?.GetService(typeof(IAuditHashService)) as IAuditHashService;
         var today = DateTime.UtcNow.AddHours(7).Date;
         var currentMonthStart = new DateTime(today.Year, today.Month, 1);
         var prevMonthStart = currentMonthStart.AddMonths(-1);
@@ -1792,7 +1804,6 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
             var bankByBranch = new Dictionary<Guid, FinanceAccount>();
             var safeByBranch = new Dictionary<Guid, FinanceAccount>();
             var tillByBranch = new Dictionary<Guid, FinanceAccount>();
-            var lastHashByAccount = new Dictionary<Guid, string>();
 
             foreach (var (branch, bIdx) in branches.Select((b, i) => (b, i + 1)))
             {
@@ -1837,9 +1848,6 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
                 tillByBranch[branch.Id] = till;
                 safeByBranch[branch.Id] = safe;
                 bankByBranch[branch.Id] = bank;
-                lastHashByAccount[till.Id] = "GENESIS_HASH";
-                lastHashByAccount[safe.Id] = "GENESIS_HASH";
-                lastHashByAccount[bank.Id] = "GENESIS_HASH";
             }
 
             CashbookEntry AddCashbook(
@@ -1848,19 +1856,17 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
                 FinancialNature nature, CashbookTaxTreatment treatment, string description,
                 string reference, Guid? sourceId = null)
             {
+                _ = nature;
                 account.CurrentBalance += type == CashbookEntryType.Receipt ? amount : -amount;
                 var occurredAt = AsDbTime(utcTime);
                 var entry = new CashbookEntry
                 {
-                    TenantId = tenantId, AccountId = account.Id, AccountType = account.AccountType, BranchId = branchId,
+                    TenantId = tenantId, AccountId = account.Id, BranchId = branchId,
                     EntryCode = entryCode, EntryType = type, Amount = amount, BalanceAfter = account.CurrentBalance,
-                    SourceType = sourceType, CategoryCode = category, FinancialNature = nature, TaxTreatment = treatment,
+                    SourceType = sourceType, CategoryCode = category, CategoryName = category, TaxTreatment = treatment,
                     SourceId = sourceId, Description = description, ReferenceCode = reference,
                     OccurredAtUtc = occurredAt, CreatedAt = occurredAt
                 };
-                var prevHash = lastHashByAccount.GetValueOrDefault(account.Id, "GENESIS_HASH");
-                entry.AuditHash = hashService?.ComputeEntryHash(prevHash, entry) ?? string.Empty;
-                lastHashByAccount[account.Id] = entry.AuditHash;
                 db.CashbookEntries.Add(entry);
                 return entry;
             }

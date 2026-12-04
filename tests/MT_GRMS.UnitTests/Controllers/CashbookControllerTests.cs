@@ -118,7 +118,7 @@ public class CashbookControllerTests
         var request = new RecordTaxPaymentRequest(Guid.NewGuid(), 5_000_000m, "Kho bạc", "TAX-01", null, snapshotId, null);
         var voucherId = Guid.NewGuid();
         var entry = new CashbookEntryResponse(Guid.NewGuid(), "CB-TAX", request.SourceAccountId, "Bank", null,
-            "Payment", request.Amount, 1_000_000m, "TAX_PAYMENT", voucherId, "TAX-01", "HASH", "Nộp thuế", DateTime.UtcNow);
+            "Payment", request.Amount, 1_000_000m, "TAX_PAYMENT", voucherId, "TAX-01", "Nộp thuế", DateTime.UtcNow);
         var receipt = new TaxPaymentResponse(voucherId, snapshotId, entry);
         _mockCashbookService
             .Setup(s => s.RecordTaxPaymentAsync(request, CancellationToken.None))
@@ -141,7 +141,7 @@ public class CashbookControllerTests
                 Guid.NewGuid(),
                 "CB-001",
                 Guid.NewGuid(),
-                "Till",
+                "Safe",
                 Guid.NewGuid(),
                 "Receipt",
                 100_000m,
@@ -149,13 +149,12 @@ public class CashbookControllerTests
                 "ORDER",
                 Guid.NewGuid(),
                 "ORD-001",
-                "HASH123",
                 "Ban hang",
                 DateTime.UtcNow)
         };
 
         _mockCashbookService
-            .Setup(s => s.GetEntriesPageAsync(null, null, null, null, 1, 50, null, null, null, null, null, It.IsAny<CancellationToken>()))
+            .Setup(s => s.GetEntriesPageAsync(null, null, null, null, 1, 50, null, null, null, null, null, null, null, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new PagedResult<CashbookEntryResponse> { Items = entries, TotalItems = 51 });
 
         var actionResult = await _controller.GetEntries(null, null, null, null, null, null, null, 1, 50, CancellationToken.None);
@@ -216,7 +215,7 @@ public class CashbookControllerTests
     {
         var summary = new CashbookSummaryResponse(10_000_000m, 5_000_000m, 2_000_000m, 13_000_000m, 10_000_000m, 2_000_000m, 1_000_000m);
         _mockCashbookService
-            .Setup(s => s.GetSummaryAsync(null, It.IsAny<CancellationToken>()))
+            .Setup(s => s.GetSummaryAsync(null, null, null, null, It.IsAny<CancellationToken>()))
             .ReturnsAsync(summary);
 
         var actionResult = await _controller.GetSummary(null, CancellationToken.None);
@@ -235,7 +234,7 @@ public class CashbookControllerTests
             Guid.NewGuid(),
             "CB-002",
             request.AccountId,
-            "Till",
+            "Safe",
             null,
             "Receipt",
             200_000m,
@@ -243,7 +242,6 @@ public class CashbookControllerTests
             "MANUAL",
             null,
             "REF-1",
-            "HASH",
             request.Description ?? "",
             DateTime.UtcNow);
 
@@ -267,7 +265,7 @@ public class CashbookControllerTests
             Guid.NewGuid(),
             "CB-003",
             request.AccountId,
-            "Till",
+            "Safe",
             null,
             "Payment",
             50_000m,
@@ -275,7 +273,6 @@ public class CashbookControllerTests
             "EXPENSE",
             null,
             "EXP-1",
-            "HASH",
             request.Description ?? "",
             DateTime.UtcNow);
 
@@ -295,8 +292,8 @@ public class CashbookControllerTests
     public async Task TransferFunds_ShouldReturnOk()
     {
         var request = new TransferFundRequest(Guid.NewGuid(), Guid.NewGuid(), 1_000_000m, "Chuyen tien");
-        var payment = new CashbookEntryResponse(Guid.NewGuid(), "CB-OUT", request.FromAccountId, "Till", null, "Payment", 1_000_000m, 0m, "TRANSFER", null, "REF", "HASH", "Note", DateTime.UtcNow);
-        var receipt = new CashbookEntryResponse(Guid.NewGuid(), "CB-IN", request.ToAccountId, "Safe", null, "Receipt", 1_000_000m, 1_000_000m, "TRANSFER", null, "REF", "HASH", "Note", DateTime.UtcNow);
+        var payment = new CashbookEntryResponse(Guid.NewGuid(), "CB-OUT", request.FromAccountId, "Safe", null, "Payment", 1_000_000m, 0m, "TRANSFER", null, "REF", "Note", DateTime.UtcNow);
+        var receipt = new CashbookEntryResponse(Guid.NewGuid(), "CB-IN", request.ToAccountId, "Bank", null, "Receipt", 1_000_000m, 1_000_000m, "TRANSFER", null, "REF", "Note", DateTime.UtcNow);
         var response = new TransferFundResponse(payment, receipt);
 
         _mockCashbookService
@@ -320,7 +317,7 @@ public class CashbookControllerTests
             Guid.NewGuid(),
             "CB-VOID",
             Guid.NewGuid(),
-            "Till",
+            "Safe",
             null,
             "Payment",
             100_000m,
@@ -328,7 +325,6 @@ public class CashbookControllerTests
             "VOID",
             entryId,
             entryId.ToString(),
-            "HASH",
             "Huy giao dich",
             DateTime.UtcNow);
 
@@ -398,27 +394,4 @@ public class CashbookControllerTests
         Assert.Equal("EXP-TRG", apiResponse.Data?.VoucherCode);
     }
 
-    [Fact]
-    public async Task VerifyChainIntegrity_ShouldReturnOk_WhenValidAndWhenInvalid()
-    {
-        var accountId = Guid.NewGuid();
-        _mockCashbookService
-            .Setup(s => s.VerifyChainIntegrityAsync(accountId, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(true);
-
-        var actionResult = await _controller.VerifyChainIntegrity(accountId, CancellationToken.None);
-        var okResult = Assert.IsType<OkObjectResult>(actionResult.Result);
-        var apiResponse = Assert.IsType<ApiResponse<object>>(okResult.Value);
-        Assert.True(apiResponse.Success);
-
-        // Test invalid chain
-        _mockCashbookService
-            .Setup(s => s.VerifyChainIntegrityAsync(accountId, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(false);
-
-        var actionResult2 = await _controller.VerifyChainIntegrity(accountId, CancellationToken.None);
-        var okResult2 = Assert.IsType<OkObjectResult>(actionResult2.Result);
-        var apiResponse2 = Assert.IsType<ApiResponse<object>>(okResult2.Value);
-        Assert.Contains("CẢNH BÁO", apiResponse2.Message);
-    }
 }

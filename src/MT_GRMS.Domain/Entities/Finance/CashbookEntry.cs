@@ -5,57 +5,90 @@ using MT_GRMS.Domain.Enums;
 namespace MT_GRMS.Domain.Entities.Finance;
 
 /// <summary>
-/// Immutable ledger entry in Cashbook (Append-Only).
+/// Bảng Sổ quỹ (CashbookEntries) lưu toàn bộ dòng tiền thu/chi của hệ thống theo nguyên tắc nối tiếp (Append-Only).
+/// Loại quỹ (Till/Safe/Bank) được suy ra chuẩn 3NF qua khóa ngoại AccountId -> FinanceAccounts.
+/// Phiếu sai chỉ được hủy bằng cách sinh bút toán đảo (COMPENSATING) trỏ ReversedEntryId về phiếu gốc.
 /// </summary>
 public class CashbookEntry : ITenantEntity
 {
     [Key]
     public Guid Id { get; set; } = Uuid7.NewGuid();
 
+    /// <summary>Mã cửa hàng (Tenant).</summary>
     [Required, MaxLength(50)]
     public string TenantId { get; set; } = string.Empty;
 
+    /// <summary>Mã phiếu duy nhất trong phạm vi cửa hàng (VD: PT-..., PC-..., CB-...).</summary>
     [Required, MaxLength(50)]
     public string EntryCode { get; set; } = string.Empty;
 
+    /// <summary>Khóa ngoại trỏ tới quỹ phát sinh giao dịch (Till / Safe / Bank).</summary>
     public Guid AccountId { get; set; }
-    public FinanceAccountType AccountType { get; set; }
+
+    /// <summary>Chi nhánh phát sinh. Bắt buộc với két vật lý Till/Safe.</summary>
     public Guid? BranchId { get; set; }
+
+    /// <summary>Mã nhóm nghiệp vụ nguyên tử: hai vế thu-chi của một lần chuyển két/chuyển quỹ dùng chung OperationId.</summary>
+    public Guid? OperationId { get; set; }
+
+    /// <summary>Mã ca POS liên kết: có giá trị khi bán hàng tại quầy, chi trong ca, bù két giữa ca hay bàn giao cuối ca; để trống khi thiết lập két trước ca.</summary>
+    public Guid? ShiftId { get; set; }
+
+    /// <summary>Chiều tiền: Receipt (Thu vào quỹ) hoặc Payment (Chi ra khỏi quỹ).</summary>
     public CashbookEntryType EntryType { get; set; }
+
+    /// <summary>Số tiền giao dịch (luôn > 0).</summary>
     public decimal Amount { get; set; }
+
+    /// <summary>Số dư của quỹ ngay sau khi ghi bút toán này.</summary>
     public decimal BalanceAfter { get; set; }
 
+    /// <summary>Nguồn sinh bút toán trong hệ thống (POS_SALE, EXPENSE, SALARY, CASH_DROP, INTERNAL_TRANSFER...) hoặc MANUAL với phiếu chủ tự lập.</summary>
     [Required, MaxLength(50)]
-    public string SourceType { get; set; } = string.Empty; // POS, EXPENSE, DEBT, CASH_DROP, BANK_DEPOSIT, SALARY, EQUITY, ADJUSTMENT...
+    public string SourceType { get; set; } = "MANUAL";
 
+    /// <summary>Mã loại nghiệp vụ phục vụ tổng hợp báo cáo (VD: OWNER_DEPOSIT, OFF_POS_SALE, OTHER_PAYMENT, SETUP, TILL_TOP_UP...).</summary>
     [Required, MaxLength(50)]
     public string CategoryCode { get; set; } = "REVIEW_REQUIRED";
 
-    public FinancialNature FinancialNature { get; set; } = FinancialNature.Suspense;
+    /// <summary>Tên loại thu/chi hiển thị theo giao diện KiotViet (VD: "Chi phí điện", "Chi phí thuê mặt bằng").</summary>
+    [MaxLength(120)]
+    public string? CategoryName { get; set; }
+
+    /// <summary>Loại đối tượng nộp/nhận: CUSTOMER, SUPPLIER, EMPLOYEE, TAX_AUTHORITY, INTERNAL hoặc OTHER.</summary>
+    [MaxLength(30)]
+    public string? CounterpartyType { get; set; }
+
+    /// <summary>Tên đối tượng nộp/nhận tiền (VD: Điện lực TP.HCM, Nguyễn Văn A...).</summary>
+    [MaxLength(200)]
+    public string? CounterpartyName { get; set; }
+
+    /// <summary>Phân loại thuế phục vụ báo cáo tài chính & sổ thuế TT152: TaxableRevenue, DeductibleExpense, InternalTransfer...</summary>
     public CashbookTaxTreatment TaxTreatment { get; set; } = CashbookTaxTreatment.ReviewRequired;
 
-    [MaxLength(500)]
-    public string? TaxTreatmentReason { get; set; }
-
+    /// <summary>ID chứng từ gốc nếu sinh tự động từ phân hệ khác (Order, ShiftZReport, ShiftCashMovement, ExpenseVoucher...); để null khi lập phiếu thủ công.</summary>
     public Guid? SourceId { get; set; }
 
-    [Required, MaxLength(100)]
+    /// <summary>Số hóa đơn, mã giao dịch ngân hàng hoặc mã đối chiếu.</summary>
+    [MaxLength(100)]
     public string ReferenceCode { get; set; } = string.Empty;
 
+    /// <summary>Liên kết ngược từ bút toán đảo (COMPENSATING) về ID của phiếu gốc bị hủy.</summary>
     public Guid? ReversedEntryId { get; set; }
 
-    [Required, MaxLength(128)]
-    public string AuditHash { get; set; } = string.Empty;
-
-    public int AuditSchemaVersion { get; set; } = 2;
-
-    [Required, MaxLength(500)]
+    /// <summary>Diễn giải nghiệp vụ và lý do xử lý thuế (nếu có).</summary>
+    [MaxLength(500)]
     public string Description { get; set; } = string.Empty;
 
+    /// <summary>Thời điểm giao dịch phát sinh thực tế (UTC).</summary>
     public DateTime OccurredAtUtc { get; set; } = DateTime.UtcNow;
 
+    // --- Trường hệ thống ---
     public Guid? CreatedBy { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime? UpdatedAt { get; set; }
     public bool IsDeleted { get; set; } = false;
+
+    // --- Navigation để truy xuất AccountType qua AccountId chuẩn 3NF ---
+    public FinanceAccount? Account { get; set; }
 }

@@ -398,19 +398,23 @@ public class TaxExportService : ITaxExportService
         var cashEntries = new List<CashbookEntry>();
         if (needsS2e)
         {
-            var baseCashQuery = _context.CashbookEntries.AsNoTracking().AsQueryable();
+            var baseCashQuery = _context.CashbookEntries.AsNoTracking()
+                .Include(c => c.Account)
+                .AsQueryable();
             if (!string.IsNullOrWhiteSpace(currentTenantId))
             {
                 baseCashQuery = baseCashQuery.Where(c => c.TenantId == currentTenantId);
             }
             if (filter.BranchId.HasValue)
             {
-                baseCashQuery = baseCashQuery.Where(c => c.BranchId == filter.BranchId.Value || (c.AccountType == FinanceAccountType.Bank && c.BranchId == null));
+                baseCashQuery = baseCashQuery.Where(c =>
+                    c.BranchId == filter.BranchId.Value ||
+                    (c.Account != null && c.Account.AccountType == FinanceAccountType.Bank && c.BranchId == null));
             }
 
             var priorGrouped = await baseCashQuery
-                .Where(c => c.OccurredAtUtc < fromDateUtc)
-                .GroupBy(c => new { IsBank = c.AccountType == FinanceAccountType.Bank, c.EntryType })
+                .Where(c => c.OccurredAtUtc < fromDateUtc && c.Account != null)
+                .GroupBy(c => new { IsBank = c.Account!.AccountType == FinanceAccountType.Bank, c.EntryType })
                 .Select(g => new { g.Key.IsBank, g.Key.EntryType, Total = g.Sum(x => x.Amount) })
                 .ToListAsync(cancellationToken);
 
@@ -1745,7 +1749,7 @@ public class TaxExportService : ITaxExportService
         row++;
 
         int cashStart = row;
-        var cashList = cashEntries.Where(c => c.AccountType == FinanceAccountType.Till || c.AccountType == FinanceAccountType.Safe).ToList();
+        var cashList = cashEntries.Where(c => c.Account?.AccountType != FinanceAccountType.Bank).ToList();
 
         if (cashList.Count > 0)
         {
@@ -1836,7 +1840,7 @@ public class TaxExportService : ITaxExportService
         row++;
 
         int bankStart = row;
-        var bankList = cashEntries.Where(c => c.AccountType == FinanceAccountType.Bank).ToList();
+        var bankList = cashEntries.Where(c => c.Account?.AccountType == FinanceAccountType.Bank).ToList();
 
         if (bankList.Count > 0)
         {

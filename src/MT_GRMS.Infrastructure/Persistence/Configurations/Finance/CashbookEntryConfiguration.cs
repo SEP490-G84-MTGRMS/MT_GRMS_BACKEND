@@ -4,6 +4,9 @@ using MT_GRMS.Domain.Entities.Finance;
 
 namespace MT_GRMS.Infrastructure.Persistence.Configurations.Finance;
 
+/// <summary>
+/// Cấu hình Fluent API và ràng buộc chỉ mục cho bảng Sổ quỹ CashbookEntries.
+/// </summary>
 public class CashbookEntryConfiguration : IEntityTypeConfiguration<CashbookEntry>
 {
     public void Configure(EntityTypeBuilder<CashbookEntry> builder)
@@ -30,17 +33,42 @@ public class CashbookEntryConfiguration : IEntityTypeConfiguration<CashbookEntry
             .HasMaxLength(50)
             .IsRequired();
 
-        builder.Property(e => e.TaxTreatmentReason)
-            .HasMaxLength(255);
+        builder.Property(e => e.CategoryName)
+            .HasMaxLength(120);
+
+        builder.Property(e => e.CounterpartyType)
+            .HasMaxLength(30);
+
+        builder.Property(e => e.CounterpartyName)
+            .HasMaxLength(200);
 
         builder.Property(e => e.ReferenceCode)
             .HasMaxLength(100);
 
-        builder.Property(e => e.AuditHash)
-            .HasMaxLength(256);
+        // Khóa ngoại chuẩn 3NF trỏ tới tài khoản quỹ (không xóa cascade để bảo toàn lịch sử sổ quỹ)
+        builder.HasOne(e => e.Account)
+            .WithMany()
+            .HasForeignKey(e => e.AccountId)
+            .OnDelete(DeleteBehavior.Restrict);
 
         builder.HasIndex(e => new { e.TenantId, e.AccountId, e.OccurredAtUtc });
         builder.HasIndex(e => new { e.TenantId, e.SourceType, e.SourceId });
         builder.HasIndex(e => new { e.TenantId, e.TaxTreatment, e.OccurredAtUtc });
+
+        // Đảm bảo mã phiếu là duy nhất trong phạm vi cửa hàng
+        builder.HasIndex(e => new { e.TenantId, e.EntryCode })
+            .HasDatabaseName("UX_CashbookEntries_Tenant_EntryCode")
+            .IsUnique()
+            .HasFilter("NOT \"IsDeleted\"");
+
+        // Đảm bảo mỗi OperationId chuyển quỹ chỉ có tối đa 1 vế Payment và 1 vế Receipt
+        builder.HasIndex(e => new { e.TenantId, e.OperationId, e.EntryType })
+            .HasDatabaseName("UX_CashbookEntries_OperationLeg")
+            .IsUnique()
+            .HasFilter("\"OperationId\" IS NOT NULL AND NOT \"IsDeleted\"");
+
+        // Tăng tốc truy vấn dòng tiền theo ca POS
+        builder.HasIndex(e => new { e.TenantId, e.ShiftId })
+            .HasFilter("\"ShiftId\" IS NOT NULL");
     }
 }

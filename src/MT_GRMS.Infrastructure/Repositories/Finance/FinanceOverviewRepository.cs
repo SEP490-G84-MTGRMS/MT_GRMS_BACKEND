@@ -235,8 +235,11 @@ public sealed class FinanceOverviewRepository : IFinanceOverviewRepository
             transit);
     }
 
+    /// <summary>
+    /// Nhận diện giao dịch chuyển quỹ nội bộ qua TaxTreatment hoặc SourceType để không cộng vào thu/chi ngoài hệ thống.
+    /// </summary>
     private static bool IsInternalSource(CashbookEntry entry) =>
-        entry.FinancialNature == FinancialNature.InternalTransfer
+        entry.TaxTreatment == CashbookTaxTreatment.InternalTransfer
         || string.Equals(entry.SourceType, InternalTransferSource, StringComparison.OrdinalIgnoreCase)
         || string.Equals(entry.SourceType, "CASH_DROP", StringComparison.OrdinalIgnoreCase)
         || string.Equals(entry.SourceType, "BANK_DEPOSIT", StringComparison.OrdinalIgnoreCase);

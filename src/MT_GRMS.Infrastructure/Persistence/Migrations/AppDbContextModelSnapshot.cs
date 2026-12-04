@@ -793,19 +793,8 @@ namespace MT_GRMS.Infrastructure.Persistence.Migrations
                     b.Property<Guid>("AccountId")
                         .HasColumnType("uuid");
 
-                    b.Property<int>("AccountType")
-                        .HasColumnType("integer");
-
                     b.Property<decimal>("Amount")
                         .HasColumnType("decimal(18,2)");
-
-                    b.Property<string>("AuditHash")
-                        .IsRequired()
-                        .HasMaxLength(256)
-                        .HasColumnType("character varying(256)");
-
-                    b.Property<int>("AuditSchemaVersion")
-                        .HasColumnType("integer");
 
                     b.Property<decimal>("BalanceAfter")
                         .HasColumnType("decimal(18,2)");
@@ -817,6 +806,18 @@ namespace MT_GRMS.Infrastructure.Persistence.Migrations
                         .IsRequired()
                         .HasMaxLength(50)
                         .HasColumnType("character varying(50)");
+
+                    b.Property<string>("CategoryName")
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)");
+
+                    b.Property<string>("CounterpartyName")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<string>("CounterpartyType")
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
 
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("timestamp without time zone");
@@ -836,14 +837,14 @@ namespace MT_GRMS.Infrastructure.Persistence.Migrations
                     b.Property<int>("EntryType")
                         .HasColumnType("integer");
 
-                    b.Property<int>("FinancialNature")
-                        .HasColumnType("integer");
-
                     b.Property<bool>("IsDeleted")
                         .HasColumnType("boolean");
 
                     b.Property<DateTime>("OccurredAtUtc")
                         .HasColumnType("timestamp without time zone");
+
+                    b.Property<Guid?>("OperationId")
+                        .HasColumnType("uuid");
 
                     b.Property<string>("ReferenceCode")
                         .IsRequired()
@@ -851,6 +852,9 @@ namespace MT_GRMS.Infrastructure.Persistence.Migrations
                         .HasColumnType("character varying(100)");
 
                     b.Property<Guid?>("ReversedEntryId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("ShiftId")
                         .HasColumnType("uuid");
 
                     b.Property<Guid?>("SourceId")
@@ -864,10 +868,6 @@ namespace MT_GRMS.Infrastructure.Persistence.Migrations
                     b.Property<int>("TaxTreatment")
                         .HasColumnType("integer");
 
-                    b.Property<string>("TaxTreatmentReason")
-                        .HasMaxLength(255)
-                        .HasColumnType("character varying(255)");
-
                     b.Property<string>("TenantId")
                         .IsRequired()
                         .HasColumnType("text");
@@ -877,11 +877,26 @@ namespace MT_GRMS.Infrastructure.Persistence.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("AccountId");
+
                     b.HasIndex("TenantId", "AccountId", "OccurredAtUtc");
+
+                    b.HasIndex("TenantId", "EntryCode")
+                        .IsUnique()
+                        .HasDatabaseName("UX_CashbookEntries_Tenant_EntryCode")
+                        .HasFilter("NOT \"IsDeleted\"");
+
+                    b.HasIndex("TenantId", "ShiftId")
+                        .HasFilter("\"ShiftId\" IS NOT NULL");
 
                     b.HasIndex("TenantId", "SourceType", "SourceId");
 
                     b.HasIndex("TenantId", "TaxTreatment", "OccurredAtUtc");
+
+                    b.HasIndex("TenantId", "OperationId", "EntryType")
+                        .IsUnique()
+                        .HasDatabaseName("UX_CashbookEntries_OperationLeg")
+                        .HasFilter("\"OperationId\" IS NOT NULL AND NOT \"IsDeleted\"");
 
                     b.ToTable("CashbookEntries", (string)null);
                 });
@@ -1017,6 +1032,17 @@ namespace MT_GRMS.Infrastructure.Persistence.Migrations
                     b.ToTable("ExpenseVouchers", (string)null);
                 });
 
+            modelBuilder.Entity("MT_GRMS.Domain.Entities.Finance.CashbookEntry", b =>
+                {
+                    b.HasOne("MT_GRMS.Domain.Entities.Finance.FinanceAccount", "Account")
+                        .WithMany()
+                        .HasForeignKey("AccountId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Account");
+                });
+
             modelBuilder.Entity("MT_GRMS.Domain.Entities.Finance.FinanceAccount", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1038,9 +1064,6 @@ namespace MT_GRMS.Infrastructure.Persistence.Migrations
 
                     b.Property<int>("AccountType")
                         .HasColumnType("integer");
-
-                    b.Property<Guid?>("ActiveShiftId")
-                        .HasColumnType("uuid");
 
                     b.Property<string>("BankCode")
                         .HasMaxLength(30)
@@ -1089,10 +1112,6 @@ namespace MT_GRMS.Infrastructure.Persistence.Migrations
                         .ValueGeneratedOnAddOrUpdate()
                         .HasColumnType("bytea");
 
-                    b.Property<string>("SepayApiKeyEncrypted")
-                        .HasMaxLength(4000)
-                        .HasColumnType("character varying(4000)");
-
                     b.Property<string>("SepayConnectionStatus")
                         .IsRequired()
                         .ValueGeneratedOnAdd()
@@ -1106,10 +1125,6 @@ namespace MT_GRMS.Infrastructure.Persistence.Migrations
 
                     b.Property<DateTime?>("SepayLastVerifiedAtUtc")
                         .HasColumnType("timestamp without time zone");
-
-                    b.Property<string>("SepayWebhookSecret")
-                        .HasMaxLength(200)
-                        .HasColumnType("character varying(200)");
 
                     b.Property<string>("TenantId")
                         .IsRequired()
@@ -6775,6 +6790,17 @@ namespace MT_GRMS.Infrastructure.Persistence.Migrations
                         .WithMany()
                         .HasForeignKey("HouseholdTaxSnapshotId")
                         .OnDelete(DeleteBehavior.Restrict);
+                });
+
+            modelBuilder.Entity("MT_GRMS.Domain.Entities.Finance.CashbookEntry", b =>
+                {
+                    b.HasOne("MT_GRMS.Domain.Entities.Finance.FinanceAccount", "Account")
+                        .WithMany()
+                        .HasForeignKey("AccountId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Account");
                 });
 
             modelBuilder.Entity("MT_GRMS.Domain.Entities.Finance.FinanceAccount", b =>

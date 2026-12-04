@@ -39,6 +39,9 @@ public record ShiftResponse(
     DateTime? ClosedAtUtc
 );
 
+/// <summary>
+/// DTO trả về cho một dòng Sổ quỹ (CashbookEntries) kèm loại quỹ AccountType lấy chuẩn 3NF từ FinanceAccounts.
+/// </summary>
 public record CashbookEntryResponse(
     Guid Id,
     string EntryCode,
@@ -51,15 +54,18 @@ public record CashbookEntryResponse(
     string SourceType,
     Guid? SourceId,
     string ReferenceCode,
-    string AuditHash,
     string Description,
     DateTime OccurredAtUtc,
     string CategoryCode = "REVIEW_REQUIRED",
-    FinancialNature FinancialNature = FinancialNature.Suspense,
     CashbookTaxTreatment TaxTreatment = CashbookTaxTreatment.ReviewRequired,
-    string? TaxTreatmentReason = null,
-    bool IsVoided = false
+    bool IsVoided = false,
+    Guid? OperationId = null,
+    Guid? ShiftId = null,
+    string? Category = null,
+    string? CounterpartyType = null,
+    string? CounterpartyName = null
 );
+
 public record CashbookCreateRequest(
     Guid BranchId,
     CashbookEntryType Type,
@@ -68,6 +74,7 @@ public record CashbookCreateRequest(
     string ReferenceCode,
     string Description
 );
+
 public record CashAccountResponse(
     Guid Id,
     Guid? BranchId,
@@ -86,6 +93,9 @@ public record CashAccountResponse(
     bool IsDefaultForVietQr = false
 );
 
+/// <summary>
+/// 4 chỉ số tổng hợp đầu trang Sổ quỹ: Quỹ đầu kỳ, Tổng thu, Tổng chi, Tồn quỹ cuối kỳ.
+/// </summary>
 public record CashbookSummaryResponse(
     decimal TotalOpeningBalance,
     decimal TotalReceipts,
@@ -96,6 +106,9 @@ public record CashbookSummaryResponse(
     decimal TotalSafeDepositBalance
 );
 
+/// <summary>
+/// Request lập Phiếu thu thủ công (chỉ cho phép vào Két sắt Safe hoặc Ngân hàng Bank).
+/// </summary>
 public record CreateReceiptRequest(
     Guid AccountId,
     decimal Amount,
@@ -104,11 +117,18 @@ public record CreateReceiptRequest(
     string? ReferenceCode,
     string CategoryCode = "OTHER_INCOME",
     CashbookTaxTreatment? TaxTreatment = null,
-    string? TaxTreatmentReason = null
+    string? TaxTreatmentReason = null,
+    string? EntryCode = null,
+    DateTime? OccurredAtUtc = null,
+    string? CounterpartyType = null,
+    string? CounterpartyName = null
 );
 
 public record OwnerSafeDepositRequest(Guid BranchId, decimal Amount, string? Note);
 
+/// <summary>
+/// Request lập Phiếu chi thủ công (chi dịch vụ cố định/khác từ Két sắt Safe hoặc Ngân hàng Bank).
+/// </summary>
 public record CreatePaymentRequest(
     Guid AccountId,
     decimal Amount,
@@ -117,11 +137,15 @@ public record CreatePaymentRequest(
     string? ReferenceCode,
     string CategoryCode = "OTHER_PAYMENT",
     CashbookTaxTreatment? TaxTreatment = null,
-    string? TaxTreatmentReason = null
+    string? TaxTreatmentReason = null,
+    string? EntryCode = null,
+    DateTime? OccurredAtUtc = null,
+    string? CounterpartyType = null,
+    string? CounterpartyName = null
 );
 
 /// <summary>
-/// Records an MT-GRMS cashbook payment as tax-payment evidence. It is not an eTax/treasury settlement assertion.
+/// Chứng từ nộp thuế hộ kinh doanh ghi nhận vào Sổ quỹ (không đồng nghĩa xác nhận quyết toán ngoài hệ thống).
 /// </summary>
 public record RecordTaxPaymentRequest(
     Guid SourceAccountId,
@@ -153,4 +177,45 @@ public record VoidEntryRequest(
 public record TransferFundResponse(
     CashbookEntryResponse Payment,
     CashbookEntryResponse Receipt
+);
+
+/// <summary>
+/// Request chuyển tiền giữa 2 két cùng chi nhánh (SETUP trước ca hoặc TILL_TOP_UP bù két trong ca nhân viên).
+/// </summary>
+public record DrawerTransferRequest(
+    Guid BranchId,
+    Guid FromAccountId,
+    Guid ToAccountId,
+    decimal Amount,
+    string Purpose,
+    Guid? ShiftId = null,
+    string? Note = null
+);
+
+/// <summary>
+/// Kết quả chuyển tiền 2 két: trả về OperationId chung cùng cặp bút toán Payment &amp; Receipt.
+/// </summary>
+public record DrawerTransferResponse(
+    Guid OperationId,
+    string Purpose,
+    Guid BranchId,
+    Guid? ShiftId,
+    CashbookEntryResponse Payment,
+    CashbookEntryResponse Receipt
+);
+
+/// <summary>
+/// Trạng thái do Backend quyết định cho modal Chuyển giữa hai két (SETUP / TILL_TOP_UP / BLOCKED).
+/// </summary>
+public record DrawerTransferContextResponse(
+    Guid BranchId,
+    string Mode,
+    string StatusMessage,
+    bool CanTransfer,
+    bool AllowReverseDirection,
+    CashAccountResponse? SafeAccount,
+    CashAccountResponse? TillAccount,
+    Guid? ActiveShiftId,
+    string? ActiveShiftCode,
+    bool IsEmployeeShift
 );
