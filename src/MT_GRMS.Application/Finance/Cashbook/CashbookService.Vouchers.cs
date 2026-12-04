@@ -46,6 +46,19 @@ public partial class CashbookService
         }, ct);
     }
 
+    /// <summary>Chủ nạp nhanh tiền vốn vào Két sắt chi nhánh.</summary>
+    public async Task<CashbookEntryResponse> DepositOwnerCashAsync(OwnerSafeDepositRequest request, CancellationToken ct = default)
+    {
+        RequireOwner();
+        if (request.BranchId == Guid.Empty || request.Amount <= 0m)
+            throw new BusinessException("INVALID_SAFE_DEPOSIT", "Cần chọn chi nhánh và nhập số tiền lớn hơn 0.");
+
+        var safe = await GetOrCreateSafeAsync(request.BranchId, ct);
+        return await CreateReceiptAsync(new CreateReceiptRequest(
+            safe.Id, request.Amount, "Chủ nạp thêm vốn", request.Note,
+            null, "OWNER_DEPOSIT", CashbookTaxTreatment.NonTaxableReceipt), ct);
+    }
+
     /// <summary>
     /// Lập Phiếu chi thủ công từ Sổ quỹ (chi phí dịch vụ điện/nước/mặt bằng kiểu KiotViet, rút vốn, chi khác).
     /// Dòng CashbookEntries được ghi trực tiếp lúc thực trả với cờ TaxTreatment chọn trên phiếu.
@@ -66,9 +79,6 @@ public partial class CashbookService
         {
             var account = await _cashbookRepo.GetAccountWithLockAsync(request.AccountId, token)
                 ?? throw new NotFoundException("Không tìm thấy tài khoản quỹ.");
-            if (!account.IsActive || account.IsDeleted)
-                throw new BusinessException("ACCOUNT_INACTIVE", "Tài khoản quỹ đã ngừng hoạt động, không thể ghi sổ.");
-
             EnsureOwnerVoucherAccountAllowed(account);
 
             // Quy tắc chống âm két sắt khi chi tiền mặt (GBR-CSH-03)
@@ -145,9 +155,8 @@ public partial class CashbookService
             };
             await _expenseVoucherRepo.AddAsync(voucher, token);
 
-            account.CurrentBalance -= request.Amount;
-            var entry = await BuildAndAddEntryAsync(
-                account, account.BranchId, CashbookEntryType.Payment, request.Amount,
+            var entry = await RecordCashMovementAsync(
+                account, CashbookEntryType.Payment, request.Amount,
                 "TAX_PAYMENT", voucher.Id, voucher.ReferenceCode!,
                 $"Nộp thuế: {voucher.BeneficiaryName}",
                 new EntryClassification("TAX_PAYMENT", "Nộp thuế nhà nước", CashbookTaxTreatment.TaxPayment),

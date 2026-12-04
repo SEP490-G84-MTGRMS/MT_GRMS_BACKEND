@@ -83,6 +83,10 @@ public interface ICashbookService
     Task<CashbookEntryResponse> CreateReceiptAsync(CreateReceiptRequest request, CancellationToken ct = default) =>
         Task.FromResult(new CashbookEntryResponse(Guid.NewGuid(), "CB-REC", request.AccountId, "Safe", null, "Receipt", request.Amount, request.Amount, "MANUAL", null, request.ReferenceCode ?? "", request.Description ?? "", DateTime.UtcNow));
 
+    /// <summary>Chủ nạp nhanh tiền vốn vào Két sắt chi nhánh.</summary>
+    Task<CashbookEntryResponse> DepositOwnerCashAsync(OwnerSafeDepositRequest request, CancellationToken ct = default) =>
+        throw new NotSupportedException();
+
     Task<CashbookEntryResponse> CreatePaymentAsync(CreatePaymentRequest request, CancellationToken ct = default) =>
         Task.FromResult(new CashbookEntryResponse(Guid.NewGuid(), "CB-PAY", request.AccountId, "Safe", null, "Payment", request.Amount, 0, "MANUAL", null, request.ReferenceCode ?? "", request.Description ?? "", DateTime.UtcNow));
 

@@ -41,19 +41,19 @@ public class FinanceAccount : ITenantEntity
     [MaxLength(50)]
     public string? AccountNumber { get; set; }
 
-    [MaxLength(150)]
+    [MaxLength(200)]
     public string? AccountHolderName { get; set; }
 
-    [MaxLength(50)]
+    [MaxLength(30)]
     public string? BankCode { get; set; }
 
     /// <summary>Đơn vị tiền tệ, mặc định VND.</summary>
-    [Required, MaxLength(10)]
+    [Required, MaxLength(3)]
     public string Currency { get; set; } = "VND";
 
     public bool IsDefaultForVietQr { get; set; }
 
-    [Required, MaxLength(50)]
+    [Required, MaxLength(30)]
     public string SepayConnectionStatus { get; set; } = "NotConfigured";
 
     public DateTime? SepayLastVerifiedAtUtc { get; set; }

@@ -72,6 +72,7 @@ builder.Services.AddInfrastructureServices(builder.Configuration, allowInMemory:
 builder.Services.AddHealthChecks().AddCheck<DatabaseReadinessCheck>("database", timeout: TimeSpan.FromSeconds(5));
 builder.Services.AddSignalR();
 builder.Services.AddScoped<MT_GRMS.Application.Notifications.INotificationRealtimeDispatcher, MT_GRMS.Api.Hubs.SignalRNotificationDispatcher>();
+builder.Services.AddScoped<MT_GRMS.Application.Finance.FinanceAccounts.ISepayGateway, MT_GRMS.Api.Services.SepayGatewayAdapter>();
 
 // 5. Cấu hình CORS (cho phép frontend gọi API từ localhost bất kỳ port nào)
 builder.Services.AddCors(options =>

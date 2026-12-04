@@ -178,7 +178,7 @@ public partial class CashbookService
 
             if (activeShift != null)
             {
-                await RecordTopUpOnOpenShiftAsync(activeShift, receipt.Id, request.Amount, request.Note, token);
+                await RecordTopUpOnOpenShiftAsync(activeShift, request.Amount, request.Note, token);
             }
 
             await _unitOfWork.SaveChangesAsync(token);
@@ -260,7 +260,6 @@ public partial class CashbookService
 
     private async Task RecordTopUpOnOpenShiftAsync(
         ShiftZReport shift,
-        Guid postedReceiptId,
         decimal amount,
         string? note,
         CancellationToken ct)

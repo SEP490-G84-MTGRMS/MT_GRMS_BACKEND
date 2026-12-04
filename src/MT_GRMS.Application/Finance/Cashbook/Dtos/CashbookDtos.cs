@@ -109,6 +109,7 @@ public record CashbookSummaryResponse(
 /// <summary>
 /// Request lập Phiếu thu thủ công (chỉ cho phép vào Két sắt Safe hoặc Ngân hàng Bank).
 /// </summary>
+/// <param name="TaxTreatmentReason">Ghi chú lý do thuế (nếu có); không lưu cột riêng mà ghép vào Description theo chuẩn 3NF.</param>
 public record CreateReceiptRequest(
     Guid AccountId,
     decimal Amount,
@@ -129,6 +130,7 @@ public record OwnerSafeDepositRequest(Guid BranchId, decimal Amount, string? Not
 /// <summary>
 /// Request lập Phiếu chi thủ công (chi dịch vụ cố định/khác từ Két sắt Safe hoặc Ngân hàng Bank).
 /// </summary>
+/// <param name="TaxTreatmentReason">Ghi chú lý do thuế (nếu có); không lưu cột riêng mà ghép vào Description theo chuẩn 3NF.</param>
 public record CreatePaymentRequest(
     Guid AccountId,
     decimal Amount,
