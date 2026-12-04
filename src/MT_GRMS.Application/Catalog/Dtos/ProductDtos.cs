@@ -34,7 +34,8 @@ public record ProductResponse(
     bool SellRawByWeight = true,
     int? NearExpiryThresholdDays = null,
     bool IsRawMaterial = false,
-    List<ComboComponentDto>? ComboComponents = null
+    List<ComboComponentDto>? ComboComponents = null,
+    Guid BranchId = default
 )
 {
     // Backward compatibility aliases
@@ -72,7 +73,8 @@ public record ProductCreateRequest(
     bool SellRawByWeight = true,
     int? NearExpiryThresholdDays = null,
     bool IsRawMaterial = false,
-    List<ComboComponentDto>? ComboComponents = null
+    List<ComboComponentDto>? ComboComponents = null,
+    Guid? BranchId = null
 )
 {
     // Backward compatibility constructor
@@ -149,37 +151,4 @@ public class ProductQueryFilter
     public string? Status { get; set; }
     public int PageIndex { get; set; } = 1;
     public int PageSize { get; set; } = 20;
-}
-
-public record ProductPriceHistoryDto(
-    Guid Id,
-    Guid ProductId,
-    Guid? BranchId,
-    string? BranchName,
-    Guid? ProductUnitId,
-    string? ProductUnitName,
-    string PriceScope,
-    string PriceType,
-    decimal OldPrice,
-    decimal NewPrice,
-    decimal? CostPriceSnapshot,
-    bool IsBelowCost,
-    string? ManagerApprovedBy,
-    string? ManagerApprovalReason,
-    string ChangedByUserId,
-    string ChangedByUserName,
-    string Reason,
-    DateTime CreatedAt
-);
-
-public class ProductPriceHistoryQuery
-{
-    public Guid? BranchId { get; set; }
-    public Guid? ProductUnitId { get; set; }
-    public string? SearchTerm { get; set; }
-    public string? PriceScope { get; set; }
-    public DateTime? FromDate { get; set; }
-    public DateTime? ToDate { get; set; }
-    public int Page { get; set; } = 1;
-    public int PageSize { get; set; } = 15;
 }

@@ -42,25 +42,19 @@ public class InventoryRepository : IInventoryRepository
         var branches = await branchQuery.Select(b => new { b.Id, b.BranchCode, b.Name }).ToListAsync(cancellationToken);
         var branchIds = branches.Select(b => b.Id).ToList();
 
-        // Catalog theo chi nhánh: hiện mọi SP đã gán CN, kể cả chưa có BranchStock.
-        var branchCatalogQuery = _appContext.BranchProducts.AsNoTracking()
-            .Where(bp =>
-                bp.TenantId == tenantId
-                && !bp.IsDeleted
-                && branchIds.Contains(bp.BranchId)
-                && bp.Status != "Inactive"
-                && bp.Status != "Deleted");
-
-        var catalogRows = await branchCatalogQuery
-            .Select(bp => new { bp.BranchId, bp.ProductId, bp.ShelfLocation })
+        // Catalog theo chi nhánh: hiện mọi SP thuộc chi nhánh (Product.BranchId), kể cả chưa có BranchStock.
+        var catalogRows = await _appContext.Products.AsNoTracking()
+            .Where(p =>
+                p.TenantId == tenantId
+                && !p.IsDeleted
+                && branchIds.Contains(p.BranchId)
+                && p.Status != Domain.Enums.ProductStatus.Inactive)
+            .Select(p => new { p.BranchId, ProductId = p.Id })
             .ToListAsync(cancellationToken);
 
-        var shelfByPair = catalogRows
-            .GroupBy(x => (x.BranchId, x.ProductId))
-            .ToDictionary(g => g.Key, g => g.First().ShelfLocation ?? string.Empty);
+        var shelfByPair = new Dictionary<(Guid, Guid), string>();
 
         var catalogPairs = catalogRows
-            .Select(bp => new { bp.BranchId, bp.ProductId })
             .Distinct()
             .ToList();
 
@@ -145,7 +139,7 @@ public class InventoryRepository : IInventoryRepository
                 : (product.CostPrice ?? 0m);
             if (weightedCost <= 0)
             {
-                weightedCost = product.CostPrice ?? (product.SellingPrice * 0.7m);
+                weightedCost = product.CostPrice ?? (product.GetBaseSellingPrice() * 0.7m);
             }
 
             var totalValue = physicalQty * weightedCost;

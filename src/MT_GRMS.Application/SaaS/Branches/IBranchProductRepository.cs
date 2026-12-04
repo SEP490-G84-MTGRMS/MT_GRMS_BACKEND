@@ -31,16 +31,16 @@ public interface IBranchProductRepository
     Task<IReadOnlyList<BranchSummaryDto>> GetBranchSummariesAsync(
         CancellationToken cancellationToken = default);
 
-    Task<BranchProduct?> GetBranchProductAsync(
+    Task<Product?> GetBranchProductAsync(
         Guid branchId,
         Guid productId,
         CancellationToken cancellationToken = default);
 
-    Task AddBranchProductAsync(
-        BranchProduct branchProduct,
+    Task AddProductAsync(
+        Product product,
         CancellationToken cancellationToken = default);
 
-    void RemoveBranchProduct(BranchProduct branchProduct);
+    void RemoveProduct(Product product);
 
     Task<IReadOnlyList<BranchStock>> GetBranchStocksByProductAsync(
         Guid branchId,
@@ -54,8 +54,6 @@ public interface IBranchProductRepository
         string status,
         string? shelfLocation,
         CancellationToken cancellationToken = default);
-
-    Task AddUnitPriceOverrideAsync(BranchProductUnitPrice unitPrice, CancellationToken cancellationToken = default);
 
     Task AddBranchStockAsync(
         BranchStock branchStock,

@@ -174,19 +174,6 @@ public class ProductsController : BaseApiController
     }
 
     /// <summary>
-    /// Tra cứu lịch sử biến động giá bán (FE-03.2 Price Change History Tracking)
-    /// </summary>
-    [HttpGet("{id:guid}/price-history")]
-    public async Task<IActionResult> GetPriceHistory(
-        Guid id,
-        [FromQuery] ProductPriceHistoryQuery query,
-        CancellationToken cancellationToken = default)
-    {
-        var result = await _catalogService.GetPriceHistoryAsync(id, query, cancellationToken);
-        return Ok(ApiResponse<PagedResult<ProductPriceHistoryDto>>.Ok(result));
-    }
-
-    /// <summary>
     /// Xuất danh mục hàng hóa ra file Excel (.xlsx) theo bộ lọc hiện tại (kèm ĐVT quy đổi & sheet NhomHang tham chiếu)
     /// </summary>
     [HttpGet("export-excel")]

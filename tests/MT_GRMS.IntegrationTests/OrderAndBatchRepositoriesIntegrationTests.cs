@@ -73,20 +73,12 @@ public class OrderAndBatchRepositoriesIntegrationTests
             ProductCode = "SP-ORD",
             Name = "Bánh Mì Sanwich",
             BaseUnit = "Gói",
+            BranchId = branch.Id,
             CostPrice = 10000,
-            SellingPrice = 15000,
             Units = new List<ProductUnit>
             {
-                new() { Id = Guid.NewGuid(), UnitName = "Gói", ConversionRate = 1m, IsBaseUnit = true }
+                new() { Id = Guid.NewGuid(), UnitName = "Gói", ConversionRate = 1m, Price = 15000, IsBaseUnit = true }
             }
-        };
-        var branchProduct = new BranchProduct
-        {
-            Id = Guid.NewGuid(),
-            TenantId = TenantId,
-            BranchId = branch.Id,
-            ProductId = product.Id,
-            Status = "Active"
         };
 
         var stock1 = new BranchStock
@@ -139,7 +131,6 @@ public class OrderAndBatchRepositoriesIntegrationTests
         await context.Branches.AddAsync(branch);
         await context.Customers.AddAsync(customer);
         await context.Products.AddAsync(product);
-        await context.BranchProducts.AddAsync(branchProduct);
         await context.BranchStocks.AddRangeAsync(stock1, stock2);
         await repo.AddAsync(order);
         await context.SaveChangesAsync();
@@ -155,10 +146,6 @@ public class OrderAndBatchRepositoriesIntegrationTests
         // 3. GetProductsByIdsAsync
         var prods = await repo.GetProductsByIdsAsync(new[] { product.Id, Guid.NewGuid() });
         Assert.True(prods.ContainsKey(product.Id));
-
-        // 4. GetBranchProductsByProductIdsAsync
-        var bpDict = await repo.GetBranchProductsByProductIdsAsync(branch.Id, new[] { product.Id });
-        Assert.True(bpDict.ContainsKey(product.Id));
 
         // 5. GetBranchStocksForProductFefoAsync
         var fefoStocks = await repo.GetBranchStocksForProductFefoAsync(branch.Id, product.Id);

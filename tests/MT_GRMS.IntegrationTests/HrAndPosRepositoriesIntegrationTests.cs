@@ -702,16 +702,7 @@ public class HrAndPosRepositoriesIntegrationTests
                     }
                 }
             };
-            var bp = new BranchProduct
-            {
-                Id = Guid.NewGuid(),
-                TenantId = TenantId,
-                BranchId = branch.Id,
-                ProductId = prod.Id,
-                Status = "Active"
-            };
             await context.Orders.AddAsync(order);
-            await context.BranchProducts.AddAsync(bp);
             await context.SaveChangesAsync();
 
             var orderDetails = await repo.GetOrderWithDetailsAsync(order.Id);
@@ -726,9 +717,6 @@ public class HrAndPosRepositoriesIntegrationTests
 
             var summaryOrders = await repo.GetAllOrdersForSummaryAsync(branch.Id, DateTime.UtcNow.AddDays(-1), DateTime.UtcNow.AddDays(1));
             Assert.NotEmpty(summaryOrders);
-
-            var bpMap = await repo.GetBranchProductsByProductIdsAsync(branch.Id, new[] { prod.Id });
-            Assert.True(bpMap.ContainsKey(prod.Id));
 
             var foundStock = await repo.GetBranchStockAsync(branch.Id, prod.Id, null);
             Assert.NotNull(foundStock);

@@ -159,7 +159,6 @@ public class SupplierAndPurchaseRepositoriesIntegrationTests
                 CategoryId = cat.Id,
                 BaseUnit = "Chai",
                 Status = ProductStatus.Active,
-                SellingPrice = 30000,
                 CostPrice = 20000,
                 CreatedAt = DateTime.UtcNow
             };
@@ -180,19 +179,10 @@ public class SupplierAndPurchaseRepositoriesIntegrationTests
             await context.Branches.AddAsync(branch);
             await context.SaveChangesAsync();
 
-            // 9. BranchProduct & BranchStock
-            var bp = new BranchProduct
-            {
-                Id = Guid.NewGuid(),
-                TenantId = TenantId,
-                BranchId = branch.Id,
-                ProductId = prod.Id,
-                Status = "Active",
-                CreatedAt = DateTime.UtcNow
-            };
-            await context.BranchProducts.AddAsync(bp);
+            // 9. Product.BranchId & BranchStock
+            prod.BranchId = branch.Id;
             await context.SaveChangesAsync();
-            Assert.True(await context.BranchProducts.AnyAsync(x => x.BranchId == branch.Id && x.ProductId == prod.Id));
+            Assert.True(await context.Products.AnyAsync(x => x.BranchId == branch.Id && x.Id == prod.Id));
 
             var bs = new BranchStock
             {

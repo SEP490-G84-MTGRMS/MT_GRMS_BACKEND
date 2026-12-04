@@ -385,7 +385,10 @@ public class PromotionRepository : GenericRepository<Promotion>, IPromotionRepos
 
         return await _context.Products
             .Where(p => ids.Contains(p.Id) && !p.IsDeleted)
-            .ToDictionaryAsync(p => p.Id, p => p.SellingPrice, cancellationToken);
+            .ToDictionaryAsync(
+                p => p.Id,
+                p => p.Units.Where(u => !u.IsDeleted && u.IsBaseUnit).Select(u => u.Price).FirstOrDefault(),
+                cancellationToken);
     }
 
     public async Task<LoyaltySetting?> GetLoyaltySettingAsync(string tenantId, CancellationToken cancellationToken = default)

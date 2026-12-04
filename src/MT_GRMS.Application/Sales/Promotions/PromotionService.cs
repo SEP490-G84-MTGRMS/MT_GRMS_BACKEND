@@ -483,8 +483,9 @@ public class PromotionService : IPromotionService
         List<CartItemDto> cartItems,
         Dictionary<Guid, decimal> giftPriceLookup)
     {
-        if (navProduct != null && navProduct.SellingPrice > 0m)
-            return navProduct.SellingPrice;
+        var navBasePrice = navProduct?.GetBaseSellingPrice() ?? 0m;
+        if (navBasePrice > 0m)
+            return navBasePrice;
 
         if (giftProductId != Guid.Empty && giftPriceLookup.TryGetValue(giftProductId, out var dbPrice) && dbPrice > 0m)
             return dbPrice;

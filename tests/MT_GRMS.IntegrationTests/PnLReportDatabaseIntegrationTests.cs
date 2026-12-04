@@ -153,8 +153,7 @@ public class PnLReportDatabaseIntegrationTests
             Id = prodId,
             ProductCode = "SP-AUDIT-01",
             Name = "Sữa tươi Vinamilk 1L",
-            CostPrice = 24_000m,
-            SellingPrice = 35_000m
+            CostPrice = 24_000m
         });
 
         var order = new Order
@@ -244,8 +243,7 @@ public class PnLReportDatabaseIntegrationTests
             Id = prodId,
             ProductCode = "SP-TOP-01",
             Name = "Top Ban Chay",
-            CostPrice = 20_000m,
-            SellingPrice = 30_000m
+            CostPrice = 20_000m
         });
 
         var order = new Order

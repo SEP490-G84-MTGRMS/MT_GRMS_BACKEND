@@ -7,6 +7,7 @@ Toàn bộ các thay đổi của repository Backend được tổng hợp tại
 ## [Unreleased] - 2026-11-15
 
 ### Changed
+- Chuyển quan hệ `Branch` ↔ `Product` sang 1:N (`Product.BranchId`), xóa `ProductPriceHistory`, `BranchProduct`, `BranchProductUnitPrice`, và chuyển `Product.ImageUrls` sang lưu trực tiếp `List<string>` (`text[]` PostgreSQL 16). [Worklog](./docs/worklogs/2026-12-04_CATALOG-SCHEMA-REFACTOR_AI_product-branch-1n-and-drop-price-history.md)
 - Thu gọn NCC về hồ sơ, bỏ bảng và cột cấu hình đã ngừng sử dụng qua migration riêng. [Worklog](./docs/worklogs/2026-12-03_SUPPLIER-CLEANUP_AI_remove-obsolete-supplier-configuration.md)
 - Bổ sung dữ liệu demo Pro từ danh mục sẵn có cho cấu hình nhà cung cấp, ma trận đặt hàng, đơn mua, phiếu nhập và tồn theo lô. [Worklog](./docs/worklogs/2026-11-30_DEMO-SEED_AI_purchase-matrix-and-receipts.md)
 - Cho phép `Branches.Address` nhận giá trị `null`/rỗng khi tạo và cập nhật chi nhánh, đồng thời đồng bộ validate độ dài cột DB (`BranchCode` <= 30, `Name` 2–150, `Address` <= 255, `Phone` <= 20, `Email` <= 150, `ManagerName` <= 150) cho cả `CreateBranchAsync` và `UpdateBranchAsync`. [Worklog](./docs/worklogs/2026-11-29_BRANCH-VALIDATION_AI_allow-nullable-address-and-sync-db-length-validation.md)

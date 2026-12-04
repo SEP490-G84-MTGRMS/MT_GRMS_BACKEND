@@ -287,19 +287,14 @@ public class ProductionService : IProductionService
             product.UpdatedAt = now;
         }
 
-        var branchProductExists = await _context.BranchProducts
-            .AnyAsync(bp => bp.TenantId == tenantId && bp.BranchId == branch.Id && bp.ProductId == product.Id && !bp.IsDeleted, cancellationToken);
-        if (!branchProductExists)
+        if (product.BranchId == Guid.Empty)
         {
-            await _context.BranchProducts.AddAsync(new BranchProduct
-            {
-                Id = Guid.NewGuid(),
-                TenantId = tenantId,
-                BranchId = branch.Id,
-                ProductId = product.Id,
-                Status = "Active",
-                CreatedAt = now
-            }, cancellationToken);
+            product.BranchId = branch.Id;
+        }
+        if (product.Status != Domain.Enums.ProductStatus.Active)
+        {
+            product.Status = Domain.Enums.ProductStatus.Active;
+            product.UpdatedAt = now;
         }
 
         var datePart = BusinessDateResolver.ToLocal(now).ToString("yyyyMMdd");

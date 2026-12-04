@@ -1,6 +1,7 @@
 using System.ComponentModel.DataAnnotations;
 using System.ComponentModel.DataAnnotations.Schema;
 using MT_GRMS.Domain.Common;
+using MT_GRMS.Domain.Entities.Catalog;
 
 namespace MT_GRMS.Domain.Entities.SaaS;
 
@@ -66,4 +67,6 @@ public class Branch : ITenantEntity
     // Navigation
     [ForeignKey(nameof(TenantId))]
     public Tenant? Tenant { get; set; }
+
+    public ICollection<Product> Products { get; set; } = new List<Product>();
 }

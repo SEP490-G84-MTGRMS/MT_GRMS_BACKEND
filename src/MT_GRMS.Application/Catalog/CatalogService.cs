@@ -14,7 +14,6 @@ public class CatalogService : ICatalogService
     private const decimal MaxAllowedPrice = 1_000_000_000m;
     private readonly IProductRepository _productRepository;
     private readonly ICategoryRepository _categoryRepository;
-    private readonly IProductPriceHistoryRepository? _priceHistoryRepository;
     private readonly IUnitOfWork _unitOfWork;
     private readonly ITenantContext _tenantContext;
     private readonly ICloudinaryService? _cloudinaryService;
@@ -23,22 +22,11 @@ public class CatalogService : ICatalogService
         IProductRepository productRepository,
         ICategoryRepository categoryRepository,
         IUnitOfWork unitOfWork,
-        ITenantContext tenantContext)
-        : this(productRepository, categoryRepository, null, unitOfWork, tenantContext, null)
-    {
-    }
-
-    public CatalogService(
-        IProductRepository productRepository,
-        ICategoryRepository categoryRepository,
-        IProductPriceHistoryRepository? priceHistoryRepository,
-        IUnitOfWork unitOfWork,
         ITenantContext tenantContext,
         ICloudinaryService? cloudinaryService = null)
     {
         _productRepository = productRepository;
         _categoryRepository = categoryRepository;
-        _priceHistoryRepository = priceHistoryRepository;
         _unitOfWork = unitOfWork;
         _tenantContext = tenantContext;
         _cloudinaryService = cloudinaryService;
@@ -47,10 +35,9 @@ public class CatalogService : ICatalogService
     private static ProductResponse MapToResponse(
         Product p,
         bool canViewCostPrice = true,
-        bool hasOrders = false,
-        BranchProduct? branchOverride = null)
+        bool hasOrders = false)
     {
-        var imageUrls = p.ImageUrls != null && p.ImageUrls.Any() ? p.ImageUrls : new List<string>();
+        var imageUrls = p.ImageUrls is { Count: > 0 } ? p.ImageUrls : new List<string>();
         var avatar = imageUrls.FirstOrDefault();
 
         var activeUnits = p.Units?.Where(u => !u.IsDeleted).ToList() ?? new List<ProductUnit>();
@@ -61,8 +48,8 @@ public class CatalogService : ICatalogService
             : (baseUnitEntity?.IsPurchaseUnit ?? !activeUnits.Any(u => !u.IsBaseUnit && u.IsPurchaseUnit));
         var purchaseUnitName = purchaseUnitEntity?.UnitName ?? p.BaseUnit;
 
-        var effectiveSellingPrice = branchOverride?.SellingPriceOverride ?? p.SellingPrice;
-        var effectiveStatus = !string.IsNullOrWhiteSpace(branchOverride?.Status) ? branchOverride!.Status : p.Status.ToString();
+        var effectiveSellingPrice = p.GetBaseSellingPrice();
+        var effectiveStatus = p.Status.ToString();
 
         var unitPrices = new List<ProductUnitResponse>
         {
@@ -114,7 +101,7 @@ public class CatalogService : ICatalogService
                 c.ComponentProduct?.BaseUnit ?? "Cái",
                 c.Quantity,
                 c.ComponentProduct?.CostPrice ?? 0m,
-                c.ComponentProduct?.SellingPrice ?? 0m))
+                c.ComponentProduct?.GetBaseSellingPrice() ?? 0m))
             .ToList();
 
         return new ProductResponse(
@@ -149,7 +136,8 @@ public class CatalogService : ICatalogService
             p.SellRawByWeight,
             p.NearExpiryThresholdDays,
             p.IsRawMaterial,
-            comboComponents
+            comboComponents,
+            p.BranchId
         );
     }
 
@@ -159,15 +147,8 @@ public class CatalogService : ICatalogService
         var canSeeCost = CanViewCostPrice();
         var itemIds = items.Select(x => x.Id).ToList();
         var productIdsWithOrders = await _productRepository.GetProductIdsWithOrdersAsync(itemIds, cancellationToken) ?? new HashSet<Guid>();
-        var branchProductMap = filter.BranchId.HasValue && filter.BranchId.Value != Guid.Empty
-            ? (await _productRepository.GetBranchProductMapAsync(filter.BranchId.Value, itemIds, cancellationToken)) ?? new Dictionary<Guid, BranchProduct>()
-            : new Dictionary<Guid, BranchProduct>();
 
-        var dtos = items.Select(p =>
-        {
-            branchProductMap.TryGetValue(p.Id, out var branchOverride);
-            return MapToResponse(p, canSeeCost, productIdsWithOrders.Contains(p.Id), branchOverride);
-        }).ToList();
+        var dtos = items.Select(p => MapToResponse(p, canSeeCost, productIdsWithOrders.Contains(p.Id))).ToList();
 
         return new PagedResult<ProductResponse>
         {
@@ -346,6 +327,7 @@ public class CatalogService : ICatalogService
         {
             Id = Guid.NewGuid(),
             TenantId = _tenantContext.CurrentTenantId,
+            BranchId = request.BranchId ?? _tenantContext.CurrentBranchId ?? Guid.Empty,
             Name = trimmedName,
             CategoryId = request.CategoryId,
             Category = category,
@@ -355,7 +337,6 @@ public class CatalogService : ICatalogService
             CostPrice = hasComponents && (!request.CostPrice.HasValue || request.CostPrice.Value <= 0)
                 ? computedBomCost
                 : request.CostPrice,
-            SellingPrice = request.SellingPrice,
             MinStock = request.MinStock,
             MaxStock = request.MaxStock,
             VatRate = request.VatRate,
@@ -369,7 +350,6 @@ public class CatalogService : ICatalogService
             IsRawMaterial = request.IsRawMaterial,
             SellRawByWeight = request.SellRawByWeight,
             IsFavorite = request.IsFavorite,
-            IsActive = true,
             TaxCategory = string.IsNullOrWhiteSpace(request.TaxCategory) ? "STANDARD_1PCT" : request.TaxCategory.Trim().ToUpperInvariant(),
             EligibleForVatReduction = request.EligibleForVatReduction
         };
@@ -384,7 +364,7 @@ public class CatalogService : ICatalogService
             product.Id,
             product.BaseUnit,
             1.00m,
-            product.SellingPrice,
+            request.SellingPrice,
             null,
             isBaseUnit: true,
             isPurchaseUnit: request.IsBaseUnitPurchaseUnit)
@@ -393,7 +373,6 @@ public class CatalogService : ICatalogService
         });
 
         await _productRepository.AddAsync(product, cancellationToken);
-        await _productRepository.EnsureBranchProductsForActiveBranchesAsync(product, cancellationToken);
         await _unitOfWork.SaveChangesAsync(cancellationToken);
 
         var reloaded = await _productRepository.GetByIdWithCategoryAsync(product.Id, cancellationToken);
@@ -507,42 +486,6 @@ public class CatalogService : ICatalogService
             product.Barcode = null;
         }
 
-        var oldPrice = product.SellingPrice;
-        var newPrice = request.SellingPrice;
-        if (oldPrice != newPrice)
-        {
-            var costSnapshot = request.CostPrice ?? product.CostPrice;
-            var isBelowCost = costSnapshot.HasValue && newPrice < costSnapshot.Value;
-            var history = new ProductPriceHistory
-            {
-                Id = Guid.NewGuid(),
-                TenantId = _tenantContext.CurrentTenantId,
-                ProductId = product.Id,
-                ProductUnitId = product.Units.FirstOrDefault(u => u.IsBaseUnit && !u.IsDeleted)?.Id,
-                BranchId = null,
-                PriceScope = "MASTER",
-                PriceType = "SELLING_PRICE",
-                OldPrice = oldPrice,
-                NewPrice = newPrice,
-                CostPriceSnapshot = costSnapshot,
-                IsBelowCost = isBelowCost,
-                ManagerApprovedBy = null,
-                ManagerApprovalReason = null,
-                ChangedByUserId = !string.IsNullOrWhiteSpace(_tenantContext.CurrentRawUserId)
-                    ? _tenantContext.CurrentRawUserId
-                    : (_tenantContext.CurrentUserId != Guid.Empty ? _tenantContext.CurrentUserId.ToString() : "SYSTEM"),
-                ChangedByUserName = !string.IsNullOrWhiteSpace(_tenantContext.CurrentUserName)
-                    ? _tenantContext.CurrentUserName
-                    : (!string.IsNullOrEmpty(_tenantContext.CurrentRole) ? _tenantContext.CurrentRole : "Quản lý"),
-                Reason = isBelowCost ? "Điều chỉnh giá bán (Dưới giá vốn)" : "Điều chỉnh giá bán",
-                CreatedAt = DateTime.UtcNow
-            };
-            if (_priceHistoryRepository != null)
-            {
-                await _priceHistoryRepository.AddAsync(history, cancellationToken);
-            }
-        }
-
         product.Name = trimmedName;
         product.CategoryId = request.CategoryId;
         product.Category = category;
@@ -555,7 +498,6 @@ public class CatalogService : ICatalogService
         }
 
         product.CostPrice = request.CostPrice;
-        product.SellingPrice = request.SellingPrice;
         product.MinStock = nextMinStock;
         product.MaxStock = nextMaxStock;
         product.VatRate = request.VatRate;
@@ -593,13 +535,13 @@ public class CatalogService : ICatalogService
             }
         }
 
-        if (product.Units != null && product.Units.Any())
+        if (product.Units != null)
         {
             var baseUnitEntity = product.Units.FirstOrDefault(u => !u.IsDeleted && u.IsBaseUnit);
             if (baseUnitEntity != null)
             {
                 baseUnitEntity.UnitName = product.BaseUnit;
-                baseUnitEntity.Price = product.SellingPrice;
+                baseUnitEntity.Price = request.SellingPrice;
                 baseUnitEntity.ConversionRate = 1.00m;
                 if (request.IsBaseUnitPurchaseUnit.HasValue)
                 {
@@ -613,20 +555,21 @@ public class CatalogService : ICatalogService
                     }
                 }
             }
-            else if (request.IsBaseUnitPurchaseUnit.HasValue)
+            else
             {
+                var isPurchase = request.IsBaseUnitPurchaseUnit ?? !product.Units.Any(u => !u.IsDeleted && u.IsPurchaseUnit);
                 product.Units.Add(new ProductUnit(
                     product.Id,
                     product.BaseUnit,
                     1.00m,
-                    product.SellingPrice,
+                    request.SellingPrice,
                     null,
                     isBaseUnit: true,
-                    isPurchaseUnit: request.IsBaseUnitPurchaseUnit.Value)
+                    isPurchaseUnit: isPurchase)
                 {
                     TenantId = _tenantContext.CurrentTenantId
                 });
-                if (request.IsBaseUnitPurchaseUnit.Value)
+                if (isPurchase)
                 {
                     foreach (var otherUnit in product.Units.Where(u => !u.IsDeleted && !u.IsBaseUnit && u.IsPurchaseUnit))
                     {
@@ -634,20 +577,6 @@ public class CatalogService : ICatalogService
                     }
                 }
             }
-        }
-        else if (request.IsBaseUnitPurchaseUnit.HasValue && product.Units != null)
-        {
-            product.Units.Add(new ProductUnit(
-                product.Id,
-                product.BaseUnit,
-                1.00m,
-                product.SellingPrice,
-                null,
-                isBaseUnit: true,
-                isPurchaseUnit: request.IsBaseUnitPurchaseUnit.Value)
-            {
-                TenantId = _tenantContext.CurrentTenantId
-            });
         }
 
         if (request.ImageUrls != null)
@@ -762,64 +691,6 @@ public class CatalogService : ICatalogService
         var itemIds = items.Select(x => x.Id).ToList();
         var productIdsWithOrders = await _productRepository.GetProductIdsWithOrdersAsync(itemIds, cancellationToken);
         return items.Select(p => MapToResponse(p, canSeeCost, productIdsWithOrders.Contains(p.Id))).ToList();
-    }
-
-    public async Task<PagedResult<ProductPriceHistoryDto>> GetPriceHistoryAsync(Guid productId, ProductPriceHistoryQuery query, CancellationToken cancellationToken = default)
-    {
-        if (productId == Guid.Empty)
-            throw new ArgumentException("Mã sản phẩm không hợp lệ.", nameof(productId));
-        ArgumentNullException.ThrowIfNull(query);
-
-        query.Page = Math.Max(1, query.Page);
-        query.PageSize = Math.Clamp(query.PageSize, 1, 100);
-        query.SearchTerm = string.IsNullOrWhiteSpace(query.SearchTerm) ? null : query.SearchTerm.Trim();
-        if (query.SearchTerm?.Length > 100)
-            throw new ArgumentException("Từ khóa tìm kiếm không được vượt quá 100 ký tự.", nameof(query.SearchTerm));
-
-        query.PriceScope = string.IsNullOrWhiteSpace(query.PriceScope)
-            ? null
-            : query.PriceScope.Trim().ToUpperInvariant();
-        if (query.PriceScope is not null and not "MASTER" and not "BRANCH")
-            throw new ArgumentException("Phạm vi giá chỉ nhận MASTER hoặc BRANCH.", nameof(query.PriceScope));
-        if (query.BranchId == Guid.Empty)
-            query.BranchId = null;
-        if (query.ProductUnitId == Guid.Empty)
-            query.ProductUnitId = null;
-        if (query.FromDate.HasValue && query.ToDate.HasValue && query.FromDate > query.ToDate)
-            throw new ArgumentException("Ngày bắt đầu không được sau ngày kết thúc.");
-
-        if (_priceHistoryRepository == null)
-            return new PagedResult<ProductPriceHistoryDto> { Page = query.Page, PageSize = query.PageSize };
-
-        var (items, totalCount) = await _priceHistoryRepository.GetPagedByProductIdAsync(productId, query, cancellationToken);
-        var dtos = items.Select(h => new ProductPriceHistoryDto(
-            h.Id,
-            h.ProductId,
-            h.BranchId,
-            h.Branch?.Name,
-            h.ProductUnitId,
-            h.ProductUnit?.UnitName,
-            h.PriceScope,
-            h.PriceType,
-            h.OldPrice,
-            h.NewPrice,
-            h.CostPriceSnapshot,
-            h.IsBelowCost,
-            h.ManagerApprovedBy,
-            h.ManagerApprovalReason,
-            h.ChangedByUserId,
-            h.ChangedByUserName,
-            h.Reason,
-            DateTime.SpecifyKind(h.CreatedAt, DateTimeKind.Utc)
-        )).ToList();
-
-        return new PagedResult<ProductPriceHistoryDto>
-        {
-            Items = dtos,
-            Page = query.Page,
-            PageSize = query.PageSize,
-            TotalItems = totalCount
-        };
     }
 
     private bool CanViewCostPrice()
