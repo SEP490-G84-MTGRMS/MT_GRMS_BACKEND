@@ -49,8 +49,7 @@ public static class DbInitializer
         await context.Database.ExecuteSqlRawAsync(Migrations.AddBranchConversionRulesAndNotifications.UpSql);
         await context.Database.ExecuteSqlRawAsync(Migrations.ScheduleFefoDiscounts.UpSql);
         await context.Database.ExecuteSqlRawAsync(Migrations.RemoveGoodsReceiptFreight.UpSql);
-        await context.Database.ExecuteSqlRawAsync(Migrations.AddProductImageUrlsJson.UpSql);
-        await context.Database.ExecuteSqlRawAsync(Migrations.AddBranchProductProcessedPrice.UpSql);
+        await EnsureBranchProductsSchemaAsync(context, logger);
         await context.Database.ExecuteSqlRawAsync(@"DROP TABLE IF EXISTS ""TenantMedia"";");
         await context.Database.ExecuteSqlRawAsync(@"DROP TABLE IF EXISTS ""MasterProductUnits""; DROP TABLE IF EXISTS ""MasterProducts"";");
         await context.Database.ExecuteSqlRawAsync(@"
@@ -285,12 +284,25 @@ CREATE UNIQUE INDEX IF NOT EXISTS ""IX_OutboxMessages_TenantId_IdempotencyKey""
             await context.Database.ExecuteSqlRawAsync(@"
                 ALTER TABLE IF EXISTS ""Products"" ADD COLUMN IF NOT EXISTS ""BranchID"" uuid NULL;
                 ALTER TABLE IF EXISTS ""Products"" ADD COLUMN IF NOT EXISTS ""ImageUrls"" text[] NOT NULL DEFAULT ARRAY[]::text[];
-                ALTER TABLE IF EXISTS ""Products"" DROP COLUMN IF EXISTS ""ImageUrlsJson"";
-                ALTER TABLE IF EXISTS ""Products"" DROP COLUMN IF EXISTS ""ImageUrl"";
-                ALTER TABLE IF EXISTS ""Products"" DROP COLUMN IF EXISTS ""SellingPrice"";
 
                 DO $$
                 BEGIN
+                    IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'Products' AND column_name = 'ImageUrl') THEN
+                        UPDATE ""Products""
+                        SET ""ImageUrls"" = ARRAY[""ImageUrl""]
+                        WHERE ""ImageUrl"" IS NOT NULL AND ""ImageUrl"" <> '' AND cardinality(""ImageUrls"") = 0;
+                    END IF;
+
+                    IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'Products' AND column_name = 'SellingPrice') THEN
+                        INSERT INTO ""ProductUnits"" (""UnitID"", ""TenantId"", ""ProductID"", ""UnitName"", ""ConversionRate"", ""Price"", ""Barcode"", ""IsBaseUnit"", ""IsPurchaseUnit"", ""CreatedAt"", ""IsDeleted"")
+                        SELECT gen_random_uuid(), p.""TenantID"", p.""ProductID"", COALESCE(NULLIF(p.""BaseUnit"", ''), 'Cái'), 1.00, COALESCE(p.""SellingPrice"", 0.00), p.""Barcode"", true, true, CURRENT_TIMESTAMP, false
+                        FROM ""Products"" p
+                        WHERE NOT EXISTS (
+                            SELECT 1 FROM ""ProductUnits"" u
+                            WHERE u.""ProductID"" = p.""ProductID"" AND u.""IsBaseUnit"" = true AND u.""IsDeleted"" = false
+                        );
+                    END IF;
+
                     IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'BranchProducts') THEN
                         UPDATE ""Products"" p
                         SET ""BranchID"" = bp.""BranchId""
@@ -312,7 +324,16 @@ CREATE UNIQUE INDEX IF NOT EXISTS ""IX_OutboxMessages_TenantId_IdempotencyKey""
                         ORDER BY ""TenantID"", ""IsHeadquarter"" DESC, ""CreatedAt"" ASC
                     ) b
                     WHERE p.""TenantID"" = b.""TenantID"" AND p.""BranchID"" IS NULL;
+
+                    UPDATE ""Products""
+                    SET ""BranchID"" = '00000000-0000-0000-0000-000000000000'::uuid
+                    WHERE ""BranchID"" IS NULL;
                 END $$;
+
+                ALTER TABLE IF EXISTS ""Products"" ALTER COLUMN ""BranchID"" SET NOT NULL;
+                ALTER TABLE IF EXISTS ""Products"" DROP COLUMN IF EXISTS ""ImageUrlsJson"";
+                ALTER TABLE IF EXISTS ""Products"" DROP COLUMN IF EXISTS ""ImageUrl"";
+                ALTER TABLE IF EXISTS ""Products"" DROP COLUMN IF EXISTS ""SellingPrice"";
 
                 DROP TABLE IF EXISTS ""BranchProductUnitPrices"" CASCADE;
                 DROP TABLE IF EXISTS ""BranchProducts"" CASCADE;
