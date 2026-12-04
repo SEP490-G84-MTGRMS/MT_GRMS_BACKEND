@@ -151,7 +151,7 @@ public class SchedulesController : BaseApiController
     }
 
     /// <summary>
-    /// Đặt lịch lặp lại cho nhân viên (khi không có ngày kết thúc: tự động tạo lịch đến hết tháng hiện tại và tháng sau; khi có ngày kết thúc: tạo lịch đến ngày chỉ định)
+    /// Đặt lịch lặp lại cho nhân viên đến ngày kết thúc chỉ định
     /// </summary>
     [Authorize(Roles = SystemRoles.OwnerOrAdmin)]
     [HttpPost("recurring")]

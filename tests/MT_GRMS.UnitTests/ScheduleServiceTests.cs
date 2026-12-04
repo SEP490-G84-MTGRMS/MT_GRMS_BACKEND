@@ -574,7 +574,7 @@ public class ScheduleServiceTests
     }
 
     [Fact]
-    public async Task CreateRecurringAsync_ShouldGenerateUntilEndOfNextMonth_WhenNoEndDateSpecified()
+    public async Task CreateRecurringAsync_ShouldThrow_WhenEndDateMissing()
     {
         // Arrange
         var scheduleRepo = new FakeScheduleRepository();
@@ -589,7 +589,7 @@ public class ScheduleServiceTests
 
         var service = new ScheduleService(scheduleRepo, employeeRepo, shiftConfigRepo, uow, tenantContext);
 
-        var startDate = new DateTime(2026, 11, 6); // Tháng 11/2026 -> hết tháng sau là 31/12/2026
+        var startDate = new DateTime(2026, 11, 6);
 
         var request = new CreateRecurringScheduleRequest(
             emp.Id,
@@ -597,18 +597,12 @@ public class ScheduleServiceTests
             startDate,
             HasEndDate: false,
             EndDate: null,
-            RepeatDays: new[] { "CN" } // Lặp Chủ nhật
+            RepeatDays: new[] { "CN" }
         );
 
-        // Act
-        var result = await service.CreateRecurringAsync(request);
-
-        // Assert: Các ca phải được tạo đến hết tháng 12/2026 (31/12/2026)
-        Assert.NotEmpty(result);
-        var maxWorkDate = result.Max(s => s.WorkDate);
-        Assert.True(maxWorkDate <= new DateTime(2026, 12, 31));
-        Assert.True(maxWorkDate >= new DateTime(2026, 12, 25)); // Ca Chủ nhật cuối cùng trong tháng 12/2026
-        Assert.All(result, s => Assert.True(s.WorkDate <= new DateTime(2026, 12, 31)));
+        // Act & Assert
+        var ex = await Assert.ThrowsAsync<BusinessException>(() => service.CreateRecurringAsync(request));
+        Assert.Equal("END_DATE_REQUIRED", ex.ErrorCode);
     }
 
     [Fact]

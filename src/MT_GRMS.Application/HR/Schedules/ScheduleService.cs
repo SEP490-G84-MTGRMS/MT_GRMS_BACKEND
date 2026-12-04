@@ -253,24 +253,16 @@ public class ScheduleService : IScheduleService
         CancellationToken cancellationToken = default)
     {
         var startDate = request.StartDate.Date;
-        DateTime targetEndDate;
 
-        if (request.HasEndDate && request.EndDate.HasValue)
+        if (!request.EndDate.HasValue)
         {
-            // Nếu input != null thì sẽ tạo lịch đến ngày = input
-            targetEndDate = request.EndDate.Value.Date;
-            if (targetEndDate < startDate)
-            {
-                throw new BusinessException("INVALID_DATE_RANGE", "Ngày kết thúc không được nhỏ hơn ngày bắt đầu.");
-            }
+            throw new BusinessException("END_DATE_REQUIRED", "Ngày kết thúc là bắt buộc khi đặt lịch lặp lại.");
         }
-        else
+
+        var targetEndDate = request.EndDate.Value.Date;
+        if (targetEndDate < startDate)
         {
-            // Nếu input bằng null thì sẽ tự động tạo lịch đến hết tháng hiện tại và tháng sau
-            var currentMonth = new DateTime(startDate.Year, startDate.Month, 1);
-            var nextMonth = currentMonth.AddMonths(1);
-            var daysInNextMonth = DateTime.DaysInMonth(nextMonth.Year, nextMonth.Month);
-            targetEndDate = new DateTime(nextMonth.Year, nextMonth.Month, daysInNextMonth);
+            throw new BusinessException("INVALID_DATE_RANGE", "Ngày kết thúc không được nhỏ hơn ngày bắt đầu.");
         }
 
         var repeatDays = ParseDaysOfWeek(request.RepeatDays);
@@ -316,8 +308,8 @@ public class ScheduleService : IScheduleService
         var batchRequest = new BatchCreateScheduleRequest(
             request.BranchId,
             scheduleItems,
-            request.HasEndDate,
-            request.EndDate
+            true,
+            targetEndDate
         );
 
         return await BatchCreateAsync(batchRequest, cancellationToken);
