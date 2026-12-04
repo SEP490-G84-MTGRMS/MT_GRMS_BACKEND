@@ -47,6 +47,41 @@ public record ProductResponse(
     public bool HasTransactions => HasOrders;
 }
 
+/// <summary>
+/// DTO danh sách sản phẩm dành cho Nhân viên / tra cứu chung (KHÔNG chứa Giá vốn CostPrice và Ghi chú nội bộ).
+/// </summary>
+public record StaffProductResponse(
+    Guid Id,
+    string ProductCode,
+    string? Barcode,
+    string Name,
+    Guid CategoryId,
+    string CategoryName,
+    string BaseUnit,
+    decimal SellingPrice,
+    decimal MinStock,
+    decimal MaxStock,
+    decimal VatRate,
+    string ProductType,
+    string Status,
+    string? ImageUrl,
+    string? Description,
+    bool HasBatches,
+    bool IsFavorite,
+    DateTime CreatedAt,
+    DateTime? UpdatedAt,
+    List<string>? ImageUrls = null,
+    string TaxCategory = "STANDARD_1PCT",
+    bool EligibleForVatReduction = false,
+    bool IsBaseUnitPurchaseUnit = true,
+    string? PurchaseUnit = null,
+    List<ProductUnitResponse>? UnitPrices = null,
+    bool SellRawByWeight = true,
+    int? NearExpiryThresholdDays = null,
+    bool IsRawMaterial = false,
+    Guid BranchId = default
+);
+
 [method: JsonConstructor]
 public record ProductCreateRequest(
     string Name,

@@ -141,16 +141,115 @@ public class CatalogService : ICatalogService
         );
     }
 
+    private static StaffProductResponse MapToStaffResponse(Product p)
+    {
+        var imageUrls = p.ImageUrls is { Count: > 0 } ? p.ImageUrls : new List<string>();
+        var avatar = imageUrls.FirstOrDefault();
+
+        var activeUnits = p.Units?.Where(u => !u.IsDeleted).ToList() ?? new List<ProductUnit>();
+        var purchaseUnitEntity = activeUnits.FirstOrDefault(u => u.IsPurchaseUnit);
+        var baseUnitEntity = activeUnits.FirstOrDefault(u => u.IsBaseUnit);
+        var isBaseUnitPurchaseUnit = purchaseUnitEntity != null
+            ? purchaseUnitEntity.IsBaseUnit
+            : (baseUnitEntity?.IsPurchaseUnit ?? !activeUnits.Any(u => !u.IsBaseUnit && u.IsPurchaseUnit));
+        var purchaseUnitName = purchaseUnitEntity?.UnitName ?? p.BaseUnit;
+
+        var effectiveSellingPrice = p.GetBaseSellingPrice();
+
+        var unitPrices = new List<ProductUnitResponse>
+        {
+            new()
+            {
+                Id = baseUnitEntity?.Id ?? Guid.Empty,
+                ProductId = p.Id,
+                UnitName = p.BaseUnit,
+                ConversionRate = 1.00m,
+                Price = effectiveSellingPrice,
+                Barcode = p.Barcode,
+                IsBaseUnit = true,
+                IsPurchaseUnit = isBaseUnitPurchaseUnit,
+                CreatedAt = p.CreatedAt,
+                UpdatedAt = p.UpdatedAt
+            }
+        };
+
+        if (activeUnits.Count > 0)
+        {
+            unitPrices.AddRange(activeUnits
+                .Where(u => !u.IsBaseUnit)
+                .OrderBy(u => u.ConversionRate)
+                .ThenBy(u => u.UnitName)
+                .Select(u => new ProductUnitResponse
+                {
+                    Id = u.Id,
+                    ProductId = u.ProductId,
+                    UnitName = u.UnitName,
+                    ConversionRate = u.ConversionRate,
+                    Price = u.Price,
+                    Barcode = u.Barcode,
+                    IsBaseUnit = false,
+                    IsPurchaseUnit = u.IsPurchaseUnit,
+                    CreatedAt = u.CreatedAt,
+                    UpdatedAt = u.UpdatedAt
+                }));
+        }
+
+        return new StaffProductResponse(
+            p.Id,
+            p.ProductCode,
+            p.Barcode,
+            p.Name,
+            p.CategoryId,
+            p.Category?.Name ?? "Chưa phân loại",
+            p.BaseUnit,
+            effectiveSellingPrice,
+            p.MinStock,
+            p.MaxStock,
+            p.VatRate,
+            p.ProductType,
+            p.Status.ToString(),
+            avatar,
+            p.Description,
+            p.HasBatches,
+            p.IsFavorite,
+            p.CreatedAt,
+            p.UpdatedAt,
+            imageUrls,
+            p.TaxCategory ?? "STANDARD_1PCT",
+            p.EligibleForVatReduction,
+            isBaseUnitPurchaseUnit,
+            purchaseUnitName,
+            unitPrices,
+            p.SellRawByWeight,
+            p.NearExpiryThresholdDays,
+            p.IsRawMaterial,
+            p.BranchId
+        );
+    }
+
     public async Task<PagedResult<ProductResponse>> GetProductsPagedAsync(ProductQueryFilter filter, CancellationToken cancellationToken = default)
     {
         var (items, totalCount) = await _productRepository.GetPagedListAsync(filter, cancellationToken);
-        var canSeeCost = CanViewCostPrice();
         var itemIds = items.Select(x => x.Id).ToList();
         var productIdsWithOrders = await _productRepository.GetProductIdsWithOrdersAsync(itemIds, cancellationToken) ?? new HashSet<Guid>();
 
-        var dtos = items.Select(p => MapToResponse(p, canSeeCost, productIdsWithOrders.Contains(p.Id))).ToList();
+        var dtos = items.Select(p => MapToResponse(p, canViewCostPrice: true, productIdsWithOrders.Contains(p.Id))).ToList();
 
         return new PagedResult<ProductResponse>
+        {
+            Items = dtos,
+            Page = Math.Max(1, filter.PageIndex),
+            PageSize = Math.Clamp(filter.PageSize, 1, 100),
+            TotalItems = totalCount
+        };
+    }
+
+    public async Task<PagedResult<StaffProductResponse>> GetStaffProductsPagedAsync(ProductQueryFilter filter, CancellationToken cancellationToken = default)
+    {
+        var (items, totalCount) = await _productRepository.GetPagedListAsync(filter, cancellationToken);
+        var dtos = items.Select(MapToStaffResponse).ToList();
+
+        return new PagedResult<StaffProductResponse>
         {
             Items = dtos,
             Page = Math.Max(1, filter.PageIndex),

@@ -34,10 +34,21 @@ public class ProductsController : BaseApiController
     }
 
     /// <summary>
-    /// Lấy danh sách sản phẩm có phân trang, tìm kiếm đa tiêu chí và lọc theo danh mục
+    /// Lấy danh sách sản phẩm dành cho Nhân viên / tra cứu chung (KHÔNG trả Giá vốn & Ghi chú nội bộ)
     /// </summary>
     [HttpGet]
     public async Task<IActionResult> GetProducts([FromQuery] ProductQueryFilter filter, CancellationToken cancellationToken)
+    {
+        var result = await _catalogService.GetStaffProductsPagedAsync(filter, cancellationToken);
+        return Ok(ApiResponse<PagedResult<StaffProductResponse>>.Ok(result));
+    }
+
+    /// <summary>
+    /// Lấy danh sách sản phẩm đầy đủ (kèm Giá vốn, Ghi chú nội bộ) dành riêng cho Chủ cửa hàng / Quản lý
+    /// </summary>
+    [HttpGet("manage")]
+    [Authorize(Roles = SystemRoles.StoreOwnerOrAdmin)]
+    public async Task<IActionResult> GetManageProducts([FromQuery] ProductQueryFilter filter, CancellationToken cancellationToken)
     {
         var result = await _catalogService.GetProductsPagedAsync(filter, cancellationToken);
         return Ok(ApiResponse<PagedResult<ProductResponse>>.Ok(result));
