@@ -750,6 +750,96 @@ public class CatalogService : ICatalogService
                     }
                 }
             }
+
+            // Đồng bộ danh sách đơn vị quy đổi trong 1 transaction khi request.Units được truyền lên
+            if (request.Units != null)
+            {
+                var requestedUnits = request.Units
+                    .Where(u => !string.IsNullOrWhiteSpace(u.UnitName))
+                    .ToList();
+
+                var keepIds = requestedUnits
+                    .Where(u => u.Id.HasValue && u.Id.Value != Guid.Empty)
+                    .Select(u => u.Id!.Value)
+                    .ToHashSet();
+
+                // 1. Soft-delete các đơn vị quy đổi không còn trong danh sách
+                foreach (var existing in product.Units.Where(u => !u.IsDeleted && !u.IsBaseUnit && !keepIds.Contains(u.Id)))
+                {
+                    existing.IsDeleted = true;
+                    existing.UpdatedAt = DateTime.UtcNow;
+                }
+
+                // 2. Validate & cập nhật hoặc thêm mới từng đơn vị quy đổi
+                var seenUnitNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { product.BaseUnit };
+                var seenBarcodes = new HashSet<string>(StringComparer.Ordinal);
+                if (!string.IsNullOrWhiteSpace(product.Barcode))
+                {
+                    seenBarcodes.Add(product.Barcode);
+                }
+
+                foreach (var u in requestedUnits)
+                {
+                    var uName = u.UnitName.Trim();
+                    if (uName.Length > 30)
+                    {
+                        throw new ArgumentException($"Tên đơn vị tính '{uName}' không được vượt quá 30 ký tự.");
+                    }
+                    if (!seenUnitNames.Add(uName))
+                    {
+                        throw new ArgumentException($"Đơn vị tính '{uName}' bị trùng lặp.");
+                    }
+                    if (u.ConversionRate <= 0 || u.ConversionRate > 100_000m)
+                    {
+                        throw new ArgumentException($"Tỷ lệ quy đổi của '{uName}' phải lớn hơn 0 và không vượt quá 100.000.");
+                    }
+                    if (u.Price <= 0 || u.Price > MaxAllowedPrice)
+                    {
+                        throw new ArgumentException($"Giá bán của đơn vị '{uName}' phải lớn hơn 0 và không vượt quá 1.000.000.000 đ.");
+                    }
+
+                    var uBarcode = string.IsNullOrWhiteSpace(u.Barcode) ? null : u.Barcode.Trim();
+                    if (!string.IsNullOrWhiteSpace(uBarcode))
+                    {
+                        if (uBarcode.Length > 50 || uBarcode.Any(char.IsWhiteSpace))
+                        {
+                            throw new ArgumentException($"Mã vạch đơn vị '{uName}' không hợp lệ.");
+                        }
+                        if (!seenBarcodes.Add(uBarcode) || await _productRepository.ExistsByBarcodeAsync(uBarcode, product.Id, cancellationToken))
+                        {
+                            throw new BusinessException("PRODUCT_BARCODE_EXISTS", $"Mã vạch '{uBarcode}' đã tồn tại trong hệ thống.");
+                        }
+                    }
+
+                    var existingUnit = u.Id.HasValue
+                        ? product.Units.FirstOrDefault(x => !x.IsDeleted && !x.IsBaseUnit && x.Id == u.Id.Value)
+                        : null;
+
+                    if (existingUnit != null)
+                    {
+                        existingUnit.UnitName = uName;
+                        existingUnit.ConversionRate = u.ConversionRate;
+                        existingUnit.Price = u.Price;
+                        existingUnit.Barcode = uBarcode;
+                        existingUnit.IsPurchaseUnit = u.IsPurchaseUnit;
+                        existingUnit.UpdatedAt = DateTime.UtcNow;
+                    }
+                    else
+                    {
+                        product.Units.Add(new ProductUnit(
+                            product.Id,
+                            uName,
+                            u.ConversionRate,
+                            u.Price,
+                            uBarcode,
+                            isBaseUnit: false,
+                            isPurchaseUnit: u.IsPurchaseUnit)
+                        {
+                            TenantId = _tenantContext.CurrentTenantId
+                        });
+                    }
+                }
+            }
         }
 
         if (request.ImageUrls != null)
@@ -844,6 +934,71 @@ public class CatalogService : ICatalogService
 
         await _productRepository.DeleteWithUnitsAsync(product, cancellationToken);
         await _unitOfWork.SaveChangesAsync(cancellationToken);
+    }
+
+    public async Task<int> BulkUpdateStatusAsync(IReadOnlyList<Guid> productIds, string status, CancellationToken cancellationToken = default)
+    {
+        if (productIds == null || productIds.Count == 0)
+        {
+            return 0;
+        }
+
+        var normalizedStatus = string.Equals(status?.Trim(), "Discontinued", StringComparison.OrdinalIgnoreCase)
+            ? nameof(ProductStatus.Inactive)
+            : status?.Trim();
+
+        if (!Enum.TryParse<ProductStatus>(normalizedStatus, true, out var targetStatus))
+        {
+            throw new ArgumentException("Trạng thái sản phẩm không hợp lệ (chỉ chấp nhận Active, Inactive, Discontinued).");
+        }
+
+        var distinctIds = productIds.Distinct().ToList();
+        var updatedCount = 0;
+
+        foreach (var id in distinctIds)
+        {
+            var product = await _productRepository.GetByIdAsync(id, cancellationToken);
+            if (product == null) continue;
+            product.Status = targetStatus;
+            product.UpdatedAt = DateTime.UtcNow;
+            _productRepository.Update(product);
+            updatedCount++;
+        }
+
+        if (updatedCount > 0)
+        {
+            await _unitOfWork.SaveChangesAsync(cancellationToken);
+        }
+
+        return updatedCount;
+    }
+
+    public async Task<int> BulkDeleteProductsAsync(IReadOnlyList<Guid> productIds, CancellationToken cancellationToken = default)
+    {
+        if (productIds == null || productIds.Count == 0)
+        {
+            return 0;
+        }
+
+        var distinctIds = productIds.Distinct().ToList();
+        var idsWithOrders = await _productRepository.GetProductIdsWithOrdersAsync(distinctIds, cancellationToken);
+        var deletedCount = 0;
+
+        foreach (var id in distinctIds)
+        {
+            if (idsWithOrders.Contains(id)) continue;
+            var product = await _productRepository.GetByIdAsync(id, cancellationToken);
+            if (product == null) continue;
+            await _productRepository.DeleteWithUnitsAsync(product, cancellationToken);
+            deletedCount++;
+        }
+
+        if (deletedCount > 0)
+        {
+            await _unitOfWork.SaveChangesAsync(cancellationToken);
+        }
+
+        return deletedCount;
     }
 
     public async Task<ProductResponse?> GetByBarcodeAsync(string barcode, CancellationToken cancellationToken = default)

@@ -185,6 +185,35 @@ public class ProductsController : BaseApiController
     }
 
     /// <summary>
+    /// Đổi trạng thái 1 hoặc nhiều sản phẩm trong 1 request
+    /// </summary>
+    [HttpPatch("status")]
+    [Authorize(Roles = SystemRoles.StoreOwner)]
+    public async Task<IActionResult> BulkUpdateStatus([FromBody] BulkUpdateProductStatusRequest request, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var updatedCount = await _catalogService.BulkUpdateStatusAsync(request.ProductIds, request.Status, cancellationToken);
+            return Ok(ApiResponse<object>.Ok(new { updatedCount }, $"Đã cập nhật trạng thái cho {updatedCount} sản phẩm."));
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(ApiResponse<object>.Fail("BAD_REQUEST", ex.Message));
+        }
+    }
+
+    /// <summary>
+    /// Xóa mềm nhiều sản phẩm trong 1 request (tự bỏ qua sản phẩm đã có đơn hàng)
+    /// </summary>
+    [HttpPost("bulk-delete")]
+    [Authorize(Roles = SystemRoles.StoreOwner)]
+    public async Task<IActionResult> BulkDelete([FromBody] BulkDeleteProductsRequest request, CancellationToken cancellationToken)
+    {
+        var deletedCount = await _catalogService.BulkDeleteProductsAsync(request.ProductIds, cancellationToken);
+        return Ok(ApiResponse<object>.Ok(new { deletedCount }, $"Đã xóa {deletedCount} sản phẩm."));
+    }
+
+    /// <summary>
     /// Xuất danh mục hàng hóa ra file Excel (.xlsx) theo bộ lọc hiện tại (kèm ĐVT quy đổi & sheet NhomHang tham chiếu)
     /// </summary>
     [HttpGet("export-excel")]

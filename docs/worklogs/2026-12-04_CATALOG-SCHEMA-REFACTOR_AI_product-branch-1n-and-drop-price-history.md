@@ -33,3 +33,12 @@
 
 ## 4. Ghi chú cho Lead
 - Một số file unit test cũ trong `tests/MT_GRMS.UnitTests` (`BranchProductManagementTests.cs`, `CatalogServiceTests.cs`, `PosOrderServiceTests.cs`) vẫn còn test các hành vi cũ của `BranchProduct` / `ProductPriceHistory` cần dọn hoặc viết lại theo luồng `Product.BranchId` nếu chạy full suite `MT_GRMS.UnitTests`.
+
+## Cập nhật bổ sung — Chuyển toàn bộ logic Product List sang Backend & xóa Master-assign cũ
+
+- **Backend**:
+  - `ProductDtos.cs`: thêm `ProductUpdateRequest.Units` (`List<ProductUnitUpdateItem>`), `BulkUpdateProductStatusRequest`, `BulkDeleteProductsRequest`, và `ProductQueryFilter.SortBy` / `SortDir`.
+  - `CatalogService.cs`: đồng bộ thêm/sửa/xóa `ProductUnits` trong 1 transaction ngay trong `UpdateProductAsync`; thêm `BulkUpdateStatusAsync` và `BulkDeleteProductsAsync`.
+  - `ProductsController.cs`: thêm `PATCH /api/products/status` và `POST /api/products/bulk-delete`.
+  - `ProductRepository.cs`: hỗ trợ sắp xếp toàn bộ tập dữ liệu theo `SortBy` + `SortDir` trước khi phân trang.
+  - `BranchesController.cs`: xóa 3 endpoint Master-assign không còn sử dụng (`GetAssignableProducts`, `AssignProducts`, `RemoveProduct`).

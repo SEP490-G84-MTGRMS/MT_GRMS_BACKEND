@@ -152,7 +152,8 @@ public record ProductUpdateRequest(
     int? NearExpiryThresholdDays = null,
     bool IsRawMaterial = false,
     List<ComboComponentDto>? ComboComponents = null,
-    string? ProductType = null
+    string? ProductType = null,
+    List<ProductUnitUpdateItem>? Units = null
 );
 
 public record ProductUnitCreateItem(
@@ -161,6 +162,24 @@ public record ProductUnitCreateItem(
     decimal Price,
     string? Barcode = null,
     bool IsPurchaseUnit = false
+);
+
+public record ProductUnitUpdateItem(
+    Guid? Id,
+    string UnitName,
+    decimal ConversionRate,
+    decimal Price,
+    string? Barcode = null,
+    bool IsPurchaseUnit = false
+);
+
+public record BulkUpdateProductStatusRequest(
+    List<Guid> ProductIds,
+    string Status
+);
+
+public record BulkDeleteProductsRequest(
+    List<Guid> ProductIds
 );
 
 public record ComboComponentDto(
@@ -184,6 +203,8 @@ public class ProductQueryFilter
     public Guid? CategoryId { get; set; }
     public List<Guid>? CategoryIds { get; set; }
     public string? Status { get; set; }
+    public string? SortBy { get; set; }
+    public string? SortDir { get; set; }
     public int PageIndex { get; set; } = 1;
     public int PageSize { get; set; } = 20;
 }
