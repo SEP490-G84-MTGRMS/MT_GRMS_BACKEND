@@ -95,6 +95,10 @@ public class DeepBranchCoverageSuite6Tests
         var tenantContext = new FakeTenantContext();
         var uow = new FakeUnitOfWork();
         var supplierRepoMock = new Mock<ISupplierRepository>();
+        supplierRepoMock.Setup(r => r.GetAllLedgersForSupplierAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Array.Empty<SupplierDebtHistory>());
+        supplierRepoMock.Setup(r => r.GetConfirmedGrnDueDatesByCodesAsync(It.IsAny<Guid>(), It.IsAny<IEnumerable<string>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new Dictionary<string, DateTime?>());
 
         var service = new SupplierService(supplierRepoMock.Object, uow, tenantContext);
 

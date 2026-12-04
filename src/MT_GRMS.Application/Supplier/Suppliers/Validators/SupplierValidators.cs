@@ -1,3 +1,4 @@
+using MT_GRMS.Domain.Common;
 using FluentValidation;
 using MT_GRMS.Application.Suppliers.Dtos;
 using MT_GRMS.Domain.Enums;
@@ -6,27 +7,41 @@ namespace MT_GRMS.Application.Suppliers.Validators;
 
 public class CreateSupplierCommandValidator : AbstractValidator<CreateSupplierCommand>
 {
+    /// <summary>Khai báo các điều kiện hợp lệ cho dữ liệu thêm mới NCC.</summary>
     public CreateSupplierCommandValidator()
     {
+        RuleFor(x => x.BranchId).NotEmpty().WithMessage("Vui lòng chọn chi nhánh cho nhà cung cấp.");
+        RuleFor(x => x.TradeName).MaximumLength(255);
+
         RuleFor(x => x.Name)
             .NotEmpty().WithMessage("Tên nhà cung cấp không được để trống.")
             .Must(x => !string.IsNullOrWhiteSpace(x)).WithMessage("Tên nhà cung cấp không được chỉ chứa khoảng trắng.")
             .MaximumLength(200).WithMessage("Tên nhà cung cấp tối đa 200 ký tự.");
 
+        RuleFor(x => x.Code).MaximumLength(50);
+        RuleFor(x => x.ContactPerson).MaximumLength(150);
+        RuleFor(x => x.Address).MaximumLength(300);
+        RuleFor(x => x.Notes).MaximumLength(500);
+        RuleFor(x => x.BankName).MaximumLength(100);
+        RuleFor(x => x.BankAccountNumber).MaximumLength(50);
+        RuleFor(x => x.BankAccountHolder).MaximumLength(150);
+
         RuleFor(x => x.Phone)
             .NotEmpty().WithMessage("Số điện thoại không được để trống.")
             .Must(x => !string.IsNullOrWhiteSpace(x)).WithMessage("Số điện thoại không được chỉ chứa khoảng trắng.")
-            .Matches(@"^[0-9+\-\s().]{8,20}$").WithMessage("Số điện thoại không đúng định dạng (8-20 ký tự số).")
-            .MaximumLength(20).WithMessage("Số điện thoại tối đa 20 ký tự.");
+            .Must(VietnamPhoneNumber.IsValid).WithMessage(VietnamPhoneNumber.ErrorMessage);
 
         RuleFor(x => x.Status)
             .IsInEnum().WithMessage("Trạng thái nhà cung cấp không hợp lệ.");
 
+        // Email không bắt buộc; kiểm tra giá trị đã bỏ khoảng trắng giống dữ liệu được lưu.
         RuleFor(x => x.Email)
-            .NotEmpty().WithMessage("Email không được để trống.")
-            .Must(x => !string.IsNullOrWhiteSpace(x)).WithMessage("Email không được chỉ chứa khoảng trắng.")
-            .EmailAddress().WithMessage("Địa chỉ email không hợp lệ.")
-            .MaximumLength(150).WithMessage("Email tối đa 150 ký tự.");
+            .Cascade(CascadeMode.Stop)
+            .Must(email => string.IsNullOrWhiteSpace(email) || email.Trim().Length <= 150)
+            .WithMessage("Email tối đa 150 ký tự.")
+            .Must(email => string.IsNullOrWhiteSpace(email) ||
+                System.Text.RegularExpressions.Regex.IsMatch(email.Trim(), @"^[^\s@]+@[^\s@]+\.[^\s@]+$"))
+            .WithMessage("Địa chỉ email không hợp lệ.");
 
         When(x => !string.IsNullOrWhiteSpace(x.TaxCode), () =>
         {
@@ -35,16 +50,13 @@ public class CreateSupplierCommandValidator : AbstractValidator<CreateSupplierCo
                 .MaximumLength(50).WithMessage("Mã số thuế tối đa 50 ký tự.");
         });
 
-        RuleFor(x => x.PaymentTermDays)
-            .GreaterThanOrEqualTo(0).WithMessage("Hạn thanh toán nợ phải lớn hơn hoặc bằng 0.");
 
-        RuleFor(x => x.CreditLimit)
-            .GreaterThanOrEqualTo(0).WithMessage("Hạn mức nợ phải lớn hơn hoặc bằng 0.");
     }
 }
 
 public class UpdateBasicSupplierCommandValidator : AbstractValidator<UpdateBasicSupplierCommand>
 {
+    /// <summary>Khai báo các điều kiện hợp lệ khi sửa thông tin cơ bản NCC.</summary>
     public UpdateBasicSupplierCommandValidator()
     {
         RuleFor(x => x.Name)
@@ -55,8 +67,7 @@ public class UpdateBasicSupplierCommandValidator : AbstractValidator<UpdateBasic
         RuleFor(x => x.Phone)
             .NotEmpty().WithMessage("Số điện thoại không được để trống.")
             .Must(x => !string.IsNullOrWhiteSpace(x)).WithMessage("Số điện thoại không được chỉ chứa khoảng trắng.")
-            .Matches(@"^[0-9+\-\s().]{8,20}$").WithMessage("Số điện thoại không đúng định dạng (8-20 ký tự số).")
-            .MaximumLength(20).WithMessage("Số điện thoại tối đa 20 ký tự.");
+            .Must(VietnamPhoneNumber.IsValid).WithMessage(VietnamPhoneNumber.ErrorMessage);
 
         RuleFor(x => x.Status)
             .IsInEnum().WithMessage("Trạng thái nhà cung cấp không hợp lệ.");
@@ -80,11 +91,14 @@ public class UpdateBasicSupplierCommandValidator : AbstractValidator<UpdateBasic
                 .MaximumLength(300).WithMessage("Địa chỉ không vượt quá 300 ký tự.");
         });
 
+        // Email không bắt buộc; kiểm tra giá trị đã bỏ khoảng trắng giống dữ liệu được lưu.
         RuleFor(x => x.Email)
-            .NotEmpty().WithMessage("Email không được để trống.")
-            .Must(x => !string.IsNullOrWhiteSpace(x)).WithMessage("Email không được chỉ chứa khoảng trắng.")
-            .EmailAddress().WithMessage("Địa chỉ email không hợp lệ.")
-            .MaximumLength(150).WithMessage("Email tối đa 150 ký tự.");
+            .Cascade(CascadeMode.Stop)
+            .Must(email => string.IsNullOrWhiteSpace(email) || email.Trim().Length <= 150)
+            .WithMessage("Email tối đa 150 ký tự.")
+            .Must(email => string.IsNullOrWhiteSpace(email) ||
+                System.Text.RegularExpressions.Regex.IsMatch(email.Trim(), @"^[^\s@]+@[^\s@]+\.[^\s@]+$"))
+            .WithMessage("Địa chỉ email không hợp lệ.");
 
         When(x => !string.IsNullOrWhiteSpace(x.Notes), () =>
         {
@@ -96,6 +110,7 @@ public class UpdateBasicSupplierCommandValidator : AbstractValidator<UpdateBasic
 
 public class UpdateSupplierBankCommandValidator : AbstractValidator<UpdateSupplierBankCommand>
 {
+    /// <summary>Kiểm tra bộ thông tin ngân hàng: nếu có nhập thì các trường liên quan phải đầy đủ và hợp lệ.</summary>
     public UpdateSupplierBankCommandValidator()
     {
         When(x => !string.IsNullOrWhiteSpace(x.BankName) || !string.IsNullOrWhiteSpace(x.BankAccountNumber) || !string.IsNullOrWhiteSpace(x.BankAccountHolder), () =>
@@ -118,6 +133,7 @@ public class UpdateSupplierBankCommandValidator : AbstractValidator<UpdateSuppli
 
 public class UpdateSupplierVatCommandValidator : AbstractValidator<UpdateSupplierVatCommand>
 {
+    /// <summary>Kiểm tra bộ thông tin hóa đơn VAT khi người dùng nhập dữ liệu hóa đơn.</summary>
     public UpdateSupplierVatCommandValidator()
     {
         When(x => !string.IsNullOrWhiteSpace(x.CompanyName) || !string.IsNullOrWhiteSpace(x.TaxCode) || !string.IsNullOrWhiteSpace(x.InvoiceAddress), () =>
@@ -141,6 +157,7 @@ public class UpdateSupplierVatCommandValidator : AbstractValidator<UpdateSupplie
 
 public class UpdateSupplierCommandValidator : AbstractValidator<UpdateSupplierCommand>
 {
+    /// <summary>Kiểm tra dữ liệu của API cập nhật đầy đủ NCC.</summary>
     public UpdateSupplierCommandValidator()
     {
         RuleFor(x => x.Name)
@@ -151,7 +168,7 @@ public class UpdateSupplierCommandValidator : AbstractValidator<UpdateSupplierCo
         RuleFor(x => x.Phone)
             .NotEmpty().WithMessage("Số điện thoại không được để trống.")
             .Must(x => !string.IsNullOrWhiteSpace(x)).WithMessage("Số điện thoại không được chỉ chứa khoảng trắng.")
-            .MaximumLength(20).WithMessage("Số điện thoại tối đa 20 ký tự.");
+            .Must(VietnamPhoneNumber.IsValid).WithMessage(VietnamPhoneNumber.ErrorMessage);
 
         When(x => x.Status.HasValue, () =>
         {
@@ -159,17 +176,16 @@ public class UpdateSupplierCommandValidator : AbstractValidator<UpdateSupplierCo
                 .IsInEnum().WithMessage("Trạng thái nhà cung cấp không hợp lệ.");
         });
 
+        // Email không bắt buộc; kiểm tra giá trị đã bỏ khoảng trắng giống dữ liệu được lưu.
         RuleFor(x => x.Email)
-            .NotEmpty().WithMessage("Email không được để trống.")
-            .Must(x => !string.IsNullOrWhiteSpace(x)).WithMessage("Email không được chỉ chứa khoảng trắng.")
-            .EmailAddress().WithMessage("Địa chỉ email không hợp lệ.")
-            .MaximumLength(150).WithMessage("Email tối đa 150 ký tự.");
+            .Cascade(CascadeMode.Stop)
+            .Must(email => string.IsNullOrWhiteSpace(email) || email.Trim().Length <= 150)
+            .WithMessage("Email tối đa 150 ký tự.")
+            .Must(email => string.IsNullOrWhiteSpace(email) ||
+                System.Text.RegularExpressions.Regex.IsMatch(email.Trim(), @"^[^\s@]+@[^\s@]+\.[^\s@]+$"))
+            .WithMessage("Địa chỉ email không hợp lệ.");
 
-        RuleFor(x => x.PaymentTermDays)
-            .GreaterThanOrEqualTo(0).WithMessage("Hạn thanh toán nợ phải lớn hơn hoặc bằng 0.");
 
-        RuleFor(x => x.CreditLimit)
-            .GreaterThanOrEqualTo(0).WithMessage("Hạn mức nợ phải lớn hơn hoặc bằng 0.");
     }
 }
 
@@ -177,6 +193,7 @@ public class RecordAPTransactionCommandValidator : AbstractValidator<RecordAPTra
 {
     private static readonly string[] AllowedPaymentMethods = ["CASH", "BANK_TRANSFER", "OTHER"];
 
+    /// <summary>Kiểm tra tiền, chiều giao dịch, chứng từ và quỹ nguồn khớp hình thức thanh toán.</summary>
     public RecordAPTransactionCommandValidator()
     {
         RuleFor(x => x.SupplierId)
@@ -240,3 +257,17 @@ public class RecordAPTransactionCommandValidator : AbstractValidator<RecordAPTra
     }
 }
 
+
+public class SupplierQueryFilterValidator : AbstractValidator<SupplierQueryFilter>
+{
+    /// <summary>Kiểm tra phân trang, enum và từ chối các bộ lọc sản phẩm/danh mục chưa được hỗ trợ.</summary>
+    public SupplierQueryFilterValidator()
+    {
+        RuleFor(x => x.PageIndex).GreaterThanOrEqualTo(1);
+        RuleFor(x => x.PageSize).InclusiveBetween(1, 100);
+        RuleFor(x => x.Status).IsInEnum().When(x => x.Status.HasValue);
+        RuleFor(x => x).Must(x => x.CategoryId == null && string.IsNullOrWhiteSpace(x.Category)
+            && (x.ProductIds == null || x.ProductIds.Count == 0))
+            .WithMessage("Danh sách nhà cung cấp không hỗ trợ lọc theo sản phẩm hoặc danh mục.");
+    }
+}
