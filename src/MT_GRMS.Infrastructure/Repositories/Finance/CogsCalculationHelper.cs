@@ -73,9 +73,7 @@ internal static class CogsCalculationHelper
     /// </summary>
     public static decimal GetReceiptLineQuantity(GoodsReceiptDetail line)
     {
-        return line.AcceptedQty > 0m
-            ? line.AcceptedQty
-            : line.DeliveredQty;
+        return line.AcceptedQty;
     }
 
     /// <summary>
@@ -103,13 +101,24 @@ internal static class CogsCalculationHelper
 
     /// <summary>
     /// Calculates the actual landed purchase cost of a goods receipt line for a direct-tax
-    /// household business: LineAmount - DiscountAllocated + VatAllocated.
+    /// household business, preferring PurchaseUnitCost (net of receipt discount/VAT) when set.
     /// </summary>
     public static decimal CalculateNetReceiptLineCost(GoodsReceiptDetail line)
     {
         var qty = GetReceiptLineQuantity(line);
+        if (line.PurchaseUnitCost > 0m && qty > 0m)
+        {
+            return Math.Max(0m, line.PurchaseUnitCost * qty);
+        }
+
         var grossLineAmt = line.LineAmount > 0m ? line.LineAmount : (line.UnitPrice * qty);
-        return Math.Max(0m, grossLineAmt - line.DiscountAllocated + line.VatAllocated);
+        if (line.GoodsReceipt is { SubTotal: > 0m } gr && (gr.DiscountAmount != 0m || gr.VatAmount != 0m))
+        {
+            var ratio = grossLineAmt / gr.SubTotal;
+            return Math.Max(0m, grossLineAmt - (gr.DiscountAmount * ratio) + (gr.VatAmount * ratio));
+        }
+
+        return Math.Max(0m, grossLineAmt);
     }
 
     /// <summary>

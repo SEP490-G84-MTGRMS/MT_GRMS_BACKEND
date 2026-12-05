@@ -72,7 +72,14 @@ BEGIN
         ALTER TABLE ""ProductionOrderComponents"" RENAME TO ""ProductionOrderDetails"";
     END IF;
 END $$;
-ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""GoodsReceiptId"" uuid NULL;");
+ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""GoodsReceiptId"" uuid NULL;
+ALTER TABLE IF EXISTS ""GoodsReceipts"" DROP COLUMN IF EXISTS ""RejectedByUserId"";
+ALTER TABLE IF EXISTS ""GoodsReceipts"" DROP COLUMN IF EXISTS ""RejectedAtUtc"";
+ALTER TABLE IF EXISTS ""GoodsReceipts"" DROP COLUMN IF EXISTS ""RejectionReason"";
+ALTER TABLE IF EXISTS ""GoodsReceiptDetails"" DROP COLUMN IF EXISTS ""DeliveredQty"";
+ALTER TABLE IF EXISTS ""GoodsReceiptDetails"" DROP COLUMN IF EXISTS ""DiscountAllocated"";
+ALTER TABLE IF EXISTS ""GoodsReceiptDetails"" DROP COLUMN IF EXISTS ""VatAllocated"";
+ALTER TABLE IF EXISTS ""GoodsReceiptDetails"" DROP COLUMN IF EXISTS ""QualityStatus"";");
 
         await EnsureMissingModelSchemaAsync(context, logger);
         await SyncMissingColumnsAsync(context, logger);
@@ -831,6 +838,13 @@ ON ""HouseholdTaxSnapshots"" (
 
         await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""OrderDetails"" DROP COLUMN IF EXISTS ""VatDiscountAmount"";", logger);
         await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""GoodsReceipts"" DROP COLUMN IF EXISTS ""AttachmentUrlsJson"";", logger);
+        await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""GoodsReceipts"" DROP COLUMN IF EXISTS ""RejectedByUserId"";", logger);
+        await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""GoodsReceipts"" DROP COLUMN IF EXISTS ""RejectedAtUtc"";", logger);
+        await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""GoodsReceipts"" DROP COLUMN IF EXISTS ""RejectionReason"";", logger);
+        await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""GoodsReceiptDetails"" DROP COLUMN IF EXISTS ""DeliveredQty"";", logger);
+        await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""GoodsReceiptDetails"" DROP COLUMN IF EXISTS ""DiscountAllocated"";", logger);
+        await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""GoodsReceiptDetails"" DROP COLUMN IF EXISTS ""VatAllocated"";", logger);
+        await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""GoodsReceiptDetails"" DROP COLUMN IF EXISTS ""QualityStatus"";", logger);
         await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""FinanceAccounts"" DROP COLUMN IF EXISTS ""ManagerUserId"";", logger);
         await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""WalletTransactions"" DROP COLUMN IF EXISTS ""TopupDetails"";", logger);
         await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""OutboxMessages"" DROP COLUMN IF EXISTS ""LockedUntilUtc"";", logger);
@@ -2248,7 +2262,6 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
                     UnitId = carton.Id,
                     UnitName = carton.UnitName,
                     ConversionRate = carton.ConversionRate,
-                    DeliveredQty = qty,
                     AcceptedQty = qty,
                     UnitPrice = cartonCost,
                     LineAmount = lineAmount,

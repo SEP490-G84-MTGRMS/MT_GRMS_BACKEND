@@ -6,8 +6,6 @@ using Moq;
 using MT_GRMS.Application.Batches;
 using MT_GRMS.Application.Batches.Dtos;
 using MT_GRMS.Application.Common;
-using MT_GRMS.Application.GoodsReceipts;
-using MT_GRMS.Application.GoodsReceipts.Dtos;
 using MT_GRMS.Application.Inventory;
 using MT_GRMS.Application.Inventory.Dtos;
 using MT_GRMS.Domain.Entities.Inventory;
@@ -103,22 +101,5 @@ public class BranchScopeRbacTests
         var ex = await Assert.ThrowsAsync<BusinessException>(() =>
             svc.GetPagedStockSummaryAsync(new InventoryFilterQuery { BranchId = BranchB }));
         Assert.Equal("FORBIDDEN", ex.ErrorCode);
-    }
-
-    [Fact]
-    public async Task GoodsReceipt_EmployeeScopedToOwnBranch()
-    {
-        var grnRepo = new Mock<IGoodsReceiptRepository>();
-        GoodsReceiptFilterQuery? capturedGrn = null;
-        grnRepo.Setup(r => r.GetPagedAsync("tenant-01", It.IsAny<GoodsReceiptFilterQuery>(), It.IsAny<CancellationToken>()))
-            .Callback<string, GoodsReceiptFilterQuery, CancellationToken>((_, q, _) => capturedGrn = q)
-            .ReturnsAsync(new PagedResult<GoodsReceiptDto>());
-
-        var ctx = new StubTenantContext { CurrentRole = "CASHIER", CurrentBranchId = BranchA };
-        var grnSvc = new GoodsReceiptService(grnRepo.Object, ctx);
-        await grnSvc.GetGoodsReceiptsAsync(new GoodsReceiptFilterQuery { BranchId = null });
-        Assert.Equal(BranchA, capturedGrn!.BranchId);
-        await Assert.ThrowsAsync<BusinessException>(() =>
-            grnSvc.GetGoodsReceiptsAsync(new GoodsReceiptFilterQuery { BranchId = BranchB }));
     }
 }

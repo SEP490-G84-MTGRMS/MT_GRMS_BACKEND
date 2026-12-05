@@ -33,9 +33,6 @@ public class GoodsReceiptDetail : ITenantEntity
     public decimal ConversionRate { get; set; } = 1.0000m;
 
     [Column(TypeName = "decimal(18,3)")]
-    public decimal DeliveredQty { get; set; } = 0.000m;
-
-    [Column(TypeName = "decimal(18,3)")]
     public decimal AcceptedQty { get; set; } = 0.000m;
 
     [Column(TypeName = "decimal(18,2)")]
@@ -51,16 +48,7 @@ public class GoodsReceiptDetail : ITenantEntity
     public DateTime? ExpiryDate { get; set; }
 
     [Column(TypeName = "decimal(18,2)")]
-    public decimal DiscountAllocated { get; set; } = 0.00m;
-
-    [Column(TypeName = "decimal(18,2)")]
-    public decimal VatAllocated { get; set; } = 0.00m;
-
-    [Column(TypeName = "decimal(18,2)")]
     public decimal PurchaseUnitCost { get; set; } = 0.00m;
-
-    [Required, MaxLength(30)]
-    public string QualityStatus { get; set; } = "ACCEPTED";
 
     public Guid? BranchStockId { get; set; }
 

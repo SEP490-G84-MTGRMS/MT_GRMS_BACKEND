@@ -14,8 +14,6 @@ using MT_GRMS.Application.PosOrders.Dtos;
 using PosShiftDtos = MT_GRMS.Application.PosShifts.Dtos;
 using MT_GRMS.Application.PosShifts;
 using MT_GRMS.Application.Promotions;
-using MT_GRMS.Application.GoodsReceipts;
-using MT_GRMS.Application.GoodsReceipts.Dtos;
 using MT_GRMS.Application.Stocktakes;
 using MT_GRMS.Application.Stocktakes.Dtos;
 using MT_GRMS.Application.Suppliers;

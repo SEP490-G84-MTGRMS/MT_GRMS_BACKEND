@@ -470,7 +470,6 @@ public class HouseholdTaxDatabaseIntegrationTests
                 new MT_GRMS.Domain.Entities.Supplier.GoodsReceiptDetail
                 {
                     AcceptedQty = 100,
-                    DeliveredQty = 100,
                     UnitPrice = 500_000m,
                     LineAmount = 50_000_000m
                 }

@@ -20,8 +20,6 @@ public class GoodsReceiptConfiguration : IEntityTypeConfiguration<GoodsReceipt>
         builder.Property(x => x.InvoiceNo).HasMaxLength(100);
         builder.Property(x => x.ReceiverUserId).HasMaxLength(50).IsRequired();
         builder.Property(x => x.ConfirmedByUserId).HasMaxLength(50);
-        builder.Property(x => x.RejectedByUserId).HasMaxLength(50);
-        builder.Property(x => x.RejectionReason).HasMaxLength(500);
         builder.Property(x => x.SubTotal).HasColumnType("decimal(18,2)").HasDefaultValue(0.00m);
         builder.Property(x => x.DiscountAmount).HasColumnType("decimal(18,2)").HasDefaultValue(0.00m);
         builder.Property(x => x.VatPercent).HasColumnType("decimal(5,2)").HasDefaultValue(0.00m);
@@ -53,12 +51,6 @@ public class GoodsReceiptConfiguration : IEntityTypeConfiguration<GoodsReceipt>
         builder.HasOne(x => x.ConfirmedByUser)
             .WithMany()
             .HasForeignKey(x => x.ConfirmedByUserId)
-            .IsRequired(false)
-            .OnDelete(DeleteBehavior.Restrict);
-
-        builder.HasOne(x => x.RejectedByUser)
-            .WithMany()
-            .HasForeignKey(x => x.RejectedByUserId)
             .IsRequired(false)
             .OnDelete(DeleteBehavior.Restrict);
     }

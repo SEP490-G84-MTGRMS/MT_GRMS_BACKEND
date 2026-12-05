@@ -39,14 +39,6 @@ public class GoodsReceipt : ITenantEntity
 
     public DateTime? ConfirmedAtUtc { get; set; }
 
-    [MaxLength(50)]
-    public string? RejectedByUserId { get; set; }
-
-    public DateTime? RejectedAtUtc { get; set; }
-
-    [MaxLength(500)]
-    public string? RejectionReason { get; set; }
-
     public decimal SubTotal { get; set; } = 0.00m;
     public decimal DiscountAmount { get; set; } = 0.00m;
     public decimal VatPercent { get; set; } = 0.00m;
@@ -81,9 +73,6 @@ public class GoodsReceipt : ITenantEntity
 
     [ForeignKey(nameof(ConfirmedByUserId))]
     public User? ConfirmedByUser { get; set; }
-
-    [ForeignKey(nameof(RejectedByUserId))]
-    public User? RejectedByUser { get; set; }
 
     public ICollection<GoodsReceiptDetail> Lines { get; set; } = new List<GoodsReceiptDetail>();
 }

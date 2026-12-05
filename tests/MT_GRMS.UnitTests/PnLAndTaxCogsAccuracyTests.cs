@@ -84,6 +84,9 @@ public class PnLAndTaxCogsAccuracyTests
             Code = "PN-CN1-01",
             Status = "COMPLETED",
             ReceivedAtUtc = now.AddDays(-2),
+            SubTotal = 2_000_000m,
+            DiscountAmount = 100_000m,
+            VatAmount = 190_000m,
             GrandTotal = 2_090_000m,
             Lines = new List<GoodsReceiptDetail>
             {
@@ -92,13 +95,10 @@ public class PnLAndTaxCogsAccuracyTests
                     Id = Guid.NewGuid(),
                     TenantId = tenant.CurrentTenantId,
                     ProductId = productId,
-                    DeliveredQty = 10m,
                     AcceptedQty = 10m,
                     UnitPrice = 200_000m,
                     LineAmount = 2_000_000m,
-                    DiscountAllocated = 100_000m,
-                    VatAllocated = 190_000m,
-                    PurchaseUnitCost = 200_000m
+                    PurchaseUnitCost = 209_000m
                 }
             }
         };
@@ -121,7 +121,6 @@ public class PnLAndTaxCogsAccuracyTests
                     Id = Guid.NewGuid(),
                     TenantId = tenant.CurrentTenantId,
                     ProductId = productId,
-                    DeliveredQty = 10m,
                     AcceptedQty = 10m,
                     UnitPrice = 500_000m,
                     LineAmount = 5_000_000m,
@@ -527,7 +526,7 @@ public class PnLAndTaxCogsAccuracyTests
             InvoiceNo = null,
             Lines = new List<GoodsReceiptDetail>
             {
-                new() { Id = Guid.NewGuid(), TenantId = tenant.CurrentTenantId, ProductId = prodId, AcceptedQty = 10m, DeliveredQty = 10m }
+                new() { Id = Guid.NewGuid(), TenantId = tenant.CurrentTenantId, ProductId = prodId, AcceptedQty = 10m }
             }
         };
 

@@ -209,12 +209,10 @@ public class EndToEndBusinessFlowIntegrationTests
                     ProductId = prodAId,
                     UnitName = "Chai",
                     ConversionRate = 1m,
-                    DeliveredQty = 100,
                     AcceptedQty = 100,
                     UnitPrice = 10_000m,
                     LineAmount = 1_000_000m,
                     PurchaseUnitCost = 10_000m,
-                    QualityStatus = "ACCEPTED",
                     CreatedAt = testTxDate
                 }
             }
