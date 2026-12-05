@@ -105,6 +105,7 @@ public static class DependencyInjection
         services.AddScoped<Application.Tax.ITaxExportService, Services.TaxExportService>();
         services.AddScoped<Application.Tax.ITaxPeriodLockGuard, Services.Tax.TaxPeriodLockGuard>();
         services.AddScoped<ISupplierRepository, SupplierRepository>();
+        services.AddScoped<Application.GoodsReceipts.IGoodsReceiptRepository, GoodsReceiptRepository>();
         services.AddScoped<IBranchRepository, BranchRepository>();
         services.AddScoped<IBranchProductRepository, BranchProductRepository>();
         services.AddScoped<MT_GRMS.Application.Stocktakes.IStocktakeRepository, StocktakeRepository>();

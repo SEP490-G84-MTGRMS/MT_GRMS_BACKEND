@@ -8,6 +8,7 @@ using MT_GRMS.Application.GoodsReceipts;
 using MT_GRMS.Application.GoodsReceipts.Dtos;
 using MT_GRMS.Domain.Entities.Catalog;
 using MT_GRMS.Domain.Entities.Inventory;
+using MT_GRMS.Domain.Entities.GoodsReceipts;
 using MT_GRMS.Domain.Entities.Supplier;
 using MT_GRMS.Infrastructure.Persistence;
 

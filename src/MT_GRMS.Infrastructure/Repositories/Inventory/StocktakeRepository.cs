@@ -1,3 +1,4 @@
+using MT_GRMS.Domain.Entities.GoodsReceipts;
 using System;
 using System.Collections.Generic;
 using System.Linq;

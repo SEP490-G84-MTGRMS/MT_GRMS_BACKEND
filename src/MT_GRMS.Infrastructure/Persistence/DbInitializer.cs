@@ -8,6 +8,7 @@ using MT_GRMS.Domain.Entities.Identity;
 using MT_GRMS.Domain.Entities.Inventory;
 using MT_GRMS.Domain.Entities.SaaS;
 using MT_GRMS.Domain.Entities.Sales;
+using MT_GRMS.Domain.Entities.GoodsReceipts;
 using MT_GRMS.Domain.Entities.Supplier;
 using MT_GRMS.Domain.Enums;
 using System.Text.Json;
@@ -48,7 +49,6 @@ public static class DbInitializer
         await ExecuteSqlSafeAsync(context, Migrations.AddTaxFilingConfirmations.UpSql, logger);
         await context.Database.ExecuteSqlRawAsync(Migrations.AddBranchConversionRulesAndNotifications.UpSql);
         await context.Database.ExecuteSqlRawAsync(Migrations.ScheduleFefoDiscounts.UpSql);
-        await context.Database.ExecuteSqlRawAsync(Migrations.RemoveGoodsReceiptFreight.UpSql);
         await EnsureBranchProductsSchemaAsync(context, logger);
         await context.Database.ExecuteSqlRawAsync(@"DROP TABLE IF EXISTS ""TenantMedia"";");
         await context.Database.ExecuteSqlRawAsync(@"DROP TABLE IF EXISTS ""MasterProductUnits""; DROP TABLE IF EXISTS ""MasterProducts"";");
@@ -73,7 +73,6 @@ BEGIN
     END IF;
 END $$;
 ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""GoodsReceiptId"" uuid NULL;");
-        await context.Database.ExecuteSqlRawAsync(Migrations.RefactorGoodsReceiptAndDetail.UpSql);
 
         await EnsureMissingModelSchemaAsync(context, logger);
         await SyncMissingColumnsAsync(context, logger);
@@ -711,11 +710,6 @@ CREATE UNIQUE INDEX IF NOT EXISTS ""IX_OutboxMessages_TenantId_IdempotencyKey""
 
         try
         {
-            // Bắt buộc: ADD IF NOT EXISTS không sửa cột nullable đã tồn tại trên DB cũ.
-            // Không dùng ExecuteSqlSafeAsync ở đây: lỗi chuẩn hóa phải dừng khởi động.
-            if (context.Database.IsNpgsql())
-                await context.Database.ExecuteSqlRawAsync(Migrations.NormalizeTaxPolicyJson.UpSql.Replace("{", "{{").Replace("}", "}}"));
-
             // 1. Bổ sung các cột Status, RevisionNumber, SupersededSnapshotId, RectificationReason nếu chưa có
             await ExecuteSqlSafeAsync(context, @"
                 ALTER TABLE IF EXISTS ""HouseholdTaxSnapshots"" ADD COLUMN IF NOT EXISTS ""Status"" integer NOT NULL DEFAULT 1;
@@ -831,7 +825,6 @@ ON ""HouseholdTaxSnapshots"" (
         await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""OrderDetails"" ADD COLUMN IF NOT EXISTS ""UnitName"" character varying(50);", logger);
 
         await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""OrderDetails"" DROP COLUMN IF EXISTS ""VatDiscountAmount"";", logger);
-        await ExecuteSqlSafeAsync(context, Migrations.RefactorGoodsReceiptAndDetail.UpSql, logger);
         await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""FinanceAccounts"" DROP COLUMN IF EXISTS ""ManagerUserId"";", logger);
         await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""WalletTransactions"" DROP COLUMN IF EXISTS ""TopupDetails"";", logger);
         await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""OutboxMessages"" DROP COLUMN IF EXISTS ""LockedUntilUtc"";", logger);
@@ -1435,7 +1428,6 @@ ON ""HouseholdTaxSnapshots"" (
                     await context.Database.ExecuteSqlRawAsync(Migrations.AddExpenseVoucherDueDate.UpSql);
                     await context.Database.ExecuteSqlRawAsync(Migrations.AddTaxFilingConfirmations.UpSql);
                     await context.Database.ExecuteSqlRawAsync(Migrations.AddBranchConversionRulesAndNotifications.UpSql);
-                    await context.Database.ExecuteSqlRawAsync(Migrations.RemoveGoodsReceiptFreight.UpSql);
                     await context.Database.ExecuteSqlRawAsync(Migrations.ScheduleFefoDiscounts.UpSql);
         await context.Database.ExecuteSqlRawAsync(@"DROP TABLE IF EXISTS ""TenantMedia"";");
         await context.Database.ExecuteSqlRawAsync(@"DROP TABLE IF EXISTS ""MasterProductUnits""; DROP TABLE IF EXISTS ""MasterProducts"";");
@@ -1460,7 +1452,6 @@ BEGIN
     END IF;
 END $$;
 ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""GoodsReceiptId"" uuid NULL;");
-                    await context.Database.ExecuteSqlRawAsync(Migrations.RefactorGoodsReceiptAndDetail.UpSql);
                 }
                 catch (Exception ex)
                 {

@@ -1,8 +1,8 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
-using MT_GRMS.Domain.Entities.Supplier;
+using MT_GRMS.Domain.Entities.GoodsReceipts;
 
-namespace MT_GRMS.Infrastructure.Persistence.Configurations.Supplier;
+namespace MT_GRMS.Infrastructure.Persistence.Configurations.GoodsReceipts;
 
 public class GoodsReceiptConfiguration : IEntityTypeConfiguration<GoodsReceipt>
 {

@@ -1,3 +1,4 @@
+using MT_GRMS.Domain.Entities.GoodsReceipts;
 using Microsoft.EntityFrameworkCore;
 using MT_GRMS.Application.Reports;
 using MT_GRMS.Domain.Entities.Sales;

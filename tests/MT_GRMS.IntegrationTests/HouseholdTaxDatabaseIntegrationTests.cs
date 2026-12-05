@@ -1,3 +1,4 @@
+using MT_GRMS.Domain.Entities.GoodsReceipts;
 using Microsoft.EntityFrameworkCore;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Application.Tax.Security;
@@ -456,7 +457,7 @@ public class HouseholdTaxDatabaseIntegrationTests
         };
         context.Suppliers.Add(supplier);
 
-        var grn = new MT_GRMS.Domain.Entities.Supplier.GoodsReceipt
+        var grn = new MT_GRMS.Domain.Entities.GoodsReceipts.GoodsReceipt
         {
             Code = "GRN-01",
             BranchId = branchId,
@@ -465,9 +466,9 @@ public class HouseholdTaxDatabaseIntegrationTests
             Status = "COMPLETED",
             GrandTotal = 50_000_000m,
             CreatedAt = new DateTime(2026, 1, 15, 8, 0, 0, DateTimeKind.Utc),
-            Lines = new List<MT_GRMS.Domain.Entities.Supplier.GoodsReceiptDetail>
+            Lines = new List<MT_GRMS.Domain.Entities.GoodsReceipts.GoodsReceiptDetail>
             {
-                new MT_GRMS.Domain.Entities.Supplier.GoodsReceiptDetail
+                new MT_GRMS.Domain.Entities.GoodsReceipts.GoodsReceiptDetail
                 {
                     ReceivedQty = 100,
                     UnitPrice = 500_000m,

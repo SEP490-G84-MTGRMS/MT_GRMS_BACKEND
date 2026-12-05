@@ -4,7 +4,7 @@ using MT_GRMS.Domain.Common;
 using MT_GRMS.Domain.Entities.Catalog;
 using MT_GRMS.Domain.Entities.Inventory;
 
-namespace MT_GRMS.Domain.Entities.Supplier;
+namespace MT_GRMS.Domain.Entities.GoodsReceipts;
 
 /// <summary>
 /// Bảng GoodsReceiptDetails (Chi tiết dòng hàng nhập kho trực tiếp).

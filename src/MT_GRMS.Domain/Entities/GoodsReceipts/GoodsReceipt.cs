@@ -4,7 +4,7 @@ using MT_GRMS.Domain.Common;
 using MT_GRMS.Domain.Entities.Identity;
 using MT_GRMS.Domain.Entities.SaaS;
 
-namespace MT_GRMS.Domain.Entities.Supplier;
+namespace MT_GRMS.Domain.Entities.GoodsReceipts;
 
 /// <summary>
 /// Bảng GoodsReceipts (Phiếu nhập kho trực tiếp từ Nhà cung cấp).
@@ -89,7 +89,7 @@ public class GoodsReceipt : ITenantEntity
     // Navigations
     /// <summary>Thông tin Nhà cung cấp của phiếu nhập.</summary>
     [ForeignKey(nameof(SupplierId))]
-    public Supplier? Supplier { get; set; }
+    public Supplier.Supplier? Supplier { get; set; }
 
     /// <summary>Thông tin Chi nhánh nhận hàng.</summary>
     [ForeignKey(nameof(BranchId))]

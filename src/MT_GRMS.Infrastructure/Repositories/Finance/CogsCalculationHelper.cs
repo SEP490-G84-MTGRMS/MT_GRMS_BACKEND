@@ -3,6 +3,7 @@ using System.Text.RegularExpressions;
 using MT_GRMS.Application.PosOrders.Dtos;
 using MT_GRMS.Domain.Entities.Catalog;
 using MT_GRMS.Domain.Entities.Sales;
+using MT_GRMS.Domain.Entities.GoodsReceipts;
 using MT_GRMS.Domain.Entities.Supplier;
 
 namespace MT_GRMS.Infrastructure.Repositories;
