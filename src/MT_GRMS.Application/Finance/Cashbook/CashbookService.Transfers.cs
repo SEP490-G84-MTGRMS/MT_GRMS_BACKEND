@@ -66,8 +66,8 @@ public partial class CashbookService
             await _unitOfWork.SaveChangesAsync(token);
             var creatorName = await ResolveCreatorDisplayNameAsync(payment, token);
             return new TransferFundResponse(
-                MapEntryResponse(payment, source, creatorName),
-                MapEntryResponse(receipt, destination, creatorName));
+                CashbookMapper.ToEntryResponse(payment, source, creatorName),
+                CashbookMapper.ToEntryResponse(receipt, destination, creatorName));
         }, ct);
     }
 
@@ -254,7 +254,7 @@ public partial class CashbookService
                     Category = CashMovementCategory.CASH_DEPOSIT,
                     Amount = request.Amount,
                     Reason = reason.Length > 500 ? reason[..500] : reason,
-                    CreatedByName = creatorName,
+                    CreatedByName = creatorName ?? string.Empty,
                     OccurredAtUtc = DateTime.UtcNow,
                     Status = CashMovementStatus.Recorded,
                     IsConfirmedByOwner = true,
@@ -266,8 +266,8 @@ public partial class CashbookService
             await _unitOfWork.SaveChangesAsync(token);
             return new DrawerTransferResponse(
                 operationId, purpose, request.BranchId, activeShift?.Id,
-                MapEntryResponse(payment, source, creatorName),
-                MapEntryResponse(receipt, destination, creatorName));
+                CashbookMapper.ToEntryResponse(payment, source, creatorName),
+                CashbookMapper.ToEntryResponse(receipt, destination, creatorName));
         }, ct);
     }
 

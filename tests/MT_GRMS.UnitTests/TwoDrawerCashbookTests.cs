@@ -349,12 +349,12 @@ public class TwoDrawerCashbookTests
 
         var service = CreateService(cashbookRepo, accountRepo, shiftRepo, tenant);
 
-        var cashSummary = await service.GetSummaryAsync(branchId, "CASH", d1.Date, d1.Date);
+        var cashSummary = await service.GetSummaryAsync(new CashbookSummaryQuery(branchId, "CASH", d1.Date, d1.Date));
         Assert.Equal(5_000_000m, cashSummary.TotalClosingBalance); // Safe 4M + Till 1M
         Assert.Equal(5_000_000m, cashSummary.TotalReceipts);       // Chuyển nội bộ 1M không cộng ảo vào Tổng thu
         Assert.Equal(0m, cashSummary.TotalPayments);
 
-        var bankSummary = await service.GetSummaryAsync(branchId, "BANK", d1.Date, d1.Date);
+        var bankSummary = await service.GetSummaryAsync(new CashbookSummaryQuery(branchId, "BANK", d1.Date, d1.Date));
         Assert.Equal(8_000_000m, bankSummary.TotalClosingBalance);
         Assert.Equal(0m, bankSummary.TotalReceipts);
         Assert.Equal(2_000_000m, bankSummary.TotalPayments);
@@ -466,7 +466,7 @@ public class TwoDrawerCashbookTests
 
         var service = CreateService(cashbookRepo, accountRepo, shiftRepo, tenant);
         var page = await service.GetEntriesPageAsync(
-            null, branchId, null, null, 1, 10, null, null, null, null, null, null, null, CancellationToken.None);
+            new CashbookEntryQuery(BranchId: branchId, Page: 1, PageSize: 10), CancellationToken.None);
 
         var item = Assert.Single(page.Items);
         Assert.Equal("Vietcombank - TK 0123456789", item.AccountName);

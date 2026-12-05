@@ -101,6 +101,52 @@ public record CashbookSummaryResponse(
 );
 
 /// <summary>
+/// Bộ tham số truy vấn danh sách bút toán Sổ quỹ (dùng chung cho Controller [FromQuery] và Service).
+/// </summary>
+public sealed record CashbookEntryQuery(
+    Guid? AccountId = null,
+    Guid? BranchId = null,
+    DateTime? FromDate = null,
+    DateTime? ToDate = null,
+    CashbookEntryType? EntryType = null,
+    string? SourceType = null,
+    string? Keyword = null,
+    int Page = 1,
+    int PageSize = 50,
+    string? Status = null,
+    string? Counterparty = null,
+    string? FundType = null,
+    string? AccountingMode = null
+);
+
+/// <summary>
+/// Bộ tham số truy vấn tổng hợp 4 chỉ số KPI Sổ quỹ (dùng chung cho Controller [FromQuery] và Service).
+/// </summary>
+public sealed record CashbookSummaryQuery(
+    Guid? BranchId = null,
+    string? FundType = null,
+    DateTime? FromDate = null,
+    DateTime? ToDate = null
+);
+
+/// <summary>
+/// Lớp cơ sở chung cho yêu cầu lập Phiếu thu / Phiếu chi thủ công (chỉ từ Két sắt Safe hoặc Ngân hàng Bank).
+/// </summary>
+public record CreateManualVoucherRequest(
+    Guid AccountId,
+    decimal Amount,
+    string Category,
+    string? Description,
+    string? ReferenceCode,
+    string CategoryCode,
+    bool IsTaxApplicable = false,
+    string? EntryCode = null,
+    DateTime? OccurredAtUtc = null,
+    string? CounterpartyType = null,
+    string? CounterpartyName = null
+);
+
+/// <summary>
 /// Request lập Phiếu thu thủ công (chỉ cho phép vào Két sắt Safe hoặc Ngân hàng Bank).
 /// </summary>
 public record CreateReceiptRequest(
@@ -115,7 +161,9 @@ public record CreateReceiptRequest(
     DateTime? OccurredAtUtc = null,
     string? CounterpartyType = null,
     string? CounterpartyName = null
-);
+) : CreateManualVoucherRequest(
+    AccountId, Amount, Category, Description, ReferenceCode, CategoryCode,
+    IsTaxApplicable, EntryCode, OccurredAtUtc, CounterpartyType, CounterpartyName);
 
 /// <summary>
 /// Request lập Phiếu chi thủ công (chi dịch vụ cố định, nộp thuế, chi khác từ Két sắt Safe hoặc Ngân hàng Bank).
@@ -132,7 +180,9 @@ public record CreatePaymentRequest(
     DateTime? OccurredAtUtc = null,
     string? CounterpartyType = null,
     string? CounterpartyName = null
-);
+) : CreateManualVoucherRequest(
+    AccountId, Amount, Category, Description, ReferenceCode, CategoryCode,
+    IsTaxApplicable, EntryCode, OccurredAtUtc, CounterpartyType, CounterpartyName);
 
 public record TransferFundRequest(
     Guid FromAccountId,

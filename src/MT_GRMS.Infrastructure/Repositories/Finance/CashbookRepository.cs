@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using MT_GRMS.Application.Cashbook;
+using MT_GRMS.Application.Common;
 using MT_GRMS.Domain.Entities.Finance;
 using MT_GRMS.Domain.Enums;
 using MT_GRMS.Infrastructure.Persistence;
@@ -11,8 +12,11 @@ namespace MT_GRMS.Infrastructure.Repositories;
 /// </summary>
 public class CashbookRepository : GenericRepository<CashbookEntry>, ICashbookRepository
 {
-    public CashbookRepository(AppDbContext context) : base(context)
+    private readonly ITenantContext? _tenantContext;
+
+    public CashbookRepository(AppDbContext context, ITenantContext? tenantContext = null) : base(context)
     {
+        _tenantContext = tenantContext;
     }
 
     /// <summary>
@@ -107,31 +111,61 @@ public class CashbookRepository : GenericRepository<CashbookEntry>, ICashbookRep
 
     /// <summary>
     /// Tra cứu hàng loạt tên người dùng từ bảng Users theo danh sách CreatedBy (Guid) để hiển thị người lập phiếu.
-    /// Dùng AsNoTracking và 1 truy vấn IN (...) để tránh N+1 query khi phân trang Sổ quỹ.
+    /// Hỗ trợ cả Users.Id dạng UUID chuẩn lẫn chuỗi định danh (VD: "demo-owner-pro" được băm qua TenantContext.ResolveDeterministicGuid).
+    /// Dùng AsNoTracking và truy vấn theo lô (IN ...) để tránh N+1 query khi phân trang Sổ quỹ.
     /// </summary>
     public async Task<Dictionary<Guid, string>> GetUserNamesByIdsAsync(IEnumerable<Guid> userIds, CancellationToken ct = default)
     {
-        var distinctIds = userIds.Where(id => id != Guid.Empty).Distinct().ToList();
+        var distinctIds = userIds.Where(id => id != Guid.Empty).Distinct().ToHashSet();
         if (distinctIds.Count == 0)
         {
             return new Dictionary<Guid, string>();
         }
 
-        // Bảng Users lưu khóa chính Id ở dạng string (UUID), nên đổi sang danh sách chuỗi để khớp cột Id
+        // Bước 1: Tra trực tiếp theo khóa chính Users.Id cho các tài khoản có Id là UUID chuẩn
         var idStrings = distinctIds.Select(id => id.ToString()).ToList();
-        var users = await _context.Users.AsNoTracking()
+        var directUsers = await _context.Users.AsNoTracking()
             .Where(u => idStrings.Contains(u.Id))
             .Select(u => new { u.Id, u.FullName, u.UserName })
             .ToListAsync(ct);
 
         var result = new Dictionary<Guid, string>();
-        foreach (var user in users)
+        foreach (var user in directUsers)
         {
-            if (!Guid.TryParse(user.Id, out var parsedId)) continue;
+            var resolvedGuid = TenantContext.ResolveDeterministicGuid(user.Id);
+            if (resolvedGuid == Guid.Empty || !distinctIds.Contains(resolvedGuid)) continue;
             var displayName = !string.IsNullOrWhiteSpace(user.FullName) ? user.FullName.Trim() : user.UserName.Trim();
             if (!string.IsNullOrEmpty(displayName))
+                result[resolvedGuid] = displayName;
+        }
+
+        // Bước 2: Nếu còn Guid chưa khớp (tài khoản có Users.Id không phải UUID, VD "demo-owner-pro"),
+        // tra gọn danh sách user thuộc tenant hiện tại rồi đối chiếu qua ResolveDeterministicGuid
+        if (result.Count < distinctIds.Count && !string.IsNullOrWhiteSpace(_tenantContext?.CurrentTenantId))
+        {
+            var tenantId = _tenantContext.CurrentTenantId;
+            var tenantUserIds = await _context.TenantUsers.AsNoTracking()
+                .Where(tu => tu.TenantId == tenantId)
+                .Select(tu => tu.UserId)
+                .Distinct()
+                .ToListAsync(ct);
+
+            if (tenantUserIds.Count > 0)
             {
-                result[parsedId] = displayName;
+                var tenantUsers = await _context.Users.AsNoTracking()
+                    .Where(u => tenantUserIds.Contains(u.Id))
+                    .Select(u => new { u.Id, u.FullName, u.UserName })
+                    .ToListAsync(ct);
+
+                foreach (var user in tenantUsers)
+                {
+                    var resolvedGuid = TenantContext.ResolveDeterministicGuid(user.Id);
+                    if (resolvedGuid == Guid.Empty || !distinctIds.Contains(resolvedGuid) || result.ContainsKey(resolvedGuid))
+                        continue;
+                    var displayName = !string.IsNullOrWhiteSpace(user.FullName) ? user.FullName.Trim() : user.UserName.Trim();
+                    if (!string.IsNullOrEmpty(displayName))
+                        result[resolvedGuid] = displayName;
+                }
             }
         }
 

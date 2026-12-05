@@ -23,45 +23,22 @@ public partial class CashbookService
         string? sourceType = null,
         string? keyword = null,
         CancellationToken ct = default)
-        => (await GetEntriesPageAsync(accountId, branchId, fromDate, toDate, page, pageSize, entryType, sourceType, keyword, null, null, null, null, ct)).Items.ToList();
-
-    public Task<PagedResult<CashbookEntryResponse>> GetEntriesPageAsync(
-        Guid? accountId,
-        Guid? branchId,
-        DateTime? fromDate,
-        DateTime? toDate,
-        int page = 1,
-        int pageSize = 50,
-        CashbookEntryType? entryType = null,
-        string? sourceType = null,
-        string? keyword = null,
-        string? status = null,
-        string? counterparty = null,
-        CancellationToken ct = default)
-        => GetEntriesPageAsync(accountId, branchId, fromDate, toDate, page, pageSize, entryType, sourceType, keyword, status, counterparty, null, null, ct);
+        => (await GetEntriesPageAsync(
+            new CashbookEntryQuery(accountId, branchId, fromDate, toDate, entryType, sourceType, keyword, page, pageSize),
+            ct)).Items.ToList();
 
     /// <summary>
     /// Lấy danh sách phiếu Sổ quỹ có phân trang, hỗ trợ lọc theo tab quỹ (TILL/SAFE/BANK/CASH) và cờ tính thuế (INCLUDED/EXCLUDED).
     /// </summary>
     public async Task<PagedResult<CashbookEntryResponse>> GetEntriesPageAsync(
-        Guid? accountId,
-        Guid? branchId,
-        DateTime? fromDate,
-        DateTime? toDate,
-        int page,
-        int pageSize,
-        CashbookEntryType? entryType,
-        string? sourceType,
-        string? keyword,
-        string? status,
-        string? counterparty,
-        string? fundType,
-        string? accountingMode,
+        CashbookEntryQuery query,
         CancellationToken ct = default)
     {
         // Bước 1: Kiểm tra quyền Chủ, quy đổi khoảng ngày lọc sang UTC (+07:00 -> UTC) và tải map tài khoản quỹ
         RequireOwner();
-        var (fromUtc, toUtc) = ResolveDateRangeUtc(fromDate, toDate);
+        var (fromUtc, toUtc) = ResolveDateRangeUtc(query.FromDate, query.ToDate);
+        var page = Math.Max(1, query.Page);
+        var pageSize = Math.Clamp(query.PageSize, 1, 500);
 
         var allAccounts = await _accountRepo.GetAllAsync(ct);
         var accountMap = allAccounts.ToDictionary(a => a.Id);
@@ -72,19 +49,18 @@ public partial class CashbookService
             .ToHashSet();
 
         // Bước 2: Chuẩn hóa từ khóa tìm kiếm rồi truy vấn trực tiếp bảng CashbookEntries
-        var kw = keyword?.Trim().ToLowerInvariant();
-        var party = counterparty?.Trim().ToLowerInvariant();
+        var kw = query.Keyword?.Trim().ToLowerInvariant();
+        var party = query.Counterparty?.Trim().ToLowerInvariant();
         var isGuid = Guid.TryParse(kw, out var searchGuid);
 
         var entries = await _cashbookRepo.FindAsync(e =>
-            (!accountId.HasValue || e.AccountId == accountId.Value) &&
-            (!branchId.HasValue || e.BranchId == branchId.Value || unallocatedBankIds.Contains(e.AccountId)) &&
+            (!query.AccountId.HasValue || e.AccountId == query.AccountId.Value) &&
+            (!query.BranchId.HasValue || e.BranchId == query.BranchId.Value || unallocatedBankIds.Contains(e.AccountId)) &&
             (!fromUtc.HasValue || e.OccurredAtUtc >= fromUtc.Value) &&
             (!toUtc.HasValue || e.OccurredAtUtc <= toUtc.Value) &&
-            (!entryType.HasValue || (e.EntryType == entryType.Value && e.SourceType != CashbookSourceTypes.Adjustment)) &&
-            (string.IsNullOrEmpty(sourceType) || e.SourceType == sourceType) &&
-            (string.IsNullOrEmpty(party) ||
-             (e.CounterpartyName ?? (e.ReferenceCode == "" ? e.SourceType : e.ReferenceCode)).ToLower().Contains(party)) &&
+            (!query.EntryType.HasValue || (e.EntryType == query.EntryType.Value && e.SourceType != CashbookSourceTypes.Adjustment)) &&
+            (string.IsNullOrEmpty(query.SourceType) || e.SourceType == query.SourceType) &&
+            (string.IsNullOrEmpty(party) || (e.CounterpartyName != null && e.CounterpartyName.ToLower().Contains(party))) &&
             (string.IsNullOrEmpty(kw) ||
              e.Description.ToLower().Contains(kw) ||
              e.ReferenceCode.ToLower().Contains(kw) ||
@@ -96,14 +72,13 @@ public partial class CashbookService
 
         // Bước 3: Tìm tập phiếu đã bị gạch bỏ (voidedIds) rồi lọc theo Tab quỹ, chế độ thuế và trạng thái phiếu
         var voidedIds = await ResolveVoidedEntryIdsAsync(entries, ct);
-        var normalizedFund = fundType?.Trim().ToUpperInvariant();
-        var normalizedTaxMode = accountingMode?.Trim().ToUpperInvariant();
-        var normalizedStatus = status?.Trim().ToUpperInvariant();
+        var normalizedFund = query.FundType?.Trim().ToUpperInvariant();
+        var normalizedTaxMode = query.AccountingMode?.Trim().ToUpperInvariant();
+        var normalizedStatus = query.Status?.Trim().ToUpperInvariant();
 
         var filtered = entries
-            .Where(e => MatchesFundScope(
-                accountMap.TryGetValue(e.AccountId, out var acc) ? acc.AccountType : FinanceAccountType.Safe,
-                normalizedFund))
+            .Where(e => string.IsNullOrEmpty(normalizedFund) ||
+                (accountMap.TryGetValue(e.AccountId, out var acc) && MatchesFundScope(acc.AccountType, normalizedFund)))
             .Where(e => MatchesAccountingMode(e.IsTaxApplicable, normalizedTaxMode))
             .Where(e => MatchesEntryStatus(e, normalizedStatus, voidedIds))
             .ToList();
@@ -116,7 +91,7 @@ public partial class CashbookService
             .Take(pageSize)
             .ToList();
 
-        // Bước 5: Batch query bảng Users 1 lần duy nhất (tránh N+1) cho danh sách CreatedBy của trang hiện tại rồi map DTO
+        // Bước 5: Batch query bảng Users 1 lần duy nhất (tránh N+1) cho danh sách CreatedBy của trang hiện tại rồi map DTO bằng Riok.Mapperly
         var creatorIds = pageEntities
             .Where(e => e.CreatedBy.HasValue && e.CreatedBy.Value != Guid.Empty)
             .Select(e => e.CreatedBy!.Value);
@@ -129,7 +104,7 @@ public partial class CashbookService
                 {
                     accountMap.TryGetValue(e.AccountId, out var acc);
                     var creatorName = ResolveCreatorDisplayName(e, userNameMap);
-                    return MapEntryResponse(e, acc, creatorName) with { IsVoided = voidedIds.Contains(e.Id) };
+                    return CashbookMapper.ToEntryResponse(e, acc, creatorName, isVoided: voidedIds.Contains(e.Id));
                 })
                 .ToList(),
             Page = page,
@@ -138,26 +113,21 @@ public partial class CashbookService
         };
     }
 
-    public Task<CashbookSummaryResponse> GetSummaryAsync(Guid? branchId = null, CancellationToken ct = default) =>
-        GetSummaryAsync(branchId, null, null, null, ct);
-
     /// <summary>
     /// Tính 4 chỉ số KPI Sổ quỹ (Đầu kỳ, Tổng thu, Tổng chi, Tồn cuối kỳ) và số dư hiện tại của 3 nhóm quỹ.
     /// Khi 2 vế chuyển tiền nội bộ (cùng OperationId hoặc Receipt.SourceId == Payment.Id) đều nằm trong phạm vi đang xem,
     /// cả 2 vế được tự động đối trừ để Tổng thu/Tổng chi chỉ phản ánh tiền thực vào/ra phạm vi đó.
     /// </summary>
     public async Task<CashbookSummaryResponse> GetSummaryAsync(
-        Guid? branchId,
-        string? fundType,
-        DateTime? fromDate,
-        DateTime? toDate,
+        CashbookSummaryQuery? query = null,
         CancellationToken ct = default)
     {
         // Bước 1: Quy đổi khoảng ngày UTC và lấy các tài khoản quỹ thuộc chi nhánh + tab quỹ đang xem
         RequireOwner();
-        var (fromUtc, toUtc) = ResolveDateRangeUtc(fromDate, toDate);
-        var accounts = await GetAccountsAsync(branchId, ct);
-        var normalizedFund = fundType?.Trim().ToUpperInvariant();
+        var q = query ?? new CashbookSummaryQuery();
+        var (fromUtc, toUtc) = ResolveDateRangeUtc(q.FromDate, q.ToDate);
+        var accounts = await GetAccountsAsync(q.BranchId, ct);
+        var normalizedFund = q.FundType?.Trim().ToUpperInvariant();
 
         var scopedAccounts = accounts.Where(a => MatchesFundScope(a, normalizedFund)).ToList();
         var scopedAccountIds = scopedAccounts.Select(a => a.Id).ToHashSet();

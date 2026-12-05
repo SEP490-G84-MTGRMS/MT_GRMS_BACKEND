@@ -141,7 +141,7 @@ public partial class CashbookService : ICashbookService
             var entry = await RecordCashMovementAsync(account, movement, token);
             await _unitOfWork.SaveChangesAsync(token);
             var creatorName = await ResolveCreatorDisplayNameAsync(entry, token);
-            return MapEntryResponse(entry, account, creatorName);
+            return CashbookMapper.ToEntryResponse(entry, account, creatorName);
         }, ct);
     }
 
@@ -386,7 +386,7 @@ public partial class CashbookService : ICashbookService
             .Where(a => a.IsActive && !a.IsDeleted && IsAccountInBranch(a, branchId))
             .OrderBy(a => a.AccountType)
             .ThenBy(a => a.AccountName)
-            .Select(a => MapAccountResponse(a, branchMap))
+            .Select(a => CashbookMapper.ToAccountResponse(a, branchMap))
             .ToList();
     }
 
@@ -437,7 +437,7 @@ public partial class CashbookService : ICashbookService
             till.UpdatedAt = DateTime.UtcNow;
             await _unitOfWork.SaveChangesAsync(token);
 
-            return MapShiftResponse(shift);
+            return CashbookMapper.ToShiftResponse(shift);
         }, ct);
     }
 
@@ -532,7 +532,7 @@ public partial class CashbookService : ICashbookService
                 await _notificationOutbox.EnqueueShiftDiscrepancyAsync(shift, discrepancy, token);
 
             await _unitOfWork.SaveChangesAsync(token);
-            return MapShiftResponse(shift);
+            return CashbookMapper.ToShiftResponse(shift);
         }, ct);
     }
 
@@ -642,78 +642,21 @@ public partial class CashbookService : ICashbookService
     }
 
     /// <summary>
-    /// Chuẩn hóa tên hiển thị của một tài khoản quỹ (Két quầy / Két sắt / Ngân hàng).
-    /// Dùng chung cho cả API /cashbook/accounts và /cashbook/entries để tên quỹ ở dropdown và trên bảng khớp 100%.
+    /// Tra tên người lập thật từ bảng Users cho 1 bút toán đơn lẻ; trả null nếu không có UserId (không hardcode).
     /// </summary>
-    private static string FormatAccountDisplayName(FinanceAccount account)
-    {
-        if (account.AccountType == FinanceAccountType.Bank)
-        {
-            if (!string.IsNullOrWhiteSpace(account.BankName) && !string.IsNullOrWhiteSpace(account.AccountNumber))
-            {
-                return $"{account.BankName} - TK {account.AccountNumber}";
-            }
-
-            if (!string.IsNullOrWhiteSpace(account.AccountName))
-            {
-                return account.AccountName;
-            }
-
-            return account.BankName ?? "Tài khoản ngân hàng";
-        }
-
-        return !string.IsNullOrWhiteSpace(account.AccountName)
-            ? account.AccountName
-            : (account.AccountType == FinanceAccountType.Till ? "Két quầy" : "Két sắt");
-    }
-
-    private static CashAccountResponse MapAccountResponse(FinanceAccount account, IReadOnlyDictionary<Guid, string> branchMap)
-    {
-        var branchName = account.BranchId.HasValue && branchMap.TryGetValue(account.BranchId.Value, out var name)
-            ? name
-            : (account.AccountType == FinanceAccountType.Bank ? "Toàn hệ thống" : "Chi nhánh chính");
-
-        if (account.AccountType == FinanceAccountType.Bank)
-        {
-            return new CashAccountResponse(
-                account.Id, account.BranchId, branchName,
-                FormatAccountDisplayName(account),
-                "BANK", account.BankName, account.AccountNumber,
-                account.CurrentBalance, account.IsActive, false,
-                account.BankCode, account.AccountHolderName, account.IsDefaultForVietQr);
-        }
-
-        return new CashAccountResponse(
-            account.Id, account.BranchId, branchName, FormatAccountDisplayName(account),
-            "CASH", null, null, account.CurrentBalance,
-            account.IsActive, account.AccountType == FinanceAccountType.Safe);
-    }
-
-    private static ShiftResponse MapShiftResponse(ShiftZReport s) =>
-        new(
-            s.Id, s.TillId, s.CashierUserId,
-            s.OpeningFloat, s.TotalCashIn, s.TotalCashOut, s.ExpectedCash,
-            s.ActualCashCounted, s.Discrepancy, s.RetainedFloatAmount, s.DroppedToSafeAmount,
-            s.Status.ToString(), s.CreatedAt, s.ClosedAtUtc);
-
-    /// <summary>
-    /// Tra tên người lập cho 1 bút toán đơn lẻ (dùng sau khi tạo phiếu / chuyển quỹ / hủy phiếu).
-    /// </summary>
-    private async Task<string> ResolveCreatorDisplayNameAsync(CashbookEntry entry, CancellationToken ct)
+    private async Task<string?> ResolveCreatorDisplayNameAsync(CashbookEntry entry, CancellationToken ct)
     {
         if (!entry.CreatedBy.HasValue || entry.CreatedBy.Value == Guid.Empty)
-        {
-            return ResolveCreatorDisplayName(entry, null);
-        }
+            return null;
 
         var names = await _cashbookRepo.GetUserNamesByIdsAsync([entry.CreatedBy.Value], ct);
         return ResolveCreatorDisplayName(entry, names);
     }
 
     /// <summary>
-    /// Suy ra tên người lập phiếu từ map bảng Users; chỉ fallback sang nhãn mặc định khi bút toán sinh tự động không có UserId.
+    /// Lấy tên người lập từ map bảng Users (trả null nếu không tìm thấy, tuyệt đối không hardcode nhãn giả).
     /// </summary>
-    private static string ResolveCreatorDisplayName(
+    private static string? ResolveCreatorDisplayName(
         CashbookEntry entry,
         IReadOnlyDictionary<Guid, string>? userNameMap)
     {
@@ -722,49 +665,10 @@ public partial class CashbookService : ICashbookService
             userNameMap.TryGetValue(entry.CreatedBy.Value, out var fullName) &&
             !string.IsNullOrWhiteSpace(fullName))
         {
-            return fullName;
+            return fullName.Trim();
         }
 
-        return string.Equals(entry.SourceType, CashbookSourceTypes.Manual, StringComparison.OrdinalIgnoreCase)
-            ? "Chủ cửa hàng"
-            : "Hệ thống";
-    }
-
-    /// <summary>
-    /// Chuyển đổi thực thể CashbookEntry sang DTO đầy đủ dữ liệu hiển thị (AccountName, Category, CreatedByName)
-    /// để Frontend không phải tự suy luận hay nối bảng.
-    /// </summary>
-    private static CashbookEntryResponse MapEntryResponse(
-        CashbookEntry e,
-        FinanceAccount? account = null,
-        string? createdByName = null)
-    {
-        var resolvedAccount = account ?? e.Account;
-        var resolvedType = resolvedAccount?.AccountType ?? FinanceAccountType.Safe;
-        var accountName = resolvedAccount != null
-            ? FormatAccountDisplayName(resolvedAccount)
-            : (resolvedType == FinanceAccountType.Till
-                ? "Két quầy"
-                : resolvedType == FinanceAccountType.Bank
-                    ? "Tài khoản ngân hàng"
-                    : "Két sắt");
-
-        // Nếu cột CategoryName trong DB bị trống (dữ liệu cũ), Backend tự suy luận thống nhất từ SourceType
-        var categoryLabel = !string.IsNullOrWhiteSpace(e.CategoryName)
-            ? e.CategoryName.Trim()
-            : InferAutomaticClassification(e.SourceType, e.EntryType).CategoryName;
-
-        var resolvedCreator = !string.IsNullOrWhiteSpace(createdByName)
-            ? createdByName
-            : ResolveCreatorDisplayName(e, null);
-
-        return new CashbookEntryResponse(
-            e.Id, e.EntryCode, e.AccountId, resolvedType.ToString(), e.BranchId,
-            e.EntryType.ToString(), e.Amount, e.BalanceAfter,
-            e.SourceType, e.SourceId, e.ReferenceCode, e.Description, e.OccurredAtUtc,
-            e.CategoryCode, e.IsTaxApplicable, false,
-            e.OperationId, e.ShiftId, categoryLabel, e.CounterpartyType?.ToString(), e.CounterpartyName,
-            accountName, resolvedCreator, e.ReversedEntryId);
+        return null;
     }
 
     private void RequireOwner() => TenantRoleGuard.RequireStoreOwner(_tenantContext, "sổ quỹ và tài chính");

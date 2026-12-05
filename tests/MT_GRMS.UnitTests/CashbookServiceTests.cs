@@ -665,18 +665,18 @@ public class CashbookServiceTests
 
         // Cashbook reflects original EXPENSE as IsVoided and EXPENSE_REVERSAL as COMPENSATING
         var voidedPage = await service.GetEntriesPageAsync(
-            till.Id, branchId, null, null, 1, 20, status: "VOIDED");
+            new CashbookEntryQuery(AccountId: till.Id, BranchId: branchId, Page: 1, PageSize: 20, Status: "VOIDED"));
         var voidedItem = Assert.Single(voidedPage.Items);
         Assert.Equal(expenseEntry.Id, voidedItem.Id);
         Assert.True(voidedItem.IsVoided);
 
         var compPage = await service.GetEntriesPageAsync(
-            till.Id, branchId, null, null, 1, 20, status: "COMPENSATING");
+            new CashbookEntryQuery(AccountId: till.Id, BranchId: branchId, Page: 1, PageSize: 20, Status: "COMPENSATING"));
         var compItem = Assert.Single(compPage.Items);
         Assert.Equal("EXPENSE_REVERSAL", compItem.SourceType);
 
         var activePage = await service.GetEntriesPageAsync(
-            till.Id, branchId, null, null, 1, 20, status: "ACTIVE");
+            new CashbookEntryQuery(AccountId: till.Id, BranchId: branchId, Page: 1, PageSize: 20, Status: "ACTIVE"));
         Assert.Empty(activePage.Items);
     }
 

@@ -127,10 +127,10 @@ public class CashbookControllerTests
         };
 
         _mockCashbookService
-            .Setup(s => s.GetEntriesPageAsync(null, null, null, null, 1, 50, null, null, null, null, null, null, null, It.IsAny<CancellationToken>()))
+            .Setup(s => s.GetEntriesPageAsync(It.Is<CashbookEntryQuery>(q => q.Page == 1 && q.PageSize == 50), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new PagedResult<CashbookEntryResponse> { Items = entries, TotalItems = 51 });
 
-        var actionResult = await _controller.GetEntries(null, null, null, null, null, null, null, 1, 50, CancellationToken.None);
+        var actionResult = await _controller.GetEntries(new CashbookEntryQuery(), CancellationToken.None);
 
         var okResult = Assert.IsType<OkObjectResult>(actionResult.Result);
         var apiResponse = Assert.IsType<CashbookEntriesResponse>(okResult.Value);
@@ -188,10 +188,10 @@ public class CashbookControllerTests
     {
         var summary = new CashbookSummaryResponse(10_000_000m, 5_000_000m, 2_000_000m, 13_000_000m, 10_000_000m, 2_000_000m, 1_000_000m);
         _mockCashbookService
-            .Setup(s => s.GetSummaryAsync(null, null, null, null, It.IsAny<CancellationToken>()))
+            .Setup(s => s.GetSummaryAsync(It.IsAny<CashbookSummaryQuery?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(summary);
 
-        var actionResult = await _controller.GetSummary(null, CancellationToken.None);
+        var actionResult = await _controller.GetSummary(new CashbookSummaryQuery(), CancellationToken.None);
 
         var okResult = Assert.IsType<OkObjectResult>(actionResult.Result);
         var apiResponse = Assert.IsType<ApiResponse<CashbookSummaryResponse>>(okResult.Value);

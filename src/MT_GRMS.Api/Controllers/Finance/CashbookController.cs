@@ -29,25 +29,15 @@ public class CashbookController : BaseApiController
     /// <summary>Tra cứu danh sách bút toán Sổ quỹ có lọc theo quỹ, chi nhánh, phân loại thuế, trạng thái và từ khóa.</summary>
     [HttpGet("entries")]
     public async Task<ActionResult<ApiResponse<List<CashbookEntryResponse>>>> GetEntries(
-        [FromQuery] Guid? accountId,
-        [FromQuery] Guid? branchId,
-        [FromQuery] DateTime? fromDate,
-        [FromQuery] DateTime? toDate,
-        [FromQuery] CashbookEntryType? entryType,
-        [FromQuery] string? sourceType,
-        [FromQuery] string? keyword,
-        [FromQuery] int page = 1,
-        [FromQuery] int pageSize = 50,
-        CancellationToken ct = default,
-        [FromQuery] string? status = null,
-        [FromQuery] string? counterparty = null,
-        [FromQuery] string? fundType = null,
-        [FromQuery] string? accountingMode = null)
+        [FromQuery] CashbookEntryQuery query,
+        CancellationToken ct = default)
     {
-        var result = await _cashbookService.GetEntriesPageAsync(
-            accountId, branchId, fromDate, toDate,
-            Math.Max(1, page), Math.Clamp(pageSize, 1, 500),
-            entryType, sourceType, keyword, status, counterparty, fundType, accountingMode, ct);
+        var normalized = query with
+        {
+            Page = Math.Max(1, query.Page),
+            PageSize = Math.Clamp(query.PageSize, 1, 500)
+        };
+        var result = await _cashbookService.GetEntriesPageAsync(normalized, ct);
         return Ok(new CashbookEntriesResponse { Success = true, Data = result.Items.ToList(), TotalItems = result.TotalItems });
     }
 
@@ -64,13 +54,10 @@ public class CashbookController : BaseApiController
     /// <summary>Tính 4 KPI Sổ quỹ (Đầu kỳ, Tổng thu, Tổng chi, Tồn cuối kỳ) và đối trừ chuyển quỹ nội bộ.</summary>
     [HttpGet("summary")]
     public async Task<ActionResult<ApiResponse<CashbookSummaryResponse>>> GetSummary(
-        [FromQuery] Guid? branchId,
-        CancellationToken ct = default,
-        [FromQuery] string? fundType = null,
-        [FromQuery] DateTime? fromDate = null,
-        [FromQuery] DateTime? toDate = null)
+        [FromQuery] CashbookSummaryQuery query,
+        CancellationToken ct = default)
     {
-        var result = await _cashbookService.GetSummaryAsync(branchId, fundType, fromDate, toDate, ct);
+        var result = await _cashbookService.GetSummaryAsync(query, ct);
         return Ok(ApiResponse<CashbookSummaryResponse>.Ok(result));
     }
 

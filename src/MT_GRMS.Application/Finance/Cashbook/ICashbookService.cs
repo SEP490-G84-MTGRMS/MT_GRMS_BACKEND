@@ -22,15 +22,8 @@ public interface ICashbookService
 
     Task<List<CashbookEntryResponse>> GetEntriesAsync(Guid? accountId, Guid? branchId, DateTime? fromDate, DateTime? toDate, int page = 1, int pageSize = 50, CashbookEntryType? entryType = null, string? sourceType = null, string? keyword = null, CancellationToken ct = default);
 
-    Task<PagedResult<CashbookEntryResponse>> GetEntriesPageAsync(Guid? accountId, Guid? branchId, DateTime? fromDate, DateTime? toDate,
-        int page, int pageSize, CashbookEntryType? entryType, string? sourceType, string? keyword, string? status,
-        string? counterparty, CancellationToken ct)
+    Task<PagedResult<CashbookEntryResponse>> GetEntriesPageAsync(CashbookEntryQuery query, CancellationToken ct = default)
         => throw new NotSupportedException();
-
-    Task<PagedResult<CashbookEntryResponse>> GetEntriesPageAsync(Guid? accountId, Guid? branchId, DateTime? fromDate, DateTime? toDate,
-        int page, int pageSize, CashbookEntryType? entryType, string? sourceType, string? keyword, string? status,
-        string? counterparty, string? fundType, string? accountingMode, CancellationToken ct)
-        => GetEntriesPageAsync(accountId, branchId, fromDate, toDate, page, pageSize, entryType, sourceType, keyword, status, counterparty, ct);
 
     Task<FinanceAccount> GetOrCreateTillAsync(Guid branchId, string tillName, CancellationToken ct = default);
     Task<FinanceAccount> GetOrCreateSafeAsync(Guid branchId, CancellationToken ct = default);
@@ -53,15 +46,7 @@ public interface ICashbookService
     Task<List<CashAccountResponse>> GetAccountsAsync(Guid? branchId = null, CancellationToken ct = default) =>
         throw new NotSupportedException();
 
-    Task<CashbookSummaryResponse> GetSummaryAsync(Guid? branchId = null, CancellationToken ct = default) =>
-        throw new NotSupportedException();
-
-    Task<CashbookSummaryResponse> GetSummaryAsync(
-        Guid? branchId,
-        string? fundType,
-        DateTime? fromDate,
-        DateTime? toDate,
-        CancellationToken ct = default) =>
+    Task<CashbookSummaryResponse> GetSummaryAsync(CashbookSummaryQuery? query = null, CancellationToken ct = default) =>
         throw new NotSupportedException();
 
     Task<CashbookEntryResponse> CreateReceiptAsync(CreateReceiptRequest request, CancellationToken ct = default) =>

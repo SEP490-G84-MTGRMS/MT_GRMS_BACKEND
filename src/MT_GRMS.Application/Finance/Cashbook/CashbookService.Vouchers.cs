@@ -14,37 +14,11 @@ public partial class CashbookService
 {
     /// <summary>Lập Phiếu thu thủ công vào Két sắt (Safe) hoặc Ngân hàng (Bank).</summary>
     public Task<CashbookEntryResponse> CreateReceiptAsync(CreateReceiptRequest request, CancellationToken ct = default) =>
-        CreateManualVoucherAsync(
-            CashbookEntryType.Receipt,
-            request.AccountId,
-            request.Amount,
-            request.CategoryCode,
-            request.Category,
-            request.IsTaxApplicable,
-            request.Description,
-            request.ReferenceCode,
-            request.EntryCode,
-            request.OccurredAtUtc,
-            request.CounterpartyType,
-            request.CounterpartyName,
-            ct);
+        CreateManualVoucherAsync(CashbookEntryType.Receipt, request, ct);
 
     /// <summary>Lập Phiếu chi thủ công (chi phí dịch vụ, nộp thuế, rút vốn, chi khác) từ Két sắt (Safe) hoặc Ngân hàng (Bank).</summary>
     public Task<CashbookEntryResponse> CreatePaymentAsync(CreatePaymentRequest request, CancellationToken ct = default) =>
-        CreateManualVoucherAsync(
-            CashbookEntryType.Payment,
-            request.AccountId,
-            request.Amount,
-            request.CategoryCode,
-            request.Category,
-            request.IsTaxApplicable,
-            request.Description,
-            request.ReferenceCode,
-            request.EntryCode,
-            request.OccurredAtUtc,
-            request.CounterpartyType,
-            request.CounterpartyName,
-            ct);
+        CreateManualVoucherAsync(CashbookEntryType.Payment, request, ct);
 
     /// <summary>
     /// Luồng tuyến tính duy nhất cho cả Phiếu thu và Phiếu chi thủ công:
@@ -53,79 +27,69 @@ public partial class CashbookService
     /// </summary>
     private Task<CashbookEntryResponse> CreateManualVoucherAsync(
         CashbookEntryType entryType,
-        Guid accountId,
-        decimal amount,
-        string? categoryCode,
-        string categoryLabel,
-        bool isTaxApplicable,
-        string? rawDescription,
-        string? rawReferenceCode,
-        string? customEntryCode,
-        DateTime? rawOccurredAtUtc,
-        string? rawCounterpartyType,
-        string? counterpartyName,
+        CreateManualVoucherRequest request,
         CancellationToken ct)
     {
         RequireOwner();
         var isPayment = entryType == CashbookEntryType.Payment;
 
-        if (amount <= 0m)
+        if (request.Amount <= 0m)
             throw new BusinessException("INVALID_AMOUNT", isPayment ? "Số tiền chi phải lớn hơn 0." : "Số tiền thu phải lớn hơn 0.");
-        if (string.IsNullOrWhiteSpace(categoryCode))
+        if (string.IsNullOrWhiteSpace(request.CategoryCode))
             throw new BusinessException("CATEGORY_REQUIRED", "Phiếu thu/chi bắt buộc có mã danh mục nghiệp vụ.");
-        if (rawReferenceCode?.Trim().Length > 100)
+        if (request.ReferenceCode?.Trim().Length > 100)
             throw new BusinessException("REFERENCE_TOO_LONG", "Mã chứng từ không được vượt quá 100 ký tự.");
 
-        var code = categoryCode.Trim().ToUpperInvariant();
-        var label = string.IsNullOrWhiteSpace(categoryLabel) ? code : categoryLabel.Trim();
+        var code = request.CategoryCode.Trim().ToUpperInvariant();
+        var label = string.IsNullOrWhiteSpace(request.Category) ? code : request.Category.Trim();
 
         // Nộp thuế HKD vào NSNN không phải chi phí được trừ khi tính thuế
-        if (isPayment && code == CashbookSourceTypes.TaxPayment && isTaxApplicable)
+        if (isPayment && code == CashbookSourceTypes.TaxPayment && request.IsTaxApplicable)
             throw new BusinessException("INVALID_TAX_FLAG", "Khoản nộp thuế nhà nước không được đánh dấu là chi phí tính thuế.");
 
         // Chi nộp thuế hoặc Chi khác có tính thuế bắt buộc đính kèm mã/số chứng từ
         if (isPayment &&
-            (code == CashbookSourceTypes.TaxPayment || (code == "OTHER_PAYMENT" && isTaxApplicable)) &&
-            string.IsNullOrWhiteSpace(rawReferenceCode))
+            (code == CashbookSourceTypes.TaxPayment || (code == "OTHER_PAYMENT" && request.IsTaxApplicable)) &&
+            string.IsNullOrWhiteSpace(request.ReferenceCode))
         {
             throw new BusinessException("EVIDENCE_REQUIRED", "Khoản chi này bắt buộc có số hoặc mã chứng từ tham chiếu.");
         }
 
-        var counterpartyType = ParseCounterpartyType(rawCounterpartyType);
-        var description = string.IsNullOrWhiteSpace(rawDescription) ? label : rawDescription.Trim();
+        var counterpartyType = ParseCounterpartyType(request.CounterpartyType);
+        var description = string.IsNullOrWhiteSpace(request.Description) ? label : request.Description.Trim();
         if (description.Length > 500)
             throw new BusinessException("DESCRIPTION_TOO_LONG", "Diễn giải không được vượt quá 500 ký tự.");
 
         var refPrefix = isPayment ? "PC" : "PT";
-        var refCode = string.IsNullOrWhiteSpace(rawReferenceCode)
+        var refCode = string.IsNullOrWhiteSpace(request.ReferenceCode)
             ? $"{refPrefix}-{DateTime.UtcNow:yyyyMMdd}-{Random.Shared.Next(100, 999)}"
-            : rawReferenceCode.Trim();
-        //Driver PostgreSQL (Npgsql) bắt buộc cột timestamp with time zone phải nhận DateTime có Kind == DateTimeKind.Utc. Nếu client/test gửi lên DateTime có Kind == Unspecified
-        var occurredAtUtc = rawOccurredAtUtc.HasValue
-            ? (rawOccurredAtUtc.Value.Kind == DateTimeKind.Utc
-                ? rawOccurredAtUtc.Value
-                : rawOccurredAtUtc.Value.Kind == DateTimeKind.Local
-                    ? rawOccurredAtUtc.Value.ToUniversalTime()
-                    : DateTime.SpecifyKind(rawOccurredAtUtc.Value, DateTimeKind.Utc))
+            : request.ReferenceCode.Trim();
+        // Driver PostgreSQL (Npgsql) bắt buộc cột timestamp with time zone phải nhận DateTime có Kind == DateTimeKind.Utc
+        var occurredAtUtc = request.OccurredAtUtc.HasValue
+            ? (request.OccurredAtUtc.Value.Kind == DateTimeKind.Utc
+                ? request.OccurredAtUtc.Value
+                : request.OccurredAtUtc.Value.Kind == DateTimeKind.Local
+                    ? request.OccurredAtUtc.Value.ToUniversalTime()
+                    : DateTime.SpecifyKind(request.OccurredAtUtc.Value, DateTimeKind.Utc))
             : (DateTime?)null;
 
         var movement = new CashMovementInput(
             EntryType: entryType,
-            Amount: amount,
+            Amount: request.Amount,
             SourceType: CashbookSourceTypes.Manual,
             ReferenceCode: refCode,
             Description: description,
-            Classification: new EntryClassification(code, label, isTaxApplicable),
+            Classification: new EntryClassification(code, label, request.IsTaxApplicable),
             CounterpartyType: counterpartyType,
-            CounterpartyName: counterpartyName,
-            CustomEntryCode: string.IsNullOrWhiteSpace(customEntryCode) ? null : customEntryCode.Trim(),
+            CounterpartyName: request.CounterpartyName,
+            CustomEntryCode: string.IsNullOrWhiteSpace(request.EntryCode) ? null : request.EntryCode.Trim(),
             OccurredAtUtc: occurredAtUtc,
             InsufficientFundsErrorCode: isPayment ? "INSUFFICIENT_FUNDS" : null);
 
         return _unitOfWork.ExecuteInTransactionAsync(async token =>
         {
             // Khóa bi quan dòng tài khoản (FOR UPDATE) chống ghi đè số dư đồng thời
-            var account = await _cashbookRepo.GetAccountWithLockAsync(accountId, token)
+            var account = await _cashbookRepo.GetAccountWithLockAsync(request.AccountId, token)
                 ?? throw new NotFoundException("Không tìm thấy tài khoản quỹ.");
 
             // Luật 2 két: Till chỉ dùng cho ca nhân viên, Chủ lập phiếu phải dùng Safe hoặc Bank
@@ -141,7 +105,7 @@ public partial class CashbookService
             await _unitOfWork.SaveChangesAsync(token);
 
             var creatorName = await ResolveCreatorDisplayNameAsync(entry, token);
-            return MapEntryResponse(entry, account, creatorName);
+            return CashbookMapper.ToEntryResponse(entry, account, creatorName);
         }, ct);
     }
 
@@ -203,7 +167,7 @@ public partial class CashbookService
 
             await _unitOfWork.SaveChangesAsync(token);
             var creatorName = await ResolveCreatorDisplayNameAsync(compEntry, token);
-            return MapEntryResponse(compEntry, lockedAccount, creatorName);
+            return CashbookMapper.ToEntryResponse(compEntry, lockedAccount, creatorName);
         }, ct);
     }
 }
