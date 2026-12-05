@@ -47,7 +47,7 @@ public class Payslip : ITenantEntity
     // ─── 3. Thu nhập (Earnings) ───
     public decimal BaseSalaryEarned { get; set; } = 0.00m;              // Lương chính tính theo ngày công / ca / giờ thực tế
     public decimal OvertimePay { get; set; } = 0.00m;                   // Tổng tiền làm thêm giờ (OT ngày thường + Chủ nhật)
-    public decimal TotalAllowance { get; set; } = 0.00m;                // Tổng phụ cấp cố định từ EmployeeAllowances
+    public decimal TotalAllowance { get; set; } = 0.00m;                // Tổng phụ cấp cố định từ Employee.AllowancesJson
     public decimal TotalBonus { get; set; } = 0.00m;                    // Tổng tiền thưởng cộng dồn từ các ca làm việc trong kỳ
     public string? AllowancesDetailJson { get; set; }                   // Snapshot JSON chi tiết các khoản phụ cấp, thưởng và phạt
     public decimal TotalEarnings { get; set; } = 0.00m;                 // Tổng thu nhập trước giảm trừ = BaseSalaryEarned + OvertimePay + TotalAllowance + TotalBonus
@@ -61,13 +61,11 @@ public class Payslip : ITenantEntity
 
     // ─── 5. Lương thực nhận & Trạng thái ───
     public decimal NetSalary { get; set; } = 0.00m;                     // Lương thực lĩnh = Max(0, TotalEarnings - TotalDeductions)
-    public PayslipStatus Status { get; set; } = PayslipStatus.Unpaid;   // Trạng thái thanh toán: Unpaid (chưa trả), Partial (trả 1 phần), Paid (đã trả), Cancelled
+    public PayslipStatus Status { get; set; } = PayslipStatus.Unpaid;   // Trạng thái thanh toán: Unpaid (chưa trả), Partial (trả 1 phần), Paid (đã trả)
 
     // ─── 6. Thông tin thanh toán & Bút toán Sổ quỹ ───
     public DateTime? PaidAt { get; set; }                               // Thời điểm thanh toán phiếu lương
-
-    [MaxLength(30)]
-    public string? PaymentMethod { get; set; }                          // Phương thức chi trả: CASH, BANK_TRANSFER, VIETQR
+    public PayslipPaymentMethod? PaymentMethod { get; set; }            // Phương thức chi trả: Cash (CASH), BankTransfer (BANK_TRANSFER), VietQr (VIETQR)
 
     [MaxLength(150)]
     public string? PaidBy { get; set; }                                 // Người thực hiện thanh toán phiếu lương
@@ -86,12 +84,7 @@ public class Payslip : ITenantEntity
     [MaxLength(50)]
     public string? CashbookVoucherCode { get; set; }                    // Mã chứng từ phiếu chi Sổ quỹ (VD: PC-xxxxxx)
 
-    // ─── 7. Quy trình phê duyệt, Ghi chú & Kiểm toán (Audit) ───
-    [MaxLength(150)]
-    public string? ApprovedBy { get; set; }                             // Người phê duyệt bảng lương
-
-    public DateTime? ApprovedAt { get; set; }                           // Thời điểm phê duyệt bảng lương
-
+    // ─── 7. Ghi chú & Thông tin kiểm toán (Audit) ───
     [MaxLength(1000)]
     public string? Note { get; set; }                                   // Ghi chú đính kèm trên phiếu lương
 

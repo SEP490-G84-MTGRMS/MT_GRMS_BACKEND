@@ -209,8 +209,6 @@ public class HrRbacAndRlsSecurityTests
             CashbookEntryId: null,
             CashbookVoucherCode: null,
             Note: null,
-            ApprovedBy: null,
-            ApprovedAt: null,
             CreatedAt: DateTime.UtcNow,
             UserId: otherUserId // Thuộc nhân viên khác
         );
@@ -262,10 +260,7 @@ public class HrRbacAndRlsSecurityTests
             CheckInTime: null,
             CheckOutTime: null,
             CheckInMethod: null,
-            CheckInFaceImageUrl: null,
-            FaceMatchScore: null,
             CheckOutMethod: null,
-            CheckOutFaceImageUrl: null,
             LateMinutes: 0,
             EarlyLeaveMinutes: 0,
             OvertimeMinutes: 0,

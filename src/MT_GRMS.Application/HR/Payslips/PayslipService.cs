@@ -9,6 +9,7 @@ using MT_GRMS.Application.Common;
 using MT_GRMS.Application.Expenses;
 using MT_GRMS.Application.HR.AttendancePolicies;
 using MT_GRMS.Application.HR.Employees;
+using MT_GRMS.Application.HR.Employees.Dtos;
 using MT_GRMS.Application.HR.Payslips.Dtos;
 using MT_GRMS.Application.HR.Schedules;
 using MT_GRMS.Application.Notifications;
@@ -275,10 +276,8 @@ public class PayslipService : IPayslipService
             NetSalary: p.NetSalary,
             Status: p.Status,
             PaidAt: p.PaidAt,
-            PaymentMethod: p.PaymentMethod,
-            CashbookVoucherCode: p.CashbookVoucherCode,
-            ApprovedAt: p.ApprovedAt,
-            ApprovedBy: p.ApprovedBy
+            PaymentMethod: p.PaymentMethod.ToCodeString(),
+            CashbookVoucherCode: p.CashbookVoucherCode
         )).ToList();
 
         int page = filter.Page > 0 ? filter.Page : 1;
@@ -728,18 +727,21 @@ public class PayslipService : IPayslipService
             totalWorkHours = roundedWorkHours;
         }
 
-        // Bước 4: Tổng hợp phụ cấp cố định (từ EmployeeAllowances) và thưởng/phạt (từ EmployeeSchedules)
-        List<EmployeeAllowance> activeAllowances = employee.Allowances
-            .Where(a => !a.IsDeleted && a.Amount > 0m)
-            .ToList();
+        // Bước 4: Tổng hợp phụ cấp cố định (từ Employee.AllowancesJson) và thưởng/phạt (từ EmployeeSchedules)
+        List<EmployeeAllowanceDto> activeAllowances = EmployeeService.ParseAllowancesJson(employee.AllowancesJson);
 
         decimal totalAllowance = 0m;
         decimal totalBonus = 0m;
         decimal totalPenalty = 0m;
         List<Dictionary<string, object?>> allowanceItems = new List<Dictionary<string, object?>>();
 
-        foreach (EmployeeAllowance allowance in activeAllowances)
+        foreach (EmployeeAllowanceDto allowance in activeAllowances)
         {
+            if (allowance.Amount <= 0m)
+            {
+                continue;
+            }
+
             totalAllowance += allowance.Amount;
             allowanceItems.Add(new Dictionary<string, object?>
             {
@@ -1182,16 +1184,20 @@ public class PayslipService : IPayslipService
         CancellationToken cancellationToken)
     {
         payslip.Status = PayslipStatus.Paid;
-        payslip.RemainingDebt = 0m;
         payslip.PaidAt = paidAtVn;
-        payslip.PaymentMethod = method;
+        payslip.PaymentMethod = PayslipPaymentMethodExtensions.ParseOrDefault(method);
         payslip.PaidBy = _tenantContext.CurrentUserId.ToString();
         payslip.Note = note ?? payslip.Note;
 
-        if (payslip.Employee != null && payslip.AdvanceDeduction > 0)
+        if (payslip.Employee != null)
         {
-            payslip.Employee.DebtAmount = Math.Max(0, payslip.Employee.DebtAmount - payslip.AdvanceDeduction);
-            _employeeRepository.Update(payslip.Employee);
+            if (payslip.AdvanceDeduction > 0)
+            {
+                payslip.Employee.DebtAmount = Math.Max(0, payslip.Employee.DebtAmount - payslip.AdvanceDeduction);
+                _employeeRepository.Update(payslip.Employee);
+            }
+
+            payslip.RemainingDebt = Math.Max(0m, payslip.Employee.DebtAmount);
         }
 
         await LockEmployeeSchedulesForPaidPayslipAsync(payslip, cancellationToken);
@@ -1681,7 +1687,7 @@ public class PayslipService : IPayslipService
             NetSalary: payslip.NetSalary,
             Status: payslip.Status,
             PaidAt: payslip.PaidAt,
-            PaymentMethod: payslip.PaymentMethod,
+            PaymentMethod: payslip.PaymentMethod.ToCodeString(),
             PaidBy: payslip.PaidBy,
             BankAccountNumber: payslip.BankAccountNumber,
             BankName: payslip.BankName,
@@ -1689,8 +1695,6 @@ public class PayslipService : IPayslipService
             CashbookEntryId: payslip.CashbookEntryId,
             CashbookVoucherCode: payslip.CashbookVoucherCode,
             Note: payslip.Note,
-            ApprovedBy: payslip.ApprovedBy,
-            ApprovedAt: payslip.ApprovedAt,
             CreatedAt: payslip.CreatedAt,
             UserId: payslip.Employee?.UserId,
             OtWeekday: payslip.Employee?.OtWeekday ?? "150%",

@@ -1,6 +1,8 @@
 using Microsoft.EntityFrameworkCore;
 using MT_GRMS.Application.Auth;
 using MT_GRMS.Application.Common.Services;
+using MT_GRMS.Application.HR.Employees;
+using MT_GRMS.Application.HR.Employees.Dtos;
 using MT_GRMS.Domain.Entities.Catalog;
 using MT_GRMS.Domain.Entities.Finance;
 using MT_GRMS.Domain.Entities.HR;
@@ -1243,11 +1245,6 @@ END $$;
                 try
                 {
                     await context.Database.ExecuteSqlRawAsync(@"
-                        ALTER TABLE IF EXISTS ""Employees"" ADD COLUMN IF NOT EXISTS ""FaceDescriptor"" text;
-                        ALTER TABLE IF EXISTS ""Employees"" ADD COLUMN IF NOT EXISTS ""FaceImageUrls"" text;
-                        ALTER TABLE IF EXISTS ""Employees"" ADD COLUMN IF NOT EXISTS ""FaceRegisteredAt"" timestamp without time zone;
-                        ALTER TABLE IF EXISTS ""EmployeeSchedules"" ADD COLUMN IF NOT EXISTS ""CheckInFaceImageUrl"" text;
-                        ALTER TABLE IF EXISTS ""EmployeeSchedules"" ADD COLUMN IF NOT EXISTS ""CheckOutFaceImageUrl"" text;
                         ALTER TABLE IF EXISTS ""EmployeeSchedules"" ADD COLUMN IF NOT EXISTS ""CheckInMethod"" text;
                         ALTER TABLE IF EXISTS ""EmployeeSchedules"" ADD COLUMN IF NOT EXISTS ""CheckOutMethod"" text;
                     ");
@@ -1313,6 +1310,7 @@ END $$;
                             ""BankName"" character varying(100),
                             ""BankAccountHolder"" character varying(100),
                             ""DebtAmount"" numeric(18,2) NOT NULL DEFAULT 0.00,
+                            ""AllowancesJson"" text,
                             ""Status"" character varying(30) NOT NULL DEFAULT 'active',
                             ""CreatedAt"" timestamp without time zone NOT NULL DEFAULT CURRENT_TIMESTAMP,
                             ""UpdatedAt"" timestamp without time zone,
@@ -1326,25 +1324,6 @@ END $$;
                     ");
                 }
                 catch (Exception ex) { logger?.LogWarning(ex, "Employees DDL warning"); }
-
-                // 4. Bảng Phụ cấp nhân viên (EmployeeAllowances)
-                try
-                {
-                    await context.Database.ExecuteSqlRawAsync(@"
-                        CREATE TABLE IF NOT EXISTS ""EmployeeAllowances"" (
-                            ""AllowanceID"" uuid NOT NULL PRIMARY KEY,
-                            ""TenantID"" character varying(50) NOT NULL,
-                            ""EmployeeID"" uuid NOT NULL,
-                            ""Name"" character varying(100) NOT NULL,
-                            ""Amount"" numeric(18,2) NOT NULL DEFAULT 0.00,
-                            ""CreatedAt"" timestamp without time zone NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                            ""UpdatedAt"" timestamp without time zone,
-                            ""IsDeleted"" boolean NOT NULL DEFAULT false,
-                            ""CreatedBy"" uuid
-                        );
-                    ");
-                }
-                catch (Exception ex) { logger?.LogWarning(ex, "EmployeeAllowances DDL warning"); }
 
                 // 6. Bảng Phiếu lương (Payslips)
                 try
@@ -1435,11 +1414,8 @@ END $$;
                             ""IsCheckInNextDay"" boolean NOT NULL DEFAULT false,
                             ""CheckInTime"" timestamp without time zone,
                             ""CheckInMethod"" character varying(30),
-                            ""CheckInFaceImageUrl"" character varying(255),
-                            ""FaceMatchScore"" numeric(5,2),
                             ""CheckOutTime"" timestamp without time zone,
                             ""CheckOutMethod"" character varying(30),
-                            ""CheckOutFaceImageUrl"" character varying(255),
                             ""LateMinutes"" integer NOT NULL DEFAULT 0,
                             ""EarlyLeaveMinutes"" integer NOT NULL DEFAULT 0,
                             ""OvertimeMinutes"" integer NOT NULL DEFAULT 0,
@@ -1472,9 +1448,6 @@ END $$;
                         ALTER TABLE IF EXISTS ""Employees"" ADD COLUMN IF NOT EXISTS ""StartDate"" timestamp without time zone;
                         ALTER TABLE IF EXISTS ""Employees"" ADD COLUMN IF NOT EXISTS ""DateOfBirth"" timestamp without time zone;
                         ALTER TABLE IF EXISTS ""Employees"" ADD COLUMN IF NOT EXISTS ""AvatarUrl"" character varying(500);
-                        ALTER TABLE IF EXISTS ""Employees"" ADD COLUMN IF NOT EXISTS ""FaceDescriptor"" text;
-                        ALTER TABLE IF EXISTS ""Employees"" ADD COLUMN IF NOT EXISTS ""FaceImageUrls"" text;
-                        ALTER TABLE IF EXISTS ""Employees"" ADD COLUMN IF NOT EXISTS ""FaceRegisteredAt"" timestamp without time zone;
                         ALTER TABLE IF EXISTS ""Employees"" ADD COLUMN IF NOT EXISTS ""DebtAmount"" numeric(18,2) DEFAULT 0;
 
                         ALTER TABLE IF EXISTS ""EmployeeSchedules"" ADD COLUMN IF NOT EXISTS ""BranchID"" uuid;
@@ -1483,11 +1456,8 @@ END $$;
                         ALTER TABLE IF EXISTS ""EmployeeSchedules"" ADD COLUMN IF NOT EXISTS ""DurationHours"" numeric(4,2) DEFAULT 4.00;
                         ALTER TABLE IF EXISTS ""EmployeeSchedules"" ADD COLUMN IF NOT EXISTS ""CheckInTime"" timestamp without time zone;
                         ALTER TABLE IF EXISTS ""EmployeeSchedules"" ADD COLUMN IF NOT EXISTS ""CheckInMethod"" character varying(30);
-                        ALTER TABLE IF EXISTS ""EmployeeSchedules"" ADD COLUMN IF NOT EXISTS ""CheckInFaceImageUrl"" character varying(255);
-                        ALTER TABLE IF EXISTS ""EmployeeSchedules"" ADD COLUMN IF NOT EXISTS ""FaceMatchScore"" numeric(5,2);
                         ALTER TABLE IF EXISTS ""EmployeeSchedules"" ADD COLUMN IF NOT EXISTS ""CheckOutTime"" timestamp without time zone;
                         ALTER TABLE IF EXISTS ""EmployeeSchedules"" ADD COLUMN IF NOT EXISTS ""CheckOutMethod"" character varying(30);
-                        ALTER TABLE IF EXISTS ""EmployeeSchedules"" ADD COLUMN IF NOT EXISTS ""CheckOutFaceImageUrl"" character varying(255);
                         ALTER TABLE IF EXISTS ""EmployeeSchedules"" ADD COLUMN IF NOT EXISTS ""LateMinutes"" integer DEFAULT 0;
                         ALTER TABLE IF EXISTS ""EmployeeSchedules"" ADD COLUMN IF NOT EXISTS ""ActualWorkHours"" numeric(4,2) DEFAULT 0.00;
                         ALTER TABLE IF EXISTS ""EmployeeSchedules"" ADD COLUMN IF NOT EXISTS ""IsLeave"" boolean DEFAULT false;
@@ -2027,7 +1997,6 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
 
             // 4. Chấm công thực tế (EmployeeSchedules) & Bảng tính lương (Payslips) kỳ Tháng trước + Tháng hiện tại
             var employees = await db.Employees.IgnoreQueryFilters()
-                .Include(e => e.Allowances)
                 .Where(e => e.TenantId == tenantId && !e.IsDeleted && e.Status == EmployeeStatus.Active)
                 .OrderBy(e => e.EmployeeCode)
                 .ToListAsync(ct);
@@ -2092,9 +2061,8 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
                             DurationHours = 8m,
                             CheckInTime = AsDbTime(pStart.AddDays(d - 1).Add(plannedStart).AddMinutes(lateMins)),
                             CheckOutTime = AsDbTime(pStart.AddDays(d - 1).Add(plannedEnd).AddMinutes(otMins)),
-                            CheckInMethod = "FACE_ID",
-                            CheckOutMethod = "FACE_ID",
-                            FaceMatchScore = 98.6m,
+                            CheckInMethod = "MANUAL",
+                            CheckOutMethod = "MANUAL",
                             LateMinutes = lateMins,
                             OvertimeMinutes = otMins,
                             ActualWorkHours = actualHours,
@@ -2111,7 +2079,9 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
                     var baseSalaryEarned = Math.Round(emp.BaseRate * workedDays / standardDays, 0, MidpointRounding.AwayFromZero);
                     var hourlyRate = emp.BaseRate / (standardDays * 8m);
                     var overtimePay = Math.Round(hourlyRate * otHours * 1.5m, 0, MidpointRounding.AwayFromZero);
-                    var allowances = emp.Allowances.Where(a => a.Amount > 0).ToList();
+                    List<EmployeeAllowanceDto> allowances = EmployeeService.ParseAllowancesJson(emp.AllowancesJson)
+                        .Where(a => a.Amount > 0m)
+                        .ToList();
                     var totalAllowance = allowances.Sum(a => a.Amount);
                     var allowanceJson = allowances.Count > 0
                         ? JsonSerializer.Serialize(allowances.Select(a => new { name = a.Name, amount = a.Amount }))
@@ -2185,13 +2155,12 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
                         NetSalary = netSalary,
                         Status = shouldPay ? PayslipStatus.Paid : PayslipStatus.Unpaid,
                         PaidAt = paidAt,
-                        PaymentMethod = shouldPay ? "BANK_TRANSFER" : null,
+                        PaymentMethod = shouldPay ? PayslipPaymentMethod.BankTransfer : null,
                         BankName = emp.BankName,
                         BankAccountNumber = emp.BankAccountNumber,
                         BankAccountHolder = emp.BankAccountHolder,
                         CashbookEntryId = salaryCashbookId,
                         CashbookVoucherCode = salaryVoucherCode,
-                        ApprovedAt = AsDbTime(pStart.AddDays(Math.Max(1, maxWorkDay - 1)).AddHours(8)),
                         Note = shouldPay ? $"Đã tất toán lương kỳ {periodMonth}" : $"Bảng lương kỳ {periodMonth} chờ thanh toán",
                         CreatedAt = AsDbTime(pStart.AddDays(Math.Max(1, maxWorkDay - 1)))
                     });
@@ -2708,11 +2677,15 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
                         BankAccountHolder = $"NHAN VIEN DEMO {b} {employeeIndex}",
                         Status = EmployeeStatus.Active
                     };
-                    employee.Allowances.Add(new EmployeeAllowance { TenantId = id, EmployeeId = employee.Id, Name = "Phụ cấp ăn trưa", Amount = 780_000m });
+                    List<EmployeeAllowanceDto> seededAllowances = new List<EmployeeAllowanceDto>
+                    {
+                        new EmployeeAllowanceDto("Phụ cấp ăn trưa", 780_000m)
+                    };
                     if (isManager)
                     {
-                        employee.Allowances.Add(new EmployeeAllowance { TenantId = id, EmployeeId = employee.Id, Name = "Phụ cấp trách nhiệm quản lý", Amount = 1_200_000m });
+                        seededAllowances.Add(new EmployeeAllowanceDto("Phụ cấp trách nhiệm quản lý", 1_200_000m));
                     }
+                    employee.AllowancesJson = EmployeeService.SerializeAllowancesJson(seededAllowances);
                     db.Employees.Add(employee);
                     db.EmployeeSchedules.Add(new EmployeeSchedule { TenantId = id, EmployeeId = employee.Id,
                         BranchId = branch.Id, ShiftConfigId = shift.Id, WorkDate = now.AddHours(7).Date,

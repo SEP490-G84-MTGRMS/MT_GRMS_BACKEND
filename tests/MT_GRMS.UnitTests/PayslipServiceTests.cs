@@ -197,8 +197,6 @@ public class PayslipServiceTests
             employee.IsDeleted = true;
         }
 
-        public void RemoveAllowances(IEnumerable<EmployeeAllowance> allowances) { }
-        public void SyncAllowances(Employee employee, IEnumerable<EmployeeAllowanceDto> newAllowances, string tenantId) { }
         public Task<bool> HasWorkOrPayrollHistoryAsync(Guid employeeId, CancellationToken cancellationToken = default) => Task.FromResult(false);
     }
 
@@ -674,8 +672,7 @@ public class PayslipServiceTests
             PayslipCode = "PL-202611-0001",
             PeriodMonth = "2026-11",
             NetSalary = 5_000_000m,
-            Status = PayslipStatus.Unpaid,
-            ApprovedAt = DateTime.UtcNow
+            Status = PayslipStatus.Unpaid
         };
         payslipRepo.Payslips.Add(payslip);
 
@@ -745,8 +742,7 @@ public class PayslipServiceTests
             PayslipCode = "PL-202611-0099",
             PeriodMonth = "2026-11",
             NetSalary = 5_000_000m,
-            Status = PayslipStatus.Unpaid,
-            ApprovedAt = null
+            Status = PayslipStatus.Unpaid
         };
         payslipRepo.Payslips.Add(payslip);
 
@@ -803,8 +799,7 @@ public class PayslipServiceTests
             SocialInsurance = 1_050_000m,
             TotalDeductions = 1_050_000m,
             NetSalary = 8_950_000m,
-            Status = PayslipStatus.Unpaid,
-            ApprovedAt = null
+            Status = PayslipStatus.Unpaid
         };
         payslipRepo.Payslips.Add(payslip);
 
@@ -851,8 +846,7 @@ public class PayslipServiceTests
             AdvanceDeduction = 1_000_000m,
             TotalDeductions = 1_500_000m,
             NetSalary = 3_500_000m,
-            Status = PayslipStatus.Unpaid,
-            ApprovedAt = null
+            Status = PayslipStatus.Unpaid
         };
         payslipRepo.Payslips.Add(payslip);
 
@@ -1004,8 +998,7 @@ public class PayslipServiceTests
             PayslipCode = "PL-202611-0001",
             PeriodMonth = "2026-11",
             NetSalary = 5_000_000m,
-            Status = PayslipStatus.Unpaid,
-            ApprovedAt = DateTime.UtcNow
+            Status = PayslipStatus.Unpaid
         };
         var p2 = new Payslip
         {
@@ -1016,8 +1009,7 @@ public class PayslipServiceTests
             PayslipCode = "PL-202611-0002",
             PeriodMonth = "2026-11",
             NetSalary = 6_000_000m,
-            Status = PayslipStatus.Unpaid,
-            ApprovedAt = DateTime.UtcNow
+            Status = PayslipStatus.Unpaid
         };
         payslipRepo.Payslips.Add(p1);
         payslipRepo.Payslips.Add(p2);
@@ -1752,6 +1744,44 @@ public class PayslipServiceTests
     }
 
     [Fact]
+    public async Task PayPayslipAsync_WhenAdvanceDebtExceedsDeduction_PreservesCarriedOverRemainingDebt()
+    {
+        var (service, payslipRepo, empRepo, _, _) = CreateServiceWithCashbookAndExpense();
+        var branchId = Guid.NewGuid();
+        var emp = new Employee
+        {
+            Id = Guid.NewGuid(),
+            BranchId = branchId,
+            FullName = "Nguyen Van No",
+            SalaryType = SalaryType.Monthly,
+            DebtAmount = 5_000_000m
+        };
+        empRepo.Employees.Add(emp);
+
+        var payslip = new Payslip
+        {
+            Id = Guid.NewGuid(),
+            BranchId = branchId,
+            PayslipCode = "PL-DEBT-01",
+            EmployeeId = emp.Id,
+            PeriodMonth = "2026-12",
+            Status = PayslipStatus.Unpaid,
+            AdvanceDeduction = 3_000_000m,
+            RemainingDebt = 2_000_000m,
+            NetSalary = 0m,
+            Employee = emp
+        };
+        payslipRepo.Payslips.Add(payslip);
+
+        var resp = await service.PayPayslipAsync(payslip.Id, new PayPayslipRequest("CASH", "Chot luong tru no"));
+
+        Assert.Equal(PayslipStatus.Paid, resp.Status);
+        Assert.Equal(2_000_000m, emp.DebtAmount);
+        Assert.Equal(2_000_000m, payslip.RemainingDebt);
+        Assert.Equal(2_000_000m, resp.RemainingDebt);
+    }
+
+    [Fact]
     public async Task GenerateMonthlyPayroll_InvalidPeriodMonth_ThrowsBusinessException()
     {
         var (service, _, _, _, _, _, _) = CreateService();
@@ -2068,16 +2098,10 @@ public class PayslipServiceTests
             BaseRate = 50_000m,
             HasLaborContract = false,
             Status = EmployeeStatus.Active,
-            Allowances = new List<EmployeeAllowance>
+            AllowancesJson = EmployeeService.SerializeAllowancesJson(new List<EmployeeAllowanceDto>
             {
-                new EmployeeAllowance
-                {
-                    Id = Guid.NewGuid(),
-                    EmployeeId = employeeId,
-                    Name = "Phu cap xang xe",
-                    Amount = 500_000m
-                }
-            }
+                new EmployeeAllowanceDto("Phu cap xang xe", 500_000m, Guid.NewGuid())
+            })
         };
         empRepo.Employees.Add(employee);
 
@@ -2144,16 +2168,10 @@ public class PayslipServiceTests
             BaseRate = 50_000m,
             HasLaborContract = false,
             Status = EmployeeStatus.Active,
-            Allowances = new List<EmployeeAllowance>
+            AllowancesJson = EmployeeService.SerializeAllowancesJson(new List<EmployeeAllowanceDto>
             {
-                new EmployeeAllowance
-                {
-                    Id = Guid.NewGuid(),
-                    EmployeeId = employeeId,
-                    Name = "Phu cap com trua",
-                    Amount = 200_000m
-                }
-            }
+                new EmployeeAllowanceDto("Phu cap com trua", 200_000m, Guid.NewGuid())
+            })
         };
         empRepo.Employees.Add(employee);
 

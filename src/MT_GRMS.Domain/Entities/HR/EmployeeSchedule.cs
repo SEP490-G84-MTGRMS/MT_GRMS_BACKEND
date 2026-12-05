@@ -43,16 +43,8 @@ public class EmployeeSchedule : ITenantEntity
     [MaxLength(30)]
     public string? CheckInMethod { get; set; }                              // Phương thức ghi nhận vào ca (MANUAL, INCIDENT_PENDING, INCIDENT_EXPLAINED, MANUAL_PAID_LEAVE...)
 
-    [MaxLength(500)]
-    public string? CheckInFaceImageUrl { get; set; }                        // [Legacy] URL ảnh chụp khi vào ca (giữ tương thích DB)
-
-    public decimal? FaceMatchScore { get; set; }                            // [Legacy] Điểm khớp khuôn mặt (giữ tương thích DB)
-
     [MaxLength(30)]
     public string? CheckOutMethod { get; set; }                             // Phương thức ghi nhận ra ca (MANUAL, INCIDENT_PENDING, INCIDENT_EXPLAINED)
-
-    [MaxLength(500)]
-    public string? CheckOutFaceImageUrl { get; set; }                       // [Legacy] URL ảnh chụp khi ra ca (giữ tương thích DB)
 
     // ─── 3. Thống kê giờ công, Đi muộn / Về sớm / Làm thêm giờ (OT) ───
     public int LateMinutes { get; set; } = 0;                               // Số phút đi muộn sau khi đã áp dụng ngưỡng dung sai chi nhánh

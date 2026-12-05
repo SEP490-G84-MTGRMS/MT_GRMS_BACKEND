@@ -92,8 +92,6 @@ public class PayslipsControllerTests
             CashbookEntryId: null,
             CashbookVoucherCode: null,
             Note: null,
-            ApprovedBy: null,
-            ApprovedAt: null,
             CreatedAt: DateTime.UtcNow,
             UserId: userId ?? Guid.NewGuid().ToString()
         );

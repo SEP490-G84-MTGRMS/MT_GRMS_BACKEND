@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using MT_GRMS.Application.Auth;
 using MT_GRMS.Application.Common;
@@ -17,6 +18,10 @@ public class EmployeeService : IEmployeeService
 {
     private const string DefaultTenantId = "tenant_mt_mart_01";
     private const string EmployeeMediaFolder = "mtgrms/employees";
+    private static readonly JsonSerializerOptions AllowanceJsonOptions = new JsonSerializerOptions
+    {
+        PropertyNameCaseInsensitive = true
+    };
     private static DateTime VnNow => DateTime.UtcNow.AddHours(7);
 
     private readonly IEmployeeRepository _employeeRepository;
@@ -194,7 +199,7 @@ public class EmployeeService : IEmployeeService
             Status = EmployeeStatus.Active
         };
 
-        employee.Allowances = MapAllowances(request.Allowances, employee.Id, currentTenantId);
+        employee.AllowancesJson = SerializeAllowancesJson(request.Allowances);
 
         // 5. Tạo mới hoặc liên kết tài khoản Identity (nếu có cung cấp UserName / UserId)
         if (!string.IsNullOrWhiteSpace(request.UserName))
@@ -290,7 +295,7 @@ public class EmployeeService : IEmployeeService
 
         if (request.Allowances != null)
         {
-            _employeeRepository.SyncAllowances(employee, request.Allowances, employee.TenantId);
+            employee.AllowancesJson = SerializeAllowancesJson(request.Allowances);
         }
 
         if (request.AvatarUrl != null)
@@ -411,10 +416,7 @@ public class EmployeeService : IEmployeeService
         }
 
         // Nhân viên chưa có lịch sử công/lương: xóa phụ cấp, khóa tài khoản liên kết và soft-delete
-        if (employee.Allowances != null && employee.Allowances.Count > 0)
-        {
-            _employeeRepository.RemoveAllowances(employee.Allowances.ToList());
-        }
+        employee.AllowancesJson = null;
 
         await SyncLinkedUserLockAsync(employee, false, cancellationToken);
 
@@ -751,9 +753,7 @@ public class EmployeeService : IEmployeeService
     private static EmployeeResponse MapToResponse(Employee e)
     {
         string? role = e.User?.TenantUsers?.FirstOrDefault()?.Role;
-        List<EmployeeAllowanceDto> allowanceDtos = e.Allowances
-            .Select(a => new EmployeeAllowanceDto(a.Name, a.Amount, a.Id))
-            .ToList();
+        List<EmployeeAllowanceDto> allowanceDtos = ParseAllowancesJson(e.AllowancesJson);
 
         return new EmployeeResponse(
             e.Id,
@@ -790,14 +790,14 @@ public class EmployeeService : IEmployeeService
         );
     }
 
-    private static List<EmployeeAllowance> MapAllowances(List<EmployeeAllowanceDto>? allowances, Guid employeeId = default, string tenantId = "")
+    public static string? SerializeAllowancesJson(List<EmployeeAllowanceDto>? allowances)
     {
-        var mappedAllowances = new List<EmployeeAllowance>();
         if (allowances == null || allowances.Count == 0)
         {
-            return mappedAllowances;
+            return null;
         }
 
+        List<Dictionary<string, object>> serializedItems = new List<Dictionary<string, object>>();
         foreach (EmployeeAllowanceDto allowance in allowances)
         {
             if (string.IsNullOrWhiteSpace(allowance.Name))
@@ -805,16 +805,77 @@ public class EmployeeService : IEmployeeService
                 continue;
             }
 
-            mappedAllowances.Add(new EmployeeAllowance
+            Guid allowanceId;
+            if (allowance.Id.HasValue && allowance.Id.Value != Guid.Empty)
             {
-                EmployeeId = employeeId,
-                TenantId = tenantId,
-                Name = allowance.Name.Trim(),
-                Amount = Math.Max(0, allowance.Amount)
-            });
+                allowanceId = allowance.Id.Value;
+            }
+            else
+            {
+                allowanceId = Uuid7.NewGuid();
+            }
+
+            Dictionary<string, object> item = new Dictionary<string, object>
+            {
+                ["id"] = allowanceId,
+                ["name"] = allowance.Name.Trim(),
+                ["amount"] = Math.Max(0m, allowance.Amount)
+            };
+            serializedItems.Add(item);
         }
 
-        return mappedAllowances;
+        if (serializedItems.Count == 0)
+        {
+            return null;
+        }
+
+        return JsonSerializer.Serialize(serializedItems);
+    }
+
+    public static List<EmployeeAllowanceDto> ParseAllowancesJson(string? allowancesJson)
+    {
+        List<EmployeeAllowanceDto> result = new List<EmployeeAllowanceDto>();
+        if (string.IsNullOrWhiteSpace(allowancesJson))
+        {
+            return result;
+        }
+
+        try
+        {
+            List<EmployeeAllowanceDto>? parsedItems = JsonSerializer.Deserialize<List<EmployeeAllowanceDto>>(
+                allowancesJson,
+                AllowanceJsonOptions);
+
+            if (parsedItems == null || parsedItems.Count == 0)
+            {
+                return result;
+            }
+
+            foreach (EmployeeAllowanceDto item in parsedItems)
+            {
+                if (item == null || string.IsNullOrWhiteSpace(item.Name))
+                {
+                    continue;
+                }
+
+                Guid? normalizedId = null;
+                if (item.Id.HasValue && item.Id.Value != Guid.Empty)
+                {
+                    normalizedId = item.Id.Value;
+                }
+
+                result.Add(new EmployeeAllowanceDto(
+                    item.Name.Trim(),
+                    Math.Max(0m, item.Amount),
+                    normalizedId));
+            }
+        }
+        catch (JsonException)
+        {
+            return new List<EmployeeAllowanceDto>();
+        }
+
+        return result;
     }
 
     private static void ValidateOtRates(string? otWeekday, string? otSunday)

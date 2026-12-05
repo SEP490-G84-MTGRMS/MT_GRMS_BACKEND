@@ -214,8 +214,6 @@ public class ScheduleServiceTests
 
         public void Update(Employee employee) { }
         public void Delete(Employee employee) => employee.IsDeleted = true;
-        public void RemoveAllowances(IEnumerable<EmployeeAllowance> allowances) { }
-        public void SyncAllowances(Employee employee, IEnumerable<EmployeeAllowanceDto> newAllowances, string tenantId) { }
         public Task<bool> HasWorkOrPayrollHistoryAsync(Guid employeeId, CancellationToken cancellationToken = default) => Task.FromResult(false);
     }
 

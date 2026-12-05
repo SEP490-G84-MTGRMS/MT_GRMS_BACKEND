@@ -1315,9 +1315,6 @@ public class ScheduleService : IScheduleService
         schedule.CheckOutTime = null;
         schedule.CheckInMethod = null;
         schedule.CheckOutMethod = null;
-        schedule.CheckInFaceImageUrl = null;
-        schedule.CheckOutFaceImageUrl = null;
-        schedule.FaceMatchScore = null;
         schedule.LateMinutes = 0;
         schedule.EarlyLeaveMinutes = 0;
         schedule.OvertimeMinutes = 0;
@@ -2195,10 +2192,7 @@ public class ScheduleService : IScheduleService
             schedule.CheckInTime,
             schedule.CheckOutTime,
             schedule.CheckInMethod,
-            schedule.CheckInFaceImageUrl,
-            schedule.FaceMatchScore,
             schedule.CheckOutMethod,
-            schedule.CheckOutFaceImageUrl,
             schedule.LateMinutes,
             schedule.EarlyLeaveMinutes,
             schedule.OvertimeMinutes,

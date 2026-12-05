@@ -203,15 +203,6 @@ public class EmployeeServiceTests
         public void Update(Employee employee) { }
         public void Delete(Employee employee) { Employees.Remove(employee); }
 
-        public List<EmployeeAllowance> RemovedAllowances { get; } = new();
-
-        public void RemoveAllowances(IEnumerable<EmployeeAllowance> allowances)
-        {
-            RemovedAllowances.AddRange(allowances);
-        }
-
-        public void SyncAllowances(Employee employee, IEnumerable<EmployeeAllowanceDto> newAllowances, string tenantId) { }
-
         public HashSet<Guid> EmployeesWithWorkHistory { get; } = new();
 
         public Task<bool> HasWorkOrPayrollHistoryAsync(Guid employeeId, CancellationToken cancellationToken = default)
@@ -821,28 +812,21 @@ public class EmployeeServiceTests
             Phone = "0912345678",
             BranchId = Guid.NewGuid(),
             Status = EmployeeStatus.Active,
-            Allowances = new List<EmployeeAllowance>
+            AllowancesJson = EmployeeService.SerializeAllowancesJson(new List<EmployeeAllowanceDto>
             {
-                new()
-                {
-                    EmployeeId = employeeId,
-                    TenantId = "tenant_test_01",
-                    Name = "Phụ cấp ăn trưa",
-                    Amount = 650000m
-                }
-            }
+                new EmployeeAllowanceDto("Phụ cấp ăn trưa", 650000m)
+            })
         };
         await empRepo.AddAsync(employee);
 
         // Act
-        var result = await service.DeleteEmployeeAsync(employeeId);
+        bool result = await service.DeleteEmployeeAsync(employeeId);
 
         // Assert
         Assert.True(result);
         Assert.True(employee.IsDeleted);
         Assert.Equal(EmployeeStatus.Inactive, employee.Status);
-        Assert.Single(empRepo.RemovedAllowances);
-        Assert.Equal("Phụ cấp ăn trưa", empRepo.RemovedAllowances[0].Name);
+        Assert.Null(employee.AllowancesJson);
         Assert.True(uow.SaveChangesCalled);
     }
 
@@ -1350,10 +1334,10 @@ public class EmployeeServiceTests
             EmployeeCode = "NV-FRESH-01",
             UserId = userId,
             Status = EmployeeStatus.Active,
-            Allowances = new List<EmployeeAllowance>
+            AllowancesJson = EmployeeService.SerializeAllowancesJson(new List<EmployeeAllowanceDto>
             {
-                new() { Name = "Xang xe", Amount = 500_000m }
-            }
+                new EmployeeAllowanceDto("Xang xe", 500_000m)
+            })
         };
         empRepo.Employees.Add(emp);
 

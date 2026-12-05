@@ -68,9 +68,7 @@ public record PayslipSummaryDto(
     PayslipStatus Status,
     DateTime? PaidAt,
     string? PaymentMethod,
-    string? CashbookVoucherCode,
-    DateTime? ApprovedAt = null,
-    string? ApprovedBy = null
+    string? CashbookVoucherCode
 );
 
 public record PayslipResponse(
@@ -117,8 +115,6 @@ public record PayslipResponse(
     Guid? CashbookEntryId,
     string? CashbookVoucherCode,
     string? Note,
-    string? ApprovedBy,
-    DateTime? ApprovedAt,
     DateTime CreatedAt,
     string? UserId = null,
     string? OtWeekday = null,

@@ -55,12 +55,7 @@ public class Employee : ITenantEntity
     [MaxLength(500)]
     public string? AvatarUrl { get; set; }                                  // Đường dẫn ảnh đại diện nhân viên (Cloudinary)
 
-    // ─── 2. Dữ liệu FaceID cũ (giữ tương thích DB, không còn sử dụng) ───
-    public string? FaceDescriptor { get; set; }                             // [Legacy] Chuỗi JSON vector khuôn mặt 128 chiều (giữ nullable để tương thích DB)
-    public string? FaceImageUrls { get; set; }                              // [Legacy] Chuỗi JSON danh sách URL ảnh mẫu khuôn mặt (giữ nullable)
-    public DateTime? FaceRegisteredAt { get; set; }                         // [Legacy] Thời điểm đăng ký khuôn mặt gần nhất
-
-    // ─── 3. Cấu hình Lương, Hợp đồng & Làm thêm giờ (OT) ───
+    // ─── 2. Cấu hình Lương, Hợp đồng & Làm thêm giờ (OT) ───
     public SalaryType SalaryType { get; set; } = SalaryType.Monthly;        // Hình thức tính lương: Monthly (theo tháng), Hourly (theo giờ), Shift (theo ca)
     public decimal BaseRate { get; set; } = 0.00m;                          // Mức lương cơ bản theo tháng hoặc đơn giá theo giờ / theo ca (VNĐ)
     public bool HasLaborContract { get; set; } = false;                     // Có hợp đồng lao động chính thức hay không (căn cứ trừ BHXH/BHYT/BHTN 10.5%)
@@ -72,7 +67,7 @@ public class Employee : ITenantEntity
     [MaxLength(20)]
     public string? OtSunday { get; set; } = "200%";                         // Hệ số lương làm thêm giờ ngày Chủ nhật (VD: "200%", "2.0x")
 
-    // ─── 4. Thông tin Tài khoản Ngân hàng nhận lương (hỗ trợ VietQR) ───
+    // ─── 3. Thông tin Tài khoản Ngân hàng nhận lương (hỗ trợ VietQR) ───
     [MaxLength(50)]
     public string? BankAccountNumber { get; set; }                          // Số tài khoản ngân hàng nhận lương
 
@@ -82,15 +77,17 @@ public class Employee : ITenantEntity
     [MaxLength(150)]
     public string? BankAccountHolder { get; set; }                          // Tên chủ tài khoản ngân hàng (viết in hoa không dấu)
 
-    // ─── 5. Công nợ tạm ứng & Trạng thái làm việc ───
+    // ─── 4. Công nợ tạm ứng & Trạng thái làm việc ───
     public decimal DebtAmount { get; set; } = 0.00m;                        // Tổng số tiền nhân viên đang tạm ứng / còn nợ cần khấu trừ vào kỳ lương
     public EmployeeStatus Status { get; set; } = EmployeeStatus.Active;     // Trạng thái làm việc: Active (đang làm), Inactive (ngừng làm việc)
 
-    // ─── 6. Thông tin kiểm toán (Audit) & Xóa mềm ───
+    // ─── 5. Thông tin kiểm toán (Audit) & Xóa mềm ───
     public Guid? CreatedBy { get; set; }                                    // ID người dùng tạo hồ sơ nhân viên
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;              // Thời điểm tạo hồ sơ (UTC)
     public DateTime? UpdatedAt { get; set; }                                // Thời điểm cập nhật hồ sơ gần nhất
     public bool IsDeleted { get; set; } = false;                            // Cờ xóa mềm (true: đã xóa khỏi danh sách đang dùng)
+
+    public string? AllowancesJson { get; set; }                             // Chuỗi JSON danh sách phụ cấp cố định hàng tháng: [{ id, name, amount }]
 
     // ─── Navigations ───
     [ForeignKey(nameof(BranchId))]
@@ -99,7 +96,6 @@ public class Employee : ITenantEntity
     [ForeignKey(nameof(UserId))]
     public User? User { get; set; }                                         // Tài khoản Identity liên kết (nếu có)
 
-    public ICollection<EmployeeAllowance> Allowances { get; set; } = new List<EmployeeAllowance>(); // Danh sách các khoản phụ cấp cố định hàng tháng
     public ICollection<Payslip> Payslips { get; set; } = new List<Payslip>();                       // Danh sách phiếu lương theo các kỳ của nhân viên
     public ICollection<EmployeeSchedule> Schedules { get; set; } = new List<EmployeeSchedule>();    // Danh sách lịch phân ca & chấm công của nhân viên
 }

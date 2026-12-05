@@ -70,15 +70,18 @@ public class PayslipConfiguration : IEntityTypeConfiguration<Payslip>
             .HasSentinel((PayslipStatus)0);
 
         // Thanh toán & sổ quỹ
-        builder.Property(x => x.PaymentMethod).HasMaxLength(30);
+        builder.Property(x => x.PaymentMethod)
+            .HasConversion(
+                v => v.HasValue ? v.Value.ToCodeString() : null,
+                v => string.IsNullOrWhiteSpace(v) ? (PayslipPaymentMethod?)null : PayslipPaymentMethodExtensions.ParseOrDefault(v))
+            .HasMaxLength(30);
         builder.Property(x => x.PaidBy).HasMaxLength(100);
         builder.Property(x => x.BankAccountNumber).HasMaxLength(50);
         builder.Property(x => x.BankName).HasMaxLength(100);
         builder.Property(x => x.BankAccountHolder).HasMaxLength(100);
         builder.Property(x => x.CashbookVoucherCode).HasMaxLength(50);
 
-        // Phê duyệt & ghi chú
-        builder.Property(x => x.ApprovedBy).HasMaxLength(100);
+        // Ghi chú
         builder.Property(x => x.Note).HasMaxLength(500);
 
         // Indexes
