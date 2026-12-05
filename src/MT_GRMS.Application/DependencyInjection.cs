@@ -3,7 +3,6 @@ using FluentValidation;
 using Microsoft.Extensions.DependencyInjection;
 using MT_GRMS.Application.Admin.Services;
 using MT_GRMS.Application.Auth;
-using MT_GRMS.Application.Batches;
 using MT_GRMS.Application.Cashbook;
 using MT_GRMS.Application.Catalog;
 using MT_GRMS.Application.HR.Employees;
@@ -34,7 +33,6 @@ public static class DependencyInjection
         services.AddScoped<ICatalogService, CatalogService>();
         services.AddScoped<ICategoryService, CategoryService>();
         services.AddScoped<IProductUnitService, ProductUnitService>();
-        services.AddScoped<IBatchService, BatchService>();
         services.AddScoped<ICashbookService, CashbookService>();
         services.AddScoped<BusinessDays.IBusinessDayClosingService, BusinessDays.BusinessDayClosingService>();
         services.AddScoped<Expenses.IExpenseService, Expenses.ExpenseService>();

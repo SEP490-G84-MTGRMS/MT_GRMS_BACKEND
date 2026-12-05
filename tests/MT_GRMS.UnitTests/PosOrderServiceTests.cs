@@ -141,8 +141,7 @@ public class PosOrderServiceTests
                 ProductId = _prodHaoHaoId,
                 BatchCode = "BATCH-A-2026-01",
                 ExpiryDate = DateTime.UtcNow.AddMonths(2),
-                QuantityOnHand = 10m,
-                LandedCostPerUnit = 3800m
+                QuantityOnHand = 10m
             },
             // Lô B: Hạn sử dụng muộn hơn (06/2026) -> còn 20 gói
             new BranchStock
@@ -153,8 +152,7 @@ public class PosOrderServiceTests
                 ProductId = _prodHaoHaoId,
                 BatchCode = "BATCH-B-2026-06",
                 ExpiryDate = DateTime.UtcNow.AddMonths(6),
-                QuantityOnHand = 20m,
-                LandedCostPerUnit = 4000m
+                QuantityOnHand = 20m
             },
             // Tồn kho Coca-Cola chỉ có 3 lon
             new BranchStock
@@ -165,8 +163,7 @@ public class PosOrderServiceTests
                 ProductId = _prodCocaId,
                 BatchCode = "BATCH-COCA-01",
                 ExpiryDate = new DateTime(2026, 12, 31),
-                QuantityOnHand = 3m,
-                LandedCostPerUnit = 7500m
+                QuantityOnHand = 3m
             }
         });
 
@@ -654,10 +651,9 @@ public class PosOrderServiceTests
         Assert.Equal("PARTIALLY_PAID", result.PaymentStatus);
         Assert.Equal(22500m, result.FinalAmount);
 
-        // Kiểm tra tồn kho đã được giữ đúng 5 gói (QuantityReserved += 5, khả dụng giảm 5)
+        // Kiểm tra tồn kho đã được trừ thẳng 5 gói khi tạo đơn đặt trước
         var updatedStockEntity = _orderRepo.BranchStocks.First(s => s.ProductId == _prodHaoHaoId);
-        Assert.Equal(5m, updatedStockEntity.QuantityReserved);
-        Assert.Equal(initialStock - 5m, updatedStockEntity.QuantityOnHand - updatedStockEntity.QuantityReserved);
+        Assert.Equal(initialStock - 5m, updatedStockEntity.QuantityOnHand);
     }
 
     [Fact]
@@ -712,10 +708,9 @@ public class PosOrderServiceTests
             ExpectedPickupDate: DateTime.UtcNow.AddDays(1)
         ));
 
-        // Tồn khả dụng đã giữ 3 (QuantityReserved = 3)
+        // Tồn kho đã bị trừ thẳng 3 lon khi tạo đơn đặt trước
         var cocaStock = _orderRepo.BranchStocks.First(s => s.ProductId == _prodCocaId);
-        Assert.Equal(3m, cocaStock.QuantityReserved);
-        Assert.Equal(initialStock - 3m, cocaStock.QuantityOnHand - cocaStock.QuantityReserved);
+        Assert.Equal(initialStock - 3m, cocaStock.QuantityOnHand);
 
         // Act: Chủ cửa hàng hủy đơn đặt trước
         _tenantContext.SetRole("STORE_OWNER");
@@ -725,10 +720,9 @@ public class PosOrderServiceTests
             UserRole: "STORE_OWNER"
         ));
 
-        // Assert: Đơn đặt trước bị hủy và giải phóng toàn bộ 3 lon đã giữ
+        // Assert: Đơn đặt trước bị hủy và hoàn lại toàn bộ 3 lon vào tồn kho
         Assert.Equal("Cancelled", cancelled.Status);
-        Assert.Equal(0m, cocaStock.QuantityReserved);
-        Assert.Equal(initialStock, cocaStock.QuantityOnHand - cocaStock.QuantityReserved);
+        Assert.Equal(initialStock, cocaStock.QuantityOnHand);
     }
 
     [Fact]
@@ -829,11 +823,10 @@ public class PosOrderServiceTests
         // Act
         var result = await _orderService.ProcessReturnExchangeAsync(originalOrder.Id, request);
 
-        // Assert
+        // Assert: Hàng lỗi (Damaged) không cộng lại vào QuantityOnHand
         Assert.NotNull(result);
         var currentStock = _orderRepo.BranchStocks.First(s => s.ProductId == _prodHaoHaoId).QuantityOnHand;
-        Assert.Equal(initialHaoHaoStock + 1m, currentStock);
-        Assert.Equal(initialHaoHaoStock, currentStock - _orderRepo.BranchStocks.First(s => s.ProductId == _prodHaoHaoId).QuantityQuarantined);
+        Assert.Equal(initialHaoHaoStock, currentStock);
     }
 
     [Fact]
@@ -1004,13 +997,11 @@ public class PosOrderServiceTests
         Assert.Equal("PendingPickup", result.Status);
         Assert.Equal(150000m, result.FinalAmount);
 
-        // Theo nguyên tắc FEFO: Lô 1 (cận date hơn) giữ sạch 3 hộp -> khả dụng còn 0
-        Assert.Equal(3m, batchNearExpiry.QuantityReserved);
-        Assert.Equal(0m, batchNearExpiry.QuantityOnHand - batchNearExpiry.QuantityReserved);
+        // Theo nguyên tắc FEFO: Lô 1 (cận date hơn) trừ sạch 3 hộp -> còn 0
+        Assert.Equal(0m, batchNearExpiry.QuantityOnHand);
 
-        // Lô 2 (date xa hơn) giữ 2 hộp còn lại -> khả dụng còn 5 hộp
-        Assert.Equal(2m, batchFarExpiry.QuantityReserved);
-        Assert.Equal(5m, batchFarExpiry.QuantityOnHand - batchFarExpiry.QuantityReserved);
+        // Lô 2 (date xa hơn) trừ 2 hộp còn lại -> còn 5 hộp
+        Assert.Equal(5m, batchFarExpiry.QuantityOnHand);
 
         // OrderDetails độc lập theo dòng đặt: đúng 1 dòng 5 hộp (không phân mảnh nhân sai thành tiền)
         Assert.Single(result.Items);
@@ -1090,11 +1081,9 @@ public class PosOrderServiceTests
         Assert.Equal("PendingPickup", result.Status);
         Assert.Equal(560000m, result.FinalAmount);
 
-        // FEFO: Lô 1 (10 chai) giữ hết -> khả dụng 0; Lô 2 (20 chai) giữ 14 chai -> khả dụng còn 6 chai (tổng giữ 24 chai)
-        Assert.Equal(10m, batch1.QuantityReserved);
-        Assert.Equal(0m, batch1.QuantityOnHand - batch1.QuantityReserved);
-        Assert.Equal(14m, batch2.QuantityReserved);
-        Assert.Equal(6m, batch2.QuantityOnHand - batch2.QuantityReserved);
+        // FEFO: Lô 1 (10 chai) trừ hết -> còn 0; Lô 2 (20 chai) trừ 14 chai -> còn 6 chai (tổng trừ 24 chai)
+        Assert.Equal(0m, batch1.QuantityOnHand);
+        Assert.Equal(6m, batch2.QuantityOnHand);
 
         // OrderDetails: Đúng 1 dòng theo đơn đặt (2 Thùng)
         Assert.Single(result.Items);
@@ -1142,9 +1131,8 @@ public class PosOrderServiceTests
             PaymentMethod: "CASH"
         ));
 
-        // Tồn khả dụng sau khi đặt trước 2 Thùng (24 lon): 30 - 24 = 6 lon
-        Assert.Equal(24m, batch.QuantityReserved);
-        Assert.Equal(6m, batch.QuantityOnHand - batch.QuantityReserved);
+        // Tồn kho sau khi đặt trước 2 Thùng (24 lon): 30 - 24 = 6 lon
+        Assert.Equal(6m, batch.QuantityOnHand);
 
         // Act: Chủ cửa hàng hủy đơn đặt trước
         _tenantContext.SetRole("STORE_OWNER");
@@ -1154,10 +1142,9 @@ public class PosOrderServiceTests
             UserRole: "STORE_OWNER"
         ));
 
-        // Assert: Đơn bị hủy và giải phóng đủ 24 lon đã giữ -> tồn khả dụng về lại 30 lon
+        // Assert: Đơn bị hủy và hoàn đủ 24 lon -> tồn kho về lại 30 lon
         Assert.Equal("Cancelled", cancelled.Status);
-        Assert.Equal(0m, batch.QuantityReserved);
-        Assert.Equal(30m, batch.QuantityOnHand - batch.QuantityReserved);
+        Assert.Equal(30m, batch.QuantityOnHand);
     }
 
     [Fact]
@@ -1941,8 +1928,7 @@ public class PosOrderServiceTests
             ProductId = _prodCocaId,
             BatchCode = "BATCH-COCA-VOUCHER",
             ExpiryDate = new DateTime(2026, 12, 1),
-            QuantityOnHand = 20m,
-            LandedCostPerUnit = 7000m
+            QuantityOnHand = 20m
         });
 
         var req = new OrderCreateRequest(
@@ -2317,9 +2303,8 @@ public class PosOrderServiceTests
         Assert.Equal(promoId, preOrderRes.AppliedPromotionId);
         Assert.Equal(20000m, preOrderRes.PromotionDiscountAmount);
         Assert.Contains(preOrderRes.Items, i => i.IsGift && i.ProductId == _prodCocaId && i.ActualPrice == 0m);
-        // Kho Coca giữ 1 lon cho đơn đặt trước (khả dụng 3 -> 2), ngân sách KM ghi nhận 20.000 + 10.000 = 30.000đ
-        Assert.Equal(1m, _orderRepo.BranchStocks.Where(s => s.ProductId == _prodCocaId).Sum(s => s.QuantityReserved));
-        Assert.Equal(2m, _orderRepo.BranchStocks.Where(s => s.ProductId == _prodCocaId).Sum(s => s.QuantityOnHand - s.QuantityReserved));
+        // Kho Coca trừ 1 lon cho đơn đặt trước (tồn 3 -> 2), ngân sách KM ghi nhận 20.000 + 10.000 = 30.000đ
+        Assert.Equal(2m, _orderRepo.BranchStocks.Where(s => s.ProductId == _prodCocaId).Sum(s => s.QuantityOnHand));
         Assert.Equal(30000m, recordedBudget);
     }
 
@@ -2345,8 +2330,7 @@ public class PosOrderServiceTests
             ProductId = prodXId,
             BatchCode = "BATCH-X-01",
             ExpiryDate = DateTime.UtcNow.AddMonths(6),
-            QuantityOnHand = 20m,
-            LandedCostPerUnit = 18000m
+            QuantityOnHand = 20m
         });
 
         var request = new OrderCreateRequest(
@@ -4221,7 +4205,7 @@ public class FakeOrderRepository : IOrderRepository
         var list = BranchStocks
             .Where(s => s.BranchId == branchId && s.ProductId == productId && s.QuantityOnHand > 0)
             .OrderBy(s => s.ExpiryDate ?? DateTime.MaxValue)
-            .ThenBy(s => s.ManufactureDate ?? DateTime.MaxValue)
+            .ThenBy(s => s.CreatedAt)
             .ToList();
 
         return Task.FromResult<IReadOnlyList<BranchStock>>(list);

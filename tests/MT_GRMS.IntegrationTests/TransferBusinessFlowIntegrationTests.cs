@@ -165,10 +165,7 @@ public class TransferBusinessFlowIntegrationTests
             ProductId = prodA,
             BatchCode = "L01",
             ExpiryDate = batchExpiry,
-            QuantityOnHand = 100m,
-            QuantityReserved = 0m,
-            QuantityQuarantined = 0m,
-            LandedCostPerUnit = 18_000m
+            QuantityOnHand = 100m
         });
         await context.SaveChangesAsync();
 
@@ -226,11 +223,9 @@ public class TransferBusinessFlowIntegrationTests
         Assert.Equal("Completed", received.Status);
         Assert.NotNull(received.ReceivedAt);
 
-        var stockAtB = await context.BranchStocks.AsNoTracking().FirstOrDefaultAsync(s => s.BranchId == branchB && s.ProductId == prodA && s.BatchCode == "L01");
+        var stockAtB = await context.BranchStocks.AsNoTracking().FirstOrDefaultAsync(s => s.BranchId == branchB && s.ProductId == prodA && s.BatchCode == "20270101");
         Assert.NotNull(stockAtB);
         Assert.Equal(30m, stockAtB.QuantityOnHand);
-        Assert.Equal(0m, stockAtB.QuantityQuarantined);
-        Assert.Equal(18_000m, stockAtB.LandedCostPerUnit);
 
         // Tổng tồn kho toàn hệ thống được bảo toàn: CN A (70) + CN B (30) = 100
         var totalStock = await context.BranchStocks.Where(s => s.ProductId == prodA).SumAsync(s => s.QuantityOnHand);
@@ -244,7 +239,7 @@ public class TransferBusinessFlowIntegrationTests
     }
 
     [Fact]
-    public async Task ReceiveTransfer_WithDamagedGoods_PlacesDamagedQuantityIntoQuarantine()
+    public async Task ReceiveTransfer_WithDamagedGoods_AddsOnlyGoodQuantityToDestStockAndRecordsDamageOnDetail()
     {
         // ARRANGE: Tạo và xuất chuyển ngay 40 gói mì Omachi từ CN A sang CN B
         var dbName = $"TransferDb_DamageQuarantine_{Guid.NewGuid()}";
@@ -253,18 +248,16 @@ public class TransferBusinessFlowIntegrationTests
 
         var (branchA, branchB, _, prodB) = await SeedBaseDataAsync(context, tenant.CurrentTenantId);
 
+        var stockAId = Guid.NewGuid();
         context.BranchStocks.Add(new BranchStock
         {
-            Id = Guid.NewGuid(),
+            Id = stockAId,
             TenantId = tenant.CurrentTenantId,
             BranchId = branchA,
             ProductId = prodB,
-            BatchCode = null,
+            BatchCode = stockAId.ToString("N"),
             ExpiryDate = null,
-            QuantityOnHand = 60m,
-            QuantityReserved = 0m,
-            QuantityQuarantined = 0m,
-            LandedCostPerUnit = 8_000m
+            QuantityOnHand = 60m
         });
         await context.SaveChangesAsync();
 
@@ -302,15 +295,11 @@ public class TransferBusinessFlowIntegrationTests
         Assert.Equal(8m, receivedLine.DamagedQuantity);
 
         // Kiểm tra tồn kho CN B trong Database:
-        // Tổng QuantityOnHand = 40 (32 tốt + 8 hỏng), QuantityQuarantined = 8
+        // Chỉ cộng 32 gói tốt vào BranchStock.QuantityOnHand; 8 gói hỏng chỉ ghi trên TransferDetail.DamagedQuantity
         var stockB = await context.BranchStocks.AsNoTracking().FirstOrDefaultAsync(s => s.BranchId == branchB && s.ProductId == prodB);
         Assert.NotNull(stockB);
-        Assert.Equal(40m, stockB.QuantityOnHand);
-        Assert.Equal(8m, stockB.QuantityQuarantined);
-
-        // Tồn khả dụng thực tế bán lẻ của CN B chỉ là 32 (40 - 8)
-        var availableAtB = stockB.QuantityOnHand - stockB.QuantityReserved - stockB.QuantityQuarantined;
-        Assert.Equal(32m, availableAtB);
+        Assert.Equal(32m, stockB.QuantityOnHand);
+        Assert.Equal(stockB.Id.ToString("N"), stockB.BatchCode);
     }
 
     [Fact]
@@ -331,10 +320,7 @@ public class TransferBusinessFlowIntegrationTests
             ProductId = prodA,
             BatchCode = "L-ROLLBACK",
             ExpiryDate = new DateTime(2027, 6, 1, 0, 0, 0, DateTimeKind.Utc),
-            QuantityOnHand = 80m,
-            QuantityReserved = 0m,
-            QuantityQuarantined = 0m,
-            LandedCostPerUnit = 18_000m
+            QuantityOnHand = 80m
         });
         await context.SaveChangesAsync();
 
@@ -376,16 +362,16 @@ public class TransferBusinessFlowIntegrationTests
 
         var (branchA, branchB, prodA, _) = await SeedBaseDataAsync(context, tenant.CurrentTenantId);
 
+        var stockId = Guid.NewGuid();
         context.BranchStocks.Add(new BranchStock
         {
-            Id = Guid.NewGuid(),
+            Id = stockId,
             TenantId = tenant.CurrentTenantId,
             BranchId = branchA,
             ProductId = prodA,
-            BatchCode = null,
+            BatchCode = stockId.ToString("N"),
             ExpiryDate = null,
-            QuantityOnHand = 100m,
-            LandedCostPerUnit = 18_000m
+            QuantityOnHand = 100m
         });
         await context.SaveChangesAsync();
 
@@ -498,8 +484,8 @@ public class TransferBusinessFlowIntegrationTests
         var sourceB = Guid.NewGuid();
         context.Branches.Add(new Branch { Id = sourceB, TenantId = tenant.CurrentTenantId, BranchCode = "CN-NGUON-B", Name = "Chi nhánh nguồn B", Address = "B", IsActive = true });
         context.BranchStocks.AddRange(
-            new BranchStock { Id = Guid.NewGuid(), TenantId = tenant.CurrentTenantId, BranchId = sourceA, ProductId = productId, QuantityOnHand = 12m, LandedCostPerUnit = 18_000m },
-            new BranchStock { Id = Guid.NewGuid(), TenantId = tenant.CurrentTenantId, BranchId = sourceB, ProductId = productId, QuantityOnHand = 8m, LandedCostPerUnit = 18_500m });
+            new BranchStock { Id = Guid.NewGuid(), TenantId = tenant.CurrentTenantId, BranchId = sourceA, ProductId = productId, QuantityOnHand = 12m },
+            new BranchStock { Id = Guid.NewGuid(), TenantId = tenant.CurrentTenantId, BranchId = sourceB, ProductId = productId, QuantityOnHand = 8m });
         await context.SaveChangesAsync();
 
         var requestService = new TransferRequestService(
@@ -528,19 +514,20 @@ public class TransferBusinessFlowIntegrationTests
         Assert.All(created.Transfers, transfer => Assert.Equal("Pending", transfer.Status));
         Assert.Equal(20m, created.Transfers.SelectMany(x => x.Items).Sum(x => x.SentQuantity));
 
-        var reservedStocks = context.BranchStocks.Where(x => x.ProductId == productId).ToList();
-        Assert.Equal(20m, reservedStocks.Sum(x => x.QuantityReserved));
+        var persistedTransfers = await context.Transfers.Where(t => t.TransferRequestId == created.Id).ToListAsync();
+        Assert.All(persistedTransfers, transfer => Assert.False(transfer.IsStockReserved));
+        var stocksBeforeDispatch = context.BranchStocks.Where(x => x.ProductId == productId).ToList();
+        Assert.Equal(20m, stocksBeforeDispatch.Sum(x => x.QuantityOnHand));
+
+        var firstTransfer = created.Transfers.First();
+        await transferService.DispatchTransferAsync(firstTransfer.Id, CancellationToken.None);
+        var dispatchedSourceStock = context.BranchStocks.Single(x => x.BranchId == firstTransfer.FromBranchId && x.ProductId == productId);
+        Assert.Equal(0m, dispatchedSourceStock.QuantityOnHand);
 
         var secondPreview = await requestService.PreviewAllocationAsync(request, CancellationToken.None);
         Assert.False(secondPreview.IsFullyAllocated);
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
             requestService.CreateAndAllocateAsync(request, CancellationToken.None));
-
-        var firstTransfer = created.Transfers.First();
-        await transferService.DispatchTransferAsync(firstTransfer.Id, CancellationToken.None);
-        var dispatchedSourceStock = context.BranchStocks.Single(x => x.BranchId == firstTransfer.FromBranchId && x.ProductId == productId);
-        Assert.Equal(0m, dispatchedSourceStock.QuantityReserved);
-        Assert.Equal(0m, dispatchedSourceStock.QuantityOnHand);
     }
 
     [Fact]
@@ -551,6 +538,7 @@ public class TransferBusinessFlowIntegrationTests
         var (service, context) = CreateServiceScope(dbName, tenant);
         var (branchA, branchB, prodA, prodB) = await SeedBaseDataAsync(context, tenant.CurrentTenantId);
 
+        var prodAExpiry = DateTime.UtcNow.AddMonths(6).Date;
         context.BranchStocks.AddRange(
             new BranchStock
             {
@@ -559,9 +547,8 @@ public class TransferBusinessFlowIntegrationTests
                 BranchId = branchA,
                 ProductId = prodA,
                 BatchCode = "L-SAME",
-                ExpiryDate = DateTime.UtcNow.AddMonths(6),
-                QuantityOnHand = 50m,
-                LandedCostPerUnit = 18_000m
+                ExpiryDate = prodAExpiry,
+                QuantityOnHand = 50m
             },
             new BranchStock
             {
@@ -570,9 +557,8 @@ public class TransferBusinessFlowIntegrationTests
                 BranchId = branchA,
                 ProductId = prodB,
                 BatchCode = "L-B",
-                ExpiryDate = DateTime.UtcNow.AddMonths(6),
-                QuantityOnHand = 20m,
-                LandedCostPerUnit = 8_000m
+                ExpiryDate = prodAExpiry,
+                QuantityOnHand = 20m
             });
         await context.SaveChangesAsync();
 
@@ -622,9 +608,10 @@ public class TransferBusinessFlowIntegrationTests
         Assert.Equal("Completed", received.Status);
         Assert.Equal("ReceivedWithDiscrepancy", received.CompletionResult);
 
-        // Only 1 BranchStock row created for (branchB, prodA, L-SAME) with merged qty 8 + 5 = 13 (BUG-061)
+        // Only 1 BranchStock row created for (branchB, prodA, yyyyMMdd) with merged qty 8 + 5 = 13 (BUG-061)
+        var expectedProdABatchCode = prodAExpiry.ToString("yyyyMMdd");
         var destStocksA = await context.BranchStocks
-            .Where(s => s.BranchId == branchB && s.ProductId == prodA && s.BatchCode == "L-SAME")
+            .Where(s => s.BranchId == branchB && s.ProductId == prodA && s.BatchCode == expectedProdABatchCode)
             .ToListAsync();
         Assert.Single(destStocksA);
         Assert.Equal(13m, destStocksA[0].QuantityOnHand);
@@ -654,8 +641,7 @@ public class TransferBusinessFlowIntegrationTests
                 ProductId = prodA,
                 BatchCode = "L-EXPIRED",
                 ExpiryDate = DateTime.UtcNow.AddDays(-5),
-                QuantityOnHand = 20m,
-                LandedCostPerUnit = 18_000m
+                QuantityOnHand = 20m
             },
             new BranchStock
             {
@@ -665,8 +651,7 @@ public class TransferBusinessFlowIntegrationTests
                 ProductId = prodA,
                 BatchCode = "L-VALID",
                 ExpiryDate = DateTime.UtcNow.AddMonths(3),
-                QuantityOnHand = 20m,
-                LandedCostPerUnit = 18_000m
+                QuantityOnHand = 20m
             });
         await context.SaveChangesAsync();
 
@@ -734,9 +719,7 @@ public class TransferBusinessFlowIntegrationTests
                 ProductId = prodA,
                 BatchCode = "L-OK",
                 ExpiryDate = DateTime.UtcNow.AddMonths(4),
-                QuantityOnHand = 50m,
-                QuantityReserved = 2m,
-                LandedCostPerUnit = 18_000m
+                QuantityOnHand = 50m
             },
             new BranchStock
             {
@@ -746,8 +729,7 @@ public class TransferBusinessFlowIntegrationTests
                 ProductId = prodA,
                 BatchCode = "L-EXP",
                 ExpiryDate = DateTime.UtcNow.AddDays(-1),
-                QuantityOnHand = 100m,
-                LandedCostPerUnit = 18_000m
+                QuantityOnHand = 100m
             });
         await context.SaveChangesAsync();
 
@@ -767,11 +749,11 @@ public class TransferBusinessFlowIntegrationTests
             orders: new GenericRepository<Order>(context),
             transferRepository: new TransferRepository(context));
 
-        // BUG-062: Available products excludes expired stock and returns 50 - 2 = 48
+        // BUG-062: Available products excludes expired stock and returns 50
         var available = await requestService.GetAvailableProductsAsync(destination, CancellationToken.None);
         var prodAvail = Assert.Single(available);
         Assert.Equal(prodA, prodAvail.ProductId);
-        Assert.Equal(48m, prodAvail.TotalAvailableQuantity);
+        Assert.Equal(50m, prodAvail.TotalAvailableQuantity);
 
         // BUG-062: Unknown order code throws 422 (InvalidOperationException)
         await Assert.ThrowsAsync<InvalidOperationException>(() =>

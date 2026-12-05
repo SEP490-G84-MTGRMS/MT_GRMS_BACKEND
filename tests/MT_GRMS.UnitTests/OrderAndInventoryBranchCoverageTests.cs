@@ -163,8 +163,7 @@ public class OrderAndInventoryBranchCoverageTests
             TenantId = tenantContext.CurrentTenantId,
             BranchId = branchId,
             ProductId = prodId,
-            QuantityOnHand = 200m,
-            QuantityReserved = 0m
+            QuantityOnHand = 200m
         };
         orderRepo.BranchStocks.Add(stock);
 
@@ -295,7 +294,7 @@ public class OrderAndInventoryBranchCoverageTests
 
         // BranchStock for pGiftLimited has only 1 available, while requested 5
         orderRepo.BranchStocks.Add(new BranchStock { Id = Guid.NewGuid(), TenantId = tenantContext.CurrentTenantId, BranchId = branchId, ProductId = pMain.Id, QuantityOnHand = 100m });
-        orderRepo.BranchStocks.Add(new BranchStock { Id = Guid.NewGuid(), TenantId = tenantContext.CurrentTenantId, BranchId = branchId, ProductId = pGiftLimited.Id, QuantityOnHand = 1m, QuantityReserved = 0m });
+        orderRepo.BranchStocks.Add(new BranchStock { Id = Guid.NewGuid(), TenantId = tenantContext.CurrentTenantId, BranchId = branchId, ProductId = pGiftLimited.Id, QuantityOnHand = 1m });
 
         var orderService = new OrderService(orderRepo, uow, printMock.Object, tenantContext: tenantContext);
 

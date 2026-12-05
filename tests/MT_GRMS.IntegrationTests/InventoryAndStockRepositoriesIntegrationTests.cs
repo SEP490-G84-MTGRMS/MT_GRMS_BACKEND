@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.EntityFrameworkCore;
-using MT_GRMS.Application.Batches.Dtos;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Application.Stocktakes.Dtos;
 using MT_GRMS.Domain.Entities.Catalog;
@@ -80,85 +79,6 @@ public class InventoryAndStockRepositoriesIntegrationTests
             repo.Delete(cat);
             await context.SaveChangesAsync();
             Assert.True(cat.IsDeleted);
-        }
-    }
-
-    [Fact]
-    public async Task BatchRepository_AllMethods_ShouldWork()
-    {
-        var (context, _) = CreateDbContext();
-        using (context)
-        {
-            var repo = new BatchRepository(context);
-
-            var branch = new Branch
-            {
-                Id = Guid.NewGuid(),
-                TenantId = TenantId,
-                BranchCode = "BR-B",
-                Name = "Chi nhánh Batch",
-                CreatedAt = DateTime.UtcNow
-            };
-            var cat = new Category
-            {
-                Id = Guid.NewGuid(),
-                TenantId = TenantId,
-                CategoryCode = "CAT-B",
-                Name = "Bánh",
-                CreatedAt = DateTime.UtcNow
-            };
-            var prod = new Product
-            {
-                Id = Guid.NewGuid(),
-                TenantId = TenantId,
-                ProductCode = "SP-B",
-                Name = "Bánh mì",
-                CategoryId = cat.Id,
-                Category = cat,
-                BaseUnit = "Cái",
-                HasBatches = true,
-                CreatedAt = DateTime.UtcNow
-            };
-            var stock = new BranchStock
-            {
-                Id = Guid.NewGuid(),
-                TenantId = TenantId,
-                BranchId = branch.Id,
-                ProductId = prod.Id,
-                QuantityOnHand = 10,
-                BatchCode = "LOT-001",
-                ExpiryDate = DateTime.UtcNow.AddDays(10),
-                CreatedAt = DateTime.UtcNow
-            };
-
-            await context.Branches.AddAsync(branch);
-            await context.Categories.AddAsync(cat);
-            await context.Products.AddAsync(prod);
-            await context.BranchStocks.AddAsync(stock);
-            await context.SaveChangesAsync();
-
-            // 1. GetBranchStockForUpdateAsync
-            var foundStock = await repo.GetBranchStockForUpdateAsync(TenantId, stock.Id);
-            Assert.NotNull(foundStock);
-            Assert.Equal("LOT-001", foundStock!.BatchCode);
-
-            // 2. GetPagedBatchesAsync
-            var paged = await repo.GetPagedBatchesAsync(TenantId, new BatchFilterQuery
-            {
-                BranchId = branch.Id,
-                PageIndex = 1,
-                PageSize = 10
-            });
-            Assert.NotNull(paged);
-
-            // 3. GetBatchByIdAsync
-            var batchById = await repo.GetBatchByIdAsync(TenantId, stock.Id);
-            Assert.NotNull(batchById);
-            Assert.Equal("LOT-001", batchById!.BatchCode);
-
-            // 4. GetNearExpiryBatchesAsync
-            var nearExpiry = await repo.GetNearExpiryBatchesAsync(TenantId, 30, branch.Id);
-            Assert.NotEmpty(nearExpiry);
         }
     }
 

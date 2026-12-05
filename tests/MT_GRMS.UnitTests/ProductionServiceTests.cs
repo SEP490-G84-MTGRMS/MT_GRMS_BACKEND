@@ -98,7 +98,7 @@ public class ProductionServiceTests
             };
             db.Products.AddRange(flour, cake);
 
-            // Lot A expires sooner (FEFO first): 3 Kg @ 18,000; Lot B expires later: 5 Kg @ 22,000
+            // Lot A expires sooner (FEFO first): 3 Kg; Lot B expires later: 5 Kg (cost taken from Product.CostPrice = 20,000)
             var lotA = new BranchStock
             {
                 Id = Guid.NewGuid(),
@@ -107,7 +107,6 @@ public class ProductionServiceTests
                 ProductId = rawFlourId,
                 BatchCode = "LOT-FEFO-1",
                 QuantityOnHand = 3m,
-                LandedCostPerUnit = 18000m,
                 ExpiryDate = DateTime.UtcNow.AddDays(5),
                 CreatedAt = DateTime.UtcNow.AddDays(-2)
             };
@@ -119,7 +118,6 @@ public class ProductionServiceTests
                 ProductId = rawFlourId,
                 BatchCode = "LOT-FEFO-2",
                 QuantityOnHand = 5m,
-                LandedCostPerUnit = 22000m,
                 ExpiryDate = DateTime.UtcNow.AddDays(30),
                 CreatedAt = DateTime.UtcNow.AddDays(-1)
             };
@@ -141,16 +139,15 @@ public class ProductionServiceTests
             Assert.Equal(10m, result.Quantity);
             Assert.Equal(0m, result.ProductStockBefore);
             Assert.Equal(10m, result.ProductStockAfter);
-            // Total cost = 3 * 18,000 + 2 * 22,000 = 54,000 + 44,000 = 98,000
-            Assert.Equal(98000m, result.TotalCost);
+            // Total cost = 5 Kg * 20,000 (Product.CostPrice) = 100,000
+            Assert.Equal(100000m, result.TotalCost);
 
             Assert.Equal(0m, lotA.QuantityOnHand);
             Assert.Equal(3m, lotB.QuantityOnHand);
 
             var cakeStock = await db.BranchStocks.SingleAsync(bs => bs.ProductId == finishedCakeId && bs.BranchId == branchId);
             Assert.Equal(10m, cakeStock.QuantityOnHand);
-            Assert.Equal(9800m, cakeStock.LandedCostPerUnit);
-            Assert.Equal(9800m, cake.CostPrice);
+            Assert.Equal(10000m, cake.CostPrice);
 
             var paged = await service.GetPagedAsync(new ProductionOrderFilter
             {

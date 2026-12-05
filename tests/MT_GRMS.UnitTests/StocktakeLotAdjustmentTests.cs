@@ -75,8 +75,6 @@ public class StocktakeLotAdjustmentTests
             ProductId = productId,
             BatchCode = "LOT-A",
             QuantityOnHand = 100m,
-            QuantityQuarantined = 0m,
-            QuantityReserved = 0m,
         };
         var lotB = new BranchStock
         {
@@ -86,8 +84,6 @@ public class StocktakeLotAdjustmentTests
             ProductId = productId,
             BatchCode = "LOT-B",
             QuantityOnHand = 50m,
-            QuantityQuarantined = 0m,
-            QuantityReserved = 0m,
         };
 
         var stocktake = new Stocktake
@@ -165,8 +161,6 @@ public class StocktakeLotAdjustmentTests
         Assert.Equal(90m, lotA.QuantityOnHand);
         // LOT-B không đổi
         Assert.Equal(50m, lotB.QuantityOnHand);
-        Assert.Equal(0m, lotA.QuantityQuarantined);
-        Assert.Equal(0m, lotB.QuantityQuarantined);
     }
 
     [Fact]
@@ -191,7 +185,6 @@ public class StocktakeLotAdjustmentTests
             BranchId = branchId,
             ProductId = Guid.NewGuid(),
             QuantityOnHand = 40m,
-            QuantityQuarantined = 0m,
         };
 
         var entity = new Stocktake
@@ -238,7 +231,6 @@ public class StocktakeLotAdjustmentTests
 
         Assert.Equal("PENDING_APPROVAL", entity.Status);
         Assert.Equal(40m, stock.QuantityOnHand);
-        Assert.Equal(0m, stock.QuantityQuarantined);
         Assert.NotNull(result);
     }
 
@@ -262,7 +254,7 @@ public class StocktakeLotAdjustmentTests
     }
 
     [Fact]
-    public async Task Approve_WhenDamagedMarkedReturn_ShouldNotWriteOffDamaged()
+    public async Task Approve_WhenDamagedMarkedReturn_ShouldDeductReturnHoldFromOnHandAndTrackEligibleReturn()
     {
         var (svc, repo, lotA, lotB, stocktakeId) = BuildServiceWithTwoLots();
         var entity = await repo.Object.GetByIdAsync("tenant-test", stocktakeId, CancellationToken.None);
@@ -288,12 +280,12 @@ public class StocktakeLotAdjustmentTests
                 }),
             CancellationToken.None);
 
-        // Damaged RETURN → không trừ OnHand; đưa vào quarantine; LOT-B không đổi
-        Assert.Equal(100m, lotA.QuantityOnHand);
-        Assert.Equal(5m, lotA.QuantityQuarantined);
+        // Damaged RETURN → trừ khỏi tồn bán OnHand (100 - 5 = 95) và ghi nhận eligible return = 5; LOT-B không đổi
+        Assert.Equal(95m, lotA.QuantityOnHand);
         Assert.Equal(50m, lotB.QuantityOnHand);
         Assert.Equal("RETURN_SUPPLIER", lineA.DamagedAction);
         Assert.Equal(5m, StocktakeService.GetLineEligibleReturnQty(lineA));
+        Assert.Equal(0m, StocktakeService.GetLineWriteOffQty(lineA));
     }
 
     [Fact]
@@ -324,7 +316,6 @@ public class StocktakeLotAdjustmentTests
                 CancellationToken.None));
 
         Assert.Equal(100m, lotA.QuantityOnHand);
-        Assert.Equal(0m, lotA.QuantityQuarantined);
     }
 
     [Fact]

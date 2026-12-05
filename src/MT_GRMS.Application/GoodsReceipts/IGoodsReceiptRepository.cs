@@ -40,6 +40,10 @@ public interface IGoodsReceiptRepository
     /// <summary>Lấy các lớp tồn kho BranchStock theo danh sách ID (dùng khi hủy phiếu COMPLETED).</summary>
     Task<List<BranchStock>> GetBranchStocksByIdsAsync(IReadOnlyCollection<Guid> stockIds, CancellationToken ct = default);
 
+    /// <summary>Lấy các lớp tồn kho BranchStock hiện có (tracked) theo chi nhánh và danh sách sản phẩm để cộng dồn theo HSD / UID.</summary>
+    Task<List<BranchStock>> GetBranchStocksByBranchAndProductsAsync(Guid branchId, IReadOnlyCollection<Guid> productIds, CancellationToken ct = default)
+        => Task.FromResult(new List<BranchStock>());
+
     /// <summary>Thêm mới các lớp tồn kho theo lô (BranchStocks) khi hoàn thành phiếu nhập.</summary>
     Task AddBranchStocksAsync(IEnumerable<BranchStock> stocks, CancellationToken ct = default);
 

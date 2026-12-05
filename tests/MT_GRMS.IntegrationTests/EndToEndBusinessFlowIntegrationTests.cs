@@ -224,12 +224,7 @@ public class EndToEndBusinessFlowIntegrationTests
             Id = Guid.NewGuid(),
             BranchId = branchId,
             ProductId = prodAId,
-            SupplierId = supplierId,
             QuantityOnHand = 100,
-            QuantityReserved = 0,
-            LandedCostPerUnit = 10_000m,
-            RetailPrice = 15_000m,
-            Status = "Active",
             CreatedAt = testTxDate
         };
 
@@ -548,12 +543,7 @@ public class EndToEndBusinessFlowIntegrationTests
             Id = Guid.NewGuid(),
             BranchId = branchId,
             ProductId = prodAId,
-            SupplierId = supplierId,
-            QuantityOnHand = 100m,
-            QuantityReserved = 0m,
-            LandedCostPerUnit = 10_000m,
-            RetailPrice = 15_000m,
-            Status = "Active"
+            QuantityOnHand = 100m
         };
         context.BranchStocks.Add(branchStock);
         await context.SaveChangesAsync();
@@ -676,12 +666,7 @@ public class EndToEndBusinessFlowIntegrationTests
             Id = Guid.NewGuid(),
             BranchId = branchId,
             ProductId = prodAId,
-            SupplierId = supplierId,
-            QuantityOnHand = 50m,
-            QuantityReserved = 0m,
-            LandedCostPerUnit = 10_000m,
-            RetailPrice = 15_000m,
-            Status = "Active"
+            QuantityOnHand = 50m
         });
         await context.SaveChangesAsync();
 

@@ -359,8 +359,8 @@ public class PnLReportServiceTests
         var topProducts = await repo.GetTopProductsAsync(branchId, from, to, 5);
         Assert.Equal(0m, Assert.Single(topProducts).Cogs);
 
-        // 2. Shrinkage loss automatically includes 5 missing-in-transit units * 10,000 = 50,000 VND (without double-counting 5 damaged units)
+        // 2. Shrinkage loss includes all 10 unreceived units (5 missing + 5 damaged not added to BranchStocks) * 10,000 = 100,000 VND
         var shrinkage = await repo.GetShrinkageLossAsync(branchId, from, to);
-        Assert.Equal(50_000m, shrinkage);
+        Assert.Equal(100_000m, shrinkage);
     }
 }

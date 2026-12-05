@@ -4,7 +4,6 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using MT_GRMS.Application.Admin.Repositories;
 using MT_GRMS.Application.Auth;
-using MT_GRMS.Application.Batches;
 using MT_GRMS.Application.Branches;
 using MT_GRMS.Application.Cashbook;
 using MT_GRMS.Application.Catalog;
@@ -93,7 +92,6 @@ public static class DependencyInjection
         services.AddScoped<IProductRepository, ProductRepository>();
         services.AddScoped<ICategoryRepository, CategoryRepository>();
         services.AddScoped<IProductUnitRepository, ProductUnitRepository>();
-        services.AddScoped<IBatchRepository, BatchRepository>();
         services.AddScoped<ICashbookRepository, CashbookRepository>();
         services.AddScoped<Application.BusinessDays.IBusinessDayClosingRepository, BusinessDayClosingRepository>();
         services.AddScoped<Application.Expenses.IExpenseRepository, ExpenseRepository>();

@@ -85,7 +85,9 @@ public class TransferServiceTests
             TenantId = _tenantContext.CurrentTenantId,
             ProductCode = "SP001",
             Name = "Sữa Tươi 1L",
-            BaseUnit = "Hộp"
+            BaseUnit = "Hộp",
+            CostPrice = 25000m,
+            HasBatches = true
         });
 
         // Seed stock at from-branch
@@ -97,10 +99,7 @@ public class TransferServiceTests
             ProductId = _productId,
             BatchCode = "BATCH-01",
             ExpiryDate = new DateTime(2027, 1, 1, 0, 0, 0, DateTimeKind.Utc),
-            QuantityOnHand = 100m,
-            QuantityReserved = 10m,
-            QuantityQuarantined = 5m,
-            LandedCostPerUnit = 25000m
+            QuantityOnHand = 100m
         });
     }
 
@@ -205,7 +204,7 @@ public class TransferServiceTests
         Assert.Equal("Draft", result.Status);
         Assert.Null(result.DispatchedAt);
 
-        // Available was 100 - 10 - 5 = 85. Stock after dispatch: 100 - 30 = 70
+        // Draft does not deduct stock; QuantityOnHand remains 100
         var stock = _stocksRepo.Items.First(s => s.BranchId == _fromBranchId && s.ProductId == _productId);
         Assert.Equal(100m, stock.QuantityOnHand);
     }
@@ -319,7 +318,7 @@ public class TransferServiceTests
     [Fact]
     public async Task CreateTransferAsync_DispatchNow_InsufficientStock_ThrowsInvalidOperationException()
     {
-        // Arrange: Available is 100 - 10 - 5 = 85. Requesting 90.
+        // Arrange: Available is 100. Requesting 110.
         var request = new CreateTransferRequest(
             _fromBranchId,
             _toBranchId,
@@ -328,7 +327,7 @@ public class TransferServiceTests
             Note: null,
             Items: new List<TransferLineRequest>
             {
-                new(_productId, 90m, "Hộp", "BATCH-01", new DateTime(2027, 1, 1, 0, 0, 0, DateTimeKind.Utc), 25000m)
+                new(_productId, 110m, "Hộp", "BATCH-01", new DateTime(2027, 1, 1, 0, 0, 0, DateTimeKind.Utc), 25000m)
             });
 
         // Act & Assert
@@ -448,15 +447,14 @@ public class TransferServiceTests
         Assert.Equal(20m, result.Items[0].ReceivedQuantity);
         Assert.Equal(0m, result.Items[0].DamagedQuantity);
 
-        // Check ToBranch stock: was created with 20OnHand and 0Quarantined
+        // Check ToBranch stock: was created with 20 OnHand
         var destStock = _stocksRepo.Items.FirstOrDefault(s => s.BranchId == _toBranchId && s.ProductId == _productId);
         Assert.NotNull(destStock);
         Assert.Equal(20m, destStock.QuantityOnHand);
-        Assert.Equal(0m, destStock.QuantityQuarantined);
     }
 
     [Fact]
-    public async Task ReceiveTransferAsync_WithDamaged_AddsToQuarantineAndSetsDamagedStatus()
+    public async Task ReceiveTransferAsync_WithDamaged_OnlyAddsGoodQuantityToDestStockAndSetsDiscrepancyStatus()
     {
         // Arrange: InTransit transfer with 20 items
         var createRequest = new CreateTransferRequest(
@@ -491,34 +489,29 @@ public class TransferServiceTests
         Assert.Equal(4m, result.Items[0].DamagedQuantity);
         Assert.Equal("Móp méo khi vận chuyển", result.Items[0].DiscrepancyReason);
 
-        // Check destination stock: TotalOnHand = 16 + 4 = 20, Quarantined = 4 (Available = 16)
+        // Check destination stock: only good qty (16) enters BranchStock; damaged (4) is tracked on TransferDetail only
         var destStock = _stocksRepo.Items.FirstOrDefault(s => s.BranchId == _toBranchId && s.ProductId == _productId);
         Assert.NotNull(destStock);
-        Assert.Equal(20m, destStock.QuantityOnHand);
-        Assert.Equal(4m, destStock.QuantityQuarantined);
+        Assert.Equal(16m, destStock.QuantityOnHand);
     }
 
     [Fact]
-    public async Task ReceiveTransferAsync_WithExistingDestLotAndDamagedItems_ComputesWeightedCostOnlyOverGoodQuantity()
+    public async Task ReceiveTransferAsync_WithExistingDestLotAndDamagedItems_MergesOnlyGoodQuantityIntoMatchingLot()
     {
         var expiry = new DateTime(2027, 1, 1, 0, 0, 0, DateTimeKind.Utc);
         var sourceStock = _stocksRepo.Items.Single(s => s.BranchId == _fromBranchId && s.ProductId == _productId);
         sourceStock.QuantityOnHand = 200m;
-        sourceStock.LandedCostPerUnit = 10_000m;
 
-        // Existing destination lot: 50 good units at 11,200 VND
+        // Existing destination lot: 50 good units with matching ExpiryDate
         _stocksRepo.Items.Add(new BranchStock
         {
             Id = Guid.NewGuid(),
             TenantId = "tenant-001",
             BranchId = _toBranchId,
             ProductId = _productId,
-            SupplierId = sourceStock.SupplierId,
-            BatchCode = "BATCH-01",
+            BatchCode = "20270101",
             ExpiryDate = expiry,
-            QuantityOnHand = 50m,
-            QuantityQuarantined = 0m,
-            LandedCostPerUnit = 11_200m
+            QuantityOnHand = 50m
         });
 
         var createRequest = new CreateTransferRequest(
@@ -543,13 +536,13 @@ public class TransferServiceTests
                 new(detailId, ReceivedQuantity: 90m, DamagedQuantity: 5m, DiscrepancyReason: "Bẹp rách khi vận chuyển")
             });
 
-        await _service.ReceiveTransferAsync(created.Id, receiveRequest, CancellationToken.None);
+        var result = await _service.ReceiveTransferAsync(created.Id, receiveRequest, CancellationToken.None);
 
         var destStock = _stocksRepo.Items.Single(s => s.BranchId == _toBranchId && s.ProductId == _productId);
-        Assert.Equal(145m, destStock.QuantityOnHand);
-        Assert.Equal(5m, destStock.QuantityQuarantined);
-        // Weighted average ONLY over sellable units: (50 * 11,200 + 90 * 10,000) / (50 + 90) = 10,428.5714
-        Assert.Equal(10_428.5714m, destStock.LandedCostPerUnit);
+        // Only good units (90) are added to existing 50 = 140; damaged (5) recorded on TransferDetail only
+        Assert.Equal(140m, destStock.QuantityOnHand);
+        Assert.Equal("20270101", destStock.BatchCode);
+        Assert.Equal(5m, result.Items[0].DamagedQuantity);
     }
 
     [Fact]
@@ -801,8 +794,8 @@ public class TransferServiceTests
     [Fact]
     public async Task GetStockBatchesAsync_CalculatesAvailableStockCorrectly()
     {
-        // Arrange: BranchStock has QuantityOnHand = 100, Reserved = 10, Quarantined = 5
-        // Expected available = 85
+        // Arrange: BranchStock has QuantityOnHand = 100 (non-expired)
+        // Expected available = 100
 
         // Act
         var result = await _service.GetStockBatchesAsync(_fromBranchId, CancellationToken.None);
@@ -810,7 +803,7 @@ public class TransferServiceTests
         // Assert
         Assert.Single(result);
         Assert.Equal("BATCH-01", result[0].BatchCode);
-        Assert.Equal(85m, result[0].AvailableQuantity);
+        Assert.Equal(100m, result[0].AvailableQuantity);
     }
 
     [Fact]

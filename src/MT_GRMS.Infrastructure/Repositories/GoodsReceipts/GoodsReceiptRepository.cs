@@ -155,6 +155,19 @@ public class GoodsReceiptRepository : IGoodsReceiptRepository
             .ToListAsync(ct);
     }
 
+    /// <summary>Lấy các dòng tồn kho hiện có (tracked) theo chi nhánh và danh sách sản phẩm để cộng dồn đúng lô HSD / UID.</summary>
+    public Task<List<BranchStock>> GetBranchStocksByBranchAndProductsAsync(
+        Guid branchId,
+        IReadOnlyCollection<Guid> productIds,
+        CancellationToken ct = default)
+    {
+        if (productIds.Count == 0) return Task.FromResult(new List<BranchStock>());
+
+        return _db.BranchStocks
+            .Where(s => s.BranchId == branchId && productIds.Contains(s.ProductId) && !s.IsDeleted)
+            .ToListAsync(ct);
+    }
+
     /// <summary>Thêm mới các lớp tồn kho theo lô khi hoàn thành phiếu nhập.</summary>
     public async Task AddBranchStocksAsync(IEnumerable<BranchStock> stocks, CancellationToken ct = default)
         => await _db.BranchStocks.AddRangeAsync(stocks, ct);

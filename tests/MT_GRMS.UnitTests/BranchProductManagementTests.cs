@@ -88,9 +88,7 @@ public class BranchProductManagementTests
             TenantId = "tenant-test-1",
             BranchId = _branchId,
             ProductId = _prod1Id,
-            QuantityOnHand = 25m,
-            ShelfLocation = "Kệ A1-02",
-            LandedCostPerUnit = 160000m
+            QuantityOnHand = 25m
         });
     }
 
@@ -143,7 +141,9 @@ public class BranchProductManagementTests
         var stocks = await _repo.GetBranchStocksByProductAsync(_branchId, _prod2Id);
         Assert.Single(stocks);
         Assert.Equal(0m, stocks[0].QuantityOnHand);
-        Assert.Equal("Kệ B2-01", stocks[0].ShelfLocation);
+        Assert.Equal(stocks[0].Id.ToString("N"), stocks[0].BatchCode);
+        Assert.Null(stocks[0].ExpiryDate);
+        Assert.Equal("Kệ B2-01", result[0].ShelfLocation);
     }
 
     [Fact]
@@ -208,16 +208,28 @@ public class BranchProductManagementTests
     [Fact]
     public async Task REQ_STOREPROD_09_UpdateProduct_BranchPriceIsolation()
     {
-        // Branch 1 has Product 1. Let's create Branch 2 and assign Product 1 to Branch 2
+        // Branch 1 has Product 1. Create Branch 2 with its own branch-scoped Product copy
         var branch2Id = Guid.NewGuid();
+        var branch2ProdId = Guid.NewGuid();
         _repo.Branches.Add(new Branch { Id = branch2Id, Code = "BR-02", Name = "Chi nhánh 2", IsActive = true });
+        _repo.Products.Add(new Product
+        {
+            Id = branch2ProdId,
+            TenantId = "tenant-test-1",
+            BranchId = branch2Id,
+            ProductCode = "SP0001",
+            Name = "Gạo ST25 Thơm Thượng Hạng 5kg",
+            BaseUnit = "Túi",
+            CostPrice = 160000m,
+            Status = ProductStatus.Active,
+            Units = { new ProductUnit(branch2ProdId, "Túi", 1m, 195000m, isBaseUnit: true) }
+        });
         _repo.BranchStocks.Add(new BranchStock
         {
             Id = Guid.NewGuid(),
             BranchId = branch2Id,
-            ProductId = _prod1Id,
-            QuantityOnHand = 10m,
-            RetailPrice = 195000m
+            ProductId = branch2ProdId,
+            QuantityOnHand = 10m
         });
 
         // Act: Update price at Branch 1 only to 220,000
@@ -226,43 +238,53 @@ public class BranchProductManagementTests
             RetailPrice = 220000m,
             MinStockLevel = 10m
         };
-        await _service.UpdateProductAsync(_branchId, _prod1Id, command);
+        var updated = await _service.UpdateProductAsync(_branchId, _prod1Id, command);
 
-        // Assert: Branch 1 stock has RetailPrice 220,000, Branch 2 stock still has 195,000
-        var b1Stocks = await _repo.GetBranchStocksByProductAsync(_branchId, _prod1Id);
-        var b2Stocks = await _repo.GetBranchStocksByProductAsync(branch2Id, _prod1Id);
+        // Assert: Branch 1 product has RetailPrice 220,000, Branch 2 product still has 195,000
+        var b1Prod = await _repo.GetBranchProductAsync(_branchId, _prod1Id);
+        var b2Prod = await _repo.GetBranchProductAsync(branch2Id, branch2ProdId);
 
-        Assert.Equal(220000m, b1Stocks.First().RetailPrice);
-        Assert.Equal(195000m, b2Stocks.First().RetailPrice);
+        Assert.Equal(220000m, updated.RetailPrice);
+        Assert.Equal(220000m, b1Prod!.GetBaseSellingPrice());
+        Assert.Equal(195000m, b2Prod!.GetBaseSellingPrice());
     }
 
     [Fact]
     public async Task REQ_STOREPROD_10_ToggleStatus_BranchStatusIsolation()
     {
-        // Branch 1 has Product 1. Let's create Branch 2 and assign Product 1 to Branch 2
+        // Branch 1 has Product 1. Create Branch 2 with its own branch-scoped Product copy
         var branch2Id = Guid.NewGuid();
+        var branch2ProdId = Guid.NewGuid();
         _repo.Branches.Add(new Branch { Id = branch2Id, Code = "BR-02", Name = "Chi nhánh 2", IsActive = true });
+        _repo.Products.Add(new Product
+        {
+            Id = branch2ProdId,
+            TenantId = "tenant-test-1",
+            BranchId = branch2Id,
+            ProductCode = "SP0001",
+            Name = "Gạo ST25 Thơm Thượng Hạng 5kg",
+            BaseUnit = "Túi",
+            Status = ProductStatus.Active,
+            Units = { new ProductUnit(branch2ProdId, "Túi", 1m, 195000m, isBaseUnit: true) }
+        });
         _repo.BranchStocks.Add(new BranchStock
         {
             Id = Guid.NewGuid(),
             BranchId = branch2Id,
-            ProductId = _prod1Id,
-            QuantityOnHand = 10m,
-            Status = "Active"
+            ProductId = branch2ProdId,
+            QuantityOnHand = 10m
         });
 
         // Act: Inactivate Product 1 at Branch 1
         var toggled = await _service.ToggleStatusAsync(_branchId, _prod1Id, "Inactive");
         Assert.Equal("Inactive", toggled.Status);
 
-        // Assert: Branch 1 stock is Inactive, Branch 2 stock is STILL Active, Master Product is STILL Active
-        var b1Stocks = await _repo.GetBranchStocksByProductAsync(_branchId, _prod1Id);
-        var b2Stocks = await _repo.GetBranchStocksByProductAsync(branch2Id, _prod1Id);
-        var masterProd = await _repo.GetProductByIdAsync(_prod1Id);
+        // Assert: Branch 1 product is Inactive, Branch 2 product is STILL Active
+        var b1Prod = await _repo.GetProductByIdAsync(_prod1Id);
+        var b2Prod = await _repo.GetProductByIdAsync(branch2ProdId);
 
-        Assert.Equal("Inactive", b1Stocks.First().Status);
-        Assert.Equal("Active", b2Stocks.First().Status);
-        Assert.Equal(ProductStatus.Inactive, masterProd!.Status);
+        Assert.Equal(ProductStatus.Inactive, b1Prod!.Status);
+        Assert.Equal(ProductStatus.Active, b2Prod!.Status);
     }
 
     [Fact]
@@ -371,32 +393,30 @@ public class BranchProductManagementTests
     }
 
     [Fact]
-    public async Task RemoveProduct_WhenReservedStockGreaterThanZero_ThrowsBusinessException()
+    public async Task AssignProducts_BatchManagedProduct_DoesNotSeedZeroQtyBranchStock()
     {
-        var prodId = Guid.NewGuid();
+        var batchProdId = Guid.NewGuid();
         _repo.Products.Add(new Product
         {
-            Id = prodId,
+            Id = batchProdId,
             TenantId = "tenant-test-1",
-            BranchId = _branchId,
-            ProductCode = "SP-RES",
-            Name = "SP Có Hàng Tạm Giữ",
-            BaseUnit = "Cái",
-            Units = { new ProductUnit(prodId, "Cái", 1m, 100000m, isBaseUnit: true) }
-        });
-        _repo.BranchStocks.Add(new BranchStock
-        {
-            Id = Guid.NewGuid(),
-            TenantId = "tenant-test-1",
-            BranchId = _branchId,
-            ProductId = prodId,
-            QuantityOnHand = 0m,
-            QuantityReserved = 5m
+            BranchId = Guid.Empty,
+            ProductCode = "SP-BATCH",
+            Name = "SP Quản Lý Theo Lô",
+            BaseUnit = "Hộp",
+            HasBatches = true,
+            Status = ProductStatus.Active,
+            Units = { new ProductUnit(batchProdId, "Hộp", 1m, 100000m, isBaseUnit: true) }
         });
 
-        var ex = await Assert.ThrowsAsync<BusinessException>(() =>
-            _service.RemoveProductAsync(_branchId, prodId));
-        Assert.Equal("CANNOT_REMOVE_PRODUCT_WITH_RESERVED_STOCK", ex.ErrorCode);
+        var result = await _service.AssignProductsAsync(_branchId, new AssignBranchProductsCommand
+        {
+            ProductIds = new List<Guid> { batchProdId }
+        });
+
+        Assert.Single(result);
+        var stocks = await _repo.GetBranchStocksByProductAsync(_branchId, batchProdId);
+        Assert.Empty(stocks);
     }
 
     [Fact]
@@ -457,12 +477,8 @@ public class BranchProductManagementTests
                 .Select(prod =>
             {
                 var stocks = BranchStocks.Where(s => s.BranchId == prod.BranchId && s.ProductId == prod.Id).ToList();
-                var lotSupplierIds = stocks.Where(x => x.SupplierId.HasValue).Select(x => x.SupplierId!.Value).Distinct().ToList();
-                Guid? displaySupplierId = lotSupplierIds.Count == 1 ? lotSupplierIds[0] : null;
                 var unitCost = prod.CostPrice ?? 0m;
                 var totalQty = stocks.Sum(x => x.QuantityOnHand);
-                var totalValue = stocks.Sum(x => x.QuantityOnHand * (x.LandedCostPerUnit > 0 ? x.LandedCostPerUnit : unitCost));
-                var avgCost = totalQty > 0 ? Math.Round(totalValue / totalQty, 2) : unitCost;
 
                 return new BranchProductDto
                 {
@@ -478,12 +494,12 @@ public class BranchProductManagementTests
                     Unit = prod.BaseUnit,
                     RetailPrice = prod.GetBaseSellingPrice(),
                     CostPrice = unitCost,
-                    AverageCost = avgCost,
+                    AverageCost = unitCost,
                     CurrentStock = totalQty,
                     MinStockLevel = prod.MinStock,
-                    SupplierId = displaySupplierId,
+                    SupplierId = null,
                     Status = prod.Status.ToString(),
-                    ShelfLocation = stocks.FirstOrDefault()?.ShelfLocation ?? "Kệ hàng",
+                    ShelfLocation = "Kệ hàng",
                     AssignedDate = prod.CreatedAt
                 };
             }).ToList();
@@ -566,13 +582,6 @@ public class BranchProductManagementTests
             string? shelfLocation,
             CancellationToken cancellationToken = default)
         {
-            foreach (var stock in BranchStocks.Where(s => s.BranchId == branchId && s.ProductId == productId))
-            {
-                stock.RetailPrice = retailPrice;
-                stock.Status = status;
-                stock.ShelfLocation = shelfLocation;
-            }
-
             return Task.CompletedTask;
         }
 

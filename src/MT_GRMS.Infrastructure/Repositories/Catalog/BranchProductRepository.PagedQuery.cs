@@ -105,12 +105,6 @@ public partial class BranchProductRepository
                     .Select(s => s.Id)
                     .ToHashSet();
 
-                var fromStocks = await _context.BranchStocks
-                    .AsNoTracking()
-                    .Where(bs => !bs.IsDeleted && bs.SupplierId.HasValue && matchedSupIdSet.Contains(bs.SupplierId.Value)
-                                 && branchIds.Contains(bs.BranchId) && ids.Contains(bs.ProductId))
-                    .Select(bs => new { bs.BranchId, bs.ProductId })
-                    .ToListAsync(cancellationToken);
                 var fromReceipts = await _context.GoodsReceiptDetails
                     .AsNoTracking()
                     .Where(l => !l.IsDeleted && l.GoodsReceipt != null && !l.GoodsReceipt.IsDeleted
@@ -120,9 +114,8 @@ public partial class BranchProductRepository
                     .Select(l => new { l.GoodsReceipt!.BranchId, l.ProductId })
                     .ToListAsync(cancellationToken);
 
-                supplierMatchedKeys = fromStocks
+                supplierMatchedKeys = fromReceipts
                     .Select(x => (x.BranchId, x.ProductId))
-                    .Concat(fromReceipts.Select(x => (x.BranchId, x.ProductId)))
                     .ToHashSet();
             }
 
@@ -206,7 +199,6 @@ public partial class BranchProductRepository
                     var firstSellable = g
                         .Where(bs => BranchStockAvailability.GetSellableAvailable(bs, today) > 0m)
                         .OrderBy(bs => bs.ExpiryDate ?? DateTime.MaxValue)
-                        .ThenBy(bs => bs.ManufactureDate ?? DateTime.MaxValue)
                         .ThenBy(bs => bs.CreatedAt)
                         .FirstOrDefault();
                     return firstSellable != null && FefoDiscountWindow.IsEffective(firstSellable, utcNow)
@@ -214,17 +206,10 @@ public partial class BranchProductRepository
                         : 0m;
                 });
 
-        // WAC theo ĐVT cơ sở: Σ(QOH × LandedCost) / Σ(QOH) — giống Inventory AvgCost.
-        var avgCostLookup = stockRows
-            .GroupBy(bs => (bs.BranchId, bs.ProductId))
-            .ToDictionary(
-                g => g.Key,
-                g =>
-                {
-                    var physicalQty = g.Sum(bs => bs.QuantityOnHand);
-                    if (physicalQty <= 0m) return 0m;
-                    return Math.Round(g.Sum(bs => bs.QuantityOnHand * bs.LandedCostPerUnit) / physicalQty, 2);
-                });
+        // Giá vốn bình quân lấy thống nhất từ Product.CostPrice.
+        var avgCostLookup = pagedData
+            .GroupBy(p => (p.BranchId, p.ProductId))
+            .ToDictionary(g => g.Key, g => g.First().CostPrice);
 
         // Giá nhập gần nhất (theo ĐVT cơ sở) từ phiếu nhập COMPLETED gần nhất
         var recentReceiptLines = await _context.GoodsReceiptDetails

@@ -310,28 +310,57 @@ public class GoodsReceiptService : IGoodsReceiptService
             product.UpdatedAt = nowUtc;
         }
 
-        // 2. Tạo lớp tồn kho BranchStock mới cho từng dòng nhập (không sửa lô cũ)
-        var newStocks = new List<BranchStock>(lines.Count);
+        // 2. Cộng dồn tồn kho BranchStock theo quy tắc HSD (HasBatches = true) hoặc UID duy nhất (HasBatches = false)
+        var existingStocks = await _receiptRepo.GetBranchStocksByBranchAndProductsAsync(receipt.BranchId, productIds, ct);
+        var stockByLotKey = new Dictionary<(Guid ProductId, DateTime? ExpiryDate), BranchStock>();
+        foreach (var existing in existingStocks)
+        {
+            var key = (existing.ProductId, existing.ExpiryDate?.Date);
+            stockByLotKey.TryAdd(key, existing);
+        }
+
+        var newStocks = new List<BranchStock>();
         foreach (var item in lines)
         {
-            var stock = new BranchStock
+            var product = products[item.Detail.ProductId];
+            var hasBatches = product.HasBatches;
+            DateTime? normalizedExpiry = hasBatches && item.Detail.ExpiryDate.HasValue
+                ? DateTime.SpecifyKind(item.Detail.ExpiryDate.Value.Date, DateTimeKind.Unspecified)
+                : null;
+            var lotKey = (item.Detail.ProductId, normalizedExpiry);
+
+            if (stockByLotKey.TryGetValue(lotKey, out var stock))
             {
-                TenantId = _tenantContext.CurrentTenantId,
-                BranchId = receipt.BranchId,
-                ProductId = item.Detail.ProductId,
-                SupplierId = receipt.SupplierId,
-                BatchCode = item.Detail.BatchCode,
-                ExpiryDate = item.Detail.ExpiryDate,
-                QuantityOnHand = item.BaseQty,
-                LandedCostPerUnit = Math.Round(item.Detail.PurchaseUnitCost, 2, MidpointRounding.AwayFromZero),
-                Status = "Active",
-                CreatedBy = receipt.CreatedBy,
-                CreatedAt = nowUtc
-            };
-            newStocks.Add(stock);
-            item.Detail.BranchStockId = stock.Id;
+                var (normExp, normBatchCode) = Inventory.BranchStockAvailability.ResolveLotIdentity(hasBatches, normalizedExpiry, stock.Id);
+                stock.ExpiryDate = normExp;
+                stock.BatchCode = normBatchCode;
+                stock.QuantityOnHand = Math.Max(0m, stock.QuantityOnHand) + item.BaseQty;
+                stock.UpdatedAt = nowUtc;
+                item.Detail.BranchStockId = stock.Id;
+            }
+            else
+            {
+                var newStockId = Domain.Common.Uuid7.NewGuid();
+                var (normExp, normBatchCode) = Inventory.BranchStockAvailability.ResolveLotIdentity(hasBatches, normalizedExpiry, newStockId);
+                var newStock = new BranchStock
+                {
+                    Id = newStockId,
+                    TenantId = _tenantContext.CurrentTenantId,
+                    BranchId = receipt.BranchId,
+                    ProductId = item.Detail.ProductId,
+                    BatchCode = normBatchCode,
+                    ExpiryDate = normExp,
+                    QuantityOnHand = item.BaseQty,
+                    CreatedBy = receipt.CreatedBy,
+                    CreatedAt = nowUtc
+                };
+                newStocks.Add(newStock);
+                stockByLotKey[lotKey] = newStock;
+                item.Detail.BranchStockId = newStock.Id;
+            }
         }
-        await _receiptRepo.AddBranchStocksAsync(newStocks, ct);
+        if (newStocks.Count > 0)
+            await _receiptRepo.AddBranchStocksAsync(newStocks, ct);
 
         // 3. Ghi sổ công nợ NCC & phiếu chi sổ quỹ
         await RecordSupplierDebtAndCashbookAsync(receipt, cashbookAccountId, nowUtc, ct);
@@ -380,14 +409,17 @@ public class GoodsReceiptService : IGoodsReceiptService
         var stockIds = activeLines.Where(l => l.BranchStockId.HasValue).Select(l => l.BranchStockId!.Value).Distinct().ToList();
         var stocksById = (await _receiptRepo.GetBranchStocksByIdsAsync(stockIds, ct)).ToDictionary(s => s.Id);
 
+        var requiredByStockId = new Dictionary<Guid, decimal>();
         foreach (var line in activeLines)
         {
             var expectedBaseQty = line.ReceivedQty * line.ConversionRate;
             if (!line.BranchStockId.HasValue || !stocksById.TryGetValue(line.BranchStockId.Value, out var stock))
                 throw new BusinessException("GRN_STOCK_ALREADY_CONSUMED", "Không tìm thấy lớp tồn kho gốc để hủy phiếu nhập.");
-            if (stock.QuantityOnHand < expectedBaseQty || stock.QuantityReserved > 0m)
+            var totalRequired = requiredByStockId.GetValueOrDefault(stock.Id) + expectedBaseQty;
+            if (stock.QuantityOnHand < totalRequired)
                 throw new BusinessException("GRN_STOCK_ALREADY_CONSUMED",
-                    $"Lô hàng không còn nguyên tồn ({stock.QuantityOnHand}/{expectedBaseQty}), không thể hủy phiếu đã hoàn thành.");
+                    $"Lô hàng không còn nguyên tồn ({stock.QuantityOnHand}/{totalRequired}), không thể hủy phiếu đã hoàn thành.");
+            requiredByStockId[stock.Id] = totalRequired;
         }
 
         var productIds = activeLines.Select(l => l.ProductId).Distinct().ToList();
@@ -405,11 +437,10 @@ public class GoodsReceiptService : IGoodsReceiptService
             product.UpdatedAt = nowUtc;
         }
 
-        foreach (var line in activeLines)
+        foreach (var (stockId, qtyToReverse) in requiredByStockId)
         {
-            var stock = stocksById[line.BranchStockId!.Value];
-            stock.QuantityOnHand = 0m;
-            stock.IsDeleted = true;
+            var stock = stocksById[stockId];
+            stock.QuantityOnHand = Math.Max(0m, stock.QuantityOnHand - qtyToReverse);
             stock.UpdatedAt = nowUtc;
         }
 

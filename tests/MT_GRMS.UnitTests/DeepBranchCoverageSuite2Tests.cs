@@ -153,9 +153,7 @@ public class DeepBranchCoverageSuite2Tests
             BranchId = branchId,
             ProductId = prodId,
             BatchCode = "LOT-SHORT-01",
-            QuantityOnHand = 5m,
-            QuantityReserved = 3m,
-            QuantityQuarantined = 1m, // Available: 5 - 3 - 1 = 1
+            QuantityOnHand = 1m, // Available: 1
             ExpiryDate = DateTime.UtcNow.AddDays(30)
         });
 
@@ -196,7 +194,6 @@ public class DeepBranchCoverageSuite2Tests
             ProductId = prodId,
             BatchCode = "LOT-OK-01",
             QuantityOnHand = 20m,
-            QuantityReserved = 2m,
             ExpiryDate = DateTime.UtcNow.AddDays(60)
         };
         fakeOrderRepo.BranchStocks.Add(stock);

@@ -311,10 +311,8 @@ public class StocktakeServiceFullTests
             TenantId = TenantId,
             BranchId = branchId,
             ProductId = productId,
-            SupplierId = supplierId,
             QuantityOnHand = 100,
-            BatchCode = "LOT-01",
-            LandedCostPerUnit = 10000
+            BatchCode = "LOT-01"
         };
 
         _mockRepo.Setup(r => r.GetBranchStocksForScopeAsync(TenantId, branchId, "ALL", null, null, It.IsAny<CancellationToken>()))
@@ -536,8 +534,7 @@ public class StocktakeServiceFullTests
             Id = stockId,
             TenantId = TenantId,
             BranchId = branchId,
-            QuantityOnHand = 100,
-            QuantityQuarantined = 0
+            QuantityOnHand = 100
         };
 
         var line = new StocktakeDetail
@@ -583,9 +580,9 @@ public class StocktakeServiceFullTests
         var result = await _service.ReviewAsync(id, approveCmd);
 
         Assert.Equal("APPROVED", stocktake.Status);
-        // ExpiredAction = WRITE_OFF (5) ->OnHand reduced by 5
-        // DefectiveQty (10) + DamagedAction RETURN_SUPPLIER (5) -> Quarantined increased by 15
-        Assert.Equal(95, stock.QuantityOnHand);
-        Assert.Equal(15, stock.QuantityQuarantined);
+        // ExpiredAction = WRITE_OFF (5) + DefectiveQty (10) + DamagedAction RETURN_SUPPLIER (5) -> OnHand reduced by 20 (100 - 20 = 80)
+        Assert.Equal(80, stock.QuantityOnHand);
+        Assert.Equal(5, StocktakeService.GetLineWriteOffQty(line));
+        Assert.Equal(15, StocktakeService.GetLineEligibleReturnQty(line));
     }
 }

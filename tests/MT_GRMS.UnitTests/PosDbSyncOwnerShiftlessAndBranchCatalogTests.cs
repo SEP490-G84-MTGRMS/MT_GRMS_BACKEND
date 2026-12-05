@@ -240,8 +240,7 @@ public class PosDbSyncOwnerShiftlessAndBranchCatalogTests
             ProductId = _productId,
             BatchCode = "B01",
             ExpiryDate = DateTime.UtcNow.AddMonths(6),
-            QuantityOnHand = 20m,
-            LandedCostPerUnit = 35000m
+            QuantityOnHand = 20m
         };
 
         orderRepoMock.Setup(r => r.GetBranchByIdAsync(_branchId, It.IsAny<CancellationToken>())).ReturnsAsync(branch);

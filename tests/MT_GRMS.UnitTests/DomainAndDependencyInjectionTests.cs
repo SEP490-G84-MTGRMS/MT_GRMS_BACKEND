@@ -38,7 +38,6 @@ public class DomainAndDependencyInjectionTests
 
         Assert.NotEmpty(services);
         // Verify core feature interfaces registered
-        Assert.Contains(services, s => s.ServiceType == typeof(MT_GRMS.Application.Batches.IBatchService));
         Assert.Contains(services, s => s.ServiceType == typeof(MT_GRMS.Application.Inventory.IInventoryService));
     }
 

@@ -105,12 +105,6 @@ public partial class BranchProductRepository : IBranchProductRepository
             return new List<Guid>();
         }
 
-        var fromStocks = await _context.BranchStocks
-            .AsNoTracking()
-            .Where(bs => !bs.IsDeleted && bs.SupplierId.HasValue && supplierIds.Contains(bs.SupplierId.Value))
-            .Select(bs => bs.ProductId)
-            .ToListAsync(cancellationToken);
-
         var fromReceipts = await _context.GoodsReceiptDetails
             .AsNoTracking()
             .Where(l => !l.IsDeleted
@@ -119,9 +113,10 @@ public partial class BranchProductRepository : IBranchProductRepository
                         && l.GoodsReceipt.Status == "COMPLETED"
                         && supplierIds.Contains(l.GoodsReceipt.SupplierId))
             .Select(l => l.ProductId)
+            .Distinct()
             .ToListAsync(cancellationToken);
 
-        return fromStocks.Concat(fromReceipts).Distinct().ToList();
+        return fromReceipts;
     }
 
     private static List<string> CleanTerms(IReadOnlyList<string>? values)
@@ -191,9 +186,11 @@ public partial class BranchProductRepository : IBranchProductRepository
             var productIds = catalog.Where(c => c.BranchId == b.Id).Select(c => c.ProductId).Distinct().ToList();
             var branchStocks = stocks.Where(s => s.BranchId == b.Id).ToList();
             var totalStock = branchStocks.Sum(s => s.QuantityOnHand);
+            var todayVn = BranchStockAvailability.StoreToday;
             var lowStockCount = productIds.Count(pid =>
             {
-                var qty = branchStocks.Where(s => s.ProductId == pid).Sum(s => s.QuantityOnHand);
+                var qty = branchStocks.Where(s => s.ProductId == pid)
+                    .Sum(s => BranchStockAvailability.GetSellableAvailable(s, todayVn));
                 var min = branchStocks.FirstOrDefault(s => s.ProductId == pid)?.Product?.MinStock ?? 0m;
                 return qty <= min;
             });
@@ -254,12 +251,11 @@ public partial class BranchProductRepository : IBranchProductRepository
         return await _context.BranchStocks
             .Include(bs => bs.Product)
             .Include(bs => bs.Branch)
-            .Include(bs => bs.Supplier)
             .Where(bs => bs.BranchId == branchId && bs.ProductId == productId)
             .ToListAsync(cancellationToken);
     }
 
-    public async Task SyncBranchStockCatalogAsync(
+    public Task SyncBranchStockCatalogAsync(
         Guid branchId,
         Guid productId,
         decimal retailPrice,
@@ -267,17 +263,8 @@ public partial class BranchProductRepository : IBranchProductRepository
         string? shelfLocation,
         CancellationToken cancellationToken = default)
     {
-        // Catalog metadata is independent from stock quantities. Updating it in bulk avoids
-        // using BranchStock.RowVersion loaded earlier in the request and therefore does not
-        // overwrite, or spuriously conflict with, a concurrent sale/receipt stock movement.
-        await _context.BranchStocks
-            .Where(bs => bs.BranchId == branchId && bs.ProductId == productId)
-            .ExecuteUpdateAsync(setters => setters
-                .SetProperty(bs => bs.RetailPrice, retailPrice)
-                .SetProperty(bs => bs.Status, status)
-                .SetProperty(bs => bs.ShelfLocation, shelfLocation)
-                .SetProperty(bs => bs.UpdatedAt, DateTime.UtcNow),
-                cancellationToken);
+        // RetailPrice, Status và ShelfLocation thuộc Products / ProductUnits; BranchStocks chỉ lưu tồn kho.
+        return Task.CompletedTask;
     }
 
     public async Task AddBranchStockAsync(

@@ -12,21 +12,34 @@ public sealed class SimplifyBranchStockSchema : Migration
     public const string MigrationId = "20261205190000_SimplifyBranchStockSchema";
 
     public const string UpSql = """
-        -- 1. Chuẩn hóa ngày ExpiryDate (cắt bỏ phần giờ) và gộp các dòng trùng (TenantId, BranchId, ProductId, ExpiryDate) trước khi đặt Unique Index
+        -- 1. Gỡ các index/FK cũ trên BranchStocks TRƯỚC khi chuẩn hóa & gộp dòng để tránh đụng Unique Constraint cũ
+        DROP INDEX IF EXISTS public."IX_BranchStocks_TenantId_BranchId_ProductId_SupplierId_BatchCo~";
+        DROP INDEX IF EXISTS public."IX_BranchStocks_TenantId_BranchId_ProductId_SupplierId_BatchCode_ExpiryDate";
+        DROP INDEX IF EXISTS public."IX_BranchStocks_SupplierId";
+        DROP INDEX IF EXISTS public."UX_BranchStocks_UniqueLot";
+        ALTER TABLE IF EXISTS public."BranchStocks" DROP CONSTRAINT IF EXISTS "FK_BranchStocks_Suppliers_SupplierId";
+
+        -- 2. Chuẩn hóa ExpiryDate (cắt giờ), gộp các dòng trùng (TenantId, BranchId, ProductId, ExpiryDate), và chuẩn hóa BatchCode (HSD / UID)
         DO $$
         DECLARE
             dup RECORD;
             keeper_id uuid;
             merged_qty numeric(18,3);
+            has_grn_details boolean;
+            has_stocktake_details boolean;
+            has_transfer_details boolean;
+            has_order_details_batch boolean;
         BEGIN
             IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'BranchStocks') THEN
-                -- Với sản phẩm không quản lý theo lô, đưa ExpiryDate về NULL
-                UPDATE public."BranchStocks" bs
-                SET "ExpiryDate" = NULL
-                FROM public."Products" p
-                WHERE bs."ProductId" = p."Id"
-                  AND NOT p."HasBatches"
-                  AND bs."ExpiryDate" IS NOT NULL;
+                -- Với sản phẩm không quản lý theo lô, đưa ExpiryDate về NULL (PK của Products là "ProductID")
+                IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'Products' AND column_name = 'ProductID') THEN
+                    UPDATE public."BranchStocks" bs
+                    SET "ExpiryDate" = NULL
+                    FROM public."Products" p
+                    WHERE bs."ProductId" = p."ProductID"
+                      AND NOT p."HasBatches"
+                      AND bs."ExpiryDate" IS NOT NULL;
+                END IF;
 
                 -- Cắt bỏ phần giờ trên ExpiryDate
                 UPDATE public."BranchStocks"
@@ -38,6 +51,26 @@ public sealed class SimplifyBranchStockSchema : Migration
                 UPDATE public."BranchStocks"
                 SET "QuantityOnHand" = 0
                 WHERE "QuantityOnHand" < 0;
+
+                SELECT EXISTS (
+                    SELECT 1 FROM information_schema.columns
+                    WHERE table_schema = 'public' AND table_name = 'GoodsReceiptDetails' AND column_name = 'BranchStockId'
+                ) INTO has_grn_details;
+
+                SELECT EXISTS (
+                    SELECT 1 FROM information_schema.columns
+                    WHERE table_schema = 'public' AND table_name = 'StocktakeDetails' AND column_name = 'BranchStockId'
+                ) INTO has_stocktake_details;
+
+                SELECT EXISTS (
+                    SELECT 1 FROM information_schema.columns
+                    WHERE table_schema = 'public' AND table_name = 'TransferDetails' AND column_name = 'BranchStockId'
+                ) INTO has_transfer_details;
+
+                SELECT EXISTS (
+                    SELECT 1 FROM information_schema.columns
+                    WHERE table_schema = 'public' AND table_name = 'OrderDetails' AND column_name = 'BatchID'
+                ) INTO has_order_details_batch;
 
                 -- Gộp các dòng trùng (TenantId, BranchId, ProductId, ExpiryDate) còn active
                 FOR dup IN
@@ -65,42 +98,62 @@ public sealed class SimplifyBranchStockSchema : Migration
                       AND "ProductId" = dup."ProductId"
                       AND "ExpiryDate" IS NOT DISTINCT FROM dup."ExpiryDate";
 
-                    -- Chuyển trỏ FK từ các dòng sắp xóa mềm sang keeper_id
-                    UPDATE public."GoodsReceiptDetails"
-                    SET "BranchStockId" = keeper_id
-                    WHERE "BranchStockId" IN (
-                        SELECT "Id" FROM public."BranchStocks"
-                        WHERE NOT "IsDeleted"
-                          AND "Id" <> keeper_id
-                          AND "TenantId" = dup."TenantId"
-                          AND "BranchId" = dup."BranchId"
-                          AND "ProductId" = dup."ProductId"
-                          AND "ExpiryDate" IS NOT DISTINCT FROM dup."ExpiryDate"
-                    );
+                    -- Chuyển trỏ FK/tham chiếu từ các dòng sắp xóa mềm sang keeper_id
+                    IF has_grn_details THEN
+                        UPDATE public."GoodsReceiptDetails"
+                        SET "BranchStockId" = keeper_id
+                        WHERE "BranchStockId" IN (
+                            SELECT "Id" FROM public."BranchStocks"
+                            WHERE NOT "IsDeleted"
+                              AND "Id" <> keeper_id
+                              AND "TenantId" = dup."TenantId"
+                              AND "BranchId" = dup."BranchId"
+                              AND "ProductId" = dup."ProductId"
+                              AND "ExpiryDate" IS NOT DISTINCT FROM dup."ExpiryDate"
+                        );
+                    END IF;
 
-                    UPDATE public."StocktakeDetails"
-                    SET "BranchStockId" = keeper_id
-                    WHERE "BranchStockId" IN (
-                        SELECT "Id" FROM public."BranchStocks"
-                        WHERE NOT "IsDeleted"
-                          AND "Id" <> keeper_id
-                          AND "TenantId" = dup."TenantId"
-                          AND "BranchId" = dup."BranchId"
-                          AND "ProductId" = dup."ProductId"
-                          AND "ExpiryDate" IS NOT DISTINCT FROM dup."ExpiryDate"
-                    );
+                    IF has_stocktake_details THEN
+                        UPDATE public."StocktakeDetails"
+                        SET "BranchStockId" = keeper_id
+                        WHERE "BranchStockId" IN (
+                            SELECT "Id" FROM public."BranchStocks"
+                            WHERE NOT "IsDeleted"
+                              AND "Id" <> keeper_id
+                              AND "TenantId" = dup."TenantId"
+                              AND "BranchId" = dup."BranchId"
+                              AND "ProductId" = dup."ProductId"
+                              AND "ExpiryDate" IS NOT DISTINCT FROM dup."ExpiryDate"
+                        );
+                    END IF;
 
-                    UPDATE public."TransferDetails"
-                    SET "BranchStockId" = keeper_id
-                    WHERE "BranchStockId" IN (
-                        SELECT "Id" FROM public."BranchStocks"
-                        WHERE NOT "IsDeleted"
-                          AND "Id" <> keeper_id
-                          AND "TenantId" = dup."TenantId"
-                          AND "BranchId" = dup."BranchId"
-                          AND "ProductId" = dup."ProductId"
-                          AND "ExpiryDate" IS NOT DISTINCT FROM dup."ExpiryDate"
-                    );
+                    IF has_transfer_details THEN
+                        UPDATE public."TransferDetails"
+                        SET "BranchStockId" = keeper_id
+                        WHERE "BranchStockId" IN (
+                            SELECT "Id" FROM public."BranchStocks"
+                            WHERE NOT "IsDeleted"
+                              AND "Id" <> keeper_id
+                              AND "TenantId" = dup."TenantId"
+                              AND "BranchId" = dup."BranchId"
+                              AND "ProductId" = dup."ProductId"
+                              AND "ExpiryDate" IS NOT DISTINCT FROM dup."ExpiryDate"
+                        );
+                    END IF;
+
+                    IF has_order_details_batch THEN
+                        UPDATE public."OrderDetails"
+                        SET "BatchID" = keeper_id
+                        WHERE "BatchID" IN (
+                            SELECT "Id" FROM public."BranchStocks"
+                            WHERE NOT "IsDeleted"
+                              AND "Id" <> keeper_id
+                              AND "TenantId" = dup."TenantId"
+                              AND "BranchId" = dup."BranchId"
+                              AND "ProductId" = dup."ProductId"
+                              AND "ExpiryDate" IS NOT DISTINCT FROM dup."ExpiryDate"
+                        );
+                    END IF;
 
                     UPDATE public."BranchStocks"
                     SET "QuantityOnHand" = merged_qty,
@@ -124,16 +177,16 @@ public sealed class SimplifyBranchStockSchema : Migration
                 SET "BatchCode" = CASE
                     WHEN "ExpiryDate" IS NOT NULL THEN to_char("ExpiryDate", 'YYYYMMDD')
                     ELSE replace("Id"::text, '-', '')
-                END;
+                END
+                WHERE "BatchCode" IS NULL
+                   OR "BatchCode" <> CASE
+                       WHEN "ExpiryDate" IS NOT NULL THEN to_char("ExpiryDate", 'YYYYMMDD')
+                       ELSE replace("Id"::text, '-', '')
+                   END;
             END IF;
         END $$;
 
-        -- 2. Gỡ index/FK cũ và xóa các cột thừa trên BranchStocks
-        DROP INDEX IF EXISTS public."IX_BranchStocks_TenantId_BranchId_ProductId_SupplierId_BatchCo~";
-        DROP INDEX IF EXISTS public."IX_BranchStocks_TenantId_BranchId_ProductId_SupplierId_BatchCode_ExpiryDate";
-        DROP INDEX IF EXISTS public."IX_BranchStocks_SupplierId";
-        ALTER TABLE IF EXISTS public."BranchStocks" DROP CONSTRAINT IF EXISTS "FK_BranchStocks_Suppliers_SupplierId";
-
+        -- 3. Khóa độ dài/NOT NULL cho BatchCode và xóa các cột thừa trên BranchStocks
         ALTER TABLE IF EXISTS public."BranchStocks"
             ALTER COLUMN "BatchCode" TYPE character varying(64),
             ALTER COLUMN "BatchCode" SET NOT NULL;
@@ -149,7 +202,7 @@ public sealed class SimplifyBranchStockSchema : Migration
             DROP COLUMN IF EXISTS "ShelfLocation",
             DROP COLUMN IF EXISTS "ZoneArea";
 
-        -- 3. Tạo Unique Index mới (NULLS NOT DISTINCT) + Indexes + Check Constraints
+        -- 4. Tạo Unique Index mới (NULLS NOT DISTINCT) + Indexes + Check Constraints
         CREATE UNIQUE INDEX IF NOT EXISTS "UX_BranchStocks_UniqueLot"
             ON public."BranchStocks" ("TenantId", "BranchId", "ProductId", "ExpiryDate")
             NULLS NOT DISTINCT
@@ -172,7 +225,7 @@ public sealed class SimplifyBranchStockSchema : Migration
             ADD CONSTRAINT "CK_BranchStocks_FefoDiscountPercent_Range"
                 CHECK ("FefoDiscountPercent" >= 0 AND "FefoDiscountPercent" <= 90);
 
-        -- 4. View tổng hợp tồn kho tất cả các lô theo từng sản phẩm
+        -- 5. View tổng hợp tồn kho tất cả các lô theo từng sản phẩm
         CREATE OR REPLACE VIEW public."v_ProductStockSummary" AS
         SELECT
             bs."TenantId",

@@ -3,8 +3,6 @@ using System.Collections.Generic;
 using FluentValidation.TestHelper;
 using MT_GRMS.Application.Admin.Dtos;
 using MT_GRMS.Application.Admin.Validators;
-using MT_GRMS.Application.Batches.Dtos;
-using MT_GRMS.Application.Batches.Validators;
 using MT_GRMS.Application.Branches.Dtos;
 using MT_GRMS.Application.Branches.Validators;
 using MT_GRMS.Application.BusinessDays.Dtos;
@@ -280,10 +278,6 @@ public class AdminAndBranchValidatorsTests
     [Fact]
     public void EmptyValidators_ShouldExecuteSuccessfully()
     {
-        var batchValidator = new BatchCreateRequestValidator();
-        var batchReq = new BatchCreateRequest(Guid.NewGuid(), Guid.NewGuid(), "B01", DateTime.UtcNow, DateTime.UtcNow.AddDays(10), 10, 5000);
-        batchValidator.TestValidate(batchReq).ShouldNotHaveAnyValidationErrors();
-
         var cashbookValidator = new CashbookCreateRequestValidator();
         var cashbookReq = new CashbookCreateRequest(Guid.NewGuid(), CashbookEntryType.Receipt, "Cat", 1000m, "REF01", "Desc");
         cashbookValidator.TestValidate(cashbookReq).ShouldNotHaveAnyValidationErrors();
