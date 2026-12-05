@@ -30,6 +30,9 @@ public class EmployeeScheduleConfiguration : IEntityTypeConfiguration<EmployeeSc
         builder.Property(x => x.EarlyLeaveMinutes).HasDefaultValue(0);
         builder.Property(x => x.OvertimeMinutes).HasDefaultValue(0);
         builder.Property(x => x.ActualWorkHours).HasColumnType("decimal(4,2)").HasDefaultValue(0.00m);
+        builder.Property(x => x.BonusAmount).HasColumnType("decimal(18,2)").HasDefaultValue(0.00m);
+        builder.Property(x => x.PenaltyAmount).HasColumnType("decimal(18,2)").HasDefaultValue(0.00m);
+        builder.Property(x => x.AdjustmentsJson).HasColumnType("text");
         builder.Property(x => x.Status)
             .HasConversion(
                 v => v.ToString().ToLower(),

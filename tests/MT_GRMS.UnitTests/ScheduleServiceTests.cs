@@ -2290,6 +2290,90 @@ public class ScheduleServiceTests
         )));
         Assert.Equal("PAYSLIP_LOCKED", exBatch.ErrorCode);
     }
+
+    [Fact]
+    public async Task RecordManualAttendanceAsync_WithAdjustments_SavesBonusPenaltyAndResetClearsThem()
+    {
+        FakeScheduleRepository scheduleRepo = new FakeScheduleRepository();
+        FakeEmployeeRepository employeeRepo = new FakeEmployeeRepository();
+        FakeShiftConfigRepository shiftConfigRepo = new FakeShiftConfigRepository();
+        FakePayslipRepository payslipRepo = new FakePayslipRepository();
+        FakeUnitOfWork uow = new FakeUnitOfWork();
+        FakeTenantContext tenantContext = new FakeTenantContext { CurrentRole = "STORE_OWNER" };
+
+        Guid empId = Guid.NewGuid();
+        Guid branchId = Guid.NewGuid();
+        Employee employee = new Employee
+        {
+            Id = empId,
+            TenantId = tenantContext.CurrentTenantId,
+            EmployeeCode = "NV_ADJ01",
+            FullName = "Nguyen Van Thuong Phat",
+            Status = EmployeeStatus.Active,
+            BranchId = branchId
+        };
+        employeeRepo.Employees.Add(employee);
+
+        EmployeeSchedule schedule = new EmployeeSchedule
+        {
+            Id = Guid.NewGuid(),
+            TenantId = tenantContext.CurrentTenantId,
+            EmployeeId = empId,
+            BranchId = branchId,
+            WorkDate = new DateTime(2026, 11, 15),
+            ShiftCode = "CA_SANG",
+            ShiftName = "Ca Sáng",
+            PlannedStartTime = new TimeSpan(8, 0, 0),
+            PlannedEndTime = new TimeSpan(12, 0, 0),
+            DurationHours = 4m,
+            Status = ScheduleStatus.Published
+        };
+        scheduleRepo.Schedules.Add(schedule);
+
+        ScheduleService service = new ScheduleService(
+            scheduleRepo,
+            employeeRepo,
+            shiftConfigRepo,
+            uow,
+            tenantContext,
+            payslipRepository: payslipRepo);
+
+        List<ScheduleAdjustmentItemDto> adjustments = new List<ScheduleAdjustmentItemDto>
+        {
+            new ScheduleAdjustmentItemDto(ScheduleAdjustmentType.Bonus, "Thưởng doanh số", 2, 50_000m, 999_999m),
+            new ScheduleAdjustmentItemDto(ScheduleAdjustmentType.Penalty, "Đi trễ", 1, 30_000m, 0m)
+        };
+
+        ManualAttendanceRequest request = new ManualAttendanceRequest(
+            AttendanceType: ManualAttendanceType.Working,
+            CheckInTime: new TimeSpan(8, 0, 0),
+            CheckOutTime: new TimeSpan(12, 0, 0),
+            Note: "Chấm công kèm thưởng phạt",
+            Adjustments: adjustments);
+
+        ScheduleResponse response = await service.RecordManualAttendanceAsync(schedule.Id, request);
+
+        Assert.Equal(100_000m, response.BonusAmount);
+        Assert.Equal(30_000m, response.PenaltyAmount);
+        Assert.Equal(100_000m, schedule.BonusAmount);
+        Assert.Equal(30_000m, schedule.PenaltyAmount);
+        Assert.NotNull(response.AdjustmentsJson);
+        Assert.Contains("\"type\":\"Bonus\"", response.AdjustmentsJson);
+        Assert.Contains("\"totalAmount\":100000", response.AdjustmentsJson);
+        Assert.Contains("\"type\":\"Penalty\"", response.AdjustmentsJson);
+        Assert.Contains("\"totalAmount\":30000", response.AdjustmentsJson);
+
+        ResetAttendanceResponse resetResult = await service.ResetManualAttendanceAsync(
+            schedule.Id,
+            new ResetAttendanceRequest("Hủy chấm công kiểm tra"));
+
+        Assert.Equal(0m, resetResult.Schedule.BonusAmount);
+        Assert.Equal(0m, resetResult.Schedule.PenaltyAmount);
+        Assert.Null(resetResult.Schedule.AdjustmentsJson);
+        Assert.Equal(0m, schedule.BonusAmount);
+        Assert.Equal(0m, schedule.PenaltyAmount);
+        Assert.Null(schedule.AdjustmentsJson);
+    }
 }
 
 

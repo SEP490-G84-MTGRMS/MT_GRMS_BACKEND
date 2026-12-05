@@ -1,3 +1,4 @@
+using System.Text.Json;
 using MT_GRMS.Application.Branches;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Application.Common.DTOs;
@@ -23,6 +24,7 @@ public class ScheduleService : IScheduleService
     private const int MaxDailyTotalMinutes = 720;
     private const int MaxShiftCodeLength = 30;
     private const int MaxResetReasonLength = 255;
+    private const int MaxAdjustmentNameLength = 150;
 
     private static readonly DayOfWeek[] OrderedDaysOfWeek =
     {
@@ -1144,6 +1146,11 @@ public class ScheduleService : IScheduleService
                 throw new BusinessException("INVALID_ATTENDANCE_TYPE", "Loại chấm công không hợp lệ.");
         }
 
+        if (request.Adjustments != null)
+        {
+            ApplyScheduleAdjustments(schedule, request.Adjustments);
+        }
+
         schedule.ApprovedBy = GetCurrentActorLabel();
         schedule.ApprovedAt = DateTime.UtcNow.AddHours(7);
 
@@ -1315,6 +1322,9 @@ public class ScheduleService : IScheduleService
         schedule.EarlyLeaveMinutes = 0;
         schedule.OvertimeMinutes = 0;
         schedule.ActualWorkHours = 0.00m;
+        schedule.BonusAmount = 0.00m;
+        schedule.PenaltyAmount = 0.00m;
+        schedule.AdjustmentsJson = null;
         schedule.IsLeave = false;
         schedule.IsPaidLeave = false;
         schedule.ApprovalType = null;
@@ -1442,6 +1452,78 @@ public class ScheduleService : IScheduleService
         schedule.ApprovalType = "UNPAID_LEAVE";
         schedule.ApprovalStatus = ScheduleApprovalStatus.Approved;
         schedule.ApprovalReason = request.Note;
+    }
+
+    private static void ApplyScheduleAdjustments(
+        EmployeeSchedule schedule,
+        List<ScheduleAdjustmentItemDto> adjustments)
+    {
+        if (adjustments.Count == 0)
+        {
+            schedule.BonusAmount = 0.00m;
+            schedule.PenaltyAmount = 0.00m;
+            schedule.AdjustmentsJson = null;
+            return;
+        }
+
+        decimal totalBonus = 0m;
+        decimal totalPenalty = 0m;
+        List<Dictionary<string, object>> serializedItems = new List<Dictionary<string, object>>();
+
+        foreach (ScheduleAdjustmentItemDto item in adjustments)
+        {
+            if (item.Type != ScheduleAdjustmentType.Bonus && item.Type != ScheduleAdjustmentType.Penalty)
+            {
+                throw new BusinessException(
+                    "INVALID_ADJUSTMENT_TYPE",
+                    "Loại thưởng/phạt theo ca chỉ hỗ trợ Thưởng (Bonus) hoặc Phạt (Penalty).");
+            }
+
+            string trimmedName = item.Name == null ? string.Empty : item.Name.Trim();
+            if (string.IsNullOrEmpty(trimmedName) || trimmedName.Length > MaxAdjustmentNameLength)
+            {
+                throw new BusinessException(
+                    "INVALID_ADJUSTMENT_NAME",
+                    $"Tên khoản thưởng/phạt không được để trống và tối đa {MaxAdjustmentNameLength} ký tự.");
+            }
+
+            if (item.Count <= 0)
+            {
+                throw new BusinessException(
+                    "INVALID_ADJUSTMENT_COUNT",
+                    "Số lần thưởng/phạt phải lớn hơn 0.");
+            }
+
+            if (item.UnitAmount < 0m)
+            {
+                throw new BusinessException(
+                    "INVALID_ADJUSTMENT_AMOUNT",
+                    "Đơn giá thưởng/phạt không được nhỏ hơn 0.");
+            }
+
+            decimal totalAmount = Math.Round(item.Count * item.UnitAmount, 0, MidpointRounding.AwayFromZero);
+            if (item.Type == ScheduleAdjustmentType.Bonus)
+            {
+                totalBonus += totalAmount;
+            }
+            else
+            {
+                totalPenalty += totalAmount;
+            }
+
+            serializedItems.Add(new Dictionary<string, object>
+            {
+                ["type"] = item.Type.ToString(),
+                ["name"] = trimmedName,
+                ["count"] = item.Count,
+                ["unitAmount"] = item.UnitAmount,
+                ["totalAmount"] = totalAmount
+            });
+        }
+
+        schedule.BonusAmount = totalBonus;
+        schedule.PenaltyAmount = totalPenalty;
+        schedule.AdjustmentsJson = JsonSerializer.Serialize(serializedItems);
     }
 
     #endregion
@@ -2129,7 +2211,10 @@ public class ScheduleService : IScheduleService
             schedule.ApprovedAt,
             schedule.CreatedAt,
             schedule.Employee?.UserId,
-            workUnits);
+            workUnits,
+            BonusAmount: schedule.BonusAmount,
+            PenaltyAmount: schedule.PenaltyAmount,
+            AdjustmentsJson: schedule.AdjustmentsJson);
     }
 
     #endregion

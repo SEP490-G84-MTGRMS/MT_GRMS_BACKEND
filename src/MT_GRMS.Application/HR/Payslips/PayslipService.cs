@@ -329,7 +329,7 @@ public class PayslipService : IPayslipService
             throw new BusinessException($"Phiếu lương {payslip.PayslipCode} đã thanh toán, không thể tạm ứng thêm.");
         }
 
-        decimal maxAdvanceable = Math.Max(0m, payslip.TotalEarnings - payslip.SocialInsurance - payslip.AdvanceDeduction);
+        decimal maxAdvanceable = Math.Max(0m, payslip.TotalEarnings - payslip.SocialInsurance - payslip.TotalPenalty - payslip.AdvanceDeduction);
         if (maxAdvanceable <= 0m)
         {
             throw new BusinessException(
@@ -400,11 +400,11 @@ public class PayslipService : IPayslipService
         employee.DebtAmount += request.Amount;
         _employeeRepository.Update(employee);
 
-        decimal earningsAfterInsurance = Math.Max(0, payslip.TotalEarnings - payslip.SocialInsurance);
-        payslip.AdvanceDeduction = Math.Min(employee.DebtAmount, earningsAfterInsurance);
-        payslip.RemainingDebt = Math.Max(0, employee.DebtAmount - payslip.AdvanceDeduction);
-        payslip.TotalDeductions = payslip.SocialInsurance + payslip.AdvanceDeduction;
-        payslip.NetSalary = Math.Max(0, payslip.TotalEarnings - payslip.TotalDeductions);
+        decimal earningsAfterInsuranceAndPenalty = Math.Max(0m, payslip.TotalEarnings - payslip.SocialInsurance - payslip.TotalPenalty);
+        payslip.AdvanceDeduction = Math.Min(employee.DebtAmount, earningsAfterInsuranceAndPenalty);
+        payslip.RemainingDebt = Math.Max(0m, employee.DebtAmount - payslip.AdvanceDeduction);
+        payslip.TotalDeductions = payslip.SocialInsurance + payslip.TotalPenalty + payslip.AdvanceDeduction;
+        payslip.NetSalary = Math.Max(0m, payslip.TotalEarnings - payslip.TotalDeductions);
         _payslipRepository.Update(payslip);
 
         await _unitOfWork.SaveChangesAsync(cancellationToken);
@@ -728,29 +728,58 @@ public class PayslipService : IPayslipService
             totalWorkHours = roundedWorkHours;
         }
 
-        // Bước 4: Tổng hợp phụ cấp
+        // Bước 4: Tổng hợp phụ cấp cố định (từ EmployeeAllowances) và thưởng/phạt (từ EmployeeSchedules)
         List<EmployeeAllowance> activeAllowances = employee.Allowances
-            .Where(a => a.Amount > 0)
+            .Where(a => !a.IsDeleted && a.Amount > 0m)
             .ToList();
-        decimal totalAllowance = activeAllowances.Sum(a => a.Amount);
-        string? allowanceJson = null;
-        if (activeAllowances.Count > 0)
+
+        decimal totalAllowance = 0m;
+        decimal totalBonus = 0m;
+        decimal totalPenalty = 0m;
+        List<Dictionary<string, object?>> allowanceItems = new List<Dictionary<string, object?>>();
+
+        foreach (EmployeeAllowance allowance in activeAllowances)
         {
-            List<Dictionary<string, object>> allowanceItems = new List<Dictionary<string, object>>();
-            foreach (EmployeeAllowance allowance in activeAllowances)
+            totalAllowance += allowance.Amount;
+            allowanceItems.Add(new Dictionary<string, object?>
             {
-                allowanceItems.Add(new Dictionary<string, object>
-                {
-                    ["name"] = allowance.Name,
-                    ["amount"] = allowance.Amount
-                });
+                ["name"] = allowance.Name,
+                ["amount"] = allowance.Amount,
+                ["type"] = "Allowance"
+            });
+        }
+
+        List<EmployeeSchedule> schedulesForAdjustments = CollectValidEmployeeSchedules(
+            employee.Id,
+            employeeSchedules,
+            activeSchedulesInMonth);
+
+        foreach (EmployeeSchedule schedule in schedulesForAdjustments)
+        {
+            bool hasScheduleAdjustments = schedule.BonusAmount > 0m
+                || schedule.PenaltyAmount > 0m
+                || !string.IsNullOrWhiteSpace(schedule.AdjustmentsJson);
+
+            if (!hasScheduleAdjustments)
+            {
+                continue;
             }
 
+            AppendScheduleAdjustments(
+                schedule,
+                ref totalBonus,
+                ref totalPenalty,
+                allowanceItems);
+        }
+
+        string? allowanceJson = null;
+        if (allowanceItems.Count > 0)
+        {
             allowanceJson = JsonSerializer.Serialize(allowanceItems);
         }
 
         // Bước 5: Tổng thu nhập trước khấu trừ
-        decimal totalEarnings = baseSalaryEarned + overtimePay + totalAllowance;
+        decimal totalEarnings = baseSalaryEarned + overtimePay + totalAllowance + totalBonus;
 
         // Bước 6: Khấu trừ bảo hiểm bắt buộc (BHXH 8% + BHYT 1.5% + BHTN 1%) cho nhân viên lương tháng có HĐLĐ
         decimal socialInsurance = 0m;
@@ -772,27 +801,19 @@ public class PayslipService : IPayslipService
         }
 
         // Bước 7: Khấu trừ tạm ứng và tính dư nợ còn lại
-        decimal earningsAfterInsurance = Math.Max(0, totalEarnings - socialInsurance);
+        decimal earningsAfterInsuranceAndPenalty = Math.Max(0m, totalEarnings - socialInsurance - totalPenalty);
         decimal advanceDeduction = 0m;
         decimal remainingDebt = 0m;
 
         if (currentDebt > 0m)
         {
-            if (currentDebt <= earningsAfterInsurance)
-            {
-                advanceDeduction = currentDebt;
-                remainingDebt = 0m;
-            }
-            else
-            {
-                advanceDeduction = earningsAfterInsurance;
-                remainingDebt = currentDebt - earningsAfterInsurance;
-            }
+            advanceDeduction = Math.Min(currentDebt, earningsAfterInsuranceAndPenalty);
+            remainingDebt = Math.Max(0m, currentDebt - advanceDeduction);
         }
 
         // Bước 8: Tổng khấu trừ và lương thực lĩnh
-        decimal totalDeductions = socialInsurance + advanceDeduction;
-        decimal netSalary = Math.Max(0, totalEarnings - totalDeductions);
+        decimal totalDeductions = socialInsurance + totalPenalty + advanceDeduction;
+        decimal netSalary = Math.Max(0m, totalEarnings - totalDeductions);
 
         target.Employee = employee;
         target.SalaryType = employee.SalaryType;
@@ -811,6 +832,8 @@ public class PayslipService : IPayslipService
         target.BaseSalaryEarned = baseSalaryEarned;
         target.OvertimePay = overtimePay;
         target.TotalAllowance = totalAllowance;
+        target.TotalBonus = totalBonus;
+        target.TotalPenalty = totalPenalty;
         target.AllowancesDetailJson = allowanceJson;
         target.TotalEarnings = totalEarnings;
         target.AdvanceDeduction = advanceDeduction;
@@ -821,6 +844,249 @@ public class PayslipService : IPayslipService
         target.BankAccountNumber = employee.BankAccountNumber;
         target.BankName = employee.BankName;
         target.BankAccountHolder = employee.BankAccountHolder;
+    }
+
+    private static List<EmployeeSchedule> CollectValidEmployeeSchedules(
+        Guid employeeId,
+        List<EmployeeSchedule> completedEmployeeSchedules,
+        IReadOnlyList<EmployeeSchedule> activeSchedulesInMonth)
+    {
+        List<EmployeeSchedule> result = new List<EmployeeSchedule>();
+        HashSet<Guid> seenScheduleIds = new HashSet<Guid>();
+
+        foreach (EmployeeSchedule schedule in completedEmployeeSchedules)
+        {
+            if (schedule.IsDeleted || schedule.Status == ScheduleStatus.Cancelled)
+            {
+                continue;
+            }
+
+            if (seenScheduleIds.Add(schedule.Id))
+            {
+                result.Add(schedule);
+            }
+        }
+
+        foreach (EmployeeSchedule schedule in activeSchedulesInMonth)
+        {
+            if (schedule.EmployeeId != employeeId || schedule.IsDeleted || schedule.Status == ScheduleStatus.Cancelled)
+            {
+                continue;
+            }
+
+            if (seenScheduleIds.Add(schedule.Id))
+            {
+                result.Add(schedule);
+            }
+        }
+
+        result.Sort((a, b) => a.WorkDate.CompareTo(b.WorkDate));
+        return result;
+    }
+
+    private static void AppendScheduleAdjustments(
+        EmployeeSchedule schedule,
+        ref decimal totalBonus,
+        ref decimal totalPenalty,
+        List<Dictionary<string, object?>> allowanceItems)
+    {
+        bool parsedFromJson = false;
+
+        if (!string.IsNullOrWhiteSpace(schedule.AdjustmentsJson))
+        {
+            try
+            {
+                using JsonDocument document = JsonDocument.Parse(schedule.AdjustmentsJson);
+                if (document.RootElement.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (JsonElement element in document.RootElement.EnumerateArray())
+                    {
+                        if (element.ValueKind != JsonValueKind.Object)
+                        {
+                            continue;
+                        }
+
+                        ScheduleAdjustmentType? itemType = ReadAdjustmentType(element);
+                        if (!itemType.HasValue)
+                        {
+                            continue;
+                        }
+
+                        int count = ReadIntProperty(element, "count", 1);
+                        if (count <= 0)
+                        {
+                            count = 1;
+                        }
+
+                        decimal unitAmount = ReadDecimalProperty(element, "unitAmount", 0m);
+                        decimal totalAmount = ReadDecimalProperty(element, "totalAmount", -1m);
+                        if (totalAmount < 0m)
+                        {
+                            totalAmount = Math.Round(count * unitAmount, 0, MidpointRounding.AwayFromZero);
+                        }
+
+                        if (totalAmount <= 0m)
+                        {
+                            continue;
+                        }
+
+                        string defaultName;
+                        if (itemType.Value == ScheduleAdjustmentType.Bonus)
+                        {
+                            totalBonus += totalAmount;
+                            defaultName = "Thưởng ca";
+                        }
+                        else
+                        {
+                            totalPenalty += totalAmount;
+                            defaultName = "Phạt ca";
+                        }
+
+                        string rawName = ReadStringProperty(element, "name");
+                        string itemName = string.IsNullOrWhiteSpace(rawName) ? defaultName : rawName.Trim();
+                        string countSuffix = count > 1 ? $" x{count}" : string.Empty;
+                        string displayName = $"{itemName} ({schedule.WorkDate:dd/MM}){countSuffix}";
+
+                        allowanceItems.Add(new Dictionary<string, object?>
+                        {
+                            ["name"] = displayName,
+                            ["amount"] = totalAmount,
+                            ["type"] = itemType.Value.ToString(),
+                            ["count"] = count,
+                            ["unitAmount"] = unitAmount
+                        });
+                        parsedFromJson = true;
+                    }
+                }
+            }
+            catch (JsonException)
+            {
+                parsedFromJson = false;
+            }
+        }
+
+        if (parsedFromJson)
+        {
+            return;
+        }
+
+        if (schedule.BonusAmount > 0m)
+        {
+            totalBonus += schedule.BonusAmount;
+            allowanceItems.Add(new Dictionary<string, object?>
+            {
+                ["name"] = $"Thưởng ca ({schedule.WorkDate:dd/MM})",
+                ["amount"] = schedule.BonusAmount,
+                ["type"] = ScheduleAdjustmentType.Bonus.ToString(),
+                ["count"] = 1,
+                ["unitAmount"] = schedule.BonusAmount
+            });
+        }
+
+        if (schedule.PenaltyAmount > 0m)
+        {
+            totalPenalty += schedule.PenaltyAmount;
+            allowanceItems.Add(new Dictionary<string, object?>
+            {
+                ["name"] = $"Phạt ca ({schedule.WorkDate:dd/MM})",
+                ["amount"] = schedule.PenaltyAmount,
+                ["type"] = ScheduleAdjustmentType.Penalty.ToString(),
+                ["count"] = 1,
+                ["unitAmount"] = schedule.PenaltyAmount
+            });
+        }
+    }
+
+    private static ScheduleAdjustmentType? ReadAdjustmentType(JsonElement element)
+    {
+        if (!TryGetPropertyCaseInsensitive(element, "type", out JsonElement typeElement))
+        {
+            return null;
+        }
+
+        if (typeElement.ValueKind == JsonValueKind.String)
+        {
+            string? rawType = typeElement.GetString();
+            if (string.Equals(rawType, "Bonus", StringComparison.OrdinalIgnoreCase))
+            {
+                return ScheduleAdjustmentType.Bonus;
+            }
+
+            if (string.Equals(rawType, "Penalty", StringComparison.OrdinalIgnoreCase))
+            {
+                return ScheduleAdjustmentType.Penalty;
+            }
+
+            return null;
+        }
+
+        if (typeElement.ValueKind == JsonValueKind.Number && typeElement.TryGetInt32(out int numericType))
+        {
+            if (numericType == (int)ScheduleAdjustmentType.Bonus)
+            {
+                return ScheduleAdjustmentType.Bonus;
+            }
+
+            if (numericType == (int)ScheduleAdjustmentType.Penalty)
+            {
+                return ScheduleAdjustmentType.Penalty;
+            }
+        }
+
+        return null;
+    }
+
+    private static string ReadStringProperty(JsonElement element, string propertyName)
+    {
+        if (TryGetPropertyCaseInsensitive(element, propertyName, out JsonElement prop)
+            && prop.ValueKind == JsonValueKind.String)
+        {
+            return prop.GetString() ?? string.Empty;
+        }
+
+        return string.Empty;
+    }
+
+    private static int ReadIntProperty(JsonElement element, string propertyName, int defaultValue)
+    {
+        if (TryGetPropertyCaseInsensitive(element, propertyName, out JsonElement prop)
+            && prop.ValueKind == JsonValueKind.Number
+            && prop.TryGetInt32(out int value))
+        {
+            return value;
+        }
+
+        return defaultValue;
+    }
+
+    private static decimal ReadDecimalProperty(JsonElement element, string propertyName, decimal defaultValue)
+    {
+        if (TryGetPropertyCaseInsensitive(element, propertyName, out JsonElement prop)
+            && prop.ValueKind == JsonValueKind.Number
+            && prop.TryGetDecimal(out decimal value))
+        {
+            return value;
+        }
+
+        return defaultValue;
+    }
+
+    private static bool TryGetPropertyCaseInsensitive(
+        JsonElement element,
+        string propertyName,
+        out JsonElement value)
+    {
+        foreach (JsonProperty property in element.EnumerateObject())
+        {
+            if (string.Equals(property.Name, propertyName, StringComparison.OrdinalIgnoreCase))
+            {
+                value = property.Value;
+                return true;
+            }
+        }
+
+        value = default;
+        return false;
     }
 
     private static decimal CalculateHourlyRate(Employee employee, decimal standardDays, decimal standardDayHours)
@@ -1429,7 +1695,9 @@ public class PayslipService : IPayslipService
             UserId: payslip.Employee?.UserId,
             OtWeekday: payslip.Employee?.OtWeekday ?? "150%",
             OtSunday: payslip.Employee?.OtSunday ?? "200%",
-            InsuranceBaseSalary: payslip.InsuranceBaseSalary
+            InsuranceBaseSalary: payslip.InsuranceBaseSalary,
+            TotalBonus: payslip.TotalBonus,
+            TotalPenalty: payslip.TotalPenalty
         );
     }
 

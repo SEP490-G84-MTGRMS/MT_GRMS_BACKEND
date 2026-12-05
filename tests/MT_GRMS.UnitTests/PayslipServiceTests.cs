@@ -2043,4 +2043,181 @@ public class PayslipServiceTests
         Assert.Matches(@"^PL-2611-[0-9A-F]{6}-0001$", codeB);
         Assert.NotEqual(codeA, codeB);
     }
+
+    [Fact]
+    public async Task GenerateMonthlyPayroll_WithAllowanceBonusPenaltyAndOtherMonthBonus_CalculatesTotalsAndFiltersByPeriodMonth()
+    {
+        // Arrange
+        FakePayslipRepository payslipRepo = new FakePayslipRepository();
+        FakeEmployeeRepository empRepo = new FakeEmployeeRepository();
+        FakeScheduleRepository schedRepo = new FakeScheduleRepository();
+        FakeAttendancePolicyRepository policyRepo = new FakeAttendancePolicyRepository();
+        FakeTenantContext tenantContext = new FakeTenantContext();
+        FakeUnitOfWork uow = new FakeUnitOfWork();
+        PayslipService service = new PayslipService(payslipRepo, empRepo, schedRepo, policyRepo, tenantContext, uow);
+
+        Guid branchId = Guid.NewGuid();
+        Guid employeeId = Guid.NewGuid();
+        Employee employee = new Employee
+        {
+            Id = employeeId,
+            BranchId = branchId,
+            EmployeeCode = "NV_BP01",
+            FullName = "Nguyen Thuong Phat",
+            SalaryType = SalaryType.Hourly,
+            BaseRate = 50_000m,
+            HasLaborContract = false,
+            Status = EmployeeStatus.Active,
+            Allowances = new List<EmployeeAllowance>
+            {
+                new EmployeeAllowance
+                {
+                    Id = Guid.NewGuid(),
+                    EmployeeId = employeeId,
+                    Name = "Phu cap xang xe",
+                    Amount = 500_000m
+                }
+            }
+        };
+        empRepo.Employees.Add(employee);
+
+        // 10 ca x 8h = 80h * 50,000 = 4,000,000; kèm thưởng 1,000,000 & phạt 300,000 trên ca làm việc
+        for (int day = 1; day <= 10; day++)
+        {
+            schedRepo.Schedules.Add(new EmployeeSchedule
+            {
+                Id = Guid.NewGuid(),
+                EmployeeId = employeeId,
+                BranchId = branchId,
+                WorkDate = new DateTime(2026, 11, day, 0, 0, 0, DateTimeKind.Utc),
+                Status = ScheduleStatus.Completed,
+                ActualWorkHours = 8.0m,
+                BonusAmount = day == 1 ? 1_000_000m : 0m,
+                PenaltyAmount = day == 2 ? 300_000m : 0m
+            });
+        }
+
+        // Act
+        IReadOnlyList<PayslipResponse> result = await service.GenerateMonthlyPayrollAsync(
+            new GeneratePayrollBatchRequest("2026-11", branchId));
+
+        // Assert
+        PayslipResponse payslip = Assert.Single(result);
+        Assert.Equal(4_000_000m, payslip.BaseSalaryEarned);
+        Assert.Equal(500_000m, payslip.TotalAllowance);
+        Assert.Equal(1_000_000m, payslip.TotalBonus);
+        Assert.Equal(300_000m, payslip.TotalPenalty);
+        // TotalEarnings = 4,000,000 + 0 + 500,000 + 1,000,000 = 5,500,000
+        Assert.Equal(5_500_000m, payslip.TotalEarnings);
+        // TotalDeductions = 0 (BHXH) + 300,000 (Penalty) + 0 (Advance) = 300,000
+        Assert.Equal(300_000m, payslip.TotalDeductions);
+        // NetSalary = 5,500,000 - 300,000 = 5,200,000
+        Assert.Equal(5_200_000m, payslip.NetSalary);
+        Assert.NotNull(payslip.AllowancesDetailJson);
+        Assert.Contains("\"type\":\"Allowance\"", payslip.AllowancesDetailJson);
+        Assert.Contains("\"type\":\"Bonus\"", payslip.AllowancesDetailJson);
+        Assert.Contains("\"type\":\"Penalty\"", payslip.AllowancesDetailJson);
+        Assert.DoesNotContain("Thuong KPI T10", payslip.AllowancesDetailJson);
+    }
+
+    [Fact]
+    public async Task GenerateMonthlyPayroll_WithScheduleBonusAndPenalty_AggregatesIntoPayslipTotals()
+    {
+        // Arrange
+        FakePayslipRepository payslipRepo = new FakePayslipRepository();
+        FakeEmployeeRepository empRepo = new FakeEmployeeRepository();
+        FakeScheduleRepository schedRepo = new FakeScheduleRepository();
+        FakeAttendancePolicyRepository policyRepo = new FakeAttendancePolicyRepository();
+        FakeTenantContext tenantContext = new FakeTenantContext();
+        FakeUnitOfWork uow = new FakeUnitOfWork();
+        PayslipService service = new PayslipService(payslipRepo, empRepo, schedRepo, policyRepo, tenantContext, uow);
+
+        Guid branchId = Guid.NewGuid();
+        Guid employeeId = Guid.NewGuid();
+        Employee employee = new Employee
+        {
+            Id = employeeId,
+            BranchId = branchId,
+            EmployeeCode = "NV_SCH_BP",
+            FullName = "Tran Thuong Phat Ca",
+            SalaryType = SalaryType.Hourly,
+            BaseRate = 50_000m,
+            HasLaborContract = false,
+            Status = EmployeeStatus.Active,
+            Allowances = new List<EmployeeAllowance>
+            {
+                new EmployeeAllowance
+                {
+                    Id = Guid.NewGuid(),
+                    EmployeeId = employeeId,
+                    Name = "Phu cap com trua",
+                    Amount = 200_000m
+                }
+            }
+        };
+        empRepo.Employees.Add(employee);
+
+        // Ca 1 (05/11): 8h + AdjustmentsJson (Bonus 2x50,000 = 100,000; Penalty 1x30,000 = 30,000)
+        schedRepo.Schedules.Add(new EmployeeSchedule
+        {
+            Id = Guid.NewGuid(),
+            EmployeeId = employeeId,
+            BranchId = branchId,
+            WorkDate = new DateTime(2026, 11, 5, 0, 0, 0, DateTimeKind.Utc),
+            Status = ScheduleStatus.Completed,
+            ActualWorkHours = 8.0m,
+            BonusAmount = 100_000m,
+            PenaltyAmount = 30_000m,
+            AdjustmentsJson = "[{\"type\":\"Bonus\",\"name\":\"Thuong ca dong khach\",\"count\":2,\"unitAmount\":50000,\"totalAmount\":100000},{\"type\":\"Penalty\",\"name\":\"Quen dong phuc\",\"count\":1,\"unitAmount\":30000,\"totalAmount\":30000}]"
+        });
+
+        // Ca 2 (06/11): 8h + fallback BonusAmount/PenaltyAmount khong co AdjustmentsJson
+        schedRepo.Schedules.Add(new EmployeeSchedule
+        {
+            Id = Guid.NewGuid(),
+            EmployeeId = employeeId,
+            BranchId = branchId,
+            WorkDate = new DateTime(2026, 11, 6, 0, 0, 0, DateTimeKind.Utc),
+            Status = ScheduleStatus.Completed,
+            ActualWorkHours = 8.0m,
+            BonusAmount = 50_000m,
+            PenaltyAmount = 20_000m,
+            AdjustmentsJson = null
+        });
+
+        // Ca 3 (07/11): Cancelled -> phai bi bo qua
+        schedRepo.Schedules.Add(new EmployeeSchedule
+        {
+            Id = Guid.NewGuid(),
+            EmployeeId = employeeId,
+            BranchId = branchId,
+            WorkDate = new DateTime(2026, 11, 7, 0, 0, 0, DateTimeKind.Utc),
+            Status = ScheduleStatus.Cancelled,
+            ActualWorkHours = 0m,
+            BonusAmount = 500_000m,
+            PenaltyAmount = 100_000m
+        });
+
+        // Act
+        IReadOnlyList<PayslipResponse> result = await service.GenerateMonthlyPayrollAsync(
+            new GeneratePayrollBatchRequest("2026-11", branchId));
+
+        // Assert
+        PayslipResponse payslip = Assert.Single(result);
+        // 16h * 50,000 = 800,000
+        Assert.Equal(800_000m, payslip.BaseSalaryEarned);
+        Assert.Equal(200_000m, payslip.TotalAllowance);
+        Assert.Equal(150_000m, payslip.TotalBonus);
+        Assert.Equal(50_000m, payslip.TotalPenalty);
+        // TotalEarnings = 800,000 + 0 + 200,000 + 150,000 = 1,150,000
+        Assert.Equal(1_150_000m, payslip.TotalEarnings);
+        // TotalDeductions = 0 + 50,000 + 0 = 50,000
+        Assert.Equal(50_000m, payslip.TotalDeductions);
+        // NetSalary = 1,150,000 - 50,000 = 1,100,000
+        Assert.Equal(1_100_000m, payslip.NetSalary);
+        Assert.NotNull(payslip.AllowancesDetailJson);
+        Assert.Contains("Thuong ca dong khach (05/11) x2", payslip.AllowancesDetailJson);
+        Assert.Contains("Quen dong phuc (05/11)", payslip.AllowancesDetailJson);
+        Assert.Contains("Th\\u01B0\\u1EDFng ca (06/11)", payslip.AllowancesDetailJson);
+    }
 }

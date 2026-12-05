@@ -123,6 +123,8 @@ public record PayslipResponse(
     string? UserId = null,
     string? OtWeekday = null,
     string? OtSunday = null,
-    decimal InsuranceBaseSalary = 0.00m
+    decimal InsuranceBaseSalary = 0.00m,
+    decimal TotalBonus = 0m,
+    decimal TotalPenalty = 0m
 );
 

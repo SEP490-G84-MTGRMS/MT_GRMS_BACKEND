@@ -9,11 +9,20 @@ public enum ManualAttendanceType
     UnpaidLeave = 3   // Nghỉ phép không lương
 }
 
+public record ScheduleAdjustmentItemDto(
+    ScheduleAdjustmentType Type,
+    string Name,
+    int Count,
+    decimal UnitAmount,
+    decimal TotalAmount = 0m
+);
+
 public record ManualAttendanceRequest(
     ManualAttendanceType AttendanceType,
     TimeSpan? CheckInTime = null,
     TimeSpan? CheckOutTime = null,
-    string? Note = null
+    string? Note = null,
+    List<ScheduleAdjustmentItemDto>? Adjustments = null
 );
 
 public record ResetAttendanceRequest(
@@ -176,6 +185,9 @@ public record ScheduleResponse(
     DateTime? ApprovedAt,
     DateTime CreatedAt,
     string? UserId = null,
-    decimal? WorkUnits = null
+    decimal? WorkUnits = null,
+    decimal BonusAmount = 0m,
+    decimal PenaltyAmount = 0m,
+    string? AdjustmentsJson = null
 );
 
