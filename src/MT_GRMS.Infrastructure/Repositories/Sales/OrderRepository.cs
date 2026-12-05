@@ -53,7 +53,7 @@ public class OrderRepository : GenericRepository<Order>, IOrderRepository
                       AND ""QuantityOnHand"" > 0
                       AND (""ExpiryDate"" IS NULL OR ""ExpiryDate""::date >= {storeTodayDateOnly})
                       AND NOT ""IsDeleted""
-                    ORDER BY ""ExpiryDate"" ASC NULLS LAST, ""ManufactureDate"" ASC NULLS LAST
+                    ORDER BY ""ExpiryDate"" ASC NULLS LAST, ""CreatedAt"" ASC
                     FOR UPDATE")
                 .ToListAsync(cancellationToken);
         }
@@ -62,7 +62,7 @@ public class OrderRepository : GenericRepository<Order>, IOrderRepository
             .Where(s => s.BranchId == branchId && s.ProductId == productId && s.QuantityOnHand > 0 && !s.IsDeleted
                 && (!s.ExpiryDate.HasValue || s.ExpiryDate.Value.Date >= storeToday))
             .OrderBy(s => s.ExpiryDate ?? DateTime.MaxValue)
-            .ThenBy(s => s.ManufactureDate ?? DateTime.MaxValue)
+            .ThenBy(s => s.CreatedAt)
             .ToListAsync(cancellationToken);
     }
 

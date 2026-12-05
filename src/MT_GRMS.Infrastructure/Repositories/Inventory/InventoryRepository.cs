@@ -64,7 +64,7 @@ public class InventoryRepository : IInventoryRepository
                 bs.TenantId == tenantId
                 && !bs.IsDeleted
                 && branchIds.Contains(bs.BranchId)
-                && (bs.QuantityOnHand > 0 || bs.QuantityReserved > 0 || bs.QuantityQuarantined > 0))
+                && bs.QuantityOnHand > 0)
             .Select(bs => new { bs.BranchId, bs.ProductId })
             .Distinct()
             .ToListAsync(cancellationToken);
@@ -125,8 +125,8 @@ public class InventoryRepository : IInventoryRepository
             var stocks = stocksByPair[(branch.Id, product.Id)];
 
             var physicalQty = stocks.Sum(s => s.QuantityOnHand);
-            var reservedQty = stocks.Sum(s => s.QuantityReserved);
-            var quarantinedQty = stocks.Sum(s => s.QuantityQuarantined);
+            var reservedQty = 0m;
+            var quarantinedQty = 0m;
             var expiredQty = stocks
                 .Where(s => s.ExpiryDate.HasValue && s.ExpiryDate.Value.Date < now)
                 .Sum(s => s.QuantityOnHand);
@@ -134,12 +134,10 @@ public class InventoryRepository : IInventoryRepository
             var pendingQty = 0m;
 
             var minStock = product.MinStock > 0 ? product.MinStock : 10;
-            var weightedCost = physicalQty > 0
-                ? stocks.Sum(s => s.QuantityOnHand * s.LandedCostPerUnit) / physicalQty
-                : (product.CostPrice ?? 0m);
+            var weightedCost = product.CostPrice ?? 0m;
             if (weightedCost <= 0)
             {
-                weightedCost = product.CostPrice ?? (product.GetBaseSellingPrice() * 0.7m);
+                weightedCost = product.GetBaseSellingPrice() * 0.7m;
             }
 
             var totalValue = physicalQty * weightedCost;
@@ -147,7 +145,7 @@ public class InventoryRepository : IInventoryRepository
             var batchDtos = stocks
                 .Where(s => !string.IsNullOrWhiteSpace(s.BatchCode) || s.ExpiryDate.HasValue)
                 .OrderBy(s => s.ExpiryDate ?? DateTime.MaxValue)
-                .ThenBy(s => s.ManufactureDate ?? DateTime.MaxValue)
+                .ThenBy(s => s.CreatedAt)
                 .Select(s => MapBranchStockToBatchSummary(s, now, 0m))
                 .ToList();
 
@@ -280,7 +278,7 @@ public class InventoryRepository : IInventoryRepository
                 !stock.IsDeleted &&
                 (!string.IsNullOrWhiteSpace(stock.BatchCode) || stock.ExpiryDate.HasValue))
             .OrderBy(stock => stock.ExpiryDate ?? DateTime.MaxValue)
-            .ThenBy(stock => stock.ManufactureDate ?? DateTime.MaxValue)
+            .ThenBy(stock => stock.CreatedAt)
             .ToListAsync(cancellationToken);
 
         return batchStocks.Select(stock => MapBranchStockToBatchSummary(stock, now, 0m)).ToList();
@@ -305,11 +303,11 @@ public class InventoryRepository : IInventoryRepository
         return new InventoryBatchSummaryDto(
             stock.Id,
             string.IsNullOrWhiteSpace(stock.BatchCode) ? "—" : stock.BatchCode,
-            stock.ManufactureDate,
+            null,
             stock.ExpiryDate,
             days,
             stock.QuantityOnHand,
-            stock.QuantityReserved,
+            0m,
             availableQty,
             status,
             isFefoEffective ? stock.FefoDiscountPercent : 0m,

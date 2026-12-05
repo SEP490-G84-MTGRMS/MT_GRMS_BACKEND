@@ -522,9 +522,8 @@ public class PnLReportRepository : IPnLReportRepository
                         (s.ReviewedAt ?? s.UpdatedAt ?? s.StartedAt) <= toDate)
             .ToListAsync(ct);
 
-        // Also include in-transit missing items from completed inter-branch transfers (Sent - Received - Damaged).
-        // Damaged items are intentionally excluded here because they enter QuantityQuarantined at the receiving branch
-        // and are only recognized as loss if subsequently written off via Stocktake (preventing double-counting).
+        // Include both missing and damaged items from completed inter-branch transfers (Sent - Received).
+        // Damaged items are no longer added into BranchStocks.QuantityOnHand, so recognizing them here does not double-count.
         var transferQuery = _context.Transfers
             .AsNoTracking()
             .Include(t => t.Details)
@@ -584,13 +583,13 @@ public class PnLReportRepository : IPnLReportRepository
 
         foreach (var line in allTransferLines)
         {
-            var inTransitMissingQty = Math.Max(0m, line.SentQuantity - line.ReceivedQuantity - line.DamagedQuantity);
-            if (inTransitMissingQty <= 0m) continue;
+            var inTransitLossQty = Math.Max(0m, line.SentQuantity - line.ReceivedQuantity);
+            if (inTransitLossQty <= 0m) continue;
 
             var unitCost = line.UnitPrice > 0m
                 ? line.UnitPrice
                 : productCostDict.GetValueOrDefault(line.ProductId, 0m);
-            totalLoss += inTransitMissingQty * unitCost;
+            totalLoss += inTransitLossQty * unitCost;
         }
 
         return Math.Round(totalLoss, 0, MidpointRounding.AwayFromZero);

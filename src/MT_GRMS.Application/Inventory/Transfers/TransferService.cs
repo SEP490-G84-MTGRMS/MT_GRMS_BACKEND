@@ -203,10 +203,10 @@ public sealed class TransferService(
         if (expiryDate.HasValue)
         {
             var dateMatches = branchStocks.Where(s => s.ExpiryDate.HasValue && s.ExpiryDate.Value.Date == expiryDate.Value.Date).ToList();
-            if (dateMatches.Count > 0) return dateMatches.OrderByDescending(s => s.QuantityOnHand - s.QuantityReserved - s.QuantityQuarantined).First();
+            if (dateMatches.Count > 0) return dateMatches.OrderByDescending(s => s.QuantityOnHand).First();
         }
 
-        return branchStocks.OrderByDescending(s => s.QuantityOnHand - s.QuantityReserved - s.QuantityQuarantined).First();
+        return branchStocks.OrderByDescending(s => s.QuantityOnHand).First();
     }
 
     public async Task<TransferDto> CreateTransferAsync(CreateTransferRequest request, CancellationToken ct)
@@ -264,7 +264,7 @@ public sealed class TransferService(
                 if (available < nextCumulative)
                     throw new InvalidOperationException($"Không đủ tồn khả dụng cho {product.Name}; hiện có {available} {normalizedUnit}, tổng yêu cầu chuyển {nextCumulative} {normalizedUnit}.");
                 cumulativeRequestedByStock[stock.Id] = nextCumulative;
-                var unitCost = stock.LandedCostPerUnit;
+                var unitCost = product.CostPrice ?? 0m;
                 transfer.Details.Add(new TransferDetail
                 {
                     ProductId = input.ProductId,
@@ -344,7 +344,7 @@ public sealed class TransferService(
                 && string.IsNullOrWhiteSpace(request.Note)))
                 throw new InvalidOperationException("Cần nêu lý do chênh lệch khi số lượng nhận thiếu so với số lượng xuất.");
 
-            var createdDestStocks = new Dictionary<(Guid ProductId, string BatchKey, DateTime? ExpDate, Guid? SupplierId), BranchStock>();
+            var createdDestStocks = new Dictionary<(Guid ProductId, DateTime? ExpDate), BranchStock>();
             var receivedProductIds = new HashSet<Guid>();
 
             foreach (var input in request.Items)
@@ -362,21 +362,21 @@ public sealed class TransferService(
                         : TransferDetailStatus.Deficit;
                 details.Update(line);
 
-                var receivedTotal = input.ReceivedQuantity + input.DamagedQuantity;
-                if (receivedTotal == 0) continue;
+                // Chỉ cộng hàng đạt (ReceivedQuantity) vào tồn kho bán BranchStocks; hàng hỏng ghi nhận trên TransferDetail.
+                if (input.ReceivedQuantity <= 0) continue;
 
                 receivedProductIds.Add(line.ProductId);
 
-                // Preserve SupplierId & ManufactureDate from source BranchStock when transferring across branches (TRF-01)
+                var product = await products.GetByIdAsync(line.ProductId, ct);
                 BranchStock? sourceStock = line.BranchStockId.HasValue
                     ? await stocks.GetByIdAsync(line.BranchStockId.Value, ct)
                     : null;
-                var sourceSupplierId = sourceStock?.SupplierId;
-                var sourceMfgDate = sourceStock?.ManufactureDate;
-                var effectiveExpiry = line.ExpiryDate ?? sourceStock?.ExpiryDate;
-                var normalizedBatch = line.BatchNumber?.Trim();
-                var batchKey = (normalizedBatch ?? string.Empty).ToUpperInvariant();
-                var cacheKey = (line.ProductId, batchKey, effectiveExpiry?.Date, sourceSupplierId);
+                var rawExpiry = line.ExpiryDate ?? sourceStock?.ExpiryDate;
+                var hasBatches = (product?.HasBatches ?? rawExpiry.HasValue) && rawExpiry.HasValue;
+                DateTime? normalizedExpiry = hasBatches
+                    ? DateTime.SpecifyKind(rawExpiry!.Value.Date, DateTimeKind.Unspecified)
+                    : null;
+                var cacheKey = (line.ProductId, normalizedExpiry);
 
                 var isNewlyCreatedStock = createdDestStocks.TryGetValue(cacheKey, out var destStock);
                 if (!isNewlyCreatedStock)
@@ -385,56 +385,34 @@ public sealed class TransferService(
                         ? await transferRepository.GetBranchStocksForUpdateAsync(tenant.CurrentTenantId, transfer.ToBranchId, line.ProductId, ct)
                         : await stocks.FindAsync(s => s.BranchId == transfer.ToBranchId && s.ProductId == line.ProductId && !s.IsDeleted, ct);
 
-                    if (!string.IsNullOrWhiteSpace(normalizedBatch))
-                    {
-                        destStock = destStocks.FirstOrDefault(s =>
-                            string.Equals(s.BatchCode?.Trim(), normalizedBatch, StringComparison.OrdinalIgnoreCase) &&
-                            s.ExpiryDate?.Date == effectiveExpiry?.Date &&
-                            s.SupplierId == sourceSupplierId);
-                    }
-                    else
-                    {
-                        destStock = destStocks.FirstOrDefault(s =>
-                            string.IsNullOrWhiteSpace(s.BatchCode) &&
-                            s.ExpiryDate?.Date == effectiveExpiry?.Date &&
-                            s.SupplierId == sourceSupplierId);
-                    }
+                    destStock = normalizedExpiry.HasValue
+                        ? destStocks.FirstOrDefault(s => s.ExpiryDate.HasValue && s.ExpiryDate.Value.Date == normalizedExpiry.Value.Date)
+                        : destStocks.FirstOrDefault(s => !s.ExpiryDate.HasValue);
                 }
 
                 if (destStock == null)
                 {
+                    var newStockId = Domain.Common.Uuid7.NewGuid();
+                    var (normExp, normBatchCode) = BranchStockAvailability.ResolveLotIdentity(hasBatches, normalizedExpiry, newStockId);
                     destStock = new BranchStock
                     {
+                        Id = newStockId,
                         TenantId = tenant.CurrentTenantId,
                         BranchId = transfer.ToBranchId,
                         ProductId = line.ProductId,
-                        SupplierId = sourceSupplierId,
-                        BatchCode = normalizedBatch,
-                        ManufactureDate = sourceMfgDate,
-                        ExpiryDate = effectiveExpiry,
-                        QuantityOnHand = receivedTotal,
-                        QuantityQuarantined = input.DamagedQuantity,
-                        LandedCostPerUnit = line.UnitPrice
+                        BatchCode = normBatchCode,
+                        ExpiryDate = normExp,
+                        QuantityOnHand = input.ReceivedQuantity
                     };
                     await stocks.AddAsync(destStock, ct);
                     createdDestStocks[cacheKey] = destStock;
                 }
                 else
                 {
-                    // Compute moving weighted average ONLY over sellable (non-damaged) quantity
-                    // so damaged items entering quarantine do not distort sellable unit cost.
-                    var prevSellableQty = Math.Max(0m, destStock.QuantityOnHand - destStock.QuantityQuarantined);
-                    var goodReceivedQty = input.ReceivedQuantity;
-                    var nextWeightedQty = prevSellableQty + goodReceivedQty;
-                    if (goodReceivedQty > 0 && nextWeightedQty > 0 && line.UnitPrice > 0)
-                    {
-                        destStock.LandedCostPerUnit = Math.Round(
-                            ((prevSellableQty * destStock.LandedCostPerUnit) + (goodReceivedQty * line.UnitPrice)) / nextWeightedQty,
-                            4,
-                            MidpointRounding.AwayFromZero);
-                    }
-                    destStock.QuantityOnHand += receivedTotal;
-                    destStock.QuantityQuarantined += input.DamagedQuantity;
+                    var (normExp, normBatchCode) = BranchStockAvailability.ResolveLotIdentity(hasBatches, normalizedExpiry, destStock.Id);
+                    destStock.ExpiryDate = normExp;
+                    destStock.BatchCode = normBatchCode;
+                    destStock.QuantityOnHand += input.ReceivedQuantity;
                     if (!isNewlyCreatedStock)
                     {
                         stocks.Update(destStock);
@@ -487,12 +465,6 @@ public sealed class TransferService(
                 if ((stock.ExpiryDate.HasValue && stock.ExpiryDate.Value.Date < todayVn)
                     || (line.ExpiryDate.HasValue && line.ExpiryDate.Value.Date < todayVn))
                     throw new InvalidOperationException("Không thể điều chuyển lô hàng đã hết hạn sử dụng.");
-                if (transfer.IsStockReserved)
-                {
-                    if (stock.QuantityReserved < line.SentQuantity)
-                        throw new InvalidOperationException("Dữ liệu giữ tồn của phiếu không còn hợp lệ; không thể xuất kho.");
-                    stock.QuantityReserved -= line.SentQuantity;
-                }
                 var available = await RawAvailableAsync(stock, ct);
                 if (available < line.SentQuantity) throw new InvalidOperationException($"Không đủ tồn khả dụng; còn {available}, yêu cầu chuyển {line.SentQuantity}.");
                 stock.QuantityOnHand -= line.SentQuantity;
@@ -540,19 +512,7 @@ public sealed class TransferService(
             if (!IsOwner && !isCreator && !isSourceEmployee)
                 throw new UnauthorizedAccessException("Không có quyền hủy hoặc từ chối phiếu này.");
 
-            if (transfer.IsStockReserved)
-            {
-                var lines = transfer.Details.Count > 0 ? transfer.Details : (await details.FindAsync(x => x.TransferId == id, ct)).ToList();
-                foreach (var line in lines)
-                {
-                    var stock = await ResolveStockSourceAsync(transfer.FromBranchId, line.ProductId, line.BatchNumber, line.ExpiryDate, ct, line.BranchStockId, forUpdate: true);
-                    if (stock.QuantityReserved < line.SentQuantity)
-                        throw new InvalidOperationException("Dữ liệu giữ tồn của phiếu không còn hợp lệ; không thể hủy phiếu.");
-                    stock.QuantityReserved -= line.SentQuantity;
-                    stocks.Update(stock);
-                }
-                transfer.IsStockReserved = false;
-            }
+            transfer.IsStockReserved = false;
             var previous = transfer.Status;
             transfer.Status = TransferStatus.Cancelled;
             transfer.CancelReason = request.Reason.Trim();

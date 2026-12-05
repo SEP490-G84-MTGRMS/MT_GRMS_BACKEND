@@ -102,7 +102,7 @@ public class BatchService : IBatchService
                 throw new ArgumentOutOfRangeException(nameof(request.DiscountPercent), "Mức giảm FEFO phải từ 10% đến 90%.");
             if (!stock.ExpiryDate.HasValue)
                 throw new InvalidOperationException("Lô không có hạn sử dụng nên không thể lập lịch giảm giá cận hạn.");
-            if (stock.QuantityOnHand - stock.QuantityReserved - stock.QuantityQuarantined <= 0m)
+            if (stock.QuantityOnHand <= 0m)
                 throw new InvalidOperationException("Lô không còn tồn bán thô khả dụng để áp dụng giảm giá.");
             var nearExpiryThreshold = stock.Product?.NearExpiryThresholdDays is > 0
                 ? stock.Product.NearExpiryThresholdDays.Value

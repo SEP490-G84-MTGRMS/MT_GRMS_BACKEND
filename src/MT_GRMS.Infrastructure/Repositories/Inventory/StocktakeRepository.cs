@@ -371,6 +371,7 @@ public class StocktakeRepository : GenericRepository<Stocktake>, IStocktakeRepos
         CancellationToken cancellationToken = default)
     {
         return await _appContext.BranchStocks
+            .Include(bs => bs.Product)
             .FirstOrDefaultAsync(bs => bs.TenantId == tenantId && bs.Id == branchStockId && !bs.IsDeleted, cancellationToken);
     }
 }
