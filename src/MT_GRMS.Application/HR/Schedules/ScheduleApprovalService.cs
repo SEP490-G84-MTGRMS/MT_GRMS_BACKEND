@@ -227,6 +227,52 @@ public class ScheduleApprovalService : IScheduleApprovalService
 
         if (!dto.IsApproved)
         {
+            if (request.RequestType == ScheduleRequestType.CheckInIncident
+                && string.Equals(schedule.CheckInMethod, "INCIDENT_PENDING", StringComparison.OrdinalIgnoreCase))
+            {
+                await EnsureNoOpenPosShiftBeforeCheckOutAsync(schedule, request.Employee, cancellationToken);
+                schedule.CheckInTime = null;
+                schedule.CheckInMethod = null;
+                schedule.LateMinutes = 0;
+
+                if (!schedule.CheckOutTime.HasValue)
+                {
+                    schedule.EarlyLeaveMinutes = 0;
+                    schedule.ActualWorkHours = 0m;
+                    if (schedule.Status == ScheduleStatus.InProgress)
+                    {
+                        schedule.Status = ScheduleStatus.Published;
+                    }
+                }
+
+                schedule.ApprovalStatus = ScheduleApprovalStatus.Rejected;
+                schedule.ApprovalReason = dto.ReviewNote;
+                schedule.ApprovedBy = reviewerUserId;
+                schedule.ApprovedAt = VnNow;
+                _scheduleRepository.Update(schedule);
+            }
+            else if (request.RequestType == ScheduleRequestType.CheckOutIncident
+                && string.Equals(schedule.CheckOutMethod, "INCIDENT_PENDING", StringComparison.OrdinalIgnoreCase))
+            {
+                schedule.CheckOutTime = null;
+                schedule.CheckOutMethod = null;
+                schedule.EarlyLeaveMinutes = 0;
+                schedule.ActualWorkHours = 0m;
+
+                if (schedule.Status == ScheduleStatus.Completed)
+                {
+                    schedule.Status = schedule.CheckInTime.HasValue
+                        ? ScheduleStatus.InProgress
+                        : ScheduleStatus.Published;
+                }
+
+                schedule.ApprovalStatus = ScheduleApprovalStatus.Rejected;
+                schedule.ApprovalReason = dto.ReviewNote;
+                schedule.ApprovedBy = reviewerUserId;
+                schedule.ApprovedAt = VnNow;
+                _scheduleRepository.Update(schedule);
+            }
+
             request.Status = ScheduleApprovalStatus.Rejected;
             _approvalRepository.Update(request);
             await _unitOfWork.SaveChangesAsync(cancellationToken);
@@ -272,6 +318,7 @@ public class ScheduleApprovalService : IScheduleApprovalService
                 schedule.ApprovalType = "INCIDENT_RESOLVED";
                 if (schedule.CheckInTime.HasValue && schedule.CheckOutTime.HasValue)
                 {
+                    schedule.EarlyLeaveMinutes = CalculateEarlyLeaveMinutes(schedule, schedule.CheckOutTime.Value);
                     schedule.ActualWorkHours = CalculateClampedInShiftHours(schedule);
                     schedule.Status = ScheduleStatus.Completed;
                 }
@@ -290,6 +337,7 @@ public class ScheduleApprovalService : IScheduleApprovalService
                     schedule.CheckInMethod = "MANUAL";
                 }
 
+                schedule.EarlyLeaveMinutes = CalculateEarlyLeaveMinutes(schedule, checkOut);
                 schedule.ActualWorkHours = CalculateClampedInShiftHours(schedule);
                 schedule.Status = ScheduleStatus.Completed;
                 schedule.ApprovalType = "INCIDENT_RESOLVED";
@@ -539,12 +587,20 @@ public class ScheduleApprovalService : IScheduleApprovalService
                 {
                     throw new InvalidOperationException("Sự cố Check-in của ca làm việc này đã được duyệt.");
                 }
+                if (existingRequests.Any(r => r.Status == ScheduleApprovalStatus.Rejected && r.RequestType == ScheduleRequestType.CheckInIncident))
+                {
+                    throw new InvalidOperationException("Yêu cầu Vào ca của ca làm việc này đã bị từ chối. Vui lòng liên hệ Chủ cửa hàng nếu cần điều chỉnh.");
+                }
                 break;
 
             case ScheduleRequestType.CheckOutIncident:
                 if (approvedRequests.Any(r => r.RequestType == ScheduleRequestType.CheckOutIncident))
                 {
                     throw new InvalidOperationException("Sự cố Check-out của ca làm việc này đã được duyệt.");
+                }
+                if (existingRequests.Any(r => r.Status == ScheduleApprovalStatus.Rejected && r.RequestType == ScheduleRequestType.CheckOutIncident))
+                {
+                    throw new InvalidOperationException("Yêu cầu Ra ca của ca làm việc này đã bị từ chối. Vui lòng liên hệ Chủ cửa hàng nếu cần điều chỉnh.");
                 }
                 break;
         }
@@ -690,6 +746,17 @@ public class ScheduleApprovalService : IScheduleApprovalService
         if (checkInTime > shiftStart)
         {
             return (int)(checkInTime - shiftStart).TotalMinutes;
+        }
+
+        return 0;
+    }
+
+    private static int CalculateEarlyLeaveMinutes(EmployeeSchedule schedule, DateTime checkOutTime)
+    {
+        DateTime shiftEnd = GetPlannedEndDateTime(schedule);
+        if (checkOutTime < shiftEnd)
+        {
+            return (int)(shiftEnd - checkOutTime).TotalMinutes;
         }
 
         return 0;
