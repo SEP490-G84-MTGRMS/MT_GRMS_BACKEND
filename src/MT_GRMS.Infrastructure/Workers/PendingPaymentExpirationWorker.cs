@@ -28,17 +28,28 @@ public sealed class PendingPaymentExpirationWorker(
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         using var timer = new PeriodicTimer(PollInterval);
-        do
+        try
         {
-            try
+            do
             {
-                await CancelExpiredPendingOrdersAsync(stoppingToken);
-            }
-            catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
-            {
-                logger.LogError(ex, "Unable to process expired PendingPayment orders.");
-            }
-        } while (await timer.WaitForNextTickAsync(stoppingToken));
+                try
+                {
+                    await CancelExpiredPendingOrdersAsync(stoppingToken);
+                }
+                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+                {
+                    break;
+                }
+                catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
+                {
+                    logger.LogError(ex, "Unable to process expired PendingPayment orders.");
+                }
+            } while (await timer.WaitForNextTickAsync(stoppingToken));
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            // Graceful host shutdown
+        }
     }
 
     public async Task<int> CancelExpiredPendingOrdersAsync(CancellationToken ct = default)

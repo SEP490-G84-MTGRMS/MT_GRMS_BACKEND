@@ -103,24 +103,19 @@ public class EndToEndBusinessFlowIntegrationTests
         {
             Id = prodAId,
             ProductCode = "SP-A",
+            BranchId = branchId,
             Name = "Sản phẩm A (Sữa tươi Vinamilk 1L)",
             CategoryId = category.Id,
             BaseUnit = "Hộp",
             CostPrice = 10_000m,   // Giá nhập 10.000 đ
-            BasePrice = 15_000m,   // Giá bán 15.000 đ
             VatRate = 0.01m,       // 1% TT152 tạp hóa
-            HasBatches = false
+            HasBatches = false,
+            Units = new List<ProductUnit>
+            {
+                new() { Id = Guid.NewGuid(), ProductId = prodAId, UnitName = "Hộp", ConversionRate = 1m, Price = 15_000m, IsBaseUnit = true, IsPurchaseUnit = true }
+            }
         };
         context.Products.Add(prodA);
-
-        // 2b. Danh mục sản phẩm chi nhánh (BranchProduct)
-        context.BranchProducts.Add(new BranchProduct
-        {
-            Id = Guid.NewGuid(),
-            BranchId = branchId,
-            ProductId = prodAId,
-            Status = "Active"
-        });
 
         // 3. Nhà cung cấp
         context.Suppliers.Add(new Domain.Entities.Supplier.Supplier
@@ -130,8 +125,8 @@ public class EndToEndBusinessFlowIntegrationTests
             Name = "Công ty Cổ phần Sữa Việt Nam (Vinamilk)",
             Phone = "02854155555",
             Email = "contact@vinamilk.com.vn",
-            CurrentDebt = 0m,
-            CreditLimit = 50_000_000m
+
+
         });
 
         // 4. Tài khoản két quầy & tài khoản ngân hàng

@@ -6,6 +6,7 @@ using Microsoft.EntityFrameworkCore;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Application.GoodsReceipts.Dtos;
 using MT_GRMS.Application.Suppliers.Dtos;
+using MT_GRMS.Application.Suppliers;
 using MT_GRMS.Domain.Entities.Catalog;
 using MT_GRMS.Domain.Entities.Inventory;
 using MT_GRMS.Domain.Entities.SaaS;
@@ -19,6 +20,261 @@ namespace MT_GRMS.IntegrationTests;
 
 public class SupplierAndPurchaseRepositoriesIntegrationTests
 {
+    [Theory]
+    [InlineData("DRAFT", false, true)]
+    [InlineData("DRAFT", true, false)]
+    [InlineData("COMPLETED", false, true)]
+    [InlineData("CANCELLED", false, true)]
+    [InlineData("COMPLETED", true, true)]
+    public async Task Supplier_Delete_ProtectsReceiptHistory(string status, bool deleted, bool blocked)
+    {
+        var (db, tenant) = CreateDbContext();
+        using (db)
+        {
+            var supplier = new Supplier { TenantId = TenantId, Code = "DELETE", Name = "Delete test", Phone = "0901234567" };
+            db.Suppliers.Add(supplier);
+            db.GoodsReceipts.Add(new GoodsReceipt { TenantId = TenantId, SupplierId = supplier.Id, Code = "GRN-DELETE", Status = status, IsDeleted = deleted });
+            await db.SaveChangesAsync();
+            var service = new SupplierService(new SupplierRepository(db, tenant), new UnitOfWork(db), tenant);
+            if (blocked)
+            {
+                var error = await Assert.ThrowsAsync<MT_GRMS.Domain.Exceptions.BusinessException>(() => service.DeleteSupplierAsync(supplier.Id));
+                Assert.Equal("SUPPLIER_HAS_HISTORY", error.ErrorCode);
+                Assert.False(supplier.IsDeleted);
+            }
+            else
+            {
+                await service.DeleteSupplierAsync(supplier.Id);
+                Assert.True(supplier.IsDeleted);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task Supplier_Delete_ProtectsSettledAndDeletedDebtHistory()
+    {
+        var (db, tenant) = CreateDbContext();
+        using (db)
+        {
+            var supplier = new Supplier { TenantId = TenantId, Code = "DELETE-DEBT", Name = "Settled", Phone = "0901234567" };
+            db.Suppliers.Add(supplier);
+            db.SupplierDebtHistories.AddRange(
+                new SupplierDebtHistory { TenantId = TenantId, SupplierId = supplier.Id, DocNo = "INV", Amount = 100, Direction = 1, IsDeleted = true },
+                new SupplierDebtHistory { TenantId = TenantId, SupplierId = supplier.Id, DocNo = "PAY", Amount = 100, Direction = -1, IsDeleted = true });
+            await db.SaveChangesAsync();
+            var repo = new SupplierRepository(db, tenant);
+            Assert.NotNull(await repo.GetDeletionBlockReasonAsync(supplier.Id));
+        }
+    }
+    [Fact]
+    public async Task Supplier_PhoneUniquenessAndDebt_AreScopedToBranch()
+    {
+        var (db, tenant) = CreateDbContext();
+        using (db)
+        {
+            var a = new Branch { TenantId = TenantId, BranchCode = "PHONE-A", Name = "A" };
+            var b = new Branch { TenantId = TenantId, BranchCode = "PHONE-B", Name = "B" };
+            db.Branches.AddRange(a, b);
+            await db.SaveChangesAsync();
+            var repo = new SupplierRepository(db, tenant);
+            var service = new SupplierService(repo, new UnitOfWork(db), tenant);
+            var command = new CreateSupplierCommand { BranchId = a.Id, Code = "PHONE-1", Name = "Supplier", Phone = "+84 901 234 567", Email = "a@example.com", TaxCode = "0312345678" };
+            var first = await service.CreateSupplierAsync(command);
+            Assert.Equal("0901234567", first.Phone);
+            Assert.False(await repo.ExistsByPhoneAsync("+84 901 234 567", a.Id, first.Id));
+            var unchanged = await service.UpdateBasicSupplierAsync(first.Id, new UpdateBasicSupplierCommand {
+                Name = first.Name, Phone = "0901234567", Status = SupplierStatus.Active, Email = "" });
+            Assert.Null(unchanged.Email);
+            Assert.Null((await service.GetByIdAsync(first.Id))!.Email);
+            command.Code = "PHONE-2";
+            command.TaxCode = null;
+            var duplicate = await Assert.ThrowsAsync<MT_GRMS.Domain.Exceptions.BusinessException>(() => service.CreateSupplierAsync(command));
+            Assert.Equal("DUPLICATE_SUPPLIER_PHONE", duplicate.ErrorCode);
+            command.BranchId = b.Id;
+            command.TaxCode = "0312345678";
+            var second = await service.CreateSupplierAsync(command);
+            Assert.NotEqual(first.Id, second.Id);
+            db.SupplierDebtHistories.AddRange(
+                new SupplierDebtHistory { TenantId = TenantId, SupplierId = first.Id, BranchId = a.Id, DocNo = "A", Amount = 1000, Direction = 1 },
+                new SupplierDebtHistory { TenantId = TenantId, SupplierId = first.Id, BranchId = b.Id, DocNo = "WRONG-B", Amount = 9000, Direction = 1 },
+                new SupplierDebtHistory { TenantId = TenantId, SupplierId = second.Id, BranchId = b.Id, DocNo = "B", Amount = 2000, Direction = 1 });
+            await db.SaveChangesAsync();
+            // Hồ sơ có lịch sử giao dịch vẫn sửa được, công nợ không thay đổi khi bỏ phân loại NCC.
+            var updated = await service.UpdateSupplierAsync(first.Id, new UpdateSupplierCommand {
+                Name = "Updated supplier", Phone = first.Phone, Email = "a@example.com" });
+            Assert.Equal("Updated supplier", updated.Name);
+            Assert.Equal(1000m, (await service.GetApSummaryAsync(first.Id)).CurrentDebt);
+            Assert.Equal(2000m, (await service.GetApSummaryAsync(second.Id)).CurrentDebt);
+            Assert.Single((await service.GetAPLedgerAsync(first.Id, null, null)).Items);
+            var page = await service.GetSuppliersAsync(new SupplierQueryFilter { BranchId = a.Id });
+            Assert.Equal(1000m, Assert.Single(page.Items).CurrentDebt);
+        }
+    }
+
+    [Fact]
+    public async Task Supplier_BranchScope_CreateFilterAndEmployeeIsolation()
+    {
+        var (db, tenant) = CreateDbContext();
+        using (db)
+        {
+            var a = new Branch { TenantId = TenantId, BranchCode = "A", Name = "Branch A" };
+            var b = new Branch { TenantId = TenantId, BranchCode = "B", Name = "Branch B" };
+            var foreign = new Branch { TenantId = "foreign", BranchCode = "X", Name = "Foreign" };
+            var inactive = new Branch { TenantId = TenantId, BranchCode = "OFF", Name = "Inactive", IsActive = false };
+            db.Branches.AddRange(a, b, foreign, inactive);
+            await db.SaveChangesAsync();
+            var service = new SupplierService(new SupplierRepository(db, tenant), new UnitOfWork(db), tenant);
+            var created = await service.CreateSupplierAsync(new CreateSupplierCommand {
+                BranchId = a.Id, Name = "Supplier A", Phone = "0901234567", Email = "a@example.com" });
+            db.Suppliers.Add(new Supplier { TenantId = TenantId, BranchId = b.Id, Code = "SUP-B", Name = "Supplier B", Phone = "0901234567" });
+            await db.SaveChangesAsync();
+            Assert.Equal(a.Id, created.BranchId);
+            Assert.Equal("Branch A", created.BranchName);
+            Assert.Equal(2, (await service.GetSuppliersAsync(new SupplierQueryFilter())).TotalItems);
+            Assert.Single((await service.GetSuppliersAsync(new SupplierQueryFilter { BranchId = a.Id })).Items);
+            await Assert.ThrowsAsync<MT_GRMS.Domain.Exceptions.BusinessException>(() => service.CreateSupplierAsync(new CreateSupplierCommand {
+                BranchId = foreign.Id, Name = "Foreign", Phone = "0901234567", Email = "a@example.com" }));
+            await Assert.ThrowsAsync<MT_GRMS.Domain.Exceptions.BusinessException>(() => service.CreateSupplierAsync(new CreateSupplierCommand {
+                BranchId = inactive.Id, Name = "Inactive branch", Phone = "0901234567", Email = "a@example.com" }));
+            await Assert.ThrowsAsync<MT_GRMS.Domain.Exceptions.BusinessException>(() => service.CreateSupplierAsync(new CreateSupplierCommand {
+                Name = "Missing branch", Phone = "0901234567", Email = "a@example.com" }));
+            tenant.CurrentBranchId = b.Id;
+            tenant.SetRole("EMPLOYEE");
+            Assert.Equal("SUP-B", Assert.Single((await service.GetSuppliersAsync(new SupplierQueryFilter())).Items).Code);
+            Assert.Null(await service.GetByIdAsync(created.Id));
+            await Assert.ThrowsAsync<MT_GRMS.Domain.Exceptions.BusinessException>(() => service.GetSuppliersAsync(new SupplierQueryFilter { BranchId = a.Id }));
+        }
+    }
+
+    [Theory]
+    [InlineData(nameof(Supplier.TenantId), 50, false)]
+    [InlineData(nameof(Supplier.Code), 50, false)]
+    [InlineData(nameof(Supplier.Name), 255, false)]
+    [InlineData(nameof(Supplier.TradeName), 255, true)]
+    [InlineData(nameof(Supplier.ContactPerson), 150, false)]
+    [InlineData(nameof(Supplier.Phone), 30, false)]
+    [InlineData(nameof(Supplier.Email), 150, true)]
+    [InlineData(nameof(Supplier.Address), 500, true)]
+    [InlineData(nameof(Supplier.TaxCode), 50, true)]
+    [InlineData(nameof(Supplier.CompanyName), 255, true)]
+    [InlineData(nameof(Supplier.InvoiceAddress), 500, true)]
+    [InlineData(nameof(Supplier.BankName), 100, true)]
+    [InlineData(nameof(Supplier.BankAccount), 50, true)]
+    [InlineData(nameof(Supplier.AccountHolder), 150, true)]
+    [InlineData(nameof(Supplier.Note), 1000, true)]
+    public void Supplier_Annotations_PreserveExistingColumnConstraints(string field, int length, bool nullable)
+    {
+        // Build the PostgreSQL model without opening a connection. InMemory does
+        // not apply relational conventions such as the Table attribute.
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseNpgsql("Host=localhost;Database=model_only;Username=model_only;Password=model_only")
+            .Options;
+        var db = new AppDbContext(options, new TestTenantContext());
+        using (db)
+        {
+            var entity = db.Model.FindEntityType(typeof(Supplier))!;
+            Assert.Equal("Suppliers", entity.GetTableName());
+            Assert.Equal(nameof(Supplier.Id), Assert.Single(entity.FindPrimaryKey()!.Properties).Name);
+            var property = entity.FindProperty(field)!;
+            Assert.Equal(length, property.GetMaxLength());
+            Assert.Equal(nullable, property.IsNullable);
+        }
+    }
+
+    [Fact]
+    public async Task Supplier_CreateThenList_MapsFieldsAndRejectsDuplicates()
+    {
+        var (db, tenant) = CreateDbContext();
+        using (db)
+        {
+            var service = new SupplierService(new SupplierRepository(db, tenant), new UnitOfWork(db), tenant);
+            var branch = new Branch { TenantId = TenantId, BranchCode = "BR-CREATE", Name = "Branch Create" };
+            db.Branches.Add(branch);
+            await db.SaveChangesAsync();
+            var command = new CreateSupplierCommand
+            {
+                BranchId = branch.Id,
+                Code = " NCC-NEW ", Name = " New Supplier ", TradeName = " Trade ",
+                Phone = "0901234567", Email = "supplier@example.com", Address = " Address ",
+                TaxCode = "0312345678", Notes = " Note ", Status = SupplierStatus.Inactive,
+                BankAccountNumber = "123456789", BankAccountHolder = " Holder ", BankName = " Bank "
+            };
+            var created = await service.CreateSupplierAsync(command);
+            var listed = await service.GetSuppliersAsync(new SupplierQueryFilter { Codes = ["NCC-NEW"], PageSize = 15 });
+            var item = Assert.Single(listed.Items);
+            Assert.Equal(created.Id, item.Id);
+            Assert.Equal("NCC-NEW", item.Code);
+            Assert.Equal("New Supplier", item.Name);
+            Assert.Equal("Trade", item.TradeName);
+            Assert.Equal("Address", item.Address);
+            Assert.Equal("Note", item.Notes);
+            Assert.Equal("Holder", item.BankAccountHolder);
+            Assert.Equal(SupplierStatus.Inactive, item.Status);
+            Assert.Equal(0m, item.CurrentDebt);
+            Assert.Equal(0m, item.OverdueDebt);
+            Assert.Equal(1, listed.TotalItems);
+            Assert.Empty(await db.SupplierDebtHistories.ToListAsync());
+            var duplicate = await Assert.ThrowsAsync<MT_GRMS.Domain.Exceptions.BusinessException>(() => service.CreateSupplierAsync(command));
+            Assert.Equal("DUPLICATE_SUPPLIER_CODE", duplicate.ErrorCode);
+            command.Code = "NCC-OTHER";
+            var taxDuplicate = await Assert.ThrowsAsync<MT_GRMS.Domain.Exceptions.BusinessException>(() => service.CreateSupplierAsync(command));
+            Assert.Equal("DUPLICATE_TAX_CODE", taxDuplicate.ErrorCode);
+            var entityType = db.Model.FindEntityType(typeof(Supplier))!;
+            foreach (var removed in new[] { "PaymentTermDays", "CreditLimit", "CurrentDebt", "OverdueDebt", "Rating", "LinkedCustomerId", "SupplierType" })
+                Assert.Null(entityType.FindProperty(removed));
+        }
+    }
+
+    [Fact]
+    public async Task Supplier_List_UsesLedgerAndReceiptDueDates_WithTenantIsolation()
+    {
+        var (db, tenant) = CreateDbContext();
+        using (db)
+        {
+            var branchId = Guid.NewGuid();
+            var supplier = new Supplier { BranchId = branchId, TenantId = TenantId, Code = "NCC-LEDGER", Name = "Ledger", Phone = "0901234567" };
+            var other = new Supplier { TenantId = "other-tenant", Code = "OTHER", Name = "Other", Phone = "0901234567" };
+            db.Suppliers.AddRange(supplier, other);
+            var receipt = new GoodsReceipt { BranchId = branchId, TenantId = TenantId, SupplierId = supplier.Id, Code = "GRN-LIST", Status = "COMPLETED", PaymentDueDate = DateTime.UtcNow.Date.AddDays(-5) };
+            db.GoodsReceipts.Add(receipt);
+            db.SupplierDebtHistories.AddRange(
+                new SupplierDebtHistory { BranchId = branchId, TenantId = TenantId, SupplierId = supplier.Id, DocNo = receipt.Code, DocType = APDocType.PurchaseInvoice, Amount = 1000m, Direction = 1, TransactionDate = DateTime.UtcNow.AddDays(-10) },
+                new SupplierDebtHistory { BranchId = branchId, TenantId = TenantId, SupplierId = supplier.Id, DocNo = "PAY", DocType = APDocType.PaymentVoucher, Amount = 300m, Direction = -1 },
+                new SupplierDebtHistory { BranchId = branchId, TenantId = TenantId, SupplierId = supplier.Id, DocNo = "DELETED", Amount = 9000m, Direction = 1, IsDeleted = true });
+            await db.SaveChangesAsync();
+            var service = new SupplierService(new SupplierRepository(db, tenant), new UnitOfWork(db), tenant);
+            var listed = await service.GetSuppliersAsync(new SupplierQueryFilter());
+            var item = Assert.Single(listed.Items);
+            Assert.Equal(700m, item.CurrentDebt);
+            Assert.Equal(700m, item.OverdueDebt);
+            var summary = await service.GetApSummaryAsync(supplier.Id);
+            Assert.Equal(summary.CurrentDebt, item.CurrentDebt);
+            Assert.Equal(summary.OverdueDebt, item.OverdueDebt);
+            tenant.CurrentBranchId = supplier.BranchId;
+            await db.SaveChangesAsync();
+            tenant.SetRole("EMPLOYEE");
+            var masked = Assert.Single((await service.GetSuppliersAsync(new SupplierQueryFilter())).Items);
+            Assert.Equal(0m, masked.CurrentDebt);
+            Assert.Equal(0m, masked.OverdueDebt);
+            await Assert.ThrowsAsync<MT_GRMS.Domain.Exceptions.BusinessException>(() => service.CreateSupplierAsync(new CreateSupplierCommand()));
+        }
+    }
+
+    [Theory]
+    [InlineData(0, 15)]
+    [InlineData(1, 0)]
+    [InlineData(1, 101)]
+    public async Task Supplier_List_RejectsInvalidPagination(int page, int size)
+    {
+        var (db, tenant) = CreateDbContext();
+        using (db)
+        {
+            var service = new SupplierService(new SupplierRepository(db, tenant), new UnitOfWork(db), tenant);
+            var ex = await Assert.ThrowsAsync<MT_GRMS.Domain.Exceptions.BusinessException>(() => service.GetSuppliersAsync(new SupplierQueryFilter { PageIndex = page, PageSize = size }));
+            Assert.Equal("VALIDATION_ERROR", ex.ErrorCode);
+        }
+    }
+
     private const string TenantId = "tenant-sup-repo-01";
 
     private class TestTenantContext : ITenantContext
@@ -59,10 +315,11 @@ public class SupplierAndPurchaseRepositoriesIntegrationTests
                 Id = Guid.NewGuid(),
                 TenantId = TenantId,
                 Code = "NCC01",
+                BranchId = Guid.NewGuid(),
                 Name = "Công ty CP Thực phẩm ABC",
                 ContactPerson = "Nguyen Van A",
                 Phone = "0912345678",
-                SupplierType = SupplierType.Goods,
+
                 Status = SupplierStatus.Active,
                 CreatedAt = DateTime.UtcNow
             };
@@ -74,7 +331,7 @@ public class SupplierAndPurchaseRepositoriesIntegrationTests
                 Name = "Đại lý phân phối XYZ",
                 ContactPerson = "Tran Van B",
                 Phone = "0987654321",
-                SupplierType = SupplierType.Service,
+
                 Status = SupplierStatus.Inactive,
                 CreatedAt = DateTime.UtcNow
             };
@@ -95,7 +352,7 @@ public class SupplierAndPurchaseRepositoriesIntegrationTests
             Assert.Equal("NCC01", found!.Code);
 
             // 4. GetPagedListAsync
-            var (items, total) = await repo.GetPagedListAsync("ABC", null, null, null, 1, 10);
+            var (items, total) = await repo.GetPagedListAsync("ABC", null, null, 1, 10);
             Assert.Equal(1, total);
             Assert.Single(items);
 
@@ -118,6 +375,7 @@ public class SupplierAndPurchaseRepositoriesIntegrationTests
                 Id = Guid.NewGuid(),
                 TenantId = TenantId,
                 SupplierId = supplier1.Id,
+                BranchId = supplier1.BranchId,
                 DocNo = "DOC-001",
                 DocType = APDocType.PurchaseInvoice,
                 IdempotencyKey = "key-001",
@@ -159,7 +417,6 @@ public class SupplierAndPurchaseRepositoriesIntegrationTests
                 CategoryId = cat.Id,
                 BaseUnit = "Chai",
                 Status = ProductStatus.Active,
-                SellingPrice = 30000,
                 CostPrice = 20000,
                 CreatedAt = DateTime.UtcNow
             };
@@ -180,19 +437,10 @@ public class SupplierAndPurchaseRepositoriesIntegrationTests
             await context.Branches.AddAsync(branch);
             await context.SaveChangesAsync();
 
-            // 9. BranchProduct & BranchStock
-            var bp = new BranchProduct
-            {
-                Id = Guid.NewGuid(),
-                TenantId = TenantId,
-                BranchId = branch.Id,
-                ProductId = prod.Id,
-                Status = "Active",
-                CreatedAt = DateTime.UtcNow
-            };
-            await context.BranchProducts.AddAsync(bp);
+            // 9. Product.BranchId & BranchStock
+            prod.BranchId = branch.Id;
             await context.SaveChangesAsync();
-            Assert.True(await context.BranchProducts.AnyAsync(x => x.BranchId == branch.Id && x.ProductId == prod.Id));
+            Assert.True(await context.Products.AnyAsync(x => x.BranchId == branch.Id && x.Id == prod.Id));
 
             var bs = new BranchStock
             {
@@ -244,7 +492,7 @@ public class SupplierAndPurchaseRepositoriesIntegrationTests
                 Name = "Công ty CP Lọc Test",
                 ContactPerson = "Le Van C",
                 Phone = "0933445566",
-                SupplierType = SupplierType.Goods,
+
                 Status = SupplierStatus.Active,
                 CreatedAt = DateTime.UtcNow
             };
@@ -254,37 +502,34 @@ public class SupplierAndPurchaseRepositoriesIntegrationTests
             await context.SaveChangesAsync();
 
             // 1. Supplier Query Filters
-            var (s1, c1) = await repo.GetPagedListAsync(null, null, null, null, 1, 10, supplierIds: new() { sup.Id });
+            var (s1, c1) = await repo.GetPagedListAsync(null, null, null, 1, 10, supplierIds: new() { sup.Id });
             Assert.Equal(1, c1);
 
-            var (s3, c3) = await repo.GetPagedListAsync(null, null, null, null, 1, 10, codes: new() { "NCC-FLT" });
+            var (s3, c3) = await repo.GetPagedListAsync(null, null, null, 1, 10, codes: new() { "NCC-FLT" });
             Assert.Equal(1, c3);
 
-            var (s4, c4) = await repo.GetPagedListAsync(null, null, null, null, 1, 10, names: new() { "Lọc Test" });
+            var (s4, c4) = await repo.GetPagedListAsync(null, null, null, 1, 10, names: new() { "Lọc Test" });
             Assert.Equal(1, c4);
 
-            var (s5, c5) = await repo.GetPagedListAsync(null, null, null, null, 1, 10, contactPersons: new() { "Le Van C" });
+            var (s5, c5) = await repo.GetPagedListAsync(null, null, null, 1, 10, contactPersons: new() { "Le Van C" });
             Assert.Equal(1, c5);
 
-            var (s6, c6) = await repo.GetPagedListAsync(null, null, null, null, 1, 10, phones: new() { "0933445566" });
+            var (s6, c6) = await repo.GetPagedListAsync(null, null, null, 1, 10, phones: new() { "0933445566" });
             Assert.Equal(1, c6);
 
-            var (s7, c7) = await repo.GetPagedListAsync(null, null, null, null, 1, 10, code: "FLT");
+            var (s7, c7) = await repo.GetPagedListAsync(null, null, null, 1, 10, code: "FLT");
             Assert.Equal(1, c7);
 
-            var (s8, c8) = await repo.GetPagedListAsync(null, null, null, null, 1, 10, name: "Lọc");
+            var (s8, c8) = await repo.GetPagedListAsync(null, null, null, 1, 10, name: "Lọc");
             Assert.Equal(1, c8);
 
-            var (s9, c9) = await repo.GetPagedListAsync(null, null, null, null, 1, 10, contactPerson: "Le");
+            var (s9, c9) = await repo.GetPagedListAsync(null, null, null, 1, 10, contactPerson: "Le");
             Assert.Equal(1, c9);
 
-            var (s10, c10) = await repo.GetPagedListAsync(null, null, null, null, 1, 10, phone: "0933");
+            var (s10, c10) = await repo.GetPagedListAsync(null, null, null, 1, 10, phone: "0933");
             Assert.Equal(1, c10);
 
-            var (s11, c11) = await repo.GetPagedListAsync(null, SupplierType.Goods, null, null, 1, 10);
-            Assert.Equal(1, c11);
-
-            var (s12, c12) = await repo.GetPagedListAsync(null, null, SupplierStatus.Active, null, 1, 10);
+            var (s12, c12) = await repo.GetPagedListAsync(null, SupplierStatus.Active, null, 1, 10);
             Assert.Equal(1, c12);
         }
     }

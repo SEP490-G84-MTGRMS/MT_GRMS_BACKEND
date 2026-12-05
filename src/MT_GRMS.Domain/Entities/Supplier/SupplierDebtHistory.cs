@@ -20,6 +20,8 @@ public class SupplierDebtHistory : ITenantEntity
     [Required]
     public Guid SupplierId { get; set; }
 
+    public Guid? BranchId { get; set; } // Chi nhánh của giao dịch; null chỉ dành cho lịch sử cũ chưa đối soát.
+
     /// <summary>Liên kết tới phiếu nhập kho (nếu giao dịch phát sinh từ nhập hàng).</summary>
     public Guid? GoodsReceiptId { get; set; }
 

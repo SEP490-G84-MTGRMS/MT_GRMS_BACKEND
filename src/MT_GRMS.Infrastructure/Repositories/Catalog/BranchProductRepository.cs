@@ -167,10 +167,10 @@ public partial class BranchProductRepository : IBranchProductRepository
             .Where(b => !b.IsDeleted)
             .ToListAsync(cancellationToken);
 
-        var catalog = await _context.BranchProducts
+        var catalog = await _context.Products
             .AsNoTracking()
-            .Where(bp => bp.Product != null)
-            .Select(bp => new { bp.BranchId, bp.ProductId })
+            .Where(p => !p.IsDeleted)
+            .Select(p => new { p.BranchId, ProductId = p.Id })
             .ToListAsync(cancellationToken);
 
         var stocks = await _context.BranchStocks
@@ -210,31 +210,35 @@ public partial class BranchProductRepository : IBranchProductRepository
         return result;
     }
 
-    public async Task<BranchProduct?> GetBranchProductAsync(
+    public async Task<Product?> GetBranchProductAsync(
         Guid branchId,
         Guid productId,
         CancellationToken cancellationToken = default)
     {
-        return await _context.BranchProducts
-            .Include(bp => bp.Product)!.ThenInclude(p => p!.Category)
-            .Include(bp => bp.Product)!.ThenInclude(p => p!.Units)
-            .Include(bp => bp.Branch)
-            .Include(bp => bp.UnitPriceOverrides)
+        return await _context.Products
+            .Include(p => p.Category)
+            .Include(p => p.Units)
+            .Include(p => p.Branch)
             .AsSplitQuery()
-            .FirstOrDefaultAsync(bp => bp.BranchId == branchId && bp.ProductId == productId, cancellationToken);
+            .FirstOrDefaultAsync(p => p.BranchId == branchId && p.Id == productId && !p.IsDeleted, cancellationToken);
     }
 
-    public async Task AddBranchProductAsync(
-        BranchProduct branchProduct,
+    public async Task AddProductAsync(
+        Product product,
         CancellationToken cancellationToken = default)
     {
-        await _context.BranchProducts.AddAsync(branchProduct, cancellationToken);
+        await _context.Products.AddAsync(product, cancellationToken);
     }
 
-    public void RemoveBranchProduct(BranchProduct branchProduct)
+    public void RemoveProduct(Product product)
     {
-        branchProduct.IsDeleted = true;
-        branchProduct.UpdatedAt = DateTime.UtcNow;
+        product.IsDeleted = true;
+        product.UpdatedAt = DateTime.UtcNow;
+        foreach (var unit in product.Units.Where(u => !u.IsDeleted))
+        {
+            unit.IsDeleted = true;
+            unit.UpdatedAt = DateTime.UtcNow;
+        }
     }
 
     public async Task<IReadOnlyList<BranchStock>> GetBranchStocksByProductAsync(
@@ -269,11 +273,6 @@ public partial class BranchProductRepository : IBranchProductRepository
                 .SetProperty(bs => bs.ShelfLocation, shelfLocation)
                 .SetProperty(bs => bs.UpdatedAt, DateTime.UtcNow),
                 cancellationToken);
-    }
-
-    public async Task AddUnitPriceOverrideAsync(BranchProductUnitPrice unitPrice, CancellationToken cancellationToken = default)
-    {
-        await _context.BranchProductUnitPrices.AddAsync(unitPrice, cancellationToken);
     }
 
     public async Task AddBranchStockAsync(
@@ -321,12 +320,6 @@ public partial class BranchProductRepository : IBranchProductRepository
         Guid branchId,
         CancellationToken cancellationToken = default)
     {
-        var assignedProductIds = (await _context.BranchProducts
-            .AsNoTracking()
-            .Where(bp => bp.BranchId == branchId && !bp.IsDeleted)
-            .Select(bp => bp.ProductId)
-            .ToListAsync(cancellationToken)).ToHashSet();
-
         var products = await _context.Products
             .AsNoTracking()
             .Include(p => p.Category)
@@ -337,7 +330,7 @@ public partial class BranchProductRepository : IBranchProductRepository
 
         return products.Select(p =>
         {
-            var selling = p.SellingPrice;
+            var selling = p.GetBaseSellingPrice();
             var unitPrices = BuildUnitPrices(
                 p.Units.Where(u => !u.IsDeleted).Select(u => (u.Id, u.UnitName, u.ConversionRate, u.Price, u.IsBaseUnit)),
                 p.BaseUnit ?? "Cái",
@@ -351,11 +344,11 @@ public partial class BranchProductRepository : IBranchProductRepository
                 Name = p.Name,
                 CategoryName = p.Category?.Name ?? "Khác",
                 BaseUoM = p.BaseUnit ?? "Cái",
-                ImageUrl = p.ImageUrl,
+                ImageUrl = p.ImageUrls?.FirstOrDefault(),
                 CostPrice = p.CostPrice ?? 0m,
                 SellingPrice = selling,
                 Moq = 1,
-                IsAlreadyAssigned = assignedProductIds.Contains(p.Id),
+                IsAlreadyAssigned = p.BranchId == branchId,
                 UnitPrices = unitPrices
             };
         }).ToList();

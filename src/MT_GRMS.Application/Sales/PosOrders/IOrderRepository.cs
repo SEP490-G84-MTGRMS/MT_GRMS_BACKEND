@@ -15,7 +15,6 @@ public interface IOrderRepository : IRepository<Order>
     Task<Branch?> GetBranchByIdAsync(Guid branchId, CancellationToken cancellationToken = default);
     Task<Customer?> GetCustomerByIdAsync(Guid customerId, CancellationToken cancellationToken = default);
     Task<Dictionary<Guid, Product>> GetProductsByIdsAsync(IEnumerable<Guid> productIds, CancellationToken cancellationToken = default);
-    Task<Dictionary<Guid, BranchProduct>> GetBranchProductsByProductIdsAsync(Guid branchId, IEnumerable<Guid> productIds, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<BranchStock>> GetBranchStocksForProductFefoAsync(Guid branchId, Guid productId, CancellationToken cancellationToken = default);
     Task<BranchStock?> GetBranchStockByIdAsync(Guid branchId, Guid productId, Guid batchId, CancellationToken cancellationToken = default);
 

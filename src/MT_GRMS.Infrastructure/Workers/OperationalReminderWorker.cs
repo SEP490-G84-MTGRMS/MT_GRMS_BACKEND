@@ -23,18 +23,29 @@ public sealed class OperationalReminderWorker(
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         using var timer = new PeriodicTimer(TimeSpan.FromHours(1));
-        do
+        try
         {
-            var tenants = settings.GetSection("Notifications:OperatingRules").GetChildren();
-            foreach (var rules in tenants)
+            do
             {
-                try { await EvaluateAsync(rules, stoppingToken); }
-                catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
+                var tenants = settings.GetSection("Notifications:OperatingRules").GetChildren();
+                foreach (var rules in tenants)
                 {
-                    logger.LogError(ex, "Unable to evaluate operational notifications for tenant {TenantId}.", rules.Key);
+                    try { await EvaluateAsync(rules, stoppingToken); }
+                    catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+                    {
+                        return;
+                    }
+                    catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
+                    {
+                        logger.LogError(ex, "Unable to evaluate operational notifications for tenant {TenantId}.", rules.Key);
+                    }
                 }
-            }
-        } while (await timer.WaitForNextTickAsync(stoppingToken));
+            } while (await timer.WaitForNextTickAsync(stoppingToken));
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            // Graceful host shutdown
+        }
     }
 
     private async Task EvaluateAsync(IConfigurationSection rules, CancellationToken ct)

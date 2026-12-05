@@ -131,77 +131,15 @@ public class SupplierAndTransferBranchCoverageTests
     // =========================================================================
 
     [Fact]
-    public async Task SupplierService_NarrowingSupplierType_ThrowsBusinessException_WhenLedgerTransactionsExist()
+    public async Task SupplierService_UpdateBasicSupplier_Branches_HandlesNotFoundAndOptionalFields()
     {
         var tenant = new FakeTenantContext();
         var uow = new LocalUnitOfWork();
         var mockRepo = new Mock<ISupplierRepository>();
-
-        var supplierId = Guid.NewGuid();
-        var supplier = new Supplier
-        {
-            Id = supplierId,
-            TenantId = tenant.CurrentTenantId,
-            Code = "SUP-01",
-            Name = "Supplier Both",
-            Phone = "0987654321",
-            SupplierType = SupplierType.Both,
-            Status = SupplierStatus.Active
-        };
-
-        mockRepo.Setup(r => r.GetByIdWithDetailsAsync(supplierId, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(supplier);
-
-        // Case 1: Both -> Goods with ServiceInvoice exists
-        mockRepo.Setup(r => r.HasLedgerTransactionsAsync(supplierId, APDocType.ServiceInvoice, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(true);
-
-        var service = new SupplierService(mockRepo.Object, uow, tenant);
-
-        var cmdToGoods = new UpdateSupplierCommand
-        {
-            Name = "Supplier Goods Only",
-            SupplierType = SupplierType.Goods,
-            Phone = "0987654321",
-            Email = "goods@supplier.vn"
-        };
-
-        var ex1 = await Assert.ThrowsAsync<BusinessException>(() =>
-            service.UpdateSupplierAsync(supplierId, cmdToGoods, CancellationToken.None));
-        Assert.Equal("INVALID_SUPPLIER_TYPE_NARROWING", ex1.ErrorCode);
-
-        // Case 2: Both -> Service with PurchaseInvoice exists
-        mockRepo.Setup(r => r.HasLedgerTransactionsAsync(supplierId, APDocType.PurchaseInvoice, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(true);
-
-        var cmdToService = new UpdateSupplierCommand
-        {
-            Name = "Supplier Service Only",
-            SupplierType = SupplierType.Service,
-            Phone = "0987654321",
-            Email = "service@supplier.vn"
-        };
-
-        var ex2 = await Assert.ThrowsAsync<BusinessException>(() =>
-            service.UpdateSupplierAsync(supplierId, cmdToService, CancellationToken.None));
-        Assert.Equal("INVALID_SUPPLIER_TYPE_NARROWING", ex2.ErrorCode);
-
-        // Case 3: Narrowing with NO historical transactions succeeds
-        mockRepo.Setup(r => r.HasLedgerTransactionsAsync(supplierId, APDocType.ServiceInvoice, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(false);
-
-        var res = await service.UpdateSupplierAsync(supplierId, cmdToGoods, CancellationToken.None);
-        Assert.NotNull(res);
-        Assert.Equal(SupplierType.Goods, res.SupplierType);
-        Assert.True(uow.SaveChangesCalled);
-    }
-
-    [Fact]
-    public async Task SupplierService_UpdateBasicSupplier_Branches_HandlesNotFoundAndNullableFields()
-    {
-        var tenant = new FakeTenantContext();
-        var uow = new LocalUnitOfWork();
-        var mockRepo = new Mock<ISupplierRepository>();
+        mockRepo.Setup(r => r.GetAllLedgersForSupplierAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Array.Empty<SupplierDebtHistory>());
+        mockRepo.Setup(r => r.GetConfirmedGrnDueDatesByCodesAsync(It.IsAny<Guid>(), It.IsAny<IEnumerable<string>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new Dictionary<string, DateTime?>());
         var service = new SupplierService(mockRepo.Object, uow, tenant);
 
         var nonExistentId = Guid.NewGuid();
@@ -234,15 +172,15 @@ public class SupplierAndTransferBranchCoverageTests
             ContactPerson = "  ",
             Phone = "0999999999",
             Status = SupplierStatus.Inactive,
-            Email = "   ", // whitespace should become null
-            TaxCode = " 0312345678 ",
+            Email = "new@example.com", // Email is required by the existing contract
+            TaxCode = "0312345678",
             Address = " 123 New Road "
         };
 
         var result = await service.UpdateBasicSupplierAsync(existingId, cmd, CancellationToken.None);
         Assert.NotNull(result);
         Assert.Equal("New Name", result.Name);
-        Assert.Null(existingSupplier.Email);
+        Assert.Equal("new@example.com", existingSupplier.Email);
         Assert.Equal("0312345678", existingSupplier.TaxCode);
         Assert.Equal("123 New Road", existingSupplier.Address);
         Assert.Equal(SupplierStatus.Inactive, existingSupplier.Status);
@@ -315,7 +253,7 @@ public class SupplierAndTransferBranchCoverageTests
                     ProductId = giftProdId,
                     ProductRole = "GIFT",
                     MinQty = 2,
-                    Product = new Product { Id = giftProdId, Name = "Ly Thủy Tinh", SellingPrice = 20000m }
+                    Product = new Product { Id = giftProdId, Name = "Ly Thủy Tinh"}
                 }
             }
         };

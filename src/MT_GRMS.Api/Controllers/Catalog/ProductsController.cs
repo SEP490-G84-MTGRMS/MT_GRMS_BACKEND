@@ -34,10 +34,21 @@ public class ProductsController : BaseApiController
     }
 
     /// <summary>
-    /// Lấy danh sách sản phẩm có phân trang, tìm kiếm đa tiêu chí và lọc theo danh mục
+    /// Lấy danh sách sản phẩm dành cho Nhân viên / tra cứu chung (KHÔNG trả Giá vốn & Ghi chú nội bộ)
     /// </summary>
     [HttpGet]
     public async Task<IActionResult> GetProducts([FromQuery] ProductQueryFilter filter, CancellationToken cancellationToken)
+    {
+        var result = await _catalogService.GetStaffProductsPagedAsync(filter, cancellationToken);
+        return Ok(ApiResponse<PagedResult<StaffProductResponse>>.Ok(result));
+    }
+
+    /// <summary>
+    /// Lấy danh sách sản phẩm đầy đủ (kèm Giá vốn, Ghi chú nội bộ) dành riêng cho Chủ cửa hàng / Quản lý
+    /// </summary>
+    [HttpGet("manage")]
+    [Authorize(Roles = SystemRoles.StoreOwnerOrAdmin)]
+    public async Task<IActionResult> GetManageProducts([FromQuery] ProductQueryFilter filter, CancellationToken cancellationToken)
     {
         var result = await _catalogService.GetProductsPagedAsync(filter, cancellationToken);
         return Ok(ApiResponse<PagedResult<ProductResponse>>.Ok(result));
@@ -174,16 +185,32 @@ public class ProductsController : BaseApiController
     }
 
     /// <summary>
-    /// Tra cứu lịch sử biến động giá bán (FE-03.2 Price Change History Tracking)
+    /// Đổi trạng thái 1 hoặc nhiều sản phẩm trong 1 request
     /// </summary>
-    [HttpGet("{id:guid}/price-history")]
-    public async Task<IActionResult> GetPriceHistory(
-        Guid id,
-        [FromQuery] ProductPriceHistoryQuery query,
-        CancellationToken cancellationToken = default)
+    [HttpPatch("status")]
+    [Authorize(Roles = SystemRoles.StoreOwner)]
+    public async Task<IActionResult> BulkUpdateStatus([FromBody] BulkUpdateProductStatusRequest request, CancellationToken cancellationToken)
     {
-        var result = await _catalogService.GetPriceHistoryAsync(id, query, cancellationToken);
-        return Ok(ApiResponse<PagedResult<ProductPriceHistoryDto>>.Ok(result));
+        try
+        {
+            var updatedCount = await _catalogService.BulkUpdateStatusAsync(request.ProductIds, request.Status, cancellationToken);
+            return Ok(ApiResponse<object>.Ok(new { updatedCount }, $"Đã cập nhật trạng thái cho {updatedCount} sản phẩm."));
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(ApiResponse<object>.Fail("BAD_REQUEST", ex.Message));
+        }
+    }
+
+    /// <summary>
+    /// Xóa mềm nhiều sản phẩm trong 1 request (tự bỏ qua sản phẩm đã có đơn hàng)
+    /// </summary>
+    [HttpPost("bulk-delete")]
+    [Authorize(Roles = SystemRoles.StoreOwner)]
+    public async Task<IActionResult> BulkDelete([FromBody] BulkDeleteProductsRequest request, CancellationToken cancellationToken)
+    {
+        var deletedCount = await _catalogService.BulkDeleteProductsAsync(request.ProductIds, cancellationToken);
+        return Ok(ApiResponse<object>.Ok(new { deletedCount }, $"Đã xóa {deletedCount} sản phẩm."));
     }
 
     /// <summary>

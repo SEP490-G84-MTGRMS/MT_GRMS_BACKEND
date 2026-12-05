@@ -112,10 +112,9 @@ public class PosOrderServiceTests
                 ProductCode = "HH01",
                 Barcode = "8934563138164",
                 Name = "Mi Hao Hao Tom Chua Cay",
-                SellingPrice = 5000m,
                 BaseUnit = "Goi",
                 VatRate = 0.01m,
-                IsActive = true
+                Status = ProductStatus.Active
             },
             new Product
             {
@@ -124,10 +123,9 @@ public class PosOrderServiceTests
                 ProductCode = "COCA01",
                 Barcode = "8935049500123",
                 Name = "Nuoc Ngot Coca-Cola 330ml",
-                SellingPrice = 10000m,
                 BaseUnit = "Lon",
                 VatRate = 0.01m,
-                IsActive = true
+                Status = ProductStatus.Active
             }
         });
 
@@ -173,25 +171,6 @@ public class PosOrderServiceTests
         });
 
         // Seed BranchProducts Active cho Mì Hảo Hảo & Coca-Cola tại _branchId (REQ-BRANCH-SCOPE-02)
-        _orderRepo.BranchProducts.AddRange(new[]
-        {
-            new BranchProduct
-            {
-                Id = Guid.NewGuid(),
-                TenantId = "tenant-01",
-                BranchId = _branchId,
-                ProductId = _prodHaoHaoId,
-                Status = "Active"
-            },
-            new BranchProduct
-            {
-                Id = Guid.NewGuid(),
-                TenantId = "tenant-01",
-                BranchId = _branchId,
-                ProductId = _prodCocaId,
-                Status = "Active"
-            }
-        });
     }
 
     private OrderService CreateOwnerOrderService()
@@ -973,18 +952,10 @@ public class PosOrderServiceTests
         {
             Id = multiBatchProdId,
             Name = "Sữa Tươi Ba Vì 1L",
-            BasePrice = 30000m,
+            Units = { new ProductUnit { UnitName = "Cái", ConversionRate = 1m, Price = 30000m, IsBaseUnit = true } },
             VatRate = 0.05m
         };
         _orderRepo.Products.Add(multiBatchProd);
-        _orderRepo.BranchProducts.Add(new BranchProduct
-        {
-            Id = Guid.NewGuid(),
-            TenantId = "tenant-01",
-            BranchId = _branchId,
-            ProductId = multiBatchProdId,
-            Status = "Active"
-        });
 
         // Lô 1 (Cận date hơn): HSD sau 5 ngày, tồn kho 3 hộp
         var batchNearExpiry = new BranchStock
@@ -1059,7 +1030,6 @@ public class PosOrderServiceTests
             Id = prodId,
             TenantId = "tenant-01",
             Name = "Nước Mắm Cá Cơm Phú Quốc",
-            SellingPrice = 25000m,
             CostPrice = 18000m,
             BaseUnit = "Chai",
             Units = new List<ProductUnit>
@@ -1076,14 +1046,6 @@ public class PosOrderServiceTests
             }
         };
         _orderRepo.Products.Add(prod);
-        _orderRepo.BranchProducts.Add(new BranchProduct
-        {
-            Id = Guid.NewGuid(),
-            TenantId = "tenant-01",
-            BranchId = _branchId,
-            ProductId = prodId,
-            Status = "Active"
-        });
 
         var batch1 = new BranchStock
         {
@@ -1153,18 +1115,9 @@ public class PosOrderServiceTests
             Id = prodId,
             TenantId = "tenant-01",
             Name = "Bia Sài Gòn Lager",
-            SellingPrice = 12000m,
             BaseUnit = "Lon"
         };
         _orderRepo.Products.Add(prod);
-        _orderRepo.BranchProducts.Add(new BranchProduct
-        {
-            Id = Guid.NewGuid(),
-            TenantId = "tenant-01",
-            BranchId = _branchId,
-            ProductId = prodId,
-            Status = "Active"
-        });
 
         var batch = new BranchStock
         {
@@ -1217,18 +1170,9 @@ public class PosOrderServiceTests
             Id = prodId,
             TenantId = "tenant-01",
             Name = "Dầu Ăn Neptune",
-            SellingPrice = 45000m,
             BaseUnit = "Chai"
         };
         _orderRepo.Products.Add(prod);
-        _orderRepo.BranchProducts.Add(new BranchProduct
-        {
-            Id = Guid.NewGuid(),
-            TenantId = "tenant-01",
-            BranchId = _branchId,
-            ProductId = prodId,
-            Status = "Active"
-        });
 
         var batch = new BranchStock
         {
@@ -1270,23 +1214,11 @@ public class PosOrderServiceTests
             Id = prodId,
             TenantId = "tenant-01",
             Name = "Bia Ha Noi Sleek",
-            SellingPrice = 14000m,
             BaseUnit = "Lon",
             VatRate = 0.01m,
-            IsActive = true
+            Status = ProductStatus.Active
         };
         _orderRepo.Products.Add(prod);
-
-        var bp = new BranchProduct
-        {
-            Id = Guid.NewGuid(),
-            TenantId = "tenant-01",
-            BranchId = _branchId,
-            ProductId = prodId,
-            SellingPriceOverride = 13500m,
-            Status = "Active"
-        };
-        _orderRepo.BranchProducts.Add(bp);
 
         _orderRepo.BranchStocks.Add(new BranchStock
         {
@@ -1326,23 +1258,11 @@ public class PosOrderServiceTests
             Id = prodId,
             TenantId = "tenant-01",
             Name = "Muoi Cham Hao Hao",
-            SellingPrice = 16000m,
             BaseUnit = "Hu",
             VatRate = 0.01m,
-            IsActive = true
+            Status = ProductStatus.Active
         };
         _orderRepo.Products.Add(prod);
-
-        var bp = new BranchProduct
-        {
-            Id = Guid.NewGuid(),
-            TenantId = "tenant-01",
-            BranchId = _branchId,
-            ProductId = prodId,
-            SellingPriceOverride = null,
-            Status = "Active"
-        };
-        _orderRepo.BranchProducts.Add(bp);
 
         _orderRepo.BranchStocks.Add(new BranchStock
         {
@@ -1393,32 +1313,12 @@ public class PosOrderServiceTests
             Id = prodId,
             TenantId = "tenant-01",
             Name = "Bia Ha Noi Sleek",
-            SellingPrice = 14000m,
             BaseUnit = "Lon",
             Units = new List<ProductUnit> { unitThung }
         };
         _orderRepo.Products.Add(prod);
 
         var bpId = Guid.NewGuid();
-        var bp = new BranchProduct
-        {
-            Id = bpId,
-            TenantId = "tenant-01",
-            BranchId = _branchId,
-            ProductId = prodId,
-            Status = "Active",
-            UnitPriceOverrides = new List<BranchProductUnitPrice>
-            {
-                new BranchProductUnitPrice
-                {
-                    Id = Guid.NewGuid(),
-                    BranchProductId = bpId,
-                    ProductUnitId = unitThungId,
-                    SellingPriceOverride = 320000m
-                }
-            }
-        };
-        _orderRepo.BranchProducts.Add(bp);
 
         _orderRepo.BranchStocks.Add(new BranchStock
         {
@@ -1469,19 +1369,10 @@ public class PosOrderServiceTests
             Id = prodId,
             TenantId = "tenant-01",
             Name = "Bia Ha Noi Sleek",
-            SellingPrice = 14000m,
             BaseUnit = "Lon",
             Units = new List<ProductUnit> { unitThung }
         };
         _orderRepo.Products.Add(prod);
-        _orderRepo.BranchProducts.Add(new BranchProduct
-        {
-            Id = Guid.NewGuid(),
-            TenantId = "tenant-01",
-            BranchId = _branchId,
-            ProductId = prodId,
-            Status = "Active"
-        });
 
         var lotNear = new BranchStock
         {
@@ -1546,19 +1437,10 @@ public class PosOrderServiceTests
             Id = prodId,
             TenantId = "tenant-01",
             Name = "Ca phe G7 3in1",
-            SellingPrice = 58000m,
             BaseUnit = "Hop",
             Units = new List<ProductUnit> { unitThung }
         };
         _orderRepo.Products.Add(prod);
-        _orderRepo.BranchProducts.Add(new BranchProduct
-        {
-            Id = Guid.NewGuid(),
-            TenantId = "tenant-01",
-            BranchId = _branchId,
-            ProductId = prodId,
-            Status = "Active"
-        });
 
         _orderRepo.BranchStocks.Add(new BranchStock
         {
@@ -1596,19 +1478,10 @@ public class PosOrderServiceTests
             Id = prodId,
             TenantId = "tenant-01",
             Name = "Nuoc Khoang Lavie",
-            SellingPrice = 8000m,
             BaseUnit = "Chai",
-            IsActive = true
+            Status = ProductStatus.Active
         };
         _orderRepo.Products.Add(prod);
-        _orderRepo.BranchProducts.Add(new BranchProduct
-        {
-            Id = Guid.NewGuid(),
-            TenantId = "tenant-01",
-            BranchId = _branchId,
-            ProductId = prodId,
-            Status = "Active"
-        });
 
         var stock = new BranchStock
         {
@@ -2461,8 +2334,7 @@ public class PosOrderServiceTests
             TenantId = "tenant-01",
             ProductCode = "PROD-X",
             Name = "San pham X ngoai chi nhanh",
-            SellingPrice = 25000m,
-            IsActive = true
+            Status = ProductStatus.Active
         });
 
         _orderRepo.BranchStocks.Add(new BranchStock
@@ -2509,17 +2381,7 @@ public class PosOrderServiceTests
             TenantId = "tenant-01",
             ProductCode = "PROD-INACTIVE",
             Name = "San pham Inactive",
-            SellingPrice = 15000m,
-            IsActive = true
-        });
-
-        _orderRepo.BranchProducts.Add(new BranchProduct
-        {
-            Id = Guid.NewGuid(),
-            TenantId = "tenant-01",
-            BranchId = _branchId,
-            ProductId = prodInactiveId,
-            Status = "Inactive"
+            Status = ProductStatus.Active
         });
 
         _orderRepo.BranchStocks.Add(new BranchStock
@@ -2561,8 +2423,7 @@ public class PosOrderServiceTests
             TenantId = "tenant-01",
             ProductCode = "PROD-PRE",
             Name = "San pham PreOrder ngoai danh muc",
-            SellingPrice = 30000m,
-            IsActive = true
+            Status = ProductStatus.Active
         });
 
         _orderRepo.BranchStocks.Add(new BranchStock
@@ -2616,8 +2477,7 @@ public class PosOrderServiceTests
             TenantId = "tenant-01",
             ProductCode = "PROD-NEW",
             Name = "San pham doi moi chua kich hoat",
-            SellingPrice = 12000m,
-            IsActive = true
+            Status = ProductStatus.Active
         });
 
         _orderRepo.BranchStocks.Add(new BranchStock
@@ -2676,8 +2536,7 @@ public class PosOrderServiceTests
             TenantId = "tenant-01",
             ProductCode = "PROD-GIFT",
             Name = "Mon qua chua gan chi nhanh",
-            SellingPrice = 8000m,
-            IsActive = true
+            Status = ProductStatus.Active
         });
 
         _orderRepo.BranchStocks.Add(new BranchStock
@@ -4339,16 +4198,6 @@ public class FakeOrderRepository : IOrderRepository
     public List<Customer> Customers { get; } = new();
     public List<Product> Products { get; } = new();
     public List<BranchStock> BranchStocks { get; } = new();
-    public List<BranchProduct> BranchProducts { get; } = new();
-
-    public Task<Dictionary<Guid, BranchProduct>> GetBranchProductsByProductIdsAsync(Guid branchId, IEnumerable<Guid> productIds, CancellationToken cancellationToken = default)
-    {
-        var ids = productIds.ToHashSet();
-        var dict = BranchProducts
-            .Where(bp => bp.BranchId == branchId && ids.Contains(bp.ProductId) && !bp.IsDeleted)
-            .ToDictionary(bp => bp.ProductId);
-        return Task.FromResult(dict);
-    }
 
     public Task<Branch?> GetBranchByIdAsync(Guid branchId, CancellationToken cancellationToken = default)
     {

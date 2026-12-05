@@ -89,8 +89,7 @@ public class DeepBranchCoverageSuite5Tests
         var prodId = Guid.NewGuid();
 
         fakeOrderRepo.Branches.Add(new Branch { Id = branchId, TenantId = tenantContext.CurrentTenantId, Name = "Branch 1", IsActive = true });
-        fakeOrderRepo.Products.Add(new Product { Id = prodId, Name = "SP Expired", SellingPrice = 40000m, IsActive = true, Units = new List<ProductUnit>() });
-        fakeOrderRepo.BranchProducts.Add(new BranchProduct { BranchId = branchId, ProductId = prodId, Status = "Active" });
+        fakeOrderRepo.Products.Add(new Product { Id = prodId, BranchId = branchId, Name = "SP Expired", Status = ProductStatus.Active, Units = new List<ProductUnit> { new(prodId, "Cái", 1m, 40000m, isBaseUnit: true) } });
 
         var service = new OrderService(fakeOrderRepo, uow, printMock.Object, tenantContext: tenantContext);
 

@@ -1,12 +1,5 @@
 namespace MT_GRMS.Domain.Enums;
 
-public enum SupplierType
-{
-    Goods = 1,
-    Service = 2,
-    Both = 3
-}
-
 public enum SupplierStatus
 {
     Active = 1,

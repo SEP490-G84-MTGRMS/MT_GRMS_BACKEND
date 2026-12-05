@@ -62,7 +62,6 @@ public class ProductExcelServiceTests
             Name = "Coca-Cola 320ml",
             CategoryId = drinkCat.Id,
             BaseUnit = "Lon",
-            SellingPrice = 10000m,
             CostPrice = 8000m,
             MinStock = 15m,
             MaxStock = 250m,
@@ -83,6 +82,7 @@ public class ProductExcelServiceTests
             .ReturnsAsync((ProductQueryFilter f, CancellationToken _) =>
             {
                 var all = db.Products.AsNoTracking()
+                    .Include(p => p.Units)
                     .Where(p => p.TenantId == TenantId && !p.IsDeleted)
                     .OrderBy(p => p.ProductCode)
                     .ToList();
@@ -90,8 +90,8 @@ public class ProductExcelServiceTests
                 var items = all.Select(p => new ProductResponse(
                     p.Id, p.ProductCode, p.Barcode, p.Name, p.CategoryId,
                     cats.GetValueOrDefault(p.CategoryId, ""), p.BaseUnit,
-                    p.SellingPrice, p.CostPrice, p.MinStock, p.MaxStock, p.VatRate,
-                    p.ProductType, p.Status.ToString(), p.ImageUrl, p.Description, p.InternalNote,
+                    p.GetBaseSellingPrice(), p.CostPrice, p.MinStock, p.MaxStock, p.VatRate,
+                    p.ProductType, p.Status.ToString(), p.ImageUrls.FirstOrDefault(), p.Description, p.InternalNote,
                     p.HasBatches, p.IsFavorite, p.CreatedAt, p.UpdatedAt,
                     SellRawByWeight: p.SellRawByWeight,
                     NearExpiryThresholdDays: p.NearExpiryThresholdDays)).ToList();
@@ -214,7 +214,7 @@ public class ProductExcelServiceTests
 
         var updatedCola = await db.Products.Include(p => p.Units).FirstAsync(p => p.Id == existingCola.Id);
         Assert.Equal("Coca-Cola 320ml Mới", updatedCola.Name);
-        Assert.Equal(11000m, updatedCola.SellingPrice);
+        Assert.Equal(11000m, updatedCola.GetBaseSellingPrice());
         Assert.Equal(60, updatedCola.NearExpiryThresholdDays);
         // Bảo toàn MinStock / MaxStock hiện có dù Excel không có 2 cột này
         Assert.Equal(15m, updatedCola.MinStock);

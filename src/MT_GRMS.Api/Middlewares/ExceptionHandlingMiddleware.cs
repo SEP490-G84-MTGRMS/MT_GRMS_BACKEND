@@ -112,6 +112,8 @@ public class ExceptionHandlingMiddleware
                 statusCode = (int)HttpStatusCode.Conflict;
                 var friendlyMsg = pgEx.ConstraintName switch
                 {
+                    "IX_Suppliers_TenantId_BranchId_Phone_Active" => "Số điện thoại đã tồn tại trong chi nhánh này.",
+                    "IX_Suppliers_TenantId_Code" => "Mã nhà cung cấp đã tồn tại. Vui lòng tải lại và thử lại.",
                     var c when c != null && c.Contains("IX_Users_Phone", StringComparison.OrdinalIgnoreCase) => "Số điện thoại này đã được đăng ký tài khoản.",
                     var c when c != null && c.Contains("IX_Users_Email", StringComparison.OrdinalIgnoreCase) => "Địa chỉ email này đã được sử dụng trong hệ thống.",
                     var c when c != null && c.Contains("IX_Users_UserName", StringComparison.OrdinalIgnoreCase) => "Tên đăng nhập hoặc số điện thoại này đã tồn tại.",

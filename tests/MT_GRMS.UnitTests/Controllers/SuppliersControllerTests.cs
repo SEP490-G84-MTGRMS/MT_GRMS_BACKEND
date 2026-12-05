@@ -18,6 +18,17 @@ namespace MT_GRMS.UnitTests.Controllers;
 
 public class SuppliersControllerTests
 {
+    [Fact]
+    public void Controller_OnlyExposesV1SupplierRoute()
+    {
+        var routes = typeof(SuppliersController).GetCustomAttributes(typeof(RouteAttribute), inherit: false);
+        Assert.Equal("api/v1/suppliers", Assert.IsType<RouteAttribute>(Assert.Single(routes)).Template);
+        var postRoutes = typeof(SuppliersController).GetMethods()
+            .SelectMany(method => method.GetCustomAttributes(typeof(HttpPostAttribute), inherit: false))
+            .Cast<HttpPostAttribute>();
+        Assert.DoesNotContain(postRoutes, route => route.Template == "{id:guid}/link-customer");
+    }
+
     private readonly Mock<ISupplierService> _mockSupplierService;
     private readonly SuppliersController _controller;
 
@@ -289,19 +300,4 @@ public class SuppliersControllerTests
         Assert.Equal(id, created.RouteValues!["id"]);
     }
 
-    [Fact]
-    public async Task LinkCustomer_ReturnsOk()
-    {
-        var id = Guid.NewGuid();
-        var request = new LinkCustomerRequest { CustomerId = Guid.NewGuid() };
-        var detail = new SupplierDetailDto { Id = id };
-        _mockSupplierService.Setup(s => s.LinkCustomerAsync(id, request, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(detail);
-
-        var result = await _controller.LinkCustomer(id, request, CancellationToken.None);
-
-        var ok = Assert.IsType<OkObjectResult>(result);
-        var resp = Assert.IsType<ApiResponse<SupplierDetailDto>>(ok.Value);
-        Assert.True(resp.Success);
-    }
 }

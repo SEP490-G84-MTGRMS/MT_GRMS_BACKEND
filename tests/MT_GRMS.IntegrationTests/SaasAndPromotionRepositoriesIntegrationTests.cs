@@ -242,7 +242,6 @@ public class SaasAndPromotionRepositoriesIntegrationTests
                 TenantId = TenantId,
                 ProductCode = "SP-COND",
                 Name = "Cond Product",
-                SellingPrice = 100_000m,
                 CreatedAt = DateTime.UtcNow
             };
             await context.Products.AddAsync(testProduct);
@@ -325,7 +324,6 @@ public class SaasAndPromotionRepositoriesIntegrationTests
                 TenantId = TenantId,
                 ProductCode = "SP-PR-1",
                 Name = "SanPham1",
-                SellingPrice = 120_000m,
                 CreatedAt = DateTime.UtcNow
             };
             await context.Products.AddAsync(prod1);

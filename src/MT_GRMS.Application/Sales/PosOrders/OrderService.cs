@@ -247,10 +247,9 @@ public class OrderService : IOrderService
             }
         }
 
-        // 3. Tải danh mục sản phẩm tương ứng và cấu hình giá chi nhánh (BranchProducts)
+        // 3. Tải danh mục sản phẩm tương ứng của chi nhánh (Product.BranchId)
         var productIds = request.Items.Select(i => i.ProductId).Distinct();
         var products = await _orderRepository.GetProductsByIdsAsync(productIds, cancellationToken);
-        var branchProducts = await _orderRepository.GetBranchProductsByProductIdsAsync(branchId, productIds, cancellationToken);
 
         foreach (var item in request.Items)
         {
@@ -264,8 +263,7 @@ public class OrderService : IOrderService
         foreach (var item in request.Items.Where(i => !i.IsGift))
         {
             var prod = products[item.ProductId];
-            if (!branchProducts.TryGetValue(item.ProductId, out var bp) ||
-                !string.Equals(bp.Status, "Active", StringComparison.OrdinalIgnoreCase))
+            if (prod.BranchId != branchId || prod.Status != ProductStatus.Active)
             {
                 throw new BusinessException("PRODUCT_NOT_IN_BRANCH", $"Sản phẩm '{prod.Name}' chưa được kích hoạt hoặc không thuộc danh mục bán của chi nhánh.");
             }
@@ -362,7 +360,7 @@ public class OrderService : IOrderService
             allocationsByItem[itemIndex] = DeductSellableFefo(branchStocks, requiredBaseQty, prod.Name, "bán");
         }
 
-        // 5. Tính toán chi tiết đơn hàng (Phân giải giá BranchProduct & xử lý dòng quà tặng IsGift = 0đ) (REQ-POS-09, REQ-POS-10, REQ-ORD-BOGO-02)
+        // 5. Tính toán chi tiết đơn hàng (Phân giải giá Product/ProductUnit & xử lý dòng quà tặng IsGift = 0đ) (REQ-POS-09, REQ-POS-10, REQ-ORD-BOGO-02)
         decimal totalAmount = 0m;
         decimal itemDiscountTotal = 0m;
         decimal giftEquivalenceTotal = 0m;
@@ -374,37 +372,30 @@ public class OrderService : IOrderService
         {
             var item = request.Items[itemIndex];
             var prod = products[item.ProductId];
-            branchProducts.TryGetValue(item.ProductId, out var bp);
 
             decimal resolvedUnitPrice;
             if (item.UnitId.HasValue && item.UnitId.Value != Guid.Empty)
             {
                 var matchedUnit = prod.Units?.FirstOrDefault(u => u.Id == item.UnitId.Value && !u.IsDeleted);
-                var unitOverride = bp?.UnitPriceOverrides?.FirstOrDefault(o => o.ProductUnitId == item.UnitId.Value && !o.IsDeleted);
-                if (unitOverride != null && unitOverride.SellingPriceOverride > 0)
-                {
-                    resolvedUnitPrice = unitOverride.SellingPriceOverride;
-                }
-                else if (matchedUnit != null && matchedUnit.Price > 0)
+                if (matchedUnit != null && matchedUnit.Price > 0)
                 {
                     resolvedUnitPrice = matchedUnit.Price;
                 }
                 else
                 {
-                    var baseSelling = (bp?.SellingPriceOverride > 0) ? bp.SellingPriceOverride.Value : prod.SellingPrice;
                     var conversion = matchedUnit?.ConversionRate > 0 ? matchedUnit.ConversionRate : 1.00m;
-                    resolvedUnitPrice = baseSelling * conversion;
+                    resolvedUnitPrice = prod.GetBaseSellingPrice() * conversion;
                 }
             }
             else
             {
-                resolvedUnitPrice = (bp?.SellingPriceOverride > 0) ? bp.SellingPriceOverride.Value : prod.SellingPrice;
+                resolvedUnitPrice = prod.GetBaseSellingPrice();
             }
 
             if (item.IsGift)
             {
-                var hasActiveBp = bp != null && string.Equals(bp.Status, "Active", StringComparison.OrdinalIgnoreCase);
-                if (!hasActiveBp)
+                var hasActiveProduct = prod.BranchId == branchId && prod.Status == ProductStatus.Active;
+                if (!hasActiveProduct)
                 {
                     giftWarnings.Add($"Quà tặng '{prod.Name}' chưa được kích hoạt tại chi nhánh nên tạm thời không áp dụng");
                     continue;
@@ -467,11 +458,7 @@ public class OrderService : IOrderService
             decimal effectiveUnitPrice;
             if (item.UnitId.HasValue && item.UnitId.Value != Guid.Empty)
             {
-                effectiveUnitPrice = (item.UnitPrice > 0 && item.UnitPrice != prod.SellingPrice) ? item.UnitPrice : resolvedUnitPrice;
-            }
-            else if (bp?.SellingPriceOverride > 0 && (item.UnitPrice <= 0 || item.UnitPrice == prod.SellingPrice))
-            {
-                effectiveUnitPrice = bp.SellingPriceOverride.Value;
+                effectiveUnitPrice = (item.UnitPrice > 0 && item.UnitPrice != prod.GetBaseSellingPrice()) ? item.UnitPrice : resolvedUnitPrice;
             }
             else
             {
@@ -1055,7 +1042,6 @@ public class OrderService : IOrderService
 
         var productIds = request.Items.Select(i => i.ProductId).Distinct().ToList();
         var products = await _orderRepository.GetProductsByIdsAsync(productIds, cancellationToken);
-        var branchProducts = await _orderRepository.GetBranchProductsByProductIdsAsync(request.BranchId, productIds, cancellationToken);
 
         foreach (var item in request.Items)
         {
@@ -1089,8 +1075,7 @@ public class OrderService : IOrderService
         foreach (var item in request.Items.Where(i => !i.IsGift))
         {
             var prod = products[item.ProductId];
-            if (!branchProducts.TryGetValue(item.ProductId, out var bp) ||
-                !string.Equals(bp.Status, "Active", StringComparison.OrdinalIgnoreCase))
+            if (prod.BranchId != request.BranchId || prod.Status != ProductStatus.Active)
             {
                 throw new BusinessException("PRODUCT_NOT_IN_BRANCH", $"Sản phẩm '{prod.Name}' chưa được kích hoạt hoặc không thuộc danh mục bán của chi nhánh.");
             }
@@ -1176,7 +1161,6 @@ public class OrderService : IOrderService
             {
                 var item = request.Items[itemIndex];
                 var prod = products[item.ProductId];
-                branchProducts.TryGetValue(item.ProductId, out var bp);
                 var rate = ResolvePreOrderConversionRate(item);
                 var unitName = ResolvePreOrderUnitName(item, prod);
 
@@ -1184,30 +1168,24 @@ public class OrderService : IOrderService
                 if (item.UnitId.HasValue && item.UnitId.Value != Guid.Empty)
                 {
                     var matchedUnit = prod.Units?.FirstOrDefault(u => u.Id == item.UnitId.Value && !u.IsDeleted);
-                    var unitOverride = bp?.UnitPriceOverrides?.FirstOrDefault(o => o.ProductUnitId == item.UnitId.Value && !o.IsDeleted);
-                    if (unitOverride != null && unitOverride.SellingPriceOverride > 0)
-                    {
-                        resolvedUnitPrice = unitOverride.SellingPriceOverride;
-                    }
-                    else if (matchedUnit != null && matchedUnit.Price > 0)
+                    if (matchedUnit != null && matchedUnit.Price > 0)
                     {
                         resolvedUnitPrice = matchedUnit.Price;
                     }
                     else
                     {
-                        var baseSelling = (bp?.SellingPriceOverride > 0) ? bp.SellingPriceOverride.Value : prod.SellingPrice;
-                        resolvedUnitPrice = baseSelling * rate;
+                        resolvedUnitPrice = prod.GetBaseSellingPrice() * rate;
                     }
                 }
                 else
                 {
-                    resolvedUnitPrice = (bp?.SellingPriceOverride > 0) ? bp.SellingPriceOverride.Value : prod.SellingPrice;
+                    resolvedUnitPrice = prod.GetBaseSellingPrice();
                 }
 
                 if (item.IsGift)
                 {
-                    var hasActiveBp = bp != null && string.Equals(bp.Status, "Active", StringComparison.OrdinalIgnoreCase);
-                    if (!hasActiveBp)
+                    var hasActiveProduct = prod.BranchId == request.BranchId && prod.Status == ProductStatus.Active;
+                    if (!hasActiveProduct)
                     {
                         giftWarnings.Add($"Quà tặng '{prod.Name}' chưa được kích hoạt tại chi nhánh nên tạm thời không áp dụng");
                         continue;
@@ -1259,11 +1237,7 @@ public class OrderService : IOrderService
                 decimal effectiveUnitPrice;
                 if (item.UnitId.HasValue && item.UnitId.Value != Guid.Empty)
                 {
-                    effectiveUnitPrice = (item.UnitPrice > 0 && item.UnitPrice != prod.SellingPrice) ? item.UnitPrice : resolvedUnitPrice;
-                }
-                else if (bp?.SellingPriceOverride > 0 && (item.UnitPrice <= 0 || item.UnitPrice == prod.SellingPrice))
-                {
-                    effectiveUnitPrice = bp.SellingPriceOverride.Value;
+                    effectiveUnitPrice = (item.UnitPrice > 0 && item.UnitPrice != prod.GetBaseSellingPrice()) ? item.UnitPrice : resolvedUnitPrice;
                 }
                 else
                 {
@@ -1924,7 +1898,6 @@ public class OrderService : IOrderService
         {
             var newProductIds = request.NewItems.Select(i => i.ProductId).Distinct().ToList();
             newProducts = await _orderRepository.GetProductsByIdsAsync(newProductIds, cancellationToken);
-            var newBranchProducts = await _orderRepository.GetBranchProductsByProductIdsAsync(originalOrder.BranchId, newProductIds, cancellationToken);
 
             foreach (var newItem in request.NewItems)
             {
@@ -1953,8 +1926,7 @@ public class OrderService : IOrderService
                     throw new InvalidOperationException($"Sản phẩm đổi mới với ID '{newItem.ProductId}' không tồn tại.");
                 }
 
-                if (!newBranchProducts.TryGetValue(newItem.ProductId, out var bp) ||
-                    !string.Equals(bp.Status, "Active", StringComparison.OrdinalIgnoreCase))
+                if (nProd.BranchId != originalOrder.BranchId || nProd.Status != ProductStatus.Active)
                 {
                     throw new BusinessException("PRODUCT_NOT_IN_BRANCH", $"Sản phẩm '{nProd.Name}' chưa được kích hoạt hoặc không thuộc danh mục bán của chi nhánh.");
                 }

@@ -22,21 +22,32 @@ public sealed class ExpenseReminderWorker(
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         using var timer = new PeriodicTimer(TimeSpan.FromMinutes(5));
-        do
+        try
         {
-            try
+            do
             {
-                if (!(bool.TryParse(configuration[$"Notifications:BusinessEvents:{BusinessNotificationTypes.ExpensePaymentDue}"], out var enabled) && !enabled))
+                try
                 {
-                    var vietnamNow = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, HouseholdTaxService.GetVietnamTimeZone());
-                    await EnqueueDueExpensesAsync(DateOnly.FromDateTime(vietnamNow), stoppingToken);
+                    if (!(bool.TryParse(configuration[$"Notifications:BusinessEvents:{BusinessNotificationTypes.ExpensePaymentDue}"], out var enabled) && !enabled))
+                    {
+                        var vietnamNow = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, HouseholdTaxService.GetVietnamTimeZone());
+                        await EnqueueDueExpensesAsync(DateOnly.FromDateTime(vietnamNow), stoppingToken);
+                    }
                 }
-            }
-            catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
-            {
-                logger.LogError(ex, "Unable to schedule expense payment reminders.");
-            }
-        } while (await timer.WaitForNextTickAsync(stoppingToken));
+                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+                {
+                    break;
+                }
+                catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
+                {
+                    logger.LogError(ex, "Unable to schedule expense payment reminders.");
+                }
+            } while (await timer.WaitForNextTickAsync(stoppingToken));
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            // Graceful host shutdown
+        }
     }
 
     private async Task EnqueueDueExpensesAsync(DateOnly today, CancellationToken ct)

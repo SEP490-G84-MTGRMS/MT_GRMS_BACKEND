@@ -135,38 +135,37 @@ public class BranchRepository : GenericRepository<Branch>, IBranchRepository
 
             try
             {
-                totalProducts = await _context.BranchProducts
+                totalProducts = await _context.Products
                     .AsNoTracking()
-                    .CountAsync(bp => bp.BranchId == id && !bp.IsDeleted, cancellationToken);
+                    .CountAsync(p => p.BranchId == id && !p.IsDeleted, cancellationToken);
 
-                catalogProductIds = await _context.BranchProducts
+                catalogProductIds = await _context.Products
                     .AsNoTracking()
-                    .Where(bp => bp.BranchId == id && !bp.IsDeleted)
-                    .Select(bp => bp.ProductId)
+                    .Where(p => p.BranchId == id && !p.IsDeleted)
+                    .Select(p => p.Id)
                     .Distinct()
                     .ToListAsync(cancellationToken);
 
-                recentProducts = await _context.BranchProducts
+                recentProducts = await _context.Products
                     .AsNoTracking()
-                    .Include(bp => bp.Product)
-                    .Where(bp => bp.BranchId == id && !bp.IsDeleted && bp.Product != null)
-                    .OrderByDescending(bp => bp.CreatedAt)
+                    .Where(p => p.BranchId == id && !p.IsDeleted)
+                    .OrderByDescending(p => p.CreatedAt)
                     .Take(5)
-                    .Select(bp => new BranchProductSummaryItemDto
+                    .Select(p => new BranchProductSummaryItemDto
                     {
-                        ProductId = bp.ProductId,
-                        Sku = bp.Product!.ProductCode,
-                        Barcode = bp.Product.Barcode,
-                        ProductName = bp.Product.Name,
-                        Unit = bp.Product.BaseUnit,
-                        SellingPrice = bp.SellingPriceOverride ?? bp.Product.SellingPrice,
-                        Status = bp.Status
+                        ProductId = p.Id,
+                        Sku = p.ProductCode,
+                        Barcode = p.Barcode,
+                        ProductName = p.Name,
+                        Unit = p.BaseUnit,
+                        SellingPrice = p.Units.Where(u => !u.IsDeleted && u.IsBaseUnit).Select(u => u.Price).FirstOrDefault(),
+                        Status = p.Status.ToString()
                     })
                     .ToListAsync(cancellationToken);
             }
             catch
             {
-                // Bỏ qua lỗi nếu bảng BranchProducts chưa tồn tại hoặc rỗng
+                // Bỏ qua lỗi nếu truy vấn Products gặp sự cố
             }
 
             // Fallback sang BranchStocks nếu catalog chưa có sản phẩm
@@ -190,7 +189,7 @@ public class BranchRepository : GenericRepository<Branch>, IBranchRepository
                             Barcode = s.Product.Barcode,
                             ProductName = s.Product.Name,
                             Unit = s.Product.BaseUnit,
-                            SellingPrice = s.RetailPrice ?? s.Product.SellingPrice,
+                            SellingPrice = s.RetailPrice ?? s.Product.GetBaseSellingPrice(),
                             Status = s.Status
                         })
                         .ToList();
