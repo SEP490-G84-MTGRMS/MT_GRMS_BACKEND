@@ -142,6 +142,9 @@ public class GoodsReceiptDto
     public int RowVersion { get; set; }
     public Guid? CreatedBy { get; set; }
 
+    /// <summary>Họ tên người nhận / người lập phiếu nhập hàng.</summary>
+    public string? CreatedByName { get; set; }
+
     /// <summary>Thời điểm hoàn thành nhập hàng / tạo phiếu nhập chính thức (UTC).</summary>
     public DateTime CreatedAt { get; set; }
 

@@ -5,6 +5,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using FluentValidation;
+using MT_GRMS.Application.Auth;
 using MT_GRMS.Application.Branches;
 using MT_GRMS.Application.Cashbook;
 using MT_GRMS.Application.Common;
@@ -40,6 +41,7 @@ public class GoodsReceiptService : IGoodsReceiptService
     private readonly IUnitOfWork _unitOfWork;
     private readonly ITenantContext _tenantContext;
     private readonly ICashbookService? _cashbookService;
+    private readonly IUserRepository? _userRepository;
 
     public GoodsReceiptService(
         IGoodsReceiptRepository receiptRepo,
@@ -47,7 +49,8 @@ public class GoodsReceiptService : IGoodsReceiptService
         ISupplierRepository supplierRepo,
         IUnitOfWork unitOfWork,
         ITenantContext tenantContext,
-        ICashbookService? cashbookService = null)
+        ICashbookService? cashbookService = null,
+        IUserRepository? userRepository = null)
     {
         _receiptRepo = receiptRepo;
         _branchRepo = branchRepo;
@@ -55,16 +58,18 @@ public class GoodsReceiptService : IGoodsReceiptService
         _unitOfWork = unitOfWork;
         _tenantContext = tenantContext;
         _cashbookService = cashbookService;
+        _userRepository = userRepository;
     }
 
     public async Task<PagedResult<GoodsReceiptDto>> GetPagedAsync(GoodsReceiptQueryFilter filter, CancellationToken ct = default)
     {
         var effectiveBranchId = BranchScopeGuard.ResolveEffectiveBranchId(_tenantContext, filter.BranchId);
         var (items, total) = await _receiptRepo.GetPagedAsync(filter, effectiveBranchId, ct);
+        var userNames = await LoadTenantUserDisplayNamesAsync(items, ct);
 
         return new PagedResult<GoodsReceiptDto>
         {
-            Items = items.Select(MapToDto).ToList(),
+            Items = items.Select(r => MapToDto(r, ResolveCreatedByName(r.CreatedBy, userNames))).ToList(),
             Page = Math.Max(1, filter.PageIndex),
             PageSize = Math.Clamp(filter.PageSize, 1, 100),
             TotalItems = total
@@ -77,7 +82,8 @@ public class GoodsReceiptService : IGoodsReceiptService
         if (receipt == null) return null;
 
         BranchScopeGuard.ResolveEffectiveBranchId(_tenantContext, receipt.BranchId);
-        return MapToDto(receipt);
+        var userNames = await LoadTenantUserDisplayNamesAsync(new[] { receipt }, ct);
+        return MapToDto(receipt, ResolveCreatedByName(receipt.CreatedBy, userNames));
     }
 
     public async Task<GoodsReceiptDto> CreateAsync(CreateGoodsReceiptRequest request, CancellationToken ct = default)
@@ -605,7 +611,36 @@ public class GoodsReceiptService : IGoodsReceiptService
         CreatedAt = nowUtc
     };
 
-    private static GoodsReceiptDto MapToDto(GoodsReceipt receipt) => new()
+    private async Task<Dictionary<Guid, string>> LoadTenantUserDisplayNamesAsync(
+        IReadOnlyCollection<GoodsReceipt> receipts,
+        CancellationToken ct)
+    {
+        if (_userRepository == null
+            || receipts.Count == 0
+            || !receipts.Any(r => r.CreatedBy.HasValue)
+            || string.IsNullOrWhiteSpace(_tenantContext.CurrentTenantId))
+        {
+            return new Dictionary<Guid, string>();
+        }
+
+        return await _userRepository.GetDisplayNamesByTenantAsync(_tenantContext.CurrentTenantId, ct);
+    }
+
+    private string? ResolveCreatedByName(Guid? createdBy, IReadOnlyDictionary<Guid, string> userNames)
+    {
+        if (!createdBy.HasValue || createdBy.Value == Guid.Empty)
+            return null;
+
+        if (userNames.TryGetValue(createdBy.Value, out var name) && !string.IsNullOrWhiteSpace(name))
+            return name;
+
+        if (createdBy.Value == _tenantContext.CurrentUserId && !string.IsNullOrWhiteSpace(_tenantContext.CurrentUserName))
+            return _tenantContext.CurrentUserName.Trim();
+
+        return null;
+    }
+
+    private static GoodsReceiptDto MapToDto(GoodsReceipt receipt, string? createdByName = null) => new()
     {
         Id = receipt.Id,
         Code = receipt.Code,
@@ -624,6 +659,7 @@ public class GoodsReceiptService : IGoodsReceiptService
         Note = receipt.Note,
         RowVersion = receipt.RowVersion,
         CreatedBy = receipt.CreatedBy,
+        CreatedByName = createdByName,
         CreatedAt = receipt.CreatedAt,
         UpdatedAt = receipt.UpdatedAt,
         CancelledByUserId = receipt.CancelledByUserId,
