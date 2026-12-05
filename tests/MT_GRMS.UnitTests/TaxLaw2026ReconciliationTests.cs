@@ -13,6 +13,7 @@ using MT_GRMS.Domain.Entities.Catalog;
 using MT_GRMS.Domain.Entities.Finance;
 using MT_GRMS.Domain.Entities.SaaS;
 using MT_GRMS.Domain.Entities.Sales;
+using MT_GRMS.Domain.Entities.GoodsReceipts;
 using MT_GRMS.Domain.Entities.Supplier;
 using MT_GRMS.Domain.Enums;
 using MT_GRMS.Infrastructure.Persistence;
@@ -459,8 +460,8 @@ public class TaxLaw2026ReconciliationTests
         // 1. Compliant GRN: 12M BANK with InvoiceNo -> NOT flagged
         // 2. Risky GRN: 8M CASH & missing InvoiceNo -> FLAGGED
         db.GoodsReceipts.AddRange(
-            new GoodsReceipt { Id = Guid.NewGuid(), TenantId = tenant.Id, BranchId = branch.Id, SupplierId = supplier.Id, Code = "PN-OK", Status = "COMPLETED", ReceivedAtUtc = dateUtc, GrandTotal = 12_000_000m, PaymentMethod = "BANK", InvoiceNo = "HD-001" },
-            new GoodsReceipt { Id = Guid.NewGuid(), TenantId = tenant.Id, BranchId = branch.Id, SupplierId = supplier.Id, Code = "PN-RISK", Status = "COMPLETED", ReceivedAtUtc = dateUtc, GrandTotal = 8_000_000m, PaymentMethod = "CASH", InvoiceNo = null }
+            new GoodsReceipt { Id = Guid.NewGuid(), TenantId = tenant.Id, BranchId = branch.Id, SupplierId = supplier.Id, Code = "PN-OK", Status = "COMPLETED", CreatedAt = dateUtc, GrandTotal = 12_000_000m, PaidAmount = 12_000_000m, PaymentMethod = "BANK_TRANSFER", InvoiceNo = "HD-001" },
+            new GoodsReceipt { Id = Guid.NewGuid(), TenantId = tenant.Id, BranchId = branch.Id, SupplierId = supplier.Id, Code = "PN-RISK", Status = "COMPLETED", CreatedAt = dateUtc, GrandTotal = 8_000_000m, PaidAmount = 8_000_000m, PaymentMethod = "CASH", InvoiceNo = null }
         );
         await db.SaveChangesAsync();
 

@@ -136,10 +136,6 @@ public class SupplierAndTransferBranchCoverageTests
         var tenant = new FakeTenantContext();
         var uow = new LocalUnitOfWork();
         var mockRepo = new Mock<ISupplierRepository>();
-        mockRepo.Setup(r => r.GetAllLedgersForSupplierAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(Array.Empty<SupplierDebtHistory>());
-        mockRepo.Setup(r => r.GetConfirmedGrnDueDatesByCodesAsync(It.IsAny<Guid>(), It.IsAny<IEnumerable<string>>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new Dictionary<string, DateTime?>());
         var service = new SupplierService(mockRepo.Object, uow, tenant);
 
         var nonExistentId = Guid.NewGuid();

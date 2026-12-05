@@ -71,7 +71,7 @@ public sealed class StoreOwnerDashboardService : IStoreOwnerDashboardService
                 (!branchId.HasValue || grn.BranchId == branchId.Value), ct);
         var receivedAmount = await _db.GoodsReceipts.AsNoTracking()
             .Where(grn => grn.TenantId == tenantId && !grn.IsDeleted && grn.Status == "COMPLETED" &&
-                grn.ConfirmedAtUtc >= fromUtc && grn.ConfirmedAtUtc < toUtc &&
+                grn.CreatedAt >= fromUtc && grn.CreatedAt < toUtc &&
                 (!branchId.HasValue || grn.BranchId == branchId.Value))
             .SumAsync(grn => (decimal?)grn.GrandTotal, ct) ?? 0m;
 

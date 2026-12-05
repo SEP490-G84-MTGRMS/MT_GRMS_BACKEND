@@ -1,0 +1,45 @@
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Metadata.Builders;
+using MT_GRMS.Domain.Entities.GoodsReceipts;
+
+namespace MT_GRMS.Infrastructure.Persistence.Configurations.GoodsReceipts;
+
+public class GoodsReceiptDetailConfiguration : IEntityTypeConfiguration<GoodsReceiptDetail>
+{
+    public void Configure(EntityTypeBuilder<GoodsReceiptDetail> builder)
+    {
+        builder.ToTable("GoodsReceiptDetails");
+
+        builder.HasKey(x => x.Id);
+
+        builder.Property(x => x.TenantId).HasMaxLength(50).IsRequired();
+        builder.Property(x => x.GoodsReceiptId).IsRequired();
+        builder.Property(x => x.ProductId).IsRequired();
+        builder.Property(x => x.UnitName).HasMaxLength(50).HasDefaultValue("");
+        builder.Property(x => x.ConversionRate).HasColumnType("decimal(18,4)").HasDefaultValue(1.0000m);
+        builder.Property(x => x.ReceivedQty).HasColumnType("decimal(18,3)").HasDefaultValue(0.000m);
+        builder.Property(x => x.UnitPrice).HasColumnType("decimal(18,2)").HasDefaultValue(0.00m);
+        builder.Property(x => x.DiscountAmount).HasColumnType("decimal(18,2)").HasDefaultValue(0.00m);
+        builder.Property(x => x.LineAmount).HasColumnType("decimal(18,2)").HasDefaultValue(0.00m);
+        builder.Property(x => x.PurchaseUnitCost).HasColumnType("decimal(18,4)").HasDefaultValue(0.0000m);
+        builder.Property(x => x.BatchCode).HasMaxLength(100);
+        builder.Property(x => x.Note).HasMaxLength(500);
+
+        builder.HasOne(x => x.GoodsReceipt)
+            .WithMany(g => g.Lines)
+            .HasForeignKey(x => x.GoodsReceiptId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        builder.HasOne(x => x.Product)
+            .WithMany()
+            .HasForeignKey(x => x.ProductId)
+            .IsRequired(false)
+            .OnDelete(DeleteBehavior.Restrict);
+
+        builder.HasOne(x => x.BranchStock)
+            .WithMany()
+            .HasForeignKey(x => x.BranchStockId)
+            .IsRequired(false)
+            .OnDelete(DeleteBehavior.Restrict);
+    }
+}

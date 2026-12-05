@@ -8,8 +8,6 @@ using Xunit;
 using MT_GRMS.Application.Cashbook;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Application.Common.Interfaces;
-using MT_GRMS.Application.GoodsReceipts;
-using MT_GRMS.Application.GoodsReceipts.Dtos;
 using MT_GRMS.Application.PosOrders;
 using MT_GRMS.Application.PosOrders.Dtos;
 using MT_GRMS.Application.PosShifts;

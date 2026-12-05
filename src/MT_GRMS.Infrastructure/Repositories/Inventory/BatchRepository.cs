@@ -1,3 +1,4 @@
+using MT_GRMS.Domain.Entities.GoodsReceipts;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -68,13 +69,14 @@ public class BatchRepository : IBatchRepository
         var stockIds = stocks.Select(s => s.Id).ToList();
 
         var grnByStockId = await _appContext.GoodsReceiptDetails.AsNoTracking()
-            .Where(l => l.BranchStockId != null && stockIds.Contains(l.BranchStockId.Value) && !l.IsDeleted)
+            .Where(l => l.BranchStockId != null && stockIds.Contains(l.BranchStockId.Value) && !l.IsDeleted
+                        && l.GoodsReceipt != null && !l.GoodsReceipt.IsDeleted && l.GoodsReceipt.Status == "COMPLETED")
             .Select(l => new
             {
                 StockId = l.BranchStockId!.Value,
                 GrnId = l.GoodsReceiptId,
                 GrnCode = l.GoodsReceipt!.Code,
-                AcceptedQty = l.AcceptedQty,
+                ReceivedQty = l.ReceivedQty,
                 l.UnitName,
                 l.ConversionRate
             })
@@ -94,7 +96,7 @@ public class BatchRepository : IBatchRepository
 
         var initialQtyLookup = grnByStockId
             .GroupBy(x => x.StockId)
-            .ToDictionary(g => g.Key, g => g.Sum(x => x.AcceptedQty * (x.ConversionRate > 0 ? x.ConversionRate : 1m)));
+            .ToDictionary(g => g.Key, g => g.Sum(x => x.ReceivedQty * (x.ConversionRate > 0 ? x.ConversionRate : 1m)));
 
         var allItems = new List<BatchListItemDto>();
 
@@ -294,12 +296,13 @@ public class BatchRepository : IBatchRepository
             }
 
             var grnInfo = await _appContext.GoodsReceiptDetails.AsNoTracking()
-                .Where(l => l.BranchStockId == branchStock.Id && !l.IsDeleted)
+                .Where(l => l.BranchStockId == branchStock.Id && !l.IsDeleted
+                            && l.GoodsReceipt != null && !l.GoodsReceipt.IsDeleted && l.GoodsReceipt.Status == "COMPLETED")
                 .Select(l => new
                 {
                     l.GoodsReceiptId,
                     Code = l.GoodsReceipt!.Code,
-                    l.AcceptedQty,
+                    l.ReceivedQty,
                     l.UnitName,
                     l.ConversionRate
                 })
@@ -314,7 +317,7 @@ public class BatchRepository : IBatchRepository
                 grnInfo?.Code,
                 isBatchManaged,
                 originalGrnId: grnInfo?.GoodsReceiptId,
-                initialQtyOverride: grnInfo != null ? Math.Round(grnInfo.AcceptedQty * (grnInfo.ConversionRate > 0 ? grnInfo.ConversionRate : 1m), 3) : null,
+                initialQtyOverride: grnInfo != null ? Math.Round(grnInfo.ReceivedQty * (grnInfo.ConversionRate > 0 ? grnInfo.ConversionRate : 1m), 3) : null,
                 inboundUnitOverride: grnInfo?.UnitName);
         }
 

@@ -30,7 +30,8 @@ public class BranchStockConfiguration : IEntityTypeConfiguration<BranchStock>
         builder.Property(x => x.ZoneArea).HasMaxLength(50);
         builder.Property(x => x.RowVersion).IsConcurrencyToken().HasDefaultValue(1);
 
-        builder.HasIndex(x => new { x.TenantId, x.BranchId, x.ProductId, x.SupplierId, x.BatchCode, x.ExpiryDate }).IsUnique();
+        // Non-unique index so each completed GRN line creates its own cost layer even with matching BatchCode
+        builder.HasIndex(x => new { x.TenantId, x.BranchId, x.ProductId, x.SupplierId, x.BatchCode, x.ExpiryDate });
 
         builder.HasOne(x => x.Branch)
             .WithMany()

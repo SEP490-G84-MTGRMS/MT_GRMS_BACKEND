@@ -25,6 +25,7 @@ using MT_GRMS.Domain.Entities.Finance;
 using MT_GRMS.Domain.Entities.Inventory;
 using MT_GRMS.Domain.Entities.SaaS;
 using MT_GRMS.Domain.Entities.Sales;
+using MT_GRMS.Domain.Entities.GoodsReceipts;
 using MT_GRMS.Domain.Entities.Supplier;
 using MT_GRMS.Domain.Enums;
 using MT_GRMS.Domain.Exceptions;
@@ -194,12 +195,11 @@ public class EndToEndBusinessFlowIntegrationTests
             SupplierId = supplierId,
             BranchId = branchId,
             Status = "COMPLETED",
-            ReceivedAtUtc = testTxDate,
             SubTotal = 1_000_000m,      // 100 * 10.000 đ
             DiscountAmount = 0m,
-            VatAmount = 0m,
             GrandTotal = 1_000_000m,
-            PaymentMethod = "AP",
+            PaidAmount = 0m,
+            PaymentMethod = null,
             CreatedAt = testTxDate,
             Lines = new List<GoodsReceiptDetail>
             {
@@ -209,12 +209,10 @@ public class EndToEndBusinessFlowIntegrationTests
                     ProductId = prodAId,
                     UnitName = "Chai",
                     ConversionRate = 1m,
-                    DeliveredQty = 100,
-                    AcceptedQty = 100,
+                    ReceivedQty = 100,
                     UnitPrice = 10_000m,
                     LineAmount = 1_000_000m,
                     PurchaseUnitCost = 10_000m,
-                    QualityStatus = "ACCEPTED",
                     CreatedAt = testTxDate
                 }
             }

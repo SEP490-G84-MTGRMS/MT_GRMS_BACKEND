@@ -22,18 +22,9 @@ public interface ISupplierService
     Task<SupplierDetailDto> UpdateVatAsync(Guid id, UpdateSupplierVatCommand command, CancellationToken cancellationToken = default);
     /// <summary>Kiểm tra quyền và trạng thái hợp lệ trước khi đổi trạng thái hoạt động của NCC.</summary>
     Task<SupplierDetailDto> UpdateStatusAsync(Guid id, UpdateSupplierStatusRequest request, CancellationToken cancellationToken = default);
-    /// <summary>Chỉ cho Owner/Admin xóa mềm nhà cung cấp chưa có lịch sử giao dịch công nợ.</summary>
+    /// <summary>Chỉ cho Owner/Admin xóa mềm nhà cung cấp chưa có lịch sử giao dịch.</summary>
     Task DeleteSupplierAsync(Guid id, CancellationToken cancellationToken = default);
-
-    /// <summary>Lấy sổ công nợ theo thời gian, loại chứng từ và phân trang; bổ sung tên người tạo nếu có.</summary>
-    Task<PagedResult<SupplierAPLedgerDto>> GetAPLedgerAsync(Guid supplierId, DateTime? fromDate, DateTime? toDate, int pageIndex = 1, int pageSize = 20, CancellationToken cancellationToken = default, APDocType? docType = null);
-    /// <summary>Kiểm tra quyền, chống ghi trùng và trả vượt nợ; lưu lịch sử, ghi sổ quỹ khi cần và gửi email sau giao dịch.</summary>
-    Task<SupplierAPLedgerDto> RecordAPTransactionAsync(RecordAPTransactionCommand command, CancellationToken cancellationToken = default);
-    /// <summary>Tính tổng dư nợ và tuổi nợ từ lịch sử; không ghi số dư trở lại bảng Suppliers.</summary>
-    Task<SupplierApSummaryDto> GetApSummaryAsync(Guid supplierId, CancellationToken cancellationToken = default);
 
     /// <summary>Lấy gợi ý tìm kiếm theo từ khóa; kết quả gồm các nhóm được repository hỗ trợ.</summary>
     Task<SupplierSearchSuggestionsDto> GetSearchSuggestionsAsync(string query, int limit = 10, CancellationToken cancellationToken = default);
-    /// <summary>Kiểm tra quyền xem rồi lấy lịch sử nhập hàng; nhân viên chỉ xem chi nhánh được phân quyền.</summary>
-    Task<PagedResult<SupplierTransactionDto>> GetTransactionsAsync(Guid supplierId, int pageIndex = 1, int pageSize = 20, CancellationToken cancellationToken = default);
 }

@@ -8,6 +8,7 @@ using MT_GRMS.Domain.Entities.Identity;
 using MT_GRMS.Domain.Entities.Inventory;
 using MT_GRMS.Domain.Entities.SaaS;
 using MT_GRMS.Domain.Entities.Sales;
+using MT_GRMS.Domain.Entities.GoodsReceipts;
 using MT_GRMS.Domain.Entities.Supplier;
 using MT_GRMS.Domain.Enums;
 using System.Text.Json;
@@ -48,7 +49,6 @@ public static class DbInitializer
         await ExecuteSqlSafeAsync(context, Migrations.AddTaxFilingConfirmations.UpSql, logger);
         await context.Database.ExecuteSqlRawAsync(Migrations.AddBranchConversionRulesAndNotifications.UpSql);
         await context.Database.ExecuteSqlRawAsync(Migrations.ScheduleFefoDiscounts.UpSql);
-        await context.Database.ExecuteSqlRawAsync(Migrations.RemoveGoodsReceiptFreight.UpSql);
         await EnsureBranchProductsSchemaAsync(context, logger);
         await context.Database.ExecuteSqlRawAsync(@"DROP TABLE IF EXISTS ""TenantMedia"";");
         await context.Database.ExecuteSqlRawAsync(@"DROP TABLE IF EXISTS ""MasterProductUnits""; DROP TABLE IF EXISTS ""MasterProducts"";");
@@ -710,11 +710,6 @@ CREATE UNIQUE INDEX IF NOT EXISTS ""IX_OutboxMessages_TenantId_IdempotencyKey""
 
         try
         {
-            // Bắt buộc: ADD IF NOT EXISTS không sửa cột nullable đã tồn tại trên DB cũ.
-            // Không dùng ExecuteSqlSafeAsync ở đây: lỗi chuẩn hóa phải dừng khởi động.
-            if (context.Database.IsNpgsql())
-                await context.Database.ExecuteSqlRawAsync(Migrations.NormalizeTaxPolicyJson.UpSql.Replace("{", "{{").Replace("}", "}}"));
-
             // 1. Bổ sung các cột Status, RevisionNumber, SupersededSnapshotId, RectificationReason nếu chưa có
             await ExecuteSqlSafeAsync(context, @"
                 ALTER TABLE IF EXISTS ""HouseholdTaxSnapshots"" ADD COLUMN IF NOT EXISTS ""Status"" integer NOT NULL DEFAULT 1;
@@ -830,7 +825,6 @@ ON ""HouseholdTaxSnapshots"" (
         await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""OrderDetails"" ADD COLUMN IF NOT EXISTS ""UnitName"" character varying(50);", logger);
 
         await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""OrderDetails"" DROP COLUMN IF EXISTS ""VatDiscountAmount"";", logger);
-        await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""GoodsReceipts"" DROP COLUMN IF EXISTS ""AttachmentUrlsJson"";", logger);
         await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""FinanceAccounts"" DROP COLUMN IF EXISTS ""ManagerUserId"";", logger);
         await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""WalletTransactions"" DROP COLUMN IF EXISTS ""TopupDetails"";", logger);
         await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""OutboxMessages"" DROP COLUMN IF EXISTS ""LockedUntilUtc"";", logger);
@@ -1434,7 +1428,6 @@ ON ""HouseholdTaxSnapshots"" (
                     await context.Database.ExecuteSqlRawAsync(Migrations.AddExpenseVoucherDueDate.UpSql);
                     await context.Database.ExecuteSqlRawAsync(Migrations.AddTaxFilingConfirmations.UpSql);
                     await context.Database.ExecuteSqlRawAsync(Migrations.AddBranchConversionRulesAndNotifications.UpSql);
-                    await context.Database.ExecuteSqlRawAsync(Migrations.RemoveGoodsReceiptFreight.UpSql);
                     await context.Database.ExecuteSqlRawAsync(Migrations.ScheduleFefoDiscounts.UpSql);
         await context.Database.ExecuteSqlRawAsync(@"DROP TABLE IF EXISTS ""TenantMedia"";");
         await context.Database.ExecuteSqlRawAsync(@"DROP TABLE IF EXISTS ""MasterProductUnits""; DROP TABLE IF EXISTS ""MasterProducts"";");
@@ -2221,6 +2214,8 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
                 var isCompleted = status == "COMPLETED";
                 var receiptTime = now.AddDays(dayOffset);
                 var lineAmount = qty * cartonCost;
+                var baseUnitCost = Math.Round(cartonCost / carton.ConversionRate, 4);
+                var paidAmount = isCompleted && i == 0 ? lineAmount : 0m;
                 var code = $"GRN-DEMO-{i + 1}-{status}";
                 var receipt = new GoodsReceipt
                 {
@@ -2228,16 +2223,12 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
                     Code = code,
                     BranchId = branch.Id,
                     SupplierId = i == 0 ? supplierA.Id : supplierB.Id,
-                    ReceiverUserId = receiverIds[i],
                     Status = status,
-                    ReceivedAtUtc = receiptTime,
                     CreatedAt = receiptTime,
-                    ConfirmedAtUtc = isCompleted ? receiptTime : null,
-                    ConfirmedByUserId = isCompleted ? receiverIds[i] : null,
                     SubTotal = lineAmount,
                     GrandTotal = lineAmount,
-                    PaymentMethod = i == 0 ? "CASH" : "AP",
-                    CreateApOnConfirm = true,
+                    PaidAmount = paidAmount,
+                    PaymentMethod = paidAmount > 0m ? "CASH" : null,
                     Note = isCompleted ? "Nhập trực tiếp đầu kỳ từ NCC" : "Phiếu nháp kiểm hàng buổi chiều"
                 };
                 var line = new GoodsReceiptDetail
@@ -2248,13 +2239,11 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
                     UnitId = carton.Id,
                     UnitName = carton.UnitName,
                     ConversionRate = carton.ConversionRate,
-                    DeliveredQty = qty,
-                    AcceptedQty = qty,
+                    ReceivedQty = qty,
                     UnitPrice = cartonCost,
                     LineAmount = lineAmount,
-                    PurchaseUnitCost = cartonCost,
+                    PurchaseUnitCost = baseUnitCost,
                     BatchCode = $"LOT-{code}",
-                    ManufactureDate = receiptTime.Date.AddDays(-5),
                     ExpiryDate = receiptTime.Date.AddDays(isCompleted ? 45 : 60),
                     CreatedAt = receiptTime
                 };
@@ -2267,18 +2256,17 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
                         SupplierId = receipt.SupplierId,
                         ProductId = milk.Id,
                         BatchCode = line.BatchCode,
-                        ManufactureDate = line.ManufactureDate,
                         ExpiryDate = line.ExpiryDate,
                         QuantityOnHand = qty * carton.ConversionRate,
-                        LandedCostPerUnit = Math.Round(cartonCost / carton.ConversionRate, 4),
+                        LandedCostPerUnit = baseUnitCost,
                         CreatedAt = receiptTime
                     };
                     db.BranchStocks.Add(stock);
                     line.BranchStockId = stock.Id;
 
-                    if (receipt.PaymentMethod == "AP")
+                    if (receipt.GrandTotal > receipt.PaidAmount)
                     {
-                        supplierBDebt += lineAmount;
+                        supplierBDebt += receipt.GrandTotal - receipt.PaidAmount;
                         db.SupplierDebtHistories.Add(new SupplierDebtHistory
                         {
                             TenantId = tenantId,

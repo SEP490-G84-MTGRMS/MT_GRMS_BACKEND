@@ -7,7 +7,6 @@ using MT_GRMS.Application.Admin.Dtos;
 using MT_GRMS.Application.AiPipeline.Dtos;
 using MT_GRMS.Application.Branches.Dtos;
 using MT_GRMS.Application.Debt.Dtos;
-using MT_GRMS.Application.GoodsReceipts.Dtos;
 using MT_GRMS.Application.HR.Payslips.Dtos;
 using MT_GRMS.Application.Inventory.Dtos;
 using MT_GRMS.Application.PosOrders.Dtos;
@@ -211,18 +210,6 @@ public class DomainAndDependencyInjectionTests
 
         var ownerUnsettled = new OwnerUnsettledSummaryResponse(5, 2500000m, 1500000m, 4000000m, DateTime.UtcNow, DateTime.UtcNow);
         Assert.NotNull(ownerUnsettled.ToString());
-
-        var grnBatch = new GoodsReceiptBatchLineDto
-        {
-            Id = Guid.NewGuid(),
-            BatchCode = "B01",
-            ManufactureDate = DateTime.UtcNow,
-            ExpiryDate = DateTime.UtcNow.AddDays(30),
-            AcceptedQty = 10m
-        };
-        Assert.NotNull(grnBatch.ToString());
-        Assert.True(grnBatch.DaysToExpiry >= 0);
-        Assert.True(grnBatch.IsNearExpiry);
 
         var invoiceSummary = new CustomerInvoiceSummaryResponse("INV01", "2026-11-16", 5000000m, "PAID");
         Assert.NotNull(invoiceSummary.ToString());

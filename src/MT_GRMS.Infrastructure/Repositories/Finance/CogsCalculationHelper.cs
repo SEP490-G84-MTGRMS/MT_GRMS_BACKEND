@@ -3,6 +3,7 @@ using System.Text.RegularExpressions;
 using MT_GRMS.Application.PosOrders.Dtos;
 using MT_GRMS.Domain.Entities.Catalog;
 using MT_GRMS.Domain.Entities.Sales;
+using MT_GRMS.Domain.Entities.GoodsReceipts;
 using MT_GRMS.Domain.Entities.Supplier;
 
 namespace MT_GRMS.Infrastructure.Repositories;
@@ -73,9 +74,7 @@ internal static class CogsCalculationHelper
     /// </summary>
     public static decimal GetReceiptLineQuantity(GoodsReceiptDetail line)
     {
-        return line.AcceptedQty > 0m
-            ? line.AcceptedQty
-            : line.DeliveredQty;
+        return line.ReceivedQty;
     }
 
     /// <summary>
@@ -102,14 +101,28 @@ internal static class CogsCalculationHelper
     }
 
     /// <summary>
-    /// Calculates the actual landed purchase cost of a goods receipt line for a direct-tax
-    /// household business: LineAmount - DiscountAllocated + VatAllocated.
+    /// Calculates the actual landed purchase cost of a goods receipt line in base units:
+    /// prefers PurchaseUnitCost (base-unit cost) * base quantity when populated.
     /// </summary>
     public static decimal CalculateNetReceiptLineCost(GoodsReceiptDetail line)
     {
+        var baseQty = CalculateReceiptBaseQuantity(line);
+        if (line.PurchaseUnitCost > 0m && baseQty > 0m)
+        {
+            return Math.Max(0m, line.PurchaseUnitCost * baseQty);
+        }
+
         var qty = GetReceiptLineQuantity(line);
-        var grossLineAmt = line.LineAmount > 0m ? line.LineAmount : (line.UnitPrice * qty);
-        return Math.Max(0m, grossLineAmt - line.DiscountAllocated + line.VatAllocated);
+        var grossLineAmt = line.LineAmount > 0m
+            ? line.LineAmount
+            : Math.Max(0m, (line.UnitPrice * qty) - line.DiscountAmount);
+        if (line.GoodsReceipt is { SubTotal: > 0m } gr && (gr.DiscountAmount != 0m || gr.SupplierExpenseAmount != 0m))
+        {
+            var ratio = grossLineAmt / gr.SubTotal;
+            return Math.Max(0m, grossLineAmt - (gr.DiscountAmount * ratio) + (gr.SupplierExpenseAmount * ratio));
+        }
+
+        return Math.Max(0m, grossLineAmt);
     }
 
     /// <summary>
