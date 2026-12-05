@@ -23,11 +23,6 @@ public class CreateGoodsReceiptLineRequestValidator : AbstractValidator<CreateGo
             .LessThanOrEqualTo(x => x.ReceivedQty * x.UnitPrice)
             .WithMessage("Giảm giá dòng hàng không được lớn hơn thành tiền trước giảm giá.");
 
-        RuleFor(x => x.ExpiryDate)
-            .GreaterThanOrEqualTo(x => x.ManufactureDate!.Value)
-            .When(x => x.ManufactureDate.HasValue && x.ExpiryDate.HasValue)
-            .WithMessage("Ngày sản xuất không được lớn hơn hạn sử dụng.");
-
         RuleFor(x => x.BatchCode)
             .MaximumLength(100).WithMessage("Mã lô hàng tối đa 100 ký tự.")
             .When(x => !string.IsNullOrWhiteSpace(x.BatchCode));

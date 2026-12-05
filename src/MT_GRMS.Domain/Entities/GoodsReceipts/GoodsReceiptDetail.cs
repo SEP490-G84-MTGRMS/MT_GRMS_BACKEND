@@ -63,9 +63,6 @@ public class GoodsReceiptDetail : ITenantEntity
     [MaxLength(100)]
     public string? BatchCode { get; set; }
 
-    /// <summary>Ngày sản xuất của lô hàng (nếu có).</summary>
-    public DateTime? ManufactureDate { get; set; }
-
     /// <summary>Hạn sử dụng của lô hàng (bắt buộc nếu sản phẩm quản lý theo lô FEFO).</summary>
     public DateTime? ExpiryDate { get; set; }
 

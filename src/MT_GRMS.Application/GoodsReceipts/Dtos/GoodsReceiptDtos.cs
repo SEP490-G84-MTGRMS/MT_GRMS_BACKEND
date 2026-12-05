@@ -65,9 +65,6 @@ public class CreateGoodsReceiptLineRequest
     /// <summary>Mã lô hàng (nếu quản lý theo lô / FEFO).</summary>
     public string? BatchCode { get; set; }
 
-    /// <summary>Ngày sản xuất.</summary>
-    public DateTime? ManufactureDate { get; set; }
-
     /// <summary>Hạn sử dụng.</summary>
     public DateTime? ExpiryDate { get; set; }
 
@@ -179,7 +176,6 @@ public class GoodsReceiptLineDto
     public decimal PurchaseUnitCost { get; set; }
 
     public string? BatchCode { get; set; }
-    public DateTime? ManufactureDate { get; set; }
     public DateTime? ExpiryDate { get; set; }
     public Guid? BranchStockId { get; set; }
     public string? Note { get; set; }

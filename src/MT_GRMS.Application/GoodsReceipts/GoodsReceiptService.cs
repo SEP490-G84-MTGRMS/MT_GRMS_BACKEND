@@ -321,7 +321,6 @@ public class GoodsReceiptService : IGoodsReceiptService
                 ProductId = item.Detail.ProductId,
                 SupplierId = receipt.SupplierId,
                 BatchCode = item.Detail.BatchCode,
-                ManufactureDate = item.Detail.ManufactureDate,
                 ExpiryDate = item.Detail.ExpiryDate,
                 QuantityOnHand = item.BaseQty,
                 LandedCostPerUnit = Math.Round(item.Detail.PurchaseUnitCost, 2, MidpointRounding.AwayFromZero),
@@ -564,7 +563,6 @@ public class GoodsReceiptService : IGoodsReceiptService
         UnitPrice = line.UnitPrice,
         DiscountAmount = line.DiscountAmount,
         BatchCode = line.BatchCode,
-        ManufactureDate = line.ManufactureDate,
         ExpiryDate = line.ExpiryDate,
         Note = line.Note
     };
@@ -593,23 +591,23 @@ public class GoodsReceiptService : IGoodsReceiptService
         GoodsReceipt receipt, APDocType docType, string docNo, string description,
         decimal amount, int direction, decimal balanceAfter, string? paymentMethod,
         string actorName, DateTime nowUtc) => new()
-    {
-        TenantId = _tenantContext.CurrentTenantId,
-        SupplierId = receipt.SupplierId,
-        BranchId = receipt.BranchId,
-        GoodsReceiptId = receipt.Id,
-        TransactionDate = nowUtc,
-        DocType = docType,
-        DocNo = docNo,
-        Description = description,
-        Amount = amount,
-        Direction = direction,
-        BalanceAfter = balanceAfter,
-        PaymentMethod = paymentMethod,
-        CreatedBy = ResolveCurrentUserId(),
-        CreatedByName = actorName,
-        CreatedAt = nowUtc
-    };
+        {
+            TenantId = _tenantContext.CurrentTenantId,
+            SupplierId = receipt.SupplierId,
+            BranchId = receipt.BranchId,
+            GoodsReceiptId = receipt.Id,
+            TransactionDate = nowUtc,
+            DocType = docType,
+            DocNo = docNo,
+            Description = description,
+            Amount = amount,
+            Direction = direction,
+            BalanceAfter = balanceAfter,
+            PaymentMethod = paymentMethod,
+            CreatedBy = ResolveCurrentUserId(),
+            CreatedByName = actorName,
+            CreatedAt = nowUtc
+        };
 
     private async Task<Dictionary<Guid, string>> LoadTenantUserDisplayNamesAsync(
         IReadOnlyCollection<GoodsReceipt> receipts,
@@ -681,7 +679,6 @@ public class GoodsReceiptService : IGoodsReceiptService
             LineAmount = l.LineAmount,
             PurchaseUnitCost = l.PurchaseUnitCost,
             BatchCode = l.BatchCode,
-            ManufactureDate = l.ManufactureDate,
             ExpiryDate = l.ExpiryDate,
             BranchStockId = l.BranchStockId,
             Note = l.Note

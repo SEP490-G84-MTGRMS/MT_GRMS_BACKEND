@@ -2244,7 +2244,6 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
                     LineAmount = lineAmount,
                     PurchaseUnitCost = baseUnitCost,
                     BatchCode = $"LOT-{code}",
-                    ManufactureDate = receiptTime.Date.AddDays(-5),
                     ExpiryDate = receiptTime.Date.AddDays(isCompleted ? 45 : 60),
                     CreatedAt = receiptTime
                 };
@@ -2257,7 +2256,6 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
                         SupplierId = receipt.SupplierId,
                         ProductId = milk.Id,
                         BatchCode = line.BatchCode,
-                        ManufactureDate = line.ManufactureDate,
                         ExpiryDate = line.ExpiryDate,
                         QuantityOnHand = qty * carton.ConversionRate,
                         LandedCostPerUnit = baseUnitCost,

@@ -55,7 +55,6 @@ public static class GoodsReceiptCostCalculator
                 DiscountAmount = line.DiscountAmount,
                 LineAmount = lineAmount,
                 BatchCode = string.IsNullOrWhiteSpace(line.BatchCode) ? null : line.BatchCode.Trim(),
-                ManufactureDate = line.ManufactureDate,
                 ExpiryDate = line.ExpiryDate,
                 Note = string.IsNullOrWhiteSpace(line.Note) ? null : line.Note.Trim()
             };
