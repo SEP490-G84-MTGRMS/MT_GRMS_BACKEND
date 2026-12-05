@@ -49,6 +49,7 @@ public static class DbInitializer
         await context.Database.ExecuteSqlRawAsync(Migrations.AddBranchConversionRulesAndNotifications.UpSql);
         await context.Database.ExecuteSqlRawAsync(Migrations.ScheduleFefoDiscounts.UpSql);
         await context.Database.ExecuteSqlRawAsync(Migrations.RemoveGoodsReceiptFreight.UpSql);
+        await context.Database.ExecuteSqlRawAsync(Migrations.SimplifyBranchStockSchema.UpSql);
         await EnsureBranchProductsSchemaAsync(context, logger);
         await context.Database.ExecuteSqlRawAsync(@"DROP TABLE IF EXISTS ""TenantMedia"";");
         await context.Database.ExecuteSqlRawAsync(@"DROP TABLE IF EXISTS ""MasterProductUnits""; DROP TABLE IF EXISTS ""MasterProducts"";");
@@ -388,8 +389,6 @@ CREATE UNIQUE INDEX IF NOT EXISTS ""IX_OutboxMessages_TenantId_IdempotencyKey""
         try
         {
             await context.Database.ExecuteSqlRawAsync(@"
-                ALTER TABLE ""BranchStocks"" ADD COLUMN IF NOT EXISTS ""QuantityQuarantined"" numeric(18,3) NOT NULL DEFAULT 0.000;
-
                 CREATE TABLE IF NOT EXISTS ""Stocktakes"" (
                     ""Id"" uuid NOT NULL PRIMARY KEY,
                     ""TenantId"" character varying(50) NOT NULL,
@@ -1436,6 +1435,7 @@ ON ""HouseholdTaxSnapshots"" (
                     await context.Database.ExecuteSqlRawAsync(Migrations.AddBranchConversionRulesAndNotifications.UpSql);
                     await context.Database.ExecuteSqlRawAsync(Migrations.RemoveGoodsReceiptFreight.UpSql);
                     await context.Database.ExecuteSqlRawAsync(Migrations.ScheduleFefoDiscounts.UpSql);
+                    await context.Database.ExecuteSqlRawAsync(Migrations.SimplifyBranchStockSchema.UpSql);
         await context.Database.ExecuteSqlRawAsync(@"DROP TABLE IF EXISTS ""TenantMedia"";");
         await context.Database.ExecuteSqlRawAsync(@"DROP TABLE IF EXISTS ""MasterProductUnits""; DROP TABLE IF EXISTS ""MasterProducts"";");
         await context.Database.ExecuteSqlRawAsync(@"
@@ -2260,17 +2260,19 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
                 };
                 if (isCompleted)
                 {
+                    var stockId = Domain.Common.Uuid7.NewGuid();
+                    var (normExpiry, normBatchCode) = Application.Inventory.BranchStockAvailability.ResolveLotIdentity(true, line.ExpiryDate, stockId);
+                    line.BatchCode = normBatchCode;
+                    line.ExpiryDate = normExpiry;
                     var stock = new BranchStock
                     {
+                        Id = stockId,
                         TenantId = tenantId,
                         BranchId = branch.Id,
-                        SupplierId = receipt.SupplierId,
                         ProductId = milk.Id,
-                        BatchCode = line.BatchCode,
-                        ManufactureDate = line.ManufactureDate,
-                        ExpiryDate = line.ExpiryDate,
+                        BatchCode = normBatchCode,
+                        ExpiryDate = normExpiry,
                         QuantityOnHand = qty * carton.ConversionRate,
-                        LandedCostPerUnit = Math.Round(cartonCost / carton.ConversionRate, 4),
                         CreatedAt = receiptTime
                     };
                     db.BranchStocks.Add(stock);
@@ -2341,17 +2343,17 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
 
             foreach (var branch in branches)
             {
+                var rawStockId = Domain.Common.Uuid7.NewGuid();
+                var (rawExpiry, rawBatchCode) = Application.Inventory.BranchStockAvailability.ResolveLotIdentity(true, now.AddDays(90), rawStockId);
                 db.BranchStocks.Add(new BranchStock
                 {
+                    Id = rawStockId,
                     TenantId = tenantId,
                     BranchId = branch.Id,
-                    SupplierId = supplierC.Id,
                     ProductId = rawProd.Id,
-                    BatchCode = $"LOT-{rCode}-01",
-                    ManufactureDate = now.AddDays(-10),
-                    ExpiryDate = now.AddDays(90),
+                    BatchCode = rawBatchCode,
+                    ExpiryDate = rawExpiry,
                     QuantityOnHand = rQty,
-                    LandedCostPerUnit = rCost,
                     CreatedAt = now.AddDays(-10)
                 });
             }
@@ -2401,13 +2403,17 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
 
             foreach (var branch in branches)
             {
+                var mfgStockId = Domain.Common.Uuid7.NewGuid();
+                var (_, mfgBatchCode) = Application.Inventory.BranchStockAvailability.ResolveLotIdentity(false, null, mfgStockId);
                 db.BranchStocks.Add(new BranchStock
                 {
+                    Id = mfgStockId,
                     TenantId = tenantId,
                     BranchId = branch.Id,
                     ProductId = mfgProd.Id,
+                    BatchCode = mfgBatchCode,
+                    ExpiryDate = null,
                     QuantityOnHand = spec.InitStock,
-                    LandedCostPerUnit = bomCost,
                     CreatedAt = now.AddDays(-1)
                 });
             }
@@ -2630,9 +2636,18 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
             db.Products.Add(product);
             foreach (var branch in branches)
             {
-                db.BranchStocks.Add(new BranchStock { TenantId = tenantId, BranchId = branch.Id, ProductId = product.Id,
-                    BatchCode = "DEMO-" + product.ProductCode, QuantityOnHand = stock, LandedCostPerUnit = cost,
-                    ManufactureDate = now.AddDays(-15), ExpiryDate = now.AddDays(name.StartsWith("Sữa") ? 5 : 180) });
+                var demoStockId = Domain.Common.Uuid7.NewGuid();
+                var (demoExpiry, demoBatchCode) = Application.Inventory.BranchStockAvailability.ResolveLotIdentity(true, now.AddDays(name.StartsWith("Sữa") ? 5 : 180), demoStockId);
+                db.BranchStocks.Add(new BranchStock
+                {
+                    Id = demoStockId,
+                    TenantId = tenantId,
+                    BranchId = branch.Id,
+                    ProductId = product.Id,
+                    BatchCode = demoBatchCode,
+                    ExpiryDate = demoExpiry,
+                    QuantityOnHand = stock
+                });
             }
         }
         var supplier = new Supplier { TenantId = tenantId, Code = "DM-" + tag + "-NCC", Name = "Nhà phân phối Demo Việt", Phone = "0902000000" };

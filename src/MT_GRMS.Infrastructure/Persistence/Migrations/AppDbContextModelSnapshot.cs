@@ -2720,8 +2720,9 @@ namespace MT_GRMS.Infrastructure.Persistence.Migrations
                         .HasColumnType("uuid");
 
                     b.Property<string>("BatchCode")
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
 
                     b.Property<Guid>("BranchId")
                         .HasColumnType("uuid");
@@ -2754,14 +2755,6 @@ namespace MT_GRMS.Infrastructure.Persistence.Migrations
                         .HasColumnType("boolean")
                         .HasDefaultValue(false);
 
-                    b.Property<decimal>("LandedCostPerUnit")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("decimal(18,2)")
-                        .HasDefaultValue(0.00m);
-
-                    b.Property<DateTime?>("ManufactureDate")
-                        .HasColumnType("timestamp without time zone");
-
                     b.Property<Guid>("ProductId")
                         .HasColumnType("uuid");
 
@@ -2770,38 +2763,11 @@ namespace MT_GRMS.Infrastructure.Persistence.Migrations
                         .HasColumnType("decimal(18,3)")
                         .HasDefaultValue(0.000m);
 
-                    b.Property<decimal>("QuantityQuarantined")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("decimal(18,3)")
-                        .HasDefaultValue(0.000m);
-
-                    b.Property<decimal>("QuantityReserved")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("decimal(18,3)")
-                        .HasDefaultValue(0.000m);
-
-                    b.Property<decimal?>("RetailPrice")
-                        .HasColumnType("decimal(18,2)");
-
                     b.Property<int>("RowVersion")
                         .IsConcurrencyToken()
                         .ValueGeneratedOnAdd()
                         .HasColumnType("integer")
                         .HasDefaultValue(1);
-
-                    b.Property<string>("ShelfLocation")
-                        .HasMaxLength(50)
-                        .HasColumnType("character varying(50)");
-
-                    b.Property<string>("Status")
-                        .IsRequired()
-                        .ValueGeneratedOnAdd()
-                        .HasMaxLength(20)
-                        .HasColumnType("character varying(20)")
-                        .HasDefaultValue("Active");
-
-                    b.Property<Guid?>("SupplierId")
-                        .HasColumnType("uuid");
 
                     b.Property<string>("TenantId")
                         .IsRequired()
@@ -2811,22 +2777,27 @@ namespace MT_GRMS.Infrastructure.Persistence.Migrations
                     b.Property<DateTime?>("UpdatedAt")
                         .HasColumnType("timestamp without time zone");
 
-                    b.Property<string>("ZoneArea")
-                        .HasMaxLength(50)
-                        .HasColumnType("character varying(50)");
-
                     b.HasKey("Id");
 
                     b.HasIndex("BranchId");
 
                     b.HasIndex("ProductId");
 
-                    b.HasIndex("SupplierId");
+                    b.HasIndex("TenantId", "BranchId", "BatchCode")
+                        .HasDatabaseName("IX_BranchStocks_BatchCode");
 
-                    b.HasIndex("TenantId", "BranchId", "ProductId", "SupplierId", "BatchCode", "ExpiryDate")
-                        .IsUnique();
+                    b.HasIndex("TenantId", "BranchId", "ProductId", "ExpiryDate")
+                        .IsUnique()
+                        .HasDatabaseName("UX_BranchStocks_UniqueLot")
+                        .HasFilter("\"IsDeleted\" = false")
+                        .AreNullsDistinct(false);
 
-                    b.ToTable("BranchStocks", (string)null);
+                    b.ToTable("BranchStocks", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_BranchStocks_FefoDiscountPercent_Range", "\"FefoDiscountPercent\" >= 0 AND \"FefoDiscountPercent\" <= 90");
+
+                            t.HasCheckConstraint("CK_BranchStocks_QuantityOnHand_NonNegative", "\"QuantityOnHand\" >= 0");
+                        });
                 });
 
             modelBuilder.Entity("MT_GRMS.Domain.Entities.Inventory.Package", b =>
@@ -6962,16 +6933,9 @@ namespace MT_GRMS.Infrastructure.Persistence.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
 
-                    b.HasOne("MT_GRMS.Domain.Entities.Supplier.Supplier", "Supplier")
-                        .WithMany()
-                        .HasForeignKey("SupplierId")
-                        .OnDelete(DeleteBehavior.SetNull);
-
                     b.Navigation("Branch");
 
                     b.Navigation("Product");
-
-                    b.Navigation("Supplier");
                 });
 
             modelBuilder.Entity("MT_GRMS.Domain.Entities.Inventory.Package", b =>

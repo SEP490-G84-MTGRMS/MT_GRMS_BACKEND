@@ -503,13 +503,13 @@ public class GoodsReceiptService : IGoodsReceiptService
 
             if (hasBatches)
             {
-                if (string.IsNullOrWhiteSpace(line.BatchCode))
-                {
-                    throw new BusinessException("BATCH_CODE_REQUIRED", $"Sản phẩm '{productName}' quản lý theo lô nên bắt buộc nhập mã lô.");
-                }
                 if (!line.ExpiryDate.HasValue)
                 {
-                    throw new BusinessException("EXPIRY_DATE_REQUIRED", $"Sản phẩm '{productName}' (lô {line.BatchCode}) bắt buộc có Hạn sử dụng (HSD).");
+                    throw new BusinessException("EXPIRY_DATE_REQUIRED", $"Sản phẩm '{productName}' quản lý theo lô nên bắt buộc có Hạn sử dụng (HSD).");
+                }
+                if (string.IsNullOrWhiteSpace(line.BatchCode))
+                {
+                    line.BatchCode = line.ExpiryDate.Value.Date.ToString("yyyyMMdd");
                 }
             }
 
@@ -527,6 +527,8 @@ public class GoodsReceiptService : IGoodsReceiptService
         IReadOnlyDictionary<Guid, Product> productsById,
         CancellationToken cancellationToken)
     {
+        var productQtyTracker = new Dictionary<Guid, decimal>();
+
         foreach (var line in receipt.Lines.Where(l => l.AcceptedQty > 0))
         {
             var product = productsById.TryGetValue(line.ProductId, out var loadedProd)
@@ -534,74 +536,82 @@ public class GoodsReceiptService : IGoodsReceiptService
                 : line.Product ?? await _repository.GetProductByIdAsync(tenantId, line.ProductId, cancellationToken);
 
             var hasBatches = product?.HasBatches ?? false;
-            if (!hasBatches)
-            {
-                line.BatchCode = null;
-                line.ManufactureDate = null;
-                line.ExpiryDate = null;
-            }
-            else
-            {
-                line.BatchCode = string.IsNullOrWhiteSpace(line.BatchCode) ? null : line.BatchCode.Trim();
-            }
-
             var conversionRate = line.ConversionRate > 0 ? line.ConversionRate : 1m;
             var stockQtyDelta = Math.Round(line.AcceptedQty * conversionRate, 3);
             var purchaseCostPerStockUnit = conversionRate > 0
                 ? Math.Round(line.PurchaseUnitCost / conversionRate, 4)
                 : line.PurchaseUnitCost;
 
-            var stock = await _repository.GetBranchStockAsync(
+            if (!hasBatches)
+            {
+                line.ManufactureDate = null;
+                line.ExpiryDate = null;
+            }
+            else if (line.ExpiryDate.HasValue)
+            {
+                line.ExpiryDate = DateTime.SpecifyKind(line.ExpiryDate.Value.Date, DateTimeKind.Unspecified);
+            }
+
+            // Tính tồn hiện có của SP trước khi cộng dòng này để cập nhật giá vốn bình quân trên Product.CostPrice
+            if (product != null && !productQtyTracker.ContainsKey(product.Id))
+            {
+                productQtyTracker[product.Id] = Math.Max(0m, await _repository.GetTotalProductStockAsync(tenantId, product.Id, cancellationToken));
+            }
+
+            var isQuarantined = string.Equals(line.QualityStatus, "QUARANTINED", StringComparison.OrdinalIgnoreCase);
+
+            var stock = await _repository.GetBranchStockByExpiryAsync(
                 tenantId,
                 receipt.BranchId,
                 line.ProductId,
-                hasBatches ? line.BatchCode : null,
+                hasBatches ? line.ExpiryDate : null,
                 cancellationToken);
 
             if (stock != null)
             {
-                var prevQty = Math.Max(0, stock.QuantityOnHand);
-                var nextQty = prevQty + stockQtyDelta;
-                stock.LandedCostPerUnit = nextQty > 0
-                    ? Math.Round(((prevQty * stock.LandedCostPerUnit) + (stockQtyDelta * purchaseCostPerStockUnit)) / nextQty, 4)
-                    : purchaseCostPerStockUnit;
-                stock.QuantityOnHand = nextQty;
-                if (hasBatches)
+                var (normExpiry, normBatchCode) = Inventory.BranchStockAvailability.ResolveLotIdentity(hasBatches, line.ExpiryDate, stock.Id);
+                stock.ExpiryDate = normExpiry;
+                stock.BatchCode = normBatchCode;
+                if (!isQuarantined)
                 {
-                    if (line.ExpiryDate.HasValue) stock.ExpiryDate = line.ExpiryDate;
-                    if (line.ManufactureDate.HasValue) stock.ManufactureDate = line.ManufactureDate;
+                    stock.QuantityOnHand = Math.Max(0m, stock.QuantityOnHand) + stockQtyDelta;
                 }
-                stock.SupplierId = receipt.SupplierId;
                 stock.UpdatedAt = DateTime.UtcNow;
+                line.BatchCode = stock.BatchCode;
                 line.BranchStockId = stock.Id;
             }
             else
             {
+                var newStockId = Domain.Common.Uuid7.NewGuid();
+                var (normExpiry, normBatchCode) = Inventory.BranchStockAvailability.ResolveLotIdentity(hasBatches, line.ExpiryDate, newStockId);
                 var newStock = new BranchStock
                 {
-                    Id = Guid.NewGuid(),
+                    Id = newStockId,
                     TenantId = tenantId,
                     BranchId = receipt.BranchId,
                     ProductId = line.ProductId,
-                    SupplierId = receipt.SupplierId,
-                    BatchCode = hasBatches ? line.BatchCode : null,
-                    ManufactureDate = hasBatches ? line.ManufactureDate : null,
-                    ExpiryDate = hasBatches ? line.ExpiryDate : null,
-                    QuantityOnHand = stockQtyDelta,
-                    QuantityReserved = 0,
-                    LandedCostPerUnit = purchaseCostPerStockUnit,
+                    BatchCode = normBatchCode,
+                    ExpiryDate = normExpiry,
+                    QuantityOnHand = isQuarantined ? 0m : stockQtyDelta,
                     CreatedAt = DateTime.UtcNow
                 };
                 await _repository.AddBranchStockAsync(newStock, cancellationToken);
+                line.BatchCode = newStock.BatchCode;
                 line.BranchStockId = newStock.Id;
             }
 
             if (product != null)
             {
-                if (purchaseCostPerStockUnit > 0)
+                if (!isQuarantined && purchaseCostPerStockUnit > 0)
                 {
-                    product.CostPrice = Math.Round(purchaseCostPerStockUnit, 2);
+                    var prevTotalQty = productQtyTracker.GetValueOrDefault(product.Id, 0m);
+                    var prevCost = product.CostPrice ?? 0m;
+                    var nextTotalQty = prevTotalQty + stockQtyDelta;
+                    product.CostPrice = prevTotalQty > 0m && prevCost > 0m && nextTotalQty > 0m
+                        ? Math.Round(((prevTotalQty * prevCost) + (stockQtyDelta * purchaseCostPerStockUnit)) / nextTotalQty, 2, MidpointRounding.AwayFromZero)
+                        : Math.Round(purchaseCostPerStockUnit, 2, MidpointRounding.AwayFromZero);
                     product.UpdatedAt = DateTime.UtcNow;
+                    productQtyTracker[product.Id] = nextTotalQty;
                 }
                 await _repository.EnsureActiveBranchProductAsync(tenantId, receipt.BranchId, product, cancellationToken);
             }

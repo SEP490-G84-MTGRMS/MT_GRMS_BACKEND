@@ -166,6 +166,55 @@ public class GoodsReceiptRepository : IGoodsReceiptRepository
     public Task<decimal> GetActivePackageWeightAsync(string tenantId, Guid branchStockId, CancellationToken cancellationToken = default)
         => Task.FromResult(0m);
 
+    public async Task<BranchStock?> GetBranchStockByExpiryAsync(
+        string tenantId,
+        Guid branchId,
+        Guid productId,
+        DateTime? expiryDate,
+        CancellationToken cancellationToken = default)
+    {
+        if (!expiryDate.HasValue)
+        {
+            var localNonBatch = _context.BranchStocks.Local.FirstOrDefault(bs =>
+                bs.TenantId == tenantId &&
+                bs.BranchId == branchId &&
+                bs.ProductId == productId &&
+                !bs.ExpiryDate.HasValue &&
+                !bs.IsDeleted);
+            if (localNonBatch != null) return localNonBatch;
+
+            return await _context.BranchStocks
+                .Where(bs =>
+                    bs.TenantId == tenantId &&
+                    bs.BranchId == branchId &&
+                    bs.ProductId == productId &&
+                    bs.ExpiryDate == null &&
+                    !bs.IsDeleted)
+                .OrderBy(bs => bs.CreatedAt)
+                .FirstOrDefaultAsync(cancellationToken);
+        }
+
+        var targetDate = DateTime.SpecifyKind(expiryDate.Value.Date, DateTimeKind.Unspecified);
+        var nextDate = targetDate.AddDays(1);
+        var localBatch = _context.BranchStocks.Local.FirstOrDefault(bs =>
+            bs.TenantId == tenantId &&
+            bs.BranchId == branchId &&
+            bs.ProductId == productId &&
+            bs.ExpiryDate.HasValue &&
+            bs.ExpiryDate.Value.Date == targetDate &&
+            !bs.IsDeleted);
+        if (localBatch != null) return localBatch;
+
+        return await _context.BranchStocks
+            .FirstOrDefaultAsync(bs =>
+                bs.TenantId == tenantId &&
+                bs.BranchId == branchId &&
+                bs.ProductId == productId &&
+                bs.ExpiryDate >= targetDate &&
+                bs.ExpiryDate < nextDate &&
+                !bs.IsDeleted, cancellationToken);
+    }
+
     public async Task<BranchStock?> GetBranchStockAsync(
         string tenantId,
         Guid branchId,
@@ -175,23 +224,7 @@ public class GoodsReceiptRepository : IGoodsReceiptRepository
     {
         if (string.IsNullOrWhiteSpace(batchCode))
         {
-            var localNonBatch = _context.BranchStocks.Local.FirstOrDefault(bs =>
-                bs.TenantId == tenantId &&
-                bs.BranchId == branchId &&
-                bs.ProductId == productId &&
-                string.IsNullOrWhiteSpace(bs.BatchCode) &&
-                !bs.IsDeleted);
-            if (localNonBatch != null) return localNonBatch;
-
-            return await _context.BranchStocks
-                .Where(bs =>
-                    bs.TenantId == tenantId &&
-                    bs.BranchId == branchId &&
-                    bs.ProductId == productId &&
-                    !bs.IsDeleted)
-                .OrderBy(bs => string.IsNullOrWhiteSpace(bs.BatchCode) ? 0 : 1)
-                .ThenBy(bs => bs.CreatedAt)
-                .FirstOrDefaultAsync(cancellationToken);
+            return await GetBranchStockByExpiryAsync(tenantId, branchId, productId, null, cancellationToken);
         }
 
         var normalizedBatch = batchCode.Trim();

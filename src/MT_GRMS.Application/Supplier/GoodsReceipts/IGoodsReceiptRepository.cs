@@ -20,6 +20,8 @@ public interface IGoodsReceiptRepository
     Task<string> GenerateCodeAsync(string tenantId, CancellationToken cancellationToken = default);
     Task<Branch?> GetBranchByIdAsync(string tenantId, Guid branchId, CancellationToken cancellationToken = default);
     Task<BranchStock?> GetBranchStockAsync(string tenantId, Guid branchId, Guid productId, string? batchCode, CancellationToken cancellationToken = default);
+    Task<BranchStock?> GetBranchStockByExpiryAsync(string tenantId, Guid branchId, Guid productId, DateTime? expiryDate, CancellationToken cancellationToken = default)
+        => GetBranchStockAsync(tenantId, branchId, productId, expiryDate.HasValue ? expiryDate.Value.Date.ToString("yyyyMMdd") : null, cancellationToken);
     async Task<BranchStock?> GetBranchStockByIdAsync(string tenantId, Guid branchId, Guid productId, Guid branchStockId, CancellationToken cancellationToken = default)
     {
         var stock = await GetBranchStockAsync(tenantId, branchId, productId, null, cancellationToken);
