@@ -30,7 +30,7 @@ public class ShiftConfigsController : BaseApiController
         [FromQuery] ShiftConfigQueryFilter filter,
         CancellationToken cancellationToken)
     {
-        var result = await _shiftConfigService.GetShiftConfigsPagedAsync(filter, cancellationToken);
+        PagedResult<ShiftConfigResponse> result = await _shiftConfigService.GetShiftConfigsPagedAsync(filter, cancellationToken);
         return Ok(ApiResponse<PagedResult<ShiftConfigResponse>>.Ok(result));
     }
 
@@ -44,7 +44,7 @@ public class ShiftConfigsController : BaseApiController
     {
         try
         {
-            var result = await _shiftConfigService.GetShiftConfigByIdAsync(id, cancellationToken);
+            ShiftConfigResponse result = await _shiftConfigService.GetShiftConfigByIdAsync(id, cancellationToken);
             return Ok(ApiResponse<ShiftConfigResponse>.Ok(result));
         }
         catch (NotFoundException ex)
@@ -64,7 +64,7 @@ public class ShiftConfigsController : BaseApiController
     {
         try
         {
-            var result = await _shiftConfigService.CreateShiftConfigAsync(request, cancellationToken);
+            ShiftConfigResponse result = await _shiftConfigService.CreateShiftConfigAsync(request, cancellationToken);
             return CreatedAtAction(nameof(GetById), new { id = result.Id }, ApiResponse<ShiftConfigResponse>.Ok(result));
         }
         catch (BusinessException ex) when (ex.ErrorCode == "DUPLICATE_SHIFT_CODE")
@@ -89,7 +89,7 @@ public class ShiftConfigsController : BaseApiController
     {
         try
         {
-            var result = await _shiftConfigService.UpdateShiftConfigAsync(id, request, cancellationToken);
+            ShiftConfigResponse result = await _shiftConfigService.UpdateShiftConfigAsync(id, request, cancellationToken);
             return Ok(ApiResponse<ShiftConfigResponse>.Ok(result));
         }
         catch (NotFoundException ex)
@@ -114,7 +114,7 @@ public class ShiftConfigsController : BaseApiController
     {
         try
         {
-            var result = await _shiftConfigService.UpdateShiftConfigStatusAsync(id, request, cancellationToken);
+            ShiftConfigResponse result = await _shiftConfigService.UpdateShiftConfigStatusAsync(id, request, cancellationToken);
             return Ok(ApiResponse<ShiftConfigResponse>.Ok(result));
         }
         catch (NotFoundException ex)

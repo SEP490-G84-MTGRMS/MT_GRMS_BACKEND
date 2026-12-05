@@ -37,7 +37,7 @@ public class EmployeesController : BaseApiController
         [FromQuery] EmployeeQueryFilter filter,
         CancellationToken cancellationToken)
     {
-        var result = await _employeeService.GetEmployeesPagedAsync(filter, cancellationToken);
+        PagedResult<EmployeeSummaryDto> result = await _employeeService.GetEmployeesPagedAsync(filter, cancellationToken);
         return Ok(ApiResponse<PagedResult<EmployeeSummaryDto>>.Ok(result));
     }
 
@@ -48,13 +48,13 @@ public class EmployeesController : BaseApiController
     [HttpGet("me")]
     public async Task<IActionResult> GetMyProfile(CancellationToken cancellationToken)
     {
-        var currentUserId = GetCurrentUserId();
+        string? currentUserId = GetCurrentUserId();
         if (string.IsNullOrWhiteSpace(currentUserId))
         {
             return Unauthorized(ApiResponse<object>.Fail("UNAUTHORIZED", "Không xác định được danh tính người dùng hiện tại."));
         }
 
-        var profile = await _employeeService.GetEmployeeByUserIdAsync(currentUserId, cancellationToken);
+        EmployeeResponse? profile = await _employeeService.GetEmployeeByUserIdAsync(currentUserId, cancellationToken);
         if (profile == null)
         {
             return NotFound(ApiResponse<object>.Fail("NOT_FOUND", "Không tìm thấy hồ sơ nhân viên liên kết với tài khoản này."));
@@ -75,17 +75,24 @@ public class EmployeesController : BaseApiController
     {
         try
         {
-            var result = await _employeeService.GetEmployeeByIdAsync(id, cancellationToken);
+            EmployeeResponse result = await _employeeService.GetEmployeeByIdAsync(id, cancellationToken);
 
-            var currentUserId = GetCurrentUserId();
-            var currentRole = User.FindFirst(ClaimTypes.Role)?.Value
-                           ?? User.FindFirst("role")?.Value
-                           ?? _tenantContext?.CurrentRole;
+            string? currentUserId = GetCurrentUserId();
+            string? currentRole = User.FindFirst(ClaimTypes.Role)?.Value;
+            if (currentRole == null)
+            {
+                currentRole = User.FindFirst("role")?.Value;
+            }
+            if (currentRole == null)
+            {
+                currentRole = _tenantContext?.CurrentRole;
+            }
 
-            var isOwnerOrAdmin = User.IsInRole(SystemRoles.StoreOwner)
-                              || string.Equals(currentRole, SystemRoles.StoreOwner, StringComparison.OrdinalIgnoreCase);
+            bool isOwnerOrAdmin = User.IsInRole(SystemRoles.StoreOwner)
+                || string.Equals(currentRole, SystemRoles.StoreOwner, StringComparison.OrdinalIgnoreCase);
 
-            if (!isOwnerOrAdmin && (string.IsNullOrWhiteSpace(currentUserId) || result.UserId != currentUserId))
+            bool isAccessingOtherProfile = string.IsNullOrWhiteSpace(currentUserId) || result.UserId != currentUserId;
+            if (!isOwnerOrAdmin && isAccessingOtherProfile)
             {
                 return StatusCode(StatusCodes.Status403Forbidden, ApiResponse<object>.Fail(ErrorCodes.Forbidden, "Bạn không có quyền truy cập hồ sơ nhân sự của người khác."));
             }
@@ -110,7 +117,7 @@ public class EmployeesController : BaseApiController
     {
         try
         {
-            var result = await _employeeService.CreateEmployeeAsync(request, cancellationToken);
+            EmployeeResponse result = await _employeeService.CreateEmployeeAsync(request, cancellationToken);
             return CreatedAtAction(nameof(GetById), new { id = result.Id }, ApiResponse<EmployeeResponse>.Ok(result, "Tạo hồ sơ nhân viên thành công."));
         }
         catch (DbUpdateException dbEx) when (dbEx.InnerException is Npgsql.PostgresException pgEx && pgEx.SqlState == "23505")
@@ -140,7 +147,7 @@ public class EmployeesController : BaseApiController
     {
         try
         {
-            var result = await _employeeService.UpdateEmployeeAsync(id, request, cancellationToken);
+            EmployeeResponse result = await _employeeService.UpdateEmployeeAsync(id, request, cancellationToken);
             return Ok(ApiResponse<EmployeeResponse>.Ok(result));
         }
         catch (NotFoundException ex)
@@ -200,8 +207,8 @@ public class EmployeesController : BaseApiController
     {
         try
         {
-            var normalizedRequest = request with { Role = NormalizeIdentityRole(request.Role) };
-            var userId = await _employeeService.CreateIdentityAccountAsync(id, normalizedRequest, cancellationToken);
+            CreateIdentityAccountRequest normalizedRequest = request with { Role = NormalizeIdentityRole(request.Role) };
+            string userId = await _employeeService.CreateIdentityAccountAsync(id, normalizedRequest, cancellationToken);
             return Ok(ApiResponse<object>.Ok(new
             {
                 userId,
@@ -241,8 +248,8 @@ public class EmployeesController : BaseApiController
     {
         try
         {
-            var normalizedRequest = request with { Role = NormalizeIdentityRole(request.Role) };
-            var userId = await _employeeService.UpdateIdentityAccountAsync(id, normalizedRequest, cancellationToken);
+            CreateIdentityAccountRequest normalizedRequest = request with { Role = NormalizeIdentityRole(request.Role) };
+            string userId = await _employeeService.UpdateIdentityAccountAsync(id, normalizedRequest, cancellationToken);
             return Ok(ApiResponse<object>.Ok(new
             {
                 userId,
@@ -322,7 +329,7 @@ public class EmployeesController : BaseApiController
                 return BadRequest(ApiResponse<bool>.Fail("INVALID_FACE_DESCRIPTOR", "Vector khuôn mặt không được để trống."));
             }
 
-            var result = await _employeeService.RegisterFaceDescriptorAsync(id, request.FaceDescriptor, request.FaceImageUrls, cancellationToken);
+            bool result = await _employeeService.RegisterFaceDescriptorAsync(id, request.FaceDescriptor, request.FaceImageUrls, cancellationToken);
             return Ok(ApiResponse<bool>.Ok(result, "Cập nhật vector khuôn mặt FaceID thành công."));
         }
         catch (NotFoundException ex)
@@ -338,23 +345,43 @@ public class EmployeesController : BaseApiController
     // ─── Helper dùng chung trong Controller ───
 
     /// <summary>Lấy ID người dùng hiện tại từ JWT claims hoặc TenantContext.</summary>
-    private string? GetCurrentUserId() =>
-        User.FindFirst(ClaimTypes.NameIdentifier)?.Value
-        ?? User.FindFirst("sub")?.Value
-        ?? (_tenantContext != null && _tenantContext.CurrentUserId != Guid.Empty
-            ? _tenantContext.CurrentUserId.ToString()
-            : null);
+    private string? GetCurrentUserId()
+    {
+        string? nameIdentifier = User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
+        if (nameIdentifier != null)
+        {
+            return nameIdentifier;
+        }
+
+        string? subClaim = User.FindFirst("sub")?.Value;
+        if (subClaim != null)
+        {
+            return subClaim;
+        }
+
+        if (_tenantContext != null && _tenantContext.CurrentUserId != Guid.Empty)
+        {
+            return _tenantContext.CurrentUserId.ToString();
+        }
+
+        return null;
+    }
 
     /// <summary>Chuẩn hóa role mặc định của tài khoản nhân viên (EMPLOYEE / rỗng -> STAFF).</summary>
-    private static string NormalizeIdentityRole(string? role) =>
-        string.IsNullOrWhiteSpace(role) || string.Equals(role, "EMPLOYEE", StringComparison.OrdinalIgnoreCase)
-            ? SystemRoles.Staff
-            : role.Trim().ToUpper();
+    private static string NormalizeIdentityRole(string? role)
+    {
+        if (string.IsNullOrWhiteSpace(role) || string.Equals(role, "EMPLOYEE", StringComparison.OrdinalIgnoreCase))
+        {
+            return SystemRoles.Staff;
+        }
+
+        return role.Trim().ToUpper();
+    }
 
     /// <summary>Ánh xạ lỗi vi phạm Unique Index PostgreSQL (23505) sang HTTP 409 Conflict kèm mã lỗi tương ứng.</summary>
     private IActionResult MapUniqueConstraintConflict(Npgsql.PostgresException pgEx, bool isIdentityAccount = false)
     {
-        var constraint = pgEx.ConstraintName ?? string.Empty;
+        string constraint = pgEx.ConstraintName ?? string.Empty;
 
         if (!isIdentityAccount && constraint.Contains("CitizenId", StringComparison.OrdinalIgnoreCase))
             return Conflict(ApiResponse<object>.Fail("DUPLICATE_CITIZEN_ID", "Số CCCD đã tồn tại trong hệ thống. Vui lòng kiểm tra lại."));
@@ -370,24 +397,41 @@ public class EmployeesController : BaseApiController
 
         if (constraint.Contains("Phone", StringComparison.OrdinalIgnoreCase))
         {
-            var msg = isIdentityAccount
-                ? "Số điện thoại tài khoản đã tồn tại trong hệ thống."
-                : "Số điện thoại đã tồn tại trong hệ thống.";
-            return Conflict(ApiResponse<object>.Fail("DUPLICATE_PHONE", msg));
+            string phoneMessage;
+            if (isIdentityAccount)
+            {
+                phoneMessage = "Số điện thoại tài khoản đã tồn tại trong hệ thống.";
+            }
+            else
+            {
+                phoneMessage = "Số điện thoại đã tồn tại trong hệ thống.";
+            }
+
+            return Conflict(ApiResponse<object>.Fail("DUPLICATE_PHONE", phoneMessage));
         }
 
-        var fallbackMsg = isIdentityAccount
-            ? "Thông tin tài khoản đăng nhập bị trùng lặp trong hệ thống."
-            : "Dữ liệu nhân viên bị trùng lặp trong hệ thống.";
-        return Conflict(ApiResponse<object>.Fail("DUPLICATE_KEY", fallbackMsg));
+        string fallbackMessage;
+        if (isIdentityAccount)
+        {
+            fallbackMessage = "Thông tin tài khoản đăng nhập bị trùng lặp trong hệ thống.";
+        }
+        else
+        {
+            fallbackMessage = "Dữ liệu nhân viên bị trùng lặp trong hệ thống.";
+        }
+
+        return Conflict(ApiResponse<object>.Fail("DUPLICATE_KEY", fallbackMessage));
     }
 
     /// <summary>Ánh xạ BusinessException sang 409 Conflict (nếu trùng lặp/xung đột) hoặc 422 UnprocessableEntity.</summary>
     private IActionResult MapBusinessException(BusinessException ex)
     {
-        var status = ex.ErrorCode.StartsWith("DUPLICATE") || ex.ErrorCode == "CONFLICT"
-            ? StatusCodes.Status409Conflict
-            : StatusCodes.Status422UnprocessableEntity;
-        return StatusCode(status, ApiResponse<object>.Fail(ex.ErrorCode, ex.Message));
+        int statusCode = StatusCodes.Status422UnprocessableEntity;
+        if (ex.ErrorCode.StartsWith("DUPLICATE") || ex.ErrorCode == "CONFLICT")
+        {
+            statusCode = StatusCodes.Status409Conflict;
+        }
+
+        return StatusCode(statusCode, ApiResponse<object>.Fail(ex.ErrorCode, ex.Message));
     }
 }

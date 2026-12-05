@@ -1,8 +1,8 @@
-using MT_GRMS.Api.Middlewares;
 using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using MT_GRMS.Api.Middlewares;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Application.HR.Schedules;
 using MT_GRMS.Application.HR.Schedules.Dtos;
@@ -36,7 +36,7 @@ public class SchedulesController : BaseApiController
         [FromQuery] ScheduleQueryFilter filter,
         CancellationToken cancellationToken)
     {
-        var result = await _scheduleService.GetListAsync(filter, cancellationToken);
+        IReadOnlyList<ScheduleResponse> result = await _scheduleService.GetListAsync(filter, cancellationToken);
         return Ok(ApiResponse<IReadOnlyList<ScheduleResponse>>.Ok(result));
     }
 
@@ -50,16 +50,13 @@ public class SchedulesController : BaseApiController
         [FromQuery] DateTime? toDate,
         CancellationToken cancellationToken)
     {
-        var userId = User.FindFirst(ClaimTypes.NameIdentifier)?.Value
-                     ?? User.FindFirst("sub")?.Value
-                     ?? (_tenantContext.CurrentUserId != Guid.Empty ? _tenantContext.CurrentUserId.ToString() : null);
-
+        string? userId = ResolveCurrentUserId();
         if (string.IsNullOrWhiteSpace(userId))
         {
             return Unauthorized(ApiResponse<object>.Fail("UNAUTHORIZED", "Không xác định được danh tính người dùng hiện tại."));
         }
 
-        var result = await _scheduleService.GetMySchedulesAsync(userId, fromDate, toDate, cancellationToken);
+        IReadOnlyList<ScheduleResponse> result = await _scheduleService.GetMySchedulesAsync(userId, fromDate, toDate, cancellationToken);
         return Ok(ApiResponse<IReadOnlyList<ScheduleResponse>>.Ok(result));
     }
 
@@ -74,24 +71,17 @@ public class SchedulesController : BaseApiController
     {
         try
         {
-            var result = await _scheduleService.GetByIdAsync(id, cancellationToken);
+            ScheduleResponse result = await _scheduleService.GetByIdAsync(id, cancellationToken);
 
-            var currentUserId = User.FindFirst(ClaimTypes.NameIdentifier)?.Value
-                             ?? User.FindFirst("sub")?.Value
-                             ?? (_tenantContext.CurrentUserId != Guid.Empty ? _tenantContext.CurrentUserId.ToString() : null);
-
-            var currentRole = User.FindFirst(ClaimTypes.Role)?.Value
-                           ?? User.FindFirst("role")?.Value
-                           ?? _tenantContext.CurrentRole;
-
-            var isOwnerOrAdmin = User.IsInRole(SystemRoles.StoreOwner)
-                              || string.Equals(currentRole, SystemRoles.StoreOwner, StringComparison.OrdinalIgnoreCase);
-
+            bool isOwnerOrAdmin = IsCurrentUserStoreOwner();
             if (!isOwnerOrAdmin)
             {
+                string? currentUserId = ResolveCurrentUserId();
                 if (string.IsNullOrWhiteSpace(currentUserId) || result.UserId != currentUserId)
                 {
-                    return StatusCode(StatusCodes.Status403Forbidden, ApiResponse<object>.Fail(ErrorCodes.Forbidden, "Bạn không có quyền truy cập ca làm việc của nhân sự khác."));
+                    return StatusCode(
+                        StatusCodes.Status403Forbidden,
+                        ApiResponse<object>.Fail(ErrorCodes.Forbidden, "Bạn không có quyền truy cập ca làm việc của nhân sự khác."));
                 }
             }
 
@@ -108,23 +98,18 @@ public class SchedulesController : BaseApiController
     /// </summary>
     [Authorize(Roles = SystemRoles.StoreOwner)]
     [HttpPost]
-    public async Task<IActionResult> Create(
+    public Task<IActionResult> Create(
         [FromBody] CreateScheduleItemRequest request,
         CancellationToken cancellationToken)
     {
-        try
+        return ExecuteAsync(async () =>
         {
-            var result = await _scheduleService.CreateAsync(request, cancellationToken);
-            return CreatedAtAction(nameof(GetById), new { id = result.Id }, ApiResponse<ScheduleResponse>.Ok(result, "Tạo ca làm việc thành công."));
-        }
-        catch (NotFoundException ex)
-        {
-            return NotFound(ApiResponse<object>.Fail("NOT_FOUND", ex.Message));
-        }
-        catch (BusinessException ex)
-        {
-            return BadRequest(ApiResponse<object>.Fail(ex.ErrorCode ?? "SCHEDULE_CONFLICT", ex.Message));
-        }
+            ScheduleResponse result = await _scheduleService.CreateAsync(request, cancellationToken);
+            return CreatedAtAction(
+                nameof(GetById),
+                new { id = result.Id },
+                ApiResponse<ScheduleResponse>.Ok(result, "Tạo ca làm việc thành công."));
+        }, defaultBusinessErrorCode: "SCHEDULE_CONFLICT");
     }
 
     /// <summary>
@@ -132,23 +117,17 @@ public class SchedulesController : BaseApiController
     /// </summary>
     [Authorize(Roles = SystemRoles.StoreOwner)]
     [HttpPost("batch")]
-    public async Task<IActionResult> BatchCreate(
+    public Task<IActionResult> BatchCreate(
         [FromBody] BatchCreateScheduleRequest request,
         CancellationToken cancellationToken)
     {
-        try
+        return ExecuteAsync(async () =>
         {
-            var result = await _scheduleService.BatchCreateAsync(request, cancellationToken);
-            return StatusCode(201, ApiResponse<IReadOnlyList<ScheduleResponse>>.Ok(result, $"Phân ca hàng loạt thành công {result.Count} ca làm việc."));
-        }
-        catch (NotFoundException ex)
-        {
-            return NotFound(ApiResponse<object>.Fail("NOT_FOUND", ex.Message));
-        }
-        catch (BusinessException ex)
-        {
-            return BadRequest(ApiResponse<object>.Fail(ex.ErrorCode ?? "SCHEDULE_CONFLICT", ex.Message));
-        }
+            IReadOnlyList<ScheduleResponse> result = await _scheduleService.BatchCreateAsync(request, cancellationToken);
+            return StatusCode(
+                StatusCodes.Status201Created,
+                ApiResponse<IReadOnlyList<ScheduleResponse>>.Ok(result, $"Phân ca hàng loạt thành công {result.Count} ca làm việc."));
+        }, defaultBusinessErrorCode: "SCHEDULE_CONFLICT");
     }
 
     /// <summary>
@@ -156,23 +135,17 @@ public class SchedulesController : BaseApiController
     /// </summary>
     [Authorize(Roles = SystemRoles.StoreOwner)]
     [HttpPost("recurring")]
-    public async Task<IActionResult> CreateRecurring(
+    public Task<IActionResult> CreateRecurring(
         [FromBody] CreateRecurringScheduleRequest request,
         CancellationToken cancellationToken)
     {
-        try
+        return ExecuteAsync(async () =>
         {
-            var result = await _scheduleService.CreateRecurringAsync(request, cancellationToken);
-            return StatusCode(201, ApiResponse<IReadOnlyList<ScheduleResponse>>.Ok(result, $"Đăng ký lịch lặp lại thành công {result.Count} ca làm việc."));
-        }
-        catch (NotFoundException ex)
-        {
-            return NotFound(ApiResponse<object>.Fail("NOT_FOUND", ex.Message));
-        }
-        catch (BusinessException ex)
-        {
-            return BadRequest(ApiResponse<object>.Fail(ex.ErrorCode ?? "SCHEDULE_CONFLICT", ex.Message));
-        }
+            IReadOnlyList<ScheduleResponse> result = await _scheduleService.CreateRecurringAsync(request, cancellationToken);
+            return StatusCode(
+                StatusCodes.Status201Created,
+                ApiResponse<IReadOnlyList<ScheduleResponse>>.Ok(result, $"Đăng ký lịch lặp lại thành công {result.Count} ca làm việc."));
+        }, defaultBusinessErrorCode: "SCHEDULE_CONFLICT");
     }
 
     /// <summary>
@@ -180,7 +153,7 @@ public class SchedulesController : BaseApiController
     /// </summary>
     [Authorize(Roles = SystemRoles.StoreOwner + "," + SystemRoles.Employee)]
     [HttpGet("recurring-series")]
-    public async Task<IActionResult> GetRecurringSeries(
+    public Task<IActionResult> GetRecurringSeries(
         [FromQuery] Guid employeeId,
         [FromQuery] Guid? shiftConfigId = null,
         [FromQuery] string? shiftName = null,
@@ -188,9 +161,9 @@ public class SchedulesController : BaseApiController
         [FromQuery] DateTime? toDate = null,
         CancellationToken cancellationToken = default)
     {
-        try
+        return ExecuteAsync(async () =>
         {
-            var result = await _scheduleService.GetRecurringSeriesAsync(
+            RecurringSeriesResponse result = await _scheduleService.GetRecurringSeriesAsync(
                 employeeId,
                 shiftConfigId,
                 shiftName,
@@ -198,15 +171,7 @@ public class SchedulesController : BaseApiController
                 toDate,
                 cancellationToken);
             return Ok(ApiResponse<RecurringSeriesResponse>.Ok(result, "Lấy thông tin chuỗi ca lặp lại thành công."));
-        }
-        catch (NotFoundException ex)
-        {
-            return NotFound(ApiResponse<object>.Fail("NOT_FOUND", ex.Message));
-        }
-        catch (BusinessException ex)
-        {
-            return BadRequest(ApiResponse<object>.Fail(ex.ErrorCode ?? "BAD_REQUEST", ex.Message));
-        }
+        }, defaultBusinessErrorCode: "BAD_REQUEST");
     }
 
     /// <summary>
@@ -214,23 +179,15 @@ public class SchedulesController : BaseApiController
     /// </summary>
     [Authorize(Roles = SystemRoles.StoreOwner)]
     [HttpPut("recurring-sync")]
-    public async Task<IActionResult> SyncRecurring(
+    public Task<IActionResult> SyncRecurring(
         [FromBody] SyncRecurringScheduleRequest request,
         CancellationToken cancellationToken)
     {
-        try
+        return ExecuteAsync(async () =>
         {
-            var result = await _scheduleService.SyncRecurringAsync(request, cancellationToken);
+            SyncRecurringScheduleResponse result = await _scheduleService.SyncRecurringAsync(request, cancellationToken);
             return Ok(ApiResponse<SyncRecurringScheduleResponse>.Ok(result, "Đồng bộ chuỗi ca lặp lại thành công."));
-        }
-        catch (NotFoundException ex)
-        {
-            return NotFound(ApiResponse<object>.Fail("NOT_FOUND", ex.Message));
-        }
-        catch (BusinessException ex)
-        {
-            return BadRequest(ApiResponse<object>.Fail(ex.ErrorCode ?? "SCHEDULE_CONFLICT", ex.Message));
-        }
+        }, defaultBusinessErrorCode: "SCHEDULE_CONFLICT");
     }
 
     /// <summary>
@@ -238,24 +195,16 @@ public class SchedulesController : BaseApiController
     /// </summary>
     [Authorize(Roles = SystemRoles.StoreOwner)]
     [HttpPut("{id:guid}")]
-    public async Task<IActionResult> Update(
+    public Task<IActionResult> Update(
         Guid id,
         [FromBody] UpdateScheduleRequest request,
         CancellationToken cancellationToken)
     {
-        try
+        return ExecuteAsync(async () =>
         {
-            var result = await _scheduleService.UpdateAsync(id, request, cancellationToken);
+            ScheduleResponse result = await _scheduleService.UpdateAsync(id, request, cancellationToken);
             return Ok(ApiResponse<ScheduleResponse>.Ok(result, "Cập nhật ca làm việc thành công."));
-        }
-        catch (NotFoundException ex)
-        {
-            return NotFound(ApiResponse<object>.Fail("NOT_FOUND", ex.Message));
-        }
-        catch (BusinessException ex)
-        {
-            return BadRequest(ApiResponse<object>.Fail(ex.ErrorCode ?? "BAD_REQUEST", ex.Message));
-        }
+        }, defaultBusinessErrorCode: "BAD_REQUEST");
     }
 
     /// <summary>
@@ -263,23 +212,15 @@ public class SchedulesController : BaseApiController
     /// </summary>
     [Authorize(Roles = SystemRoles.StoreOwner)]
     [HttpDelete("{id:guid}")]
-    public async Task<IActionResult> Delete(
+    public Task<IActionResult> Delete(
         Guid id,
         CancellationToken cancellationToken)
     {
-        try
+        return ExecuteAsync(async () =>
         {
             await _scheduleService.DeleteAsync(id, cancellationToken);
             return NoContent();
-        }
-        catch (NotFoundException ex)
-        {
-            return NotFound(ApiResponse<object>.Fail("NOT_FOUND", ex.Message));
-        }
-        catch (BusinessException ex)
-        {
-            return BadRequest(ApiResponse<object>.Fail(ex.ErrorCode ?? "BAD_REQUEST", ex.Message));
-        }
+        }, defaultBusinessErrorCode: "BAD_REQUEST");
     }
 
     /// <summary>
@@ -287,23 +228,15 @@ public class SchedulesController : BaseApiController
     /// </summary>
     [Authorize(Roles = SystemRoles.StoreOwner)]
     [HttpPost("publish")]
-    public async Task<IActionResult> Publish(
+    public Task<IActionResult> Publish(
         [FromBody] PublishSchedulesRequest request,
         CancellationToken cancellationToken)
     {
-        try
+        return ExecuteAsync(async () =>
         {
-            var result = await _scheduleService.PublishAsync(request, cancellationToken);
+            PublishSchedulesResponse result = await _scheduleService.PublishAsync(request, cancellationToken);
             return Ok(ApiResponse<PublishSchedulesResponse>.Ok(result));
-        }
-        catch (NotFoundException ex)
-        {
-            return NotFound(ApiResponse<object>.Fail("NOT_FOUND", ex.Message));
-        }
-        catch (BusinessException ex)
-        {
-            return BadRequest(ApiResponse<object>.Fail(ex.ErrorCode ?? "BAD_REQUEST", ex.Message));
-        }
+        }, defaultBusinessErrorCode: "BAD_REQUEST");
     }
 
     /// <summary>
@@ -312,28 +245,16 @@ public class SchedulesController : BaseApiController
     [Authorize(Roles = SystemRoles.StoreOwner)]
     [HttpPost("{id:guid}/attendance")]
     [HttpPut("{id:guid}/attendance")]
-    public async Task<IActionResult> RecordAttendance(
+    public Task<IActionResult> RecordAttendance(
         Guid id,
         [FromBody] ManualAttendanceRequest request,
         CancellationToken cancellationToken)
     {
-        try
+        return ExecuteAsync(async () =>
         {
-            var result = await _scheduleService.RecordManualAttendanceAsync(id, request, cancellationToken);
+            ScheduleResponse result = await _scheduleService.RecordManualAttendanceAsync(id, request, cancellationToken);
             return Ok(ApiResponse<ScheduleResponse>.Ok(result));
-        }
-        catch (NotFoundException ex)
-        {
-            return NotFound(ApiResponse<object>.Fail("NOT_FOUND", ex.Message));
-        }
-        catch (BusinessException ex)
-        {
-            return BadRequest(ApiResponse<object>.Fail(ex.ErrorCode ?? "BAD_REQUEST", ex.Message));
-        }
-        catch (Exception ex)
-        {
-            return StatusCode(500, ApiResponse<object>.Fail("INTERNAL_SERVER_ERROR", ex.Message));
-        }
+        }, defaultBusinessErrorCode: "BAD_REQUEST", catchUnhandledException: true);
     }
 
     /// <summary>
@@ -342,28 +263,16 @@ public class SchedulesController : BaseApiController
     [Authorize(Roles = SystemRoles.StoreOwner)]
     [HttpPost("{id:guid}/attendance/reset")]
     [HttpDelete("{id:guid}/attendance")]
-    public async Task<IActionResult> ResetAttendance(
+    public Task<IActionResult> ResetAttendance(
         Guid id,
         [FromBody] ResetAttendanceRequest? request,
         CancellationToken cancellationToken)
     {
-        try
+        return ExecuteAsync(async () =>
         {
-            var result = await _scheduleService.ResetManualAttendanceAsync(id, request, cancellationToken);
+            ResetAttendanceResponse result = await _scheduleService.ResetManualAttendanceAsync(id, request, cancellationToken);
             return Ok(ApiResponse<ResetAttendanceResponse>.Ok(result, result.Message));
-        }
-        catch (NotFoundException ex)
-        {
-            return NotFound(ApiResponse<object>.Fail("NOT_FOUND", ex.Message));
-        }
-        catch (BusinessException ex)
-        {
-            return BadRequest(ApiResponse<object>.Fail(ex.ErrorCode ?? "BAD_REQUEST", ex.Message));
-        }
-        catch (Exception ex)
-        {
-            return StatusCode(500, ApiResponse<object>.Fail("INTERNAL_SERVER_ERROR", ex.Message));
-        }
+        }, defaultBusinessErrorCode: "BAD_REQUEST", catchUnhandledException: true);
     }
 
     /// <summary>
@@ -376,10 +285,8 @@ public class SchedulesController : BaseApiController
         [FromServices] IScheduleApprovalService approvalService,
         CancellationToken cancellationToken)
     {
-        var currentUserId = User.FindFirst(ClaimTypes.NameIdentifier)?.Value
-            ?? throw new UnauthorizedAccessException("Không tìm thấy thông tin người dùng.");
-
-        var result = await approvalService.CreateRequestAsync(scheduleId, currentUserId, dto, cancellationToken);
+        string currentUserId = GetRequiredClaimUserId();
+        ScheduleApprovalRequestDto result = await approvalService.CreateRequestAsync(scheduleId, currentUserId, dto, cancellationToken);
         return StatusCode(StatusCodes.Status201Created, ApiResponse<ScheduleApprovalRequestDto>.Ok(result, "Gửi yêu cầu thành công."));
     }
 
@@ -392,11 +299,13 @@ public class SchedulesController : BaseApiController
         [FromServices] IScheduleApprovalService approvalService,
         CancellationToken cancellationToken)
     {
-        var currentUserId = User.FindFirst(ClaimTypes.NameIdentifier)?.Value
-            ?? throw new UnauthorizedAccessException("Không tìm thấy thông tin người dùng.");
-
-        var isOwnerOrAdmin = User.IsInRole(SystemRoles.StoreOwner);
-        var result = await approvalService.GetRequestsByScheduleIdAsync(scheduleId, currentUserId, isOwnerOrAdmin, cancellationToken);
+        string currentUserId = GetRequiredClaimUserId();
+        bool isOwnerOrAdmin = User.IsInRole(SystemRoles.StoreOwner);
+        IReadOnlyList<ScheduleApprovalRequestDto> result = await approvalService.GetRequestsByScheduleIdAsync(
+            scheduleId,
+            currentUserId,
+            isOwnerOrAdmin,
+            cancellationToken);
         return Ok(ApiResponse<IReadOnlyList<ScheduleApprovalRequestDto>>.Ok(result));
     }
 
@@ -410,12 +319,12 @@ public class SchedulesController : BaseApiController
     {
         try
         {
-            var result = await _scheduleService.GetTodayStaffDescriptorsAsync(branchId, cancellationToken);
+            IReadOnlyList<TodayStaffDescriptorDto> result = await _scheduleService.GetTodayStaffDescriptorsAsync(branchId, cancellationToken);
             return Ok(ApiResponse<IReadOnlyList<TodayStaffDescriptorDto>>.Ok(result));
         }
         catch (Exception ex)
         {
-            return StatusCode(500, ApiResponse<object>.Fail("INTERNAL_SERVER_ERROR", ex.Message));
+            return StatusCode(StatusCodes.Status500InternalServerError, ApiResponse<object>.Fail("INTERNAL_SERVER_ERROR", ex.Message));
         }
     }
 
@@ -431,7 +340,7 @@ public class SchedulesController : BaseApiController
     {
         try
         {
-            var result = await _scheduleService.SelfCheckInAsync(id, request, cancellationToken);
+            ScheduleResponse result = await _scheduleService.SelfCheckInAsync(id, request, cancellationToken);
             return Ok(ApiResponse<ScheduleResponse>.Ok(result, "Chấm công vào ca thành công."));
         }
         catch (UnauthorizedAccessException ex)
@@ -448,7 +357,9 @@ public class SchedulesController : BaseApiController
             {
                 return Conflict(ApiResponse<object>.Fail(ex.ErrorCode, ex.Message));
             }
-            return BadRequest(ApiResponse<object>.Fail(ex.ErrorCode ?? "BAD_REQUEST", ex.Message));
+
+            string errorCode = ex.ErrorCode ?? "BAD_REQUEST";
+            return BadRequest(ApiResponse<object>.Fail(errorCode, ex.Message));
         }
     }
 
@@ -456,41 +367,40 @@ public class SchedulesController : BaseApiController
     /// Điểm danh vào ca bằng FaceID từ Web POS
     /// </summary>
     [HttpPost("face-id/check-in")]
-    public async Task<IActionResult> CheckInFaceId(
+    public Task<IActionResult> CheckInFaceId(
         [FromBody] FaceIdCheckInRequest request,
         CancellationToken cancellationToken)
     {
-        try
+        return ExecuteAsync(async () =>
         {
-            var result = await _scheduleService.CheckInFaceIdAsync(request, cancellationToken);
+            ScheduleResponse result = await _scheduleService.CheckInFaceIdAsync(request, cancellationToken);
             return Ok(ApiResponse<ScheduleResponse>.Ok(result, "Điểm danh vào ca FaceID thành công."));
-        }
-        catch (NotFoundException ex)
-        {
-            return NotFound(ApiResponse<object>.Fail("NOT_FOUND", ex.Message));
-        }
-        catch (BusinessException ex)
-        {
-            return BadRequest(ApiResponse<object>.Fail(ex.ErrorCode ?? "BAD_REQUEST", ex.Message));
-        }
-        catch (Exception ex)
-        {
-            return StatusCode(500, ApiResponse<object>.Fail("INTERNAL_SERVER_ERROR", ex.Message));
-        }
+        }, defaultBusinessErrorCode: "BAD_REQUEST", catchUnhandledException: true);
     }
 
     /// <summary>
     /// Điểm danh ra ca bằng FaceID từ Web POS
     /// </summary>
     [HttpPost("face-id/check-out")]
-    public async Task<IActionResult> CheckOutFaceId(
+    public Task<IActionResult> CheckOutFaceId(
         [FromBody] FaceIdCheckOutRequest request,
         CancellationToken cancellationToken)
     {
+        return ExecuteAsync(async () =>
+        {
+            ScheduleResponse result = await _scheduleService.CheckOutFaceIdAsync(request, cancellationToken);
+            return Ok(ApiResponse<ScheduleResponse>.Ok(result, "Điểm danh ra ca FaceID thành công."));
+        }, defaultBusinessErrorCode: "BAD_REQUEST", catchUnhandledException: true);
+    }
+
+    private async Task<IActionResult> ExecuteAsync(
+        Func<Task<IActionResult>> action,
+        string defaultBusinessErrorCode = "BAD_REQUEST",
+        bool catchUnhandledException = false)
+    {
         try
         {
-            var result = await _scheduleService.CheckOutFaceIdAsync(request, cancellationToken);
-            return Ok(ApiResponse<ScheduleResponse>.Ok(result, "Điểm danh ra ca FaceID thành công."));
+            return await action();
         }
         catch (NotFoundException ex)
         {
@@ -498,12 +408,66 @@ public class SchedulesController : BaseApiController
         }
         catch (BusinessException ex)
         {
-            return BadRequest(ApiResponse<object>.Fail(ex.ErrorCode ?? "BAD_REQUEST", ex.Message));
+            string errorCode = ex.ErrorCode ?? defaultBusinessErrorCode;
+            return BadRequest(ApiResponse<object>.Fail(errorCode, ex.Message));
         }
-        catch (Exception ex)
+        catch (Exception ex) when (catchUnhandledException)
         {
-            return StatusCode(500, ApiResponse<object>.Fail("INTERNAL_SERVER_ERROR", ex.Message));
+            return StatusCode(StatusCodes.Status500InternalServerError, ApiResponse<object>.Fail("INTERNAL_SERVER_ERROR", ex.Message));
         }
     }
-}
 
+    private string? ResolveCurrentUserId()
+    {
+        string? nameIdentifier = User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
+        if (!string.IsNullOrWhiteSpace(nameIdentifier))
+        {
+            return nameIdentifier;
+        }
+
+        string? subClaim = User.FindFirst("sub")?.Value;
+        if (!string.IsNullOrWhiteSpace(subClaim))
+        {
+            return subClaim;
+        }
+
+        if (_tenantContext.CurrentUserId != Guid.Empty)
+        {
+            return _tenantContext.CurrentUserId.ToString();
+        }
+
+        return null;
+    }
+
+    private string GetRequiredClaimUserId()
+    {
+        string? currentUserId = User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
+        if (currentUserId == null)
+        {
+            throw new UnauthorizedAccessException("Không tìm thấy thông tin người dùng.");
+        }
+
+        return currentUserId;
+    }
+
+    private bool IsCurrentUserStoreOwner()
+    {
+        if (User.IsInRole(SystemRoles.StoreOwner))
+        {
+            return true;
+        }
+
+        string? currentRole = User.FindFirst(ClaimTypes.Role)?.Value;
+        if (string.IsNullOrWhiteSpace(currentRole))
+        {
+            currentRole = User.FindFirst("role")?.Value;
+        }
+
+        if (string.IsNullOrWhiteSpace(currentRole))
+        {
+            currentRole = _tenantContext.CurrentRole;
+        }
+
+        return string.Equals(currentRole, SystemRoles.StoreOwner, StringComparison.OrdinalIgnoreCase);
+    }
+}

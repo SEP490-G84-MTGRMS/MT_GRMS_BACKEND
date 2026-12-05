@@ -25,8 +25,11 @@ public class BranchAttendancePolicyService : IBranchAttendancePolicyService
 
     public async Task<AttendancePolicyResponse> GetByBranchIdAsync(Guid branchId, CancellationToken cancellationToken = default)
     {
-        var branch = await _branchRepository.GetByIdAsync(branchId, cancellationToken)
-            ?? throw new NotFoundException("Branch", branchId);
+        Branch? branch = await _branchRepository.GetByIdAsync(branchId, cancellationToken);
+        if (branch == null)
+        {
+            throw new NotFoundException("Branch", branchId);
+        }
 
         if (!branch.IsAttendancePolicyCustomized)
         {
@@ -54,14 +57,21 @@ public class BranchAttendancePolicyService : IBranchAttendancePolicyService
         UpsertAttendancePolicyRequest request,
         CancellationToken cancellationToken = default)
     {
-        var branch = await _branchRepository.GetByIdAsync(branchId, cancellationToken)
-            ?? throw new NotFoundException("Branch", branchId);
+        Branch? branch = await _branchRepository.GetByIdAsync(branchId, cancellationToken);
+        if (branch == null)
+        {
+            throw new NotFoundException("Branch", branchId);
+        }
+
+        string conversionRulesJson = string.IsNullOrWhiteSpace(request.ConversionRulesJson)
+            ? DefaultConversionRulesJson
+            : request.ConversionRulesJson;
 
         ApplyPolicyToBranch(
             branch,
             request.StandardDayHours,
             request.IsConvertHoursToDays,
-            string.IsNullOrWhiteSpace(request.ConversionRulesJson) ? DefaultConversionRulesJson : request.ConversionRulesJson,
+            conversionRulesJson,
             request.EnableLateThreshold,
             request.LateThresholdMinutes,
             request.EnableEarlyLeaveThreshold,
@@ -77,29 +87,60 @@ public class BranchAttendancePolicyService : IBranchAttendancePolicyService
         CopyAttendancePolicyRequest request,
         CancellationToken cancellationToken = default)
     {
-        var sourceBranch = await _branchRepository.GetByIdAsync(request.SourceBranchId, cancellationToken)
-            ?? throw new NotFoundException("Branch", request.SourceBranchId);
+        Branch? sourceBranch = await _branchRepository.GetByIdAsync(request.SourceBranchId, cancellationToken);
+        if (sourceBranch == null)
+        {
+            throw new NotFoundException("Branch", request.SourceBranchId);
+        }
 
         // Lấy thông số nguồn (nếu chi nhánh nguồn chưa tùy chỉnh thì dùng bộ thông số mặc định)
-        var isCustomized = sourceBranch.IsAttendancePolicyCustomized;
-        var standardDayHours = isCustomized ? sourceBranch.StandardDayHours : DefaultStandardDayHours;
-        var isConvertHoursToDays = !isCustomized || sourceBranch.IsConvertHoursToDays;
-        var conversionRulesJson = isCustomized && !string.IsNullOrWhiteSpace(sourceBranch.ConversionRulesJson)
-            ? sourceBranch.ConversionRulesJson
-            : DefaultConversionRulesJson;
-        var enableLateThreshold = !isCustomized || sourceBranch.EnableLateThreshold;
-        var lateThresholdMinutes = isCustomized ? sourceBranch.LateThresholdMinutes : 0;
-        var enableEarlyLeaveThreshold = !isCustomized || sourceBranch.EnableEarlyLeaveThreshold;
-        var earlyLeaveThresholdMinutes = isCustomized ? sourceBranch.EarlyLeaveThresholdMinutes : 0;
+        decimal standardDayHours;
+        bool isConvertHoursToDays;
+        string conversionRulesJson;
+        bool enableLateThreshold;
+        int lateThresholdMinutes;
+        bool enableEarlyLeaveThreshold;
+        int earlyLeaveThresholdMinutes;
+
+        if (sourceBranch.IsAttendancePolicyCustomized)
+        {
+            standardDayHours = sourceBranch.StandardDayHours;
+            isConvertHoursToDays = sourceBranch.IsConvertHoursToDays;
+            conversionRulesJson = string.IsNullOrWhiteSpace(sourceBranch.ConversionRulesJson)
+                ? DefaultConversionRulesJson
+                : sourceBranch.ConversionRulesJson;
+            enableLateThreshold = sourceBranch.EnableLateThreshold;
+            lateThresholdMinutes = sourceBranch.LateThresholdMinutes;
+            enableEarlyLeaveThreshold = sourceBranch.EnableEarlyLeaveThreshold;
+            earlyLeaveThresholdMinutes = sourceBranch.EarlyLeaveThresholdMinutes;
+        }
+        else
+        {
+            standardDayHours = DefaultStandardDayHours;
+            isConvertHoursToDays = true;
+            conversionRulesJson = DefaultConversionRulesJson;
+            enableLateThreshold = true;
+            lateThresholdMinutes = 0;
+            enableEarlyLeaveThreshold = true;
+            earlyLeaveThresholdMinutes = 0;
+        }
 
         var copiedTargetIds = new List<Guid>();
+        List<Guid> distinctTargetBranchIds = request.TargetBranchIds.Distinct().ToList();
 
-        foreach (var targetBranchId in request.TargetBranchIds.Distinct())
+        foreach (Guid targetBranchId in distinctTargetBranchIds)
         {
-            if (targetBranchId == request.SourceBranchId) continue;
+            if (targetBranchId == request.SourceBranchId)
+            {
+                continue;
+            }
 
-            var targetBranch = await _branchRepository.GetByIdAsync(targetBranchId, cancellationToken);
-            if (targetBranch == null) continue; // Bỏ qua chi nhánh không tồn tại trong Tenant
+            Branch? targetBranch = await _branchRepository.GetByIdAsync(targetBranchId, cancellationToken);
+            if (targetBranch == null)
+            {
+                // Bỏ qua chi nhánh không tồn tại trong Tenant
+                continue;
+            }
 
             ApplyPolicyToBranch(
                 targetBranch,
@@ -148,18 +189,22 @@ public class BranchAttendancePolicyService : IBranchAttendancePolicyService
         target.IsAttendancePolicyCustomized = true;
     }
 
-    private static AttendancePolicyResponse MapToResponse(Branch branch) =>
-        new(
+    private static AttendancePolicyResponse MapToResponse(Branch branch)
+    {
+        string conversionRulesJson = branch.ConversionRulesJson ?? DefaultConversionRulesJson;
+
+        return new AttendancePolicyResponse(
             Id: branch.Id,
             BranchId: branch.Id,
             BranchName: branch.Name,
             StandardDayHours: branch.StandardDayHours,
             IsConvertHoursToDays: branch.IsConvertHoursToDays,
-            ConversionRulesJson: branch.ConversionRulesJson ?? DefaultConversionRulesJson,
+            ConversionRulesJson: conversionRulesJson,
             EnableLateThreshold: branch.EnableLateThreshold,
             LateThresholdMinutes: branch.LateThresholdMinutes,
             EnableEarlyLeaveThreshold: branch.EnableEarlyLeaveThreshold,
             EarlyLeaveThresholdMinutes: branch.EarlyLeaveThresholdMinutes,
             IsCustomized: branch.IsAttendancePolicyCustomized
         );
+    }
 }
