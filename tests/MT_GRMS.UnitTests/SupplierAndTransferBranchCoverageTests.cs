@@ -136,10 +136,6 @@ public class SupplierAndTransferBranchCoverageTests
         var tenant = new FakeTenantContext();
         var uow = new LocalUnitOfWork();
         var mockRepo = new Mock<ISupplierRepository>();
-        mockRepo.Setup(r => r.GetAllLedgersForSupplierAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(Array.Empty<SupplierDebtHistory>());
-        mockRepo.Setup(r => r.GetConfirmedGrnDueDatesByCodesAsync(It.IsAny<Guid>(), It.IsAny<IEnumerable<string>>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new Dictionary<string, DateTime?>());
         var service = new SupplierService(mockRepo.Object, uow, tenant);
 
         var nonExistentId = Guid.NewGuid();
@@ -556,9 +552,7 @@ public class SupplierAndTransferBranchCoverageTests
             ProductId = prodId,
             BatchCode = "B-AUTO",
             ExpiryDate = DateTime.UtcNow.AddMonths(6),
-            QuantityOnHand = 5m,
-            QuantityReserved = 0m,
-            QuantityQuarantined = 0m
+            QuantityOnHand = 5m
         };
         stocks.Items.Add(singleStock);
 
@@ -583,7 +577,7 @@ public class SupplierAndTransferBranchCoverageTests
     }
 
     [Fact]
-    public async Task TransferService_ReceiveTransfer_QuarantinesDamaged_And_CreatesMissingDestStock()
+    public async Task TransferService_ReceiveTransfer_RecordsDamagedOnDetail_And_CreatesMissingDestStockWithGoodQtyOnly()
     {
         var tenant = new FakeTenantContext();
         var uow = new LocalUnitOfWork();
@@ -626,7 +620,7 @@ public class SupplierAndTransferBranchCoverageTests
         };
         details.Items.Add(detailLine);
 
-        // Act: Receive 8 normal, 2 damaged -> destStock created withOnHand=10, Quarantined=2
+        // Act: Receive 8 normal, 2 damaged -> destStock created with OnHand=8; damaged=2 recorded on TransferDetail only
         var receiveReq = new ReceiveTransferRequest(
             Note: "Hỏng 2 cái do vận chuyển",
             Items:
@@ -637,16 +631,17 @@ public class SupplierAndTransferBranchCoverageTests
 
         var receiveResult = await service.ReceiveTransferAsync(trf.Id, receiveReq, CancellationToken.None);
         Assert.NotNull(receiveResult);
-        Assert.Equal(TransferStatus.Received.ToString(), receiveResult.Status);
+        Assert.Equal(TransferStatus.Completed.ToString(), receiveResult.Status);
+        Assert.Equal("ReceivedWithDiscrepancy", receiveResult.CompletionResult);
+        Assert.Equal(2m, receiveResult.Items[0].DamagedQuantity);
 
         var destStock = stocks.Items.FirstOrDefault(s => s.BranchId == branchToId && s.ProductId == prodId);
         Assert.NotNull(destStock);
-        Assert.Equal(10m, destStock.QuantityOnHand);
-        Assert.Equal(2m, destStock.QuantityQuarantined);
+        Assert.Equal(8m, destStock.QuantityOnHand);
     }
 
     [Fact]
-    public async Task TransferService_CancelTransfer_ReleasesReservation_And_EnforcesPermissions()
+    public async Task TransferService_CancelTransfer_ClearsReservationFlag_And_EnforcesPermissions()
     {
         var tenant = new FakeTenantContext();
         var uow = new LocalUnitOfWork();
@@ -672,8 +667,7 @@ public class SupplierAndTransferBranchCoverageTests
             BranchId = branchFromId,
             ProductId = prodId,
             BatchCode = "B-CANCEL",
-            QuantityOnHand = 40m,
-            QuantityReserved = 15m
+            QuantityOnHand = 40m
         };
         stocks.Items.Add(stockSource);
 
@@ -686,7 +680,7 @@ public class SupplierAndTransferBranchCoverageTests
             FromBranchId = branchFromId,
             ToBranchId = branchToId,
             Status = TransferStatus.Pending,
-            IsStockReserved = true,
+            IsStockReserved = false,
             TransferCode = "TRF-CAN-01"
         };
         transfers.Items.Add(trf);
@@ -709,14 +703,14 @@ public class SupplierAndTransferBranchCoverageTests
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
             service.CancelTransferAsync(trf.Id, new CancelTransferRequest("Lý do"), CancellationToken.None));
 
-        // 3. Cancel before dispatch releases the reservation
+        // 3. Cancel before dispatch leaves source OnHand intact and IsStockReserved = false
         tenant.SetRole("STORE_OWNER");
         tenant.CurrentBranchId = branchFromId;
         var cancelResult = await service.CancelTransferAsync(trf.Id, new CancelTransferRequest("Khách hủy đơn"), CancellationToken.None);
         Assert.NotNull(cancelResult);
         Assert.Equal(TransferStatus.Cancelled.ToString(), cancelResult.Status);
         Assert.Equal(40m, stockSource.QuantityOnHand);
-        Assert.Equal(0m, stockSource.QuantityReserved);
+        Assert.False(trf.IsStockReserved);
 
         // 4. Cancel already cancelled transfer throws
         await Assert.ThrowsAsync<InvalidOperationException>(() =>

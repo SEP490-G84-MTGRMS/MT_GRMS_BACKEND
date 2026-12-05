@@ -286,33 +286,36 @@ public partial class HouseholdTaxRepository : IHouseholdTaxRepository
             }
         }
 
-        // Kiểm soát Phiếu nhập kho (GoodsReceipts): cảnh báo phiếu >= 5 triệu trả tiền mặt (CASH) hoặc thiếu số hóa đơn đầu vào
+        // Kiểm soát Phiếu nhập kho (GoodsReceipts): cảnh báo phiếu hoàn tất trả tiền mặt >= 5 triệu hoặc thiếu số hóa đơn đầu vào
         var receiptQuery = _context.GoodsReceipts
             .AsNoTracking()
-            .Where(g => g.ReceivedAtUtc >= fromDateUtc &&
-                        g.ReceivedAtUtc < toDateUtc &&
-                        (g.Status == "CONFIRMED" || g.Status == "COMPLETED"));
+            .Where(g => !g.IsDeleted &&
+                        g.Status == "COMPLETED" &&
+                        g.CreatedAt >= fromDateUtc &&
+                        g.CreatedAt < toDateUtc);
         if (branchId.HasValue)
         {
             receiptQuery = receiptQuery.Where(g => g.BranchId == branchId.Value);
         }
 
         var receipts = await receiptQuery
-            .OrderByDescending(g => g.ReceivedAtUtc)
+            .OrderByDescending(g => g.CreatedAt)
             .Select(g => new
             {
                 g.Id,
                 g.Code,
-                g.ReceivedAtUtc,
+                CompletedAtUtc = g.CreatedAt,
                 SupplierName = g.Supplier != null ? g.Supplier.Name : null,
                 g.GrandTotal,
+                g.PaidAmount,
                 g.PaymentMethod,
                 g.InvoiceNo
             })
             .ToListAsync(cancellationToken);
         foreach (var g in receipts)
         {
-            var isCashOverThreshold = g.GrandTotal >= cashlessThreshold
+            var effectiveCashAmount = g.PaidAmount > 0m ? g.PaidAmount : g.GrandTotal;
+            var isCashOverThreshold = effectiveCashAmount >= cashlessThreshold
                 && string.Equals(g.PaymentMethod, "CASH", StringComparison.OrdinalIgnoreCase);
             var isMissingInvoice = string.IsNullOrWhiteSpace(g.InvoiceNo);
 
@@ -328,7 +331,7 @@ public partial class HouseholdTaxRepository : IHouseholdTaxRepository
             {
                 Id = g.Id,
                 Code = g.Code,
-                ReceivedAtUtc = g.ReceivedAtUtc,
+                CompletedAtUtc = g.CompletedAtUtc,
                 SupplierName = g.SupplierName ?? "Nhà cung cấp",
                 GrandTotal = g.GrandTotal,
                 PaymentMethod = g.PaymentMethod,

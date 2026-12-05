@@ -7,7 +7,6 @@ using MT_GRMS.Application.Admin.Dtos;
 using MT_GRMS.Application.AiPipeline.Dtos;
 using MT_GRMS.Application.Branches.Dtos;
 using MT_GRMS.Application.Debt.Dtos;
-using MT_GRMS.Application.GoodsReceipts.Dtos;
 using MT_GRMS.Application.HR.Payslips.Dtos;
 using MT_GRMS.Application.Inventory.Dtos;
 using MT_GRMS.Application.PosOrders.Dtos;
@@ -39,7 +38,6 @@ public class DomainAndDependencyInjectionTests
 
         Assert.NotEmpty(services);
         // Verify core feature interfaces registered
-        Assert.Contains(services, s => s.ServiceType == typeof(MT_GRMS.Application.Batches.IBatchService));
         Assert.Contains(services, s => s.ServiceType == typeof(MT_GRMS.Application.Inventory.IInventoryService));
     }
 

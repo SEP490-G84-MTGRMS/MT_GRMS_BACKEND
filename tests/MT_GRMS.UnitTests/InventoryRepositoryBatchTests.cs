@@ -22,9 +22,9 @@ public class InventoryRepositoryBatchTests
 
         await using var context = new AppDbContext(options, tenantContext);
         context.BranchStocks.AddRange(
-            CreateLot(tenantId, branchId, productId, "LOT-EARLY", 20m, 3m, DateTime.UtcNow.AddDays(10)),
-            CreateLot(tenantId, branchId, productId, "LOT-LATE", 40m, 5m, DateTime.UtcNow.AddDays(30)),
-            CreateLot(tenantId, otherBranchId, productId, "LOT-OTHER-BRANCH", 99m, 0m, DateTime.UtcNow.AddDays(5)));
+            CreateLot(tenantId, branchId, productId, "LOT-EARLY", 20m, DateTime.UtcNow.AddDays(10)),
+            CreateLot(tenantId, branchId, productId, "LOT-LATE", 40m, DateTime.UtcNow.AddDays(30)),
+            CreateLot(tenantId, otherBranchId, productId, "LOT-OTHER-BRANCH", 99m, DateTime.UtcNow.AddDays(5)));
         await context.SaveChangesAsync();
 
         var repository = new InventoryRepository(context);
@@ -35,15 +35,15 @@ public class InventoryRepositoryBatchTests
             {
                 Assert.Equal("LOT-EARLY", first.BatchCode);
                 Assert.Equal(20m, first.QuantityOnHand);
-                Assert.Equal(3m, first.ReservedQty);
-                Assert.Equal(17m, first.AvailableQty);
+                Assert.Equal(0m, first.ReservedQty);
+                Assert.Equal(20m, first.AvailableQty);
             },
             second =>
             {
                 Assert.Equal("LOT-LATE", second.BatchCode);
                 Assert.Equal(40m, second.QuantityOnHand);
-                Assert.Equal(5m, second.ReservedQty);
-                Assert.Equal(35m, second.AvailableQty);
+                Assert.Equal(0m, second.ReservedQty);
+                Assert.Equal(40m, second.AvailableQty);
             });
         Assert.DoesNotContain(result, lot => lot.BatchCode == "LOT-OTHER-BRANCH");
     }
@@ -87,8 +87,8 @@ public class InventoryRepositoryBatchTests
             MinStock = 20m
         });
         context.BranchStocks.AddRange(
-            CreateLot(tenantId, branchId, productId, "LOT-LATE", 50m, 0m, DateTime.UtcNow.AddDays(25)),
-            CreateLot(tenantId, branchId, productId, "LOT-EARLY", 30m, 4m, DateTime.UtcNow.AddDays(5)));
+            CreateLot(tenantId, branchId, productId, "LOT-LATE", 50m, DateTime.UtcNow.AddDays(25)),
+            CreateLot(tenantId, branchId, productId, "LOT-EARLY", 30m, DateTime.UtcNow.AddDays(5)));
         await context.SaveChangesAsync();
 
         var repository = new InventoryRepository(context);
@@ -103,14 +103,14 @@ public class InventoryRepositoryBatchTests
 
         var item = Assert.Single(result.Items);
         Assert.Equal(80m, item.PhysicalQty);
-        Assert.Equal(76m, item.AvailableQty);
+        Assert.Equal(80m, item.AvailableQty);
         Assert.Collection(item.Batches,
             first =>
             {
                 Assert.Equal("LOT-EARLY", first.BatchCode);
                 Assert.Equal(30m, first.QuantityOnHand);
-                Assert.Equal(4m, first.ReservedQty);
-                Assert.Equal(26m, first.AvailableQty);
+                Assert.Equal(0m, first.ReservedQty);
+                Assert.Equal(30m, first.AvailableQty);
             },
             second =>
             {
@@ -127,18 +127,14 @@ public class InventoryRepositoryBatchTests
         Guid productId,
         string batchCode,
         decimal quantityOnHand,
-        decimal reservedQty,
         DateTime expiryDate) => new()
         {
             TenantId = tenantId,
             BranchId = branchId,
             ProductId = productId,
             BatchCode = batchCode,
-            ManufactureDate = expiryDate.AddMonths(-1),
             ExpiryDate = expiryDate,
-            QuantityOnHand = quantityOnHand,
-            QuantityReserved = reservedQty,
-            Status = "Active"
+            QuantityOnHand = quantityOnHand
         };
 
     private sealed class FakeTenantContext(string tenantId) : ITenantContext

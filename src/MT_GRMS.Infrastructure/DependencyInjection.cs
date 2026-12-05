@@ -4,7 +4,6 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using MT_GRMS.Application.Admin.Repositories;
 using MT_GRMS.Application.Auth;
-using MT_GRMS.Application.Batches;
 using MT_GRMS.Application.Branches;
 using MT_GRMS.Application.Cashbook;
 using MT_GRMS.Application.Catalog;
@@ -94,7 +93,6 @@ public static class DependencyInjection
         services.AddScoped<IProductRepository, ProductRepository>();
         services.AddScoped<ICategoryRepository, CategoryRepository>();
         services.AddScoped<IProductUnitRepository, ProductUnitRepository>();
-        services.AddScoped<IBatchRepository, BatchRepository>();
         services.AddScoped<ICashbookRepository, CashbookRepository>();
         services.AddScoped<Application.Expenses.IExpenseRepository, ExpenseRepository>();
         services.AddScoped<Application.Debt.ICustomerDebtRepository, CustomerDebtRepository>();
@@ -105,9 +103,9 @@ public static class DependencyInjection
         services.AddScoped<Application.Tax.ITaxExportService, Services.TaxExportService>();
         services.AddScoped<Application.Tax.ITaxPeriodLockGuard, Services.Tax.TaxPeriodLockGuard>();
         services.AddScoped<ISupplierRepository, SupplierRepository>();
+        services.AddScoped<Application.GoodsReceipts.IGoodsReceiptRepository, GoodsReceiptRepository>();
         services.AddScoped<IBranchRepository, BranchRepository>();
         services.AddScoped<IBranchProductRepository, BranchProductRepository>();
-        services.AddScoped<MT_GRMS.Application.GoodsReceipts.IGoodsReceiptRepository, GoodsReceiptRepository>();
         services.AddScoped<MT_GRMS.Application.Stocktakes.IStocktakeRepository, StocktakeRepository>();
         services.AddScoped<MT_GRMS.Application.Productions.IProductionService, Services.ProductionService>();
         services.AddScoped<Application.Promotions.IPromotionRepository, PromotionRepository>();

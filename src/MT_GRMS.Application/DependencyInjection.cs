@@ -3,7 +3,6 @@ using FluentValidation;
 using Microsoft.Extensions.DependencyInjection;
 using MT_GRMS.Application.Admin.Services;
 using MT_GRMS.Application.Auth;
-using MT_GRMS.Application.Batches;
 using MT_GRMS.Application.Cashbook;
 using MT_GRMS.Application.Catalog;
 using MT_GRMS.Application.HR.Employees;
@@ -35,7 +34,6 @@ public static class DependencyInjection
         services.AddScoped<ICatalogService, CatalogService>();
         services.AddScoped<ICategoryService, CategoryService>();
         services.AddScoped<IProductUnitService, ProductUnitService>();
-        services.AddScoped<IBatchService, BatchService>();
         services.AddScoped<ICashbookService, CashbookService>();
         services.AddScoped<Expenses.IExpenseService, Expenses.ExpenseService>();
         services.AddScoped<Debt.ICustomerDebtService, Debt.CustomerDebtService>();
@@ -48,9 +46,9 @@ public static class DependencyInjection
         services.AddSingleton<Tax.Security.ITaxSnapshotSignatureService, Tax.Security.TaxSnapshotSignatureService>();
         services.AddSingleton<Common.Services.IAuditHashService, Common.Services.AuditHashService>();
         services.AddScoped<Suppliers.ISupplierService, Suppliers.SupplierService>();
+        services.AddScoped<GoodsReceipts.IGoodsReceiptService, GoodsReceipts.GoodsReceiptService>();
         services.AddScoped<Branches.IBranchService, Branches.BranchService>();
         services.AddScoped<Branches.IBranchProductService, Branches.BranchProductService>();
-        services.AddScoped<GoodsReceipts.IGoodsReceiptService, GoodsReceipts.GoodsReceiptService>();
         services.AddScoped<Stocktakes.IStocktakeService, Stocktakes.StocktakeService>();
         services.AddScoped<Promotions.IPromotionService, Promotions.PromotionService>();
         services.AddScoped<Promotions.ILoyaltyService, Promotions.LoyaltyService>();

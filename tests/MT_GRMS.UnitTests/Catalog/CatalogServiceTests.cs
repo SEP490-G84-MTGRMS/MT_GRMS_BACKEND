@@ -215,7 +215,7 @@ public class CatalogServiceTests
         public void Delete(Category entity) { }
     }
 
-    private static (CatalogService Service, FakeProductRepository ProdRepo, FakeCategoryRepo CatRepo, FakeUnitOfWork Uow, FakeTenantContext Tenant, Guid CategoryId) CreateSut(string role = "STORE_OWNER")
+    private static (CatalogService Service, FakeProductRepository ProdRepo, FakeCategoryRepo CatRepo, object? Unused, FakeUnitOfWork Uow, FakeTenantContext Tenant, Guid CategoryId) CreateSut(string role = "STORE_OWNER")
     {
         var prodRepo = new FakeProductRepository();
         var catRepo = new FakeCategoryRepo();
@@ -226,13 +226,13 @@ public class CatalogServiceTests
         catRepo.Categories.Add(new Category { Id = catId, Name = "Bánh kẹo", CategoryCode = "CAT000001" });
 
         var service = new CatalogService(prodRepo, catRepo, uow, tenant);
-        return (service, prodRepo, catRepo, uow, tenant, catId);
+        return (service, prodRepo, catRepo, null, uow, tenant, catId);
     }
 
     [Fact]
     public async Task GetProductsPagedAsync_SearchFilter_ReturnsCorrectResult()
     {
-        var (service, prodRepo, _, _, _, catId) = CreateSut();
+        var (service, prodRepo, _, _, _, _, catId) = CreateSut();
 
         prodRepo.Products.Add(new Product { Id = Guid.NewGuid(), Name = "Bánh quy Danisa", CategoryId = catId, ProductCode = "SP-01", Barcode = "111" });
         prodRepo.Products.Add(new Product { Id = Guid.NewGuid(), Name = "Kẹo mút Chupa Chups", CategoryId = catId, ProductCode = "SP-02", Barcode = "222" });
@@ -248,7 +248,7 @@ public class CatalogServiceTests
     [Fact]
     public async Task CreateProductAsync_ValidRequest_AutoGeneratesSkuAndDefaultBaseUnit()
     {
-        var (service, prodRepo, _, uow, _, catId) = CreateSut();
+        var (service, prodRepo, _, _, uow, _, catId) = CreateSut();
 
         var request = new ProductCreateRequest(
             Name: "  Coca Cola 320ml  ",
@@ -277,7 +277,7 @@ public class CatalogServiceTests
     [Fact]
     public async Task CreateProductAsync_WhenProductCodeIsEmptyAndPreviousExists_GeneratesNextCode_SP000002()
     {
-        var (service, prodRepo, _, _, _, catId) = CreateSut();
+        var (service, prodRepo, _, _, _, _, catId) = CreateSut();
         prodRepo.Products.Add(new Product { Id = Guid.NewGuid(), Name = "Sản phẩm 1", ProductCode = "SP000001" });
 
         var request = new ProductCreateRequest("Bánh AFC", catId, 15000m, ProductCode: null, Barcode: "");
@@ -293,7 +293,7 @@ public class CatalogServiceTests
     [InlineData("   ")]
     public async Task CreateProductAsync_EmptyName_ThrowsArgumentException(string invalidName)
     {
-        var (service, _, _, _, _, catId) = CreateSut();
+        var (service, _, _, _, _, _, catId) = CreateSut();
         var request = new ProductCreateRequest(invalidName, catId, 10000m);
 
         var ex = await Assert.ThrowsAsync<ArgumentException>(() => service.CreateProductAsync(request));
@@ -303,7 +303,7 @@ public class CatalogServiceTests
     [Fact]
     public async Task CreateProductAsync_NameExceeds200Chars_ThrowsArgumentException()
     {
-        var (service, _, _, _, _, catId) = CreateSut();
+        var (service, _, _, _, _, _, catId) = CreateSut();
         var request = new ProductCreateRequest(new string('A', 201), catId, 10000m);
 
         var ex = await Assert.ThrowsAsync<ArgumentException>(() => service.CreateProductAsync(request));
@@ -313,7 +313,7 @@ public class CatalogServiceTests
     [Fact]
     public async Task CreateProductAsync_BaseUnitExceeds30Chars_ThrowsArgumentException()
     {
-        var (service, _, _, _, _, catId) = CreateSut();
+        var (service, _, _, _, _, _, catId) = CreateSut();
         var request = new ProductCreateRequest("Bánh quy", catId, 10000m, BaseUnit: new string('U', 31));
 
         var ex = await Assert.ThrowsAsync<ArgumentException>(() => service.CreateProductAsync(request));
@@ -325,7 +325,7 @@ public class CatalogServiceTests
     [InlineData(1_000_000_001)]
     public async Task CreateProductAsync_InvalidSellingPrice_ThrowsArgumentException(decimal invalidSellingPrice)
     {
-        var (service, _, _, _, _, catId) = CreateSut();
+        var (service, _, _, _, _, _, catId) = CreateSut();
         var request = new ProductCreateRequest("Bánh quy", catId, invalidSellingPrice);
 
         var ex = await Assert.ThrowsAsync<ArgumentException>(() => service.CreateProductAsync(request));
@@ -337,7 +337,7 @@ public class CatalogServiceTests
     [InlineData(1_000_000_001)]
     public async Task CreateProductAsync_InvalidCostPrice_ThrowsArgumentException(decimal invalidCostPrice)
     {
-        var (service, _, _, _, _, catId) = CreateSut();
+        var (service, _, _, _, _, _, catId) = CreateSut();
         var request = new ProductCreateRequest("Bánh quy", catId, 20000m, CostPrice: invalidCostPrice);
 
         var ex = await Assert.ThrowsAsync<ArgumentException>(() => service.CreateProductAsync(request));
@@ -349,7 +349,7 @@ public class CatalogServiceTests
     [InlineData(50, 20)]
     public async Task CreateProductAsync_InvalidStockThresholds_ThrowsArgumentException(decimal minStock, decimal maxStock)
     {
-        var (service, _, _, _, _, catId) = CreateSut();
+        var (service, _, _, _, _, _, catId) = CreateSut();
         var request = new ProductCreateRequest("Bánh quy", catId, 20000m, MinStock: minStock, MaxStock: maxStock);
 
         var ex = await Assert.ThrowsAsync<ArgumentException>(() => service.CreateProductAsync(request));
@@ -359,7 +359,7 @@ public class CatalogServiceTests
     [Fact]
     public async Task CreateProductAsync_DescriptionOrInternalNoteTooLong_ThrowsArgumentException()
     {
-        var (service, _, _, _, _, catId) = CreateSut();
+        var (service, _, _, _, _, _, catId) = CreateSut();
 
         var reqLongDesc = new ProductCreateRequest("Bánh quy", catId, 20000m, Description: new string('D', 1001));
         await Assert.ThrowsAsync<ArgumentException>(() => service.CreateProductAsync(reqLongDesc));
@@ -374,7 +374,7 @@ public class CatalogServiceTests
     [InlineData("MÃ_CÓ_DẤU")]
     public async Task CreateProductAsync_InvalidProductCodeFormat_ThrowsArgumentException(string invalidCode)
     {
-        var (service, _, _, _, _, catId) = CreateSut();
+        var (service, _, _, _, _, _, catId) = CreateSut();
         var request = new ProductCreateRequest("Bánh quy", catId, 20000m, ProductCode: invalidCode);
 
         var ex = await Assert.ThrowsAsync<ArgumentException>(() => service.CreateProductAsync(request));
@@ -384,7 +384,7 @@ public class CatalogServiceTests
     [Fact]
     public async Task CreateProductAsync_DuplicateProductCode_ThrowsBusinessException()
     {
-        var (service, prodRepo, _, _, _, catId) = CreateSut();
+        var (service, prodRepo, _, _, _, _, catId) = CreateSut();
         prodRepo.Products.Add(new Product { Id = Guid.NewGuid(), Name = "Pepsi", ProductCode = "SP-01", CategoryId = catId });
 
         var request = new ProductCreateRequest("Coca Cola", catId, 10000m, ProductCode: "sp-01");
@@ -398,7 +398,7 @@ public class CatalogServiceTests
     [InlineData("123456789012345678901234567890123456789012345678901")] // 51 chars
     public async Task CreateProductAsync_InvalidBarcodeFormatOrLength_ThrowsArgumentException(string invalidBarcode)
     {
-        var (service, _, _, _, _, catId) = CreateSut();
+        var (service, _, _, _, _, _, catId) = CreateSut();
         var request = new ProductCreateRequest("Bánh quy", catId, 20000m, Barcode: invalidBarcode);
 
         var ex = await Assert.ThrowsAsync<ArgumentException>(() => service.CreateProductAsync(request));
@@ -408,7 +408,7 @@ public class CatalogServiceTests
     [Fact]
     public async Task CreateProductAsync_DuplicateBarcode_ThrowsBusinessException()
     {
-        var (service, prodRepo, _, _, _, catId) = CreateSut();
+        var (service, prodRepo, _, _, _, _, catId) = CreateSut();
         prodRepo.Products.Add(new Product { Id = Guid.NewGuid(), Name = "Pepsi 320ml", Barcode = "893111222", ProductCode = "SP-01", CategoryId = catId });
 
         var request = new ProductCreateRequest(
@@ -425,7 +425,7 @@ public class CatalogServiceTests
     [Fact]
     public async Task CreateProductAsync_EmptyCategoryIdOrNonExistentCategory_ThrowsException()
     {
-        var (service, _, _, _, _, _) = CreateSut();
+        var (service, _, _, _, _, _, _) = CreateSut();
 
         await Assert.ThrowsAsync<ArgumentException>(() =>
             service.CreateProductAsync(new ProductCreateRequest("SP", Guid.Empty, 10000m)));
@@ -438,7 +438,7 @@ public class CatalogServiceTests
     [Fact]
     public async Task BR_SEC_01_CashierRole_ConcealsCostPrice()
     {
-        var (service, prodRepo, _, _, _, _) = CreateSut(role: "CASHIER");
+        var (service, prodRepo, _, _, _, _, _) = CreateSut(role: "CASHIER");
 
         var prodId = Guid.NewGuid();
         prodRepo.Products.Add(new Product
@@ -461,7 +461,7 @@ public class CatalogServiceTests
     [Fact]
     public async Task BR_SEC_01_StoreOwnerRole_RevealsCostPrice()
     {
-        var (service, prodRepo, _, _, _, _) = CreateSut(role: "STORE_OWNER");
+        var (service, prodRepo, _, _, _, _, _) = CreateSut(role: "STORE_OWNER");
 
         var prodId = Guid.NewGuid();
         prodRepo.Products.Add(new Product
@@ -484,7 +484,7 @@ public class CatalogServiceTests
     [Fact]
     public async Task UpdateProductAsync_PriceChanged_UpdatesBaseUnitAndPurchaseUnit()
     {
-        var (service, prodRepo, _, uow, _, catId) = CreateSut();
+        var (service, prodRepo, _, _, uow, _, catId) = CreateSut();
 
         var prodId = Guid.NewGuid();
         var product = new Product
@@ -525,7 +525,7 @@ public class CatalogServiceTests
     [Fact]
     public async Task DeleteProductAsync_ExistingProduct_SoftDeletesProductAndUnits()
     {
-        var (service, prodRepo, _, uow, _, _) = CreateSut();
+        var (service, prodRepo, _, _, uow, _, _) = CreateSut();
 
         var prodId = Guid.NewGuid();
         var product = new Product { Id = prodId, Name = "Sản phẩm test", ProductCode = "SP-DEL", Barcode = "DEL123" };
@@ -543,7 +543,7 @@ public class CatalogServiceTests
     [Fact]
     public async Task DeleteProductAsync_WhenProductHasOrders_ThrowsBusinessException()
     {
-        var (service, prodRepo, _, _, _, _) = CreateSut();
+        var (service, prodRepo, _, _, _, _, _) = CreateSut();
 
         var prodId = Guid.NewGuid();
         var product = new Product { Id = prodId, Name = "Sản phẩm đã có đơn hàng", ProductCode = "SP-ORDERED" };
@@ -558,7 +558,7 @@ public class CatalogServiceTests
     [Fact]
     public async Task CreateProduct_WithMultipleImageUrls_StoresListAndSetsAvatarAsFirstImage()
     {
-        var (service, prodRepo, _, _, _, catId) = CreateSut();
+        var (service, prodRepo, _, _, _, _, catId) = CreateSut();
 
         var request = new ProductCreateRequest(
             Name: "Nước tăng lực RedBull",
@@ -579,7 +579,7 @@ public class CatalogServiceTests
     [Fact]
     public async Task GetByBarcodeAsync_Variants_ShouldWork()
     {
-        var (service, prodRepo, _, _, _, catId) = CreateSut();
+        var (service, prodRepo, _, _, _, _, catId) = CreateSut();
 
         // 1. Empty/null returns null
         Assert.Null(await service.GetByBarcodeAsync(""));
@@ -604,7 +604,7 @@ public class CatalogServiceTests
     [Fact]
     public async Task GetAllAsync_ShouldReturnAllProductsWithOrderFlags()
     {
-        var (service, prodRepo, _, _, _, catId) = CreateSut();
+        var (service, prodRepo, _, _, _, _, catId) = CreateSut();
 
         var prod1 = new Product { Id = Guid.NewGuid(), Name = "Kem đánh răng", ProductCode = "SP-KDR", CategoryId = catId };
         var prod2 = new Product { Id = Guid.NewGuid(), Name = "Bàn chải", ProductCode = "SP-BC", CategoryId = catId };
@@ -621,7 +621,7 @@ public class CatalogServiceTests
     [Fact]
     public async Task UpdateProductAsync_ValidationErrors_ShouldThrowExpectedExceptions()
     {
-        var (service, prodRepo, catRepo, _, _, catId) = CreateSut();
+        var (service, prodRepo, catRepo, _, _, _, catId) = CreateSut();
         var prodId = Guid.NewGuid();
         var existing = new Product
         {
@@ -709,7 +709,7 @@ public class CatalogServiceTests
     [Fact]
     public async Task CreateAndUpdateProduct_EmptyBaseUnit_ThrowsArgumentException()
     {
-        var (service, _, _, _, _, catId) = CreateSut();
+        var (service, _, _, _, _, _, catId) = CreateSut();
 
         await Assert.ThrowsAsync<ArgumentException>(() => service.CreateProductAsync(new ProductCreateRequest(
             Name: "Nước lọc",
@@ -736,7 +736,7 @@ public class CatalogServiceTests
     [Fact]
     public async Task UpdateProduct_MultiImageSync_MovesPrimaryImageUrlFirstAndPreservesAllImages()
     {
-        var (service, _, _, _, _, catId) = CreateSut();
+        var (service, _, _, _, _, _, catId) = CreateSut();
 
         var created = await service.CreateProductAsync(new ProductCreateRequest(
             Name: "Sữa tươi",

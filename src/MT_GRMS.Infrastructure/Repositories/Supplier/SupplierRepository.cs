@@ -30,11 +30,9 @@ public class SupplierRepository : GenericRepository<Supplier>, ISupplierReposito
             .AnyAsync(h => h.TenantId == tenantId && h.SupplierId == supplierId, cancellationToken))
             return "Nhà cung cấp đã có lịch sử công nợ hoặc thanh toán, kể cả khi dư nợ bằng 0. Hãy chuyển sang Ngừng hoạt động.";
 
-        if (await _context.BranchStocks.IgnoreQueryFilters()
-            .AnyAsync(s => s.TenantId == tenantId && s.SupplierId == supplierId, cancellationToken)
-            || await _context.StocktakeDetails.IgnoreQueryFilters()
+        if (await _context.StocktakeDetails.IgnoreQueryFilters()
                 .AnyAsync(s => s.TenantId == tenantId && s.SupplierId == supplierId, cancellationToken))
-            return "Nhà cung cấp đã được sử dụng trong dữ liệu tồn kho hoặc kiểm kê. Hãy chuyển sang Ngừng hoạt động.";
+            return "Nhà cung cấp đã được sử dụng trong dữ liệu kiểm kê. Hãy chuyển sang Ngừng hoạt động.";
 
         return null;
     }
@@ -43,15 +41,6 @@ public class SupplierRepository : GenericRepository<Supplier>, ISupplierReposito
     public SupplierRepository(AppDbContext context, ITenantContext tenantContext) : base(context)
     {
         _tenantContext = tenantContext;
-    }
-
-    /// <summary>Chỉ lấy giao dịch của chi nhánh sở hữu hồ sơ; không gộp phiếu nhập của chi nhánh khác.</summary>
-    private IQueryable<SupplierDebtHistory> ScopedLedgers()
-    {
-        return _context.SupplierDebtHistories.Where(l =>
-            l.Supplier != null &&
-            ((l.BranchId != null && l.BranchId == l.Supplier.BranchId) ||
-             (l.BranchId == null && l.GoodsReceipt != null && l.GoodsReceipt.BranchId == l.Supplier.BranchId)));
     }
 
     /// <summary>Chuẩn hóa các số cũ trước khi so sánh; index database bảo vệ các request ghi đồng thời.</summary>
@@ -75,29 +64,6 @@ public class SupplierRepository : GenericRepository<Supplier>, ISupplierReposito
     /// <summary>Chỉ chấp nhận chi nhánh còn hoạt động và thuộc tenant đang đăng nhập.</summary>
     public Task<bool> IsActiveBranchAsync(Guid branchId, CancellationToken cancellationToken = default)
         => _context.Branches.AnyAsync(b => b.Id == branchId && b.IsActive, cancellationToken);
-
-    /// <summary>Lấy lịch sử công nợ cho các NCC trên trang; repository thực tế nạp kèm phiếu nhập để tính tuổi nợ.</summary>
-    public async Task<IReadOnlyList<SupplierDebtHistory>> GetLedgersForSuppliersAsync(
-        IReadOnlyCollection<Guid> supplierIds, CancellationToken cancellationToken = default)
-    {
-        var ledgers = await ScopedLedgers().AsNoTracking()
-            .Include(l => l.GoodsReceipt)
-            .Where(l => supplierIds.Contains(l.SupplierId))
-            .ToListAsync(cancellationToken);
-        // Older ledger rows may only reference the receipt through DocNo.
-        var codes = ledgers.Where(l => l.GoodsReceipt == null && l.DocType == APDocType.PurchaseInvoice)
-            .Select(l => l.DocNo).Distinct().ToArray();
-        if (codes.Length > 0)
-        {
-            var receipts = await _context.GoodsReceipts.AsNoTracking()
-                .Where(g => supplierIds.Contains(g.SupplierId) && codes.Contains(g.Code) && g.Status == "COMPLETED")
-                .ToListAsync(cancellationToken);
-            var byCode = receipts.ToLookup(g => (g.SupplierId, g.Code));
-            foreach (var ledger in ledgers.Where(l => l.GoodsReceipt == null && l.DocType == APDocType.PurchaseInvoice))
-                ledger.GoodsReceipt = byCode[(ledger.SupplierId, ledger.DocNo)].FirstOrDefault();
-        }
-        return ledgers;
-    }
 
     /// <summary>Tìm nhà cung cấp theo ID; query filter của DbContext giới hạn tenant và bỏ bản ghi đã xóa mềm.</summary>
     public async Task<Supplier?> GetByIdWithDetailsAsync(Guid id, CancellationToken cancellationToken = default)
@@ -327,171 +293,6 @@ public class SupplierRepository : GenericRepository<Supplier>, ISupplierReposito
             .ToListAsync(cancellationToken);
 
         return result;
-    }
-
-    /// <summary>Kiểm tra NCC có lịch sử thuộc một loại chứng từ để bảo vệ việc đổi loại NCC.</summary>
-    public async Task<bool> HasLedgerTransactionsAsync(Guid supplierId, APDocType docType, CancellationToken cancellationToken = default)
-    {
-        return await _context.SupplierDebtHistories
-            .AnyAsync(l => l.SupplierId == supplierId && l.DocType == docType, cancellationToken);
-    }
-
-    /// <summary>Tìm giao dịch đã ghi theo khóa idempotency để tránh cộng hoặc trừ công nợ lần nữa.</summary>
-    public async Task<SupplierDebtHistory?> GetLedgerByIdempotencyKeyAsync(string idempotencyKey, CancellationToken cancellationToken = default)
-    {
-        return await _context.SupplierDebtHistories
-            .FirstOrDefaultAsync(l => l.IdempotencyKey == idempotencyKey, cancellationToken);
-    }
-
-    /// <summary>Đưa dòng công nợ mới vào DbContext; unit of work sẽ lưu thay đổi xuống database.</summary>
-    public async Task AddLedgerAsync(SupplierDebtHistory ledger, CancellationToken cancellationToken = default)
-    {
-        if (ledger.GoodsReceiptId.HasValue && !await _context.GoodsReceipts.AnyAsync(
-            g => g.Id == ledger.GoodsReceiptId && g.SupplierId == ledger.SupplierId && g.BranchId == ledger.BranchId, cancellationToken))
-            throw new MT_GRMS.Domain.Exceptions.BusinessException("SUPPLIER_BRANCH_MISMATCH", "Phiếu nhập không thuộc nhà cung cấp và chi nhánh của giao dịch.");
-        await _context.SupplierDebtHistories.AddAsync(ledger, cancellationToken);
-    }
-
-    /// <summary>Lọc lịch sử theo NCC, khoảng thời gian và loại chứng từ rồi đếm tổng và phân trang.</summary>
-    public async Task<(IReadOnlyList<SupplierDebtHistory> Items, int TotalCount)> GetPagedLedgerAsync(
-        Guid supplierId,
-        DateTime? fromDate,
-        DateTime? toDate,
-        int pageIndex,
-        int pageSize,
-        CancellationToken cancellationToken = default,
-        APDocType? docType = null)
-    {
-        var query = ScopedLedgers()
-            .Where(l => l.SupplierId == supplierId)
-            .AsNoTracking();
-
-        if (fromDate.HasValue)
-        {
-            query = query.Where(l => l.TransactionDate >= fromDate.Value);
-        }
-
-        if (toDate.HasValue)
-        {
-            var effectiveTo = toDate.Value.TimeOfDay == TimeSpan.Zero
-                ? toDate.Value.Date.AddDays(1).AddTicks(-1)
-                : toDate.Value;
-            query = query.Where(l => l.TransactionDate <= effectiveTo);
-        }
-
-        if (docType.HasValue)
-        {
-            query = query.Where(l => l.DocType == docType.Value);
-        }
-
-        var totalCount = await query.CountAsync(cancellationToken);
-
-        var items = await query
-            .OrderByDescending(l => l.TransactionDate)
-            .ThenByDescending(l => l.CreatedAt)
-            .Skip((pageIndex - 1) * pageSize)
-            .Take(pageSize)
-            .ToListAsync(cancellationToken);
-
-        return (items, totalCount);
-    }
-
-    /// <summary>Đếm chứng từ theo tiền tố để hỗ trợ sinh mã phiếu thanh toán.</summary>
-    public async Task<int> CountLedgersByDocNoPrefixAsync(string docNoPrefix, CancellationToken cancellationToken = default)
-    {
-        return await _context.SupplierDebtHistories
-            .AsNoTracking()
-            .CountAsync(l => l.DocNo.StartsWith(docNoPrefix), cancellationToken);
-    }
-
-    /// <summary>Đọc toàn bộ lịch sử của một NCC theo thứ tự thời gian để tính dư nợ và phân bổ thanh toán.</summary>
-    public async Task<IReadOnlyList<SupplierDebtHistory>> GetAllLedgersForSupplierAsync(
-        Guid supplierId,
-        CancellationToken cancellationToken = default)
-    {
-        return await ScopedLedgers()
-            .Where(l => l.SupplierId == supplierId)
-            .AsNoTracking()
-            .OrderBy(l => l.TransactionDate)
-            .ThenBy(l => l.CreatedAt)
-            .ToListAsync(cancellationToken);
-    }
-
-    /// <summary>Lấy ngày đến hạn của các phiếu nhập COMPLETED theo mã chứng từ và nhà cung cấp.</summary>
-    public async Task<IReadOnlyDictionary<string, DateTime?>> GetConfirmedGrnDueDatesByCodesAsync(
-        Guid supplierId,
-        IEnumerable<string> grnCodes,
-        CancellationToken cancellationToken = default)
-    {
-        var codeList = grnCodes
-            .Where(c => !string.IsNullOrWhiteSpace(c))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToList();
-
-        if (codeList.Count == 0)
-        {
-            return new Dictionary<string, DateTime?>(StringComparer.OrdinalIgnoreCase);
-        }
-
-        var rows = await _context.GoodsReceipts
-            .AsNoTracking()
-            .Where(g => g.SupplierId == supplierId && g.Status == "COMPLETED" && codeList.Contains(g.Code))
-            .Select(g => new { g.Code, g.PaymentDueDate })
-            .ToListAsync(cancellationToken);
-
-        var result = new Dictionary<string, DateTime?>(StringComparer.OrdinalIgnoreCase);
-        foreach (var row in rows)
-        {
-            if (!result.ContainsKey(row.Code))
-            {
-                result[row.Code] = row.PaymentDueDate;
-            }
-        }
-
-        return result;
-    }
-
-    /// <summary>Lấy lịch sử phiếu nhập không còn DRAFT của NCC, có thể giới hạn chi nhánh và phân trang.</summary>
-    public async Task<(IReadOnlyList<SupplierTransactionDto> Items, int TotalCount)> GetPagedTransactionsAsync(
-        Guid supplierId,
-        Guid? branchId,
-        int pageIndex,
-        int pageSize,
-        CancellationToken cancellationToken = default)
-    {
-        var query = _context.GoodsReceipts
-            .AsNoTracking()
-            .Include(gr => gr.Branch)
-            .Where(gr => !gr.IsDeleted && gr.SupplierId == supplierId && gr.Status != "DRAFT");
-
-        if (branchId.HasValue && branchId.Value != Guid.Empty)
-        {
-            query = query.Where(gr => gr.BranchId == branchId.Value);
-        }
-
-        var totalCount = await query.CountAsync(cancellationToken);
-        var safePage = Math.Max(1, pageIndex);
-        var safeSize = Math.Clamp(pageSize, 1, 100);
-
-        var items = await query
-            .OrderByDescending(gr => gr.ReceivedAtUtc)
-            .Skip((safePage - 1) * safeSize)
-            .Take(safeSize)
-            .Select(gr => new SupplierTransactionDto
-            {
-                Id = gr.Id,
-                TransactionCode = gr.Code,
-                TransactionType = "GRN",
-                TransactionDate = gr.ReceivedAtUtc,
-                DeliveryDate = gr.ConfirmedAtUtc ?? gr.ReceivedAtUtc,
-                Amount = gr.GrandTotal,
-                Status = gr.Status,
-                BranchId = gr.BranchId,
-                BranchName = gr.Branch != null ? gr.Branch.Name : string.Empty
-            })
-            .ToListAsync(cancellationToken);
-
-        return (items, totalCount);
     }
 
     /// <summary>Ghép điều kiện Contains bằng OR cho các từ khóa trong cùng nhóm lọc.</summary>

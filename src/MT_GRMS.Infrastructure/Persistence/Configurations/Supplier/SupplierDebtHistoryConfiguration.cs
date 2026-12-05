@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
+using MT_GRMS.Domain.Entities.GoodsReceipts;
 using MT_GRMS.Domain.Entities.Supplier;
 
 namespace MT_GRMS.Infrastructure.Persistence.Configurations.Supplier;

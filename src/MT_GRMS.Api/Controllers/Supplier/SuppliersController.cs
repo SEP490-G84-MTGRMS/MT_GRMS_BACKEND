@@ -104,49 +104,4 @@ public class SuppliersController : BaseApiController
         await _supplierService.DeleteSupplierAsync(id, cancellationToken);
         return Ok(ApiResponse<bool>.Ok(true, "Xóa nhà cung cấp thành công."));
     }
-
-    /// <summary>GET tổng hợp công nợ: gọi service tính dư nợ và các nhóm tuổi nợ.</summary>
-    [HttpGet("{id:guid}/ap/summary")]
-    public async Task<IActionResult> GetApSummary(Guid id, CancellationToken cancellationToken)
-    {
-        var result = await _supplierService.GetApSummaryAsync(id, cancellationToken);
-        return Ok(ApiResponse<SupplierApSummaryDto>.Ok(result));
-    }
-
-    /// <summary>GET lịch sử nhập hàng: chuyển ID và phân trang sang service, trả danh sách giao dịch.</summary>
-    [HttpGet("{id:guid}/transactions")]
-    public async Task<IActionResult> GetTransactions(
-        Guid id,
-        [FromQuery] int pageIndex = 1,
-        [FromQuery] int pageSize = 20,
-        CancellationToken cancellationToken = default)
-    {
-        var result = await _supplierService.GetTransactionsAsync(id, pageIndex, pageSize, cancellationToken);
-        return Ok(ApiResponse<PagedResult<SupplierTransactionDto>>.Ok(result));
-    }
-
-    /// <summary>GET sổ công nợ: chuyển khoảng ngày, loại chứng từ và phân trang sang service.</summary>
-    [HttpGet("{id:guid}/ap/ledger")]
-    public async Task<IActionResult> GetAPLedger(
-        Guid id,
-        [FromQuery] DateTime? fromDate,
-        [FromQuery] DateTime? toDate,
-        [FromQuery] APDocType? docType = null,
-        [FromQuery] int pageIndex = 1,
-        [FromQuery] int pageSize = 20,
-        CancellationToken cancellationToken = default)
-    {
-        var result = await _supplierService.GetAPLedgerAsync(id, fromDate, toDate, pageIndex, pageSize, cancellationToken, docType);
-        return Ok(ApiResponse<PagedResult<SupplierAPLedgerDto>>.Ok(result));
-    }
-
-    /// <summary>POST công nợ: lấy SupplierId từ URL, gọi service ghi biến động rồi trả HTTP 201.</summary>
-    [HttpPost("{id:guid}/ap/transactions")]
-    public async Task<IActionResult> RecordAPTransaction(Guid id, [FromBody] RecordAPTransactionCommand command, CancellationToken cancellationToken)
-    {
-        command.SupplierId = id;
-        var result = await _supplierService.RecordAPTransactionAsync(command, cancellationToken);
-        return CreatedAtAction(nameof(GetAPLedger), new { id = result.SupplierId }, ApiResponse<SupplierAPLedgerDto>.Ok(result, "Ghi nhận biến động công nợ thành công."));
-    }
-
 }

@@ -15,10 +15,10 @@ public class RiskyGoodsReceiptDto
 {
     public Guid Id { get; set; }
     public string Code { get; set; } = string.Empty;
-    public DateTime ReceivedAtUtc { get; set; }
+    public DateTime CompletedAtUtc { get; set; }
     public string SupplierName { get; set; } = string.Empty;
     public decimal GrandTotal { get; set; }
-    public string PaymentMethod { get; set; } = string.Empty;
+    public string? PaymentMethod { get; set; }
     public string? InvoiceNo { get; set; }
     public string RiskReason { get; set; } = string.Empty;
 }

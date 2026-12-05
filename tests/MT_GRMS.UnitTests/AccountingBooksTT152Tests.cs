@@ -6,6 +6,7 @@ using MT_GRMS.Domain.Entities.Catalog;
 using MT_GRMS.Domain.Entities.Finance;
 using MT_GRMS.Domain.Entities.Inventory;
 using MT_GRMS.Domain.Entities.Sales;
+using MT_GRMS.Domain.Entities.GoodsReceipts;
 using MT_GRMS.Domain.Entities.Supplier;
 using MT_GRMS.Domain.Enums;
 using MT_GRMS.Infrastructure.Persistence;
@@ -440,10 +441,9 @@ public class AccountingBooksTT152Tests
       BranchId = branchId,
       SupplierId = supplierId,
       Supplier = supplier,
-      ReceiverUserId = "user-test",
       GrandTotal = 5_000_000m,
-      Status = "CONFIRMED",
-      ReceivedAtUtc = new DateTime(2026, 1, 5, 8, 0, 0, DateTimeKind.Utc),
+      Status = "COMPLETED",
+      CreatedAt = new DateTime(2026, 1, 5, 8, 0, 0, DateTimeKind.Utc),
       InvoiceNo = "HD-NCC-888"
     };
     grn.Lines.Add(new GoodsReceiptDetail
@@ -451,7 +451,7 @@ public class AccountingBooksTT152Tests
       Id = Guid.NewGuid(),
       GoodsReceiptId = grn.Id,
       ProductId = Guid.NewGuid(),
-      AcceptedQty = 100m, // 100 units
+      ReceivedQty = 100m, // 100 units
       UnitPrice = 50_000m,
       LineAmount = 5_000_000m
     });

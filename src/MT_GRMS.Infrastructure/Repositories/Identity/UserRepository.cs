@@ -156,4 +156,39 @@ public class UserRepository : IUserRepository
             .Select(e => (Guid?)e.BranchId)
             .FirstOrDefaultAsync(cancellationToken);
     }
+
+    public async Task<Dictionary<Guid, string>> GetDisplayNamesByTenantAsync(string tenantId, CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(tenantId))
+            return new Dictionary<Guid, string>();
+
+        var users = await _context.TenantUsers
+            .AsNoTracking()
+            .Where(tu => tu.TenantId == tenantId && tu.User != null)
+            .Select(tu => new
+            {
+                tu.User!.Id,
+                tu.User.FullName,
+                tu.User.UserName,
+                tu.User.Email
+            })
+            .Distinct()
+            .ToListAsync(cancellationToken);
+
+        var map = new Dictionary<Guid, string>(users.Count);
+        foreach (var u in users)
+        {
+            var deterministicId = MT_GRMS.Application.Common.TenantContext.ResolveDeterministicGuid(u.Id);
+            if (deterministicId == Guid.Empty) continue;
+
+            var displayName = !string.IsNullOrWhiteSpace(u.FullName)
+                ? u.FullName.Trim()
+                : (!string.IsNullOrWhiteSpace(u.UserName) ? u.UserName.Trim() : (u.Email?.Trim() ?? string.Empty));
+
+            if (!string.IsNullOrEmpty(displayName))
+                map[deterministicId] = displayName;
+        }
+
+        return map;
+    }
 }

@@ -4,6 +4,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Domain.Entities.Catalog;
+using MT_GRMS.Domain.Entities.GoodsReceipts;
 using MT_GRMS.Domain.Entities.Inventory;
 using MT_GRMS.Domain.Entities.SaaS;
 using MT_GRMS.Domain.Entities.Sales;
@@ -82,6 +83,14 @@ public interface IOrderRepository : IRepository<Order>
 
     /// <summary>Thêm 1 lô tồn kho BranchStock mới khi nhập nhanh tại quầy cho sản phẩm đã có.</summary>
     Task AddBranchStockAsync(BranchStock stock, CancellationToken cancellationToken = default);
+
+    /// <summary>Tìm dòng tồn kho trùng khóa duy nhất (BranchId, ProductId, ExpiryDate) để cộng dồn khi nhập nhanh POS.</summary>
+    Task<BranchStock?> FindBranchStockByLotAsync(
+        Guid branchId,
+        Guid productId,
+        DateTime? normalizedExpiryDate,
+        CancellationToken cancellationToken = default)
+        => Task.FromResult<BranchStock?>(null);
 
     /// <summary>Lấy hoặc tạo nhà cung cấp mặc định 'NCC-NHAPNHANH' phục vụ phiếu nhập nhanh GoodsReceipts.</summary>
     Task<Supplier> GetOrCreateQuickReceiptSupplierAsync(

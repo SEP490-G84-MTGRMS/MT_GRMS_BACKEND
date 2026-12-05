@@ -8,6 +8,7 @@ using MT_GRMS.Domain.Entities.Identity;
 using MT_GRMS.Domain.Entities.Inventory;
 using MT_GRMS.Domain.Entities.SaaS;
 using MT_GRMS.Domain.Entities.Sales;
+using MT_GRMS.Domain.Entities.GoodsReceipts;
 using MT_GRMS.Domain.Entities.Supplier;
 using MT_GRMS.Domain.Enums;
 using System.Text.Json;
@@ -48,7 +49,6 @@ public static class DbInitializer
         await ExecuteSqlSafeAsync(context, Migrations.AddTaxFilingConfirmations.UpSql, logger);
         await context.Database.ExecuteSqlRawAsync(Migrations.AddBranchConversionRulesAndNotifications.UpSql);
         await context.Database.ExecuteSqlRawAsync(Migrations.ScheduleFefoDiscounts.UpSql);
-        await context.Database.ExecuteSqlRawAsync(Migrations.RemoveGoodsReceiptFreight.UpSql);
         await EnsureBranchProductsSchemaAsync(context, logger);
         await context.Database.ExecuteSqlRawAsync(@"DROP TABLE IF EXISTS ""TenantMedia"";");
         await context.Database.ExecuteSqlRawAsync(@"DROP TABLE IF EXISTS ""MasterProductUnits""; DROP TABLE IF EXISTS ""MasterProducts"";");
@@ -73,6 +73,8 @@ BEGIN
     END IF;
 END $$;
 ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""GoodsReceiptId"" uuid NULL;");
+        await context.Database.ExecuteSqlRawAsync(Migrations.SimplifyBranchStockSchema.UpSql);
+        await context.Database.ExecuteSqlRawAsync(Migrations.SyncCleanGoodsReceiptSchema.UpSql);
 
         await EnsureMissingModelSchemaAsync(context, logger);
         await SyncMissingColumnsAsync(context, logger);
@@ -328,7 +330,16 @@ CREATE UNIQUE INDEX IF NOT EXISTS ""IX_OutboxMessages_TenantId_IdempotencyKey""
                         WHERE ""IsDeleted"" = false
                         ORDER BY ""TenantID"", ""IsHeadquarter"" DESC, ""CreatedAt"" ASC
                     ) b
-                    WHERE p.""TenantID"" = b.""TenantID"" AND p.""BranchID"" IS NULL;
+                    WHERE p.""TenantID"" = b.""TenantID""
+                      AND (p.""BranchID"" IS NULL OR p.""BranchID"" = '00000000-0000-0000-0000-000000000000'::uuid)
+                      AND NOT EXISTS (
+                          SELECT 1 FROM ""Products"" dup
+                          WHERE dup.""TenantID"" = p.""TenantID""
+                            AND dup.""BranchID"" = b.""BranchID""
+                            AND dup.""IsDeleted"" = false
+                            AND (dup.""ProductCode"" = p.""ProductCode""
+                                 OR (p.""Barcode"" IS NOT NULL AND dup.""Barcode"" = p.""Barcode""))
+                      );
 
                     UPDATE ""Products""
                     SET ""BranchID"" = '00000000-0000-0000-0000-000000000000'::uuid
@@ -388,8 +399,6 @@ CREATE UNIQUE INDEX IF NOT EXISTS ""IX_OutboxMessages_TenantId_IdempotencyKey""
         try
         {
             await context.Database.ExecuteSqlRawAsync(@"
-                ALTER TABLE ""BranchStocks"" ADD COLUMN IF NOT EXISTS ""QuantityQuarantined"" numeric(18,3) NOT NULL DEFAULT 0.000;
-
                 CREATE TABLE IF NOT EXISTS ""Stocktakes"" (
                     ""Id"" uuid NOT NULL PRIMARY KEY,
                     ""TenantId"" character varying(50) NOT NULL,
@@ -722,11 +731,6 @@ CREATE UNIQUE INDEX IF NOT EXISTS ""IX_OutboxMessages_TenantId_IdempotencyKey""
 
         try
         {
-            // Bắt buộc: ADD IF NOT EXISTS không sửa cột nullable đã tồn tại trên DB cũ.
-            // Không dùng ExecuteSqlSafeAsync ở đây: lỗi chuẩn hóa phải dừng khởi động.
-            if (context.Database.IsNpgsql())
-                await context.Database.ExecuteSqlRawAsync(Migrations.NormalizeTaxPolicyJson.UpSql.Replace("{", "{{").Replace("}", "}}"));
-
             // 1. Bổ sung các cột Status, RevisionNumber, SupersededSnapshotId, RectificationReason nếu chưa có
             await ExecuteSqlSafeAsync(context, @"
                 ALTER TABLE IF EXISTS ""HouseholdTaxSnapshots"" ADD COLUMN IF NOT EXISTS ""Status"" integer NOT NULL DEFAULT 1;
@@ -842,14 +846,10 @@ ON ""HouseholdTaxSnapshots"" (
         await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""OrderDetails"" ADD COLUMN IF NOT EXISTS ""UnitName"" character varying(50);", logger);
 
         await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""OrderDetails"" DROP COLUMN IF EXISTS ""VatDiscountAmount"";", logger);
-        await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""GoodsReceipts"" DROP COLUMN IF EXISTS ""AttachmentUrlsJson"";", logger);
         await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""FinanceAccounts"" DROP COLUMN IF EXISTS ""ManagerUserId"";", logger);
         await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""WalletTransactions"" DROP COLUMN IF EXISTS ""TopupDetails"";", logger);
         await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""OutboxMessages"" DROP COLUMN IF EXISTS ""LockedUntilUtc"";", logger);
 
-        await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""BranchStocks"" ADD COLUMN IF NOT EXISTS ""Status"" character varying(20) NOT NULL DEFAULT 'Active';", logger);
-        await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""BranchStocks"" ADD COLUMN IF NOT EXISTS ""RetailPrice"" numeric(18,2) NULL;", logger);
-        await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""BranchStocks"" ADD COLUMN IF NOT EXISTS ""ZoneArea"" character varying(50) NULL;", logger);
         await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""BranchStocks"" ADD COLUMN IF NOT EXISTS ""RowVersion"" integer NOT NULL DEFAULT 1;", logger);
         await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""Transfers"" ADD COLUMN IF NOT EXISTS ""RowVersion"" integer NOT NULL DEFAULT 1;", logger);
         await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""BranchStocks"" ADD COLUMN IF NOT EXISTS ""CreatedBy"" uuid NULL;", logger);
@@ -1420,7 +1420,6 @@ ON ""HouseholdTaxSnapshots"" (
                     await context.Database.ExecuteSqlRawAsync(Migrations.AddExpenseVoucherDueDate.UpSql);
                     await context.Database.ExecuteSqlRawAsync(Migrations.AddTaxFilingConfirmations.UpSql);
                     await context.Database.ExecuteSqlRawAsync(Migrations.AddBranchConversionRulesAndNotifications.UpSql);
-                    await context.Database.ExecuteSqlRawAsync(Migrations.RemoveGoodsReceiptFreight.UpSql);
                     await context.Database.ExecuteSqlRawAsync(Migrations.ScheduleFefoDiscounts.UpSql);
                     await context.Database.ExecuteSqlRawAsync(@"DROP TABLE IF EXISTS ""TenantMedia"";");
                     await context.Database.ExecuteSqlRawAsync(@"DROP TABLE IF EXISTS ""MasterProductUnits""; DROP TABLE IF EXISTS ""MasterProducts"";");
@@ -1445,6 +1444,8 @@ BEGIN
     END IF;
 END $$;
 ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""GoodsReceiptId"" uuid NULL;");
+                    await context.Database.ExecuteSqlRawAsync(Migrations.SimplifyBranchStockSchema.UpSql);
+        await context.Database.ExecuteSqlRawAsync(Migrations.SyncCleanGoodsReceiptSchema.UpSql);
                 }
                 catch (Exception ex)
                 {
@@ -2247,6 +2248,8 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
                 var isCompleted = status == "COMPLETED";
                 var receiptTime = now.AddDays(dayOffset);
                 var lineAmount = qty * cartonCost;
+                var baseUnitCost = Math.Round(cartonCost / carton.ConversionRate, 4);
+                var paidAmount = isCompleted && i == 0 ? lineAmount : 0m;
                 var code = $"GRN-DEMO-{i + 1}-{status}";
                 var receipt = new GoodsReceipt
                 {
@@ -2254,16 +2257,12 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
                     Code = code,
                     BranchId = branch.Id,
                     SupplierId = i == 0 ? supplierA.Id : supplierB.Id,
-                    ReceiverUserId = receiverIds[i],
                     Status = status,
-                    ReceivedAtUtc = receiptTime,
                     CreatedAt = receiptTime,
-                    ConfirmedAtUtc = isCompleted ? receiptTime : null,
-                    ConfirmedByUserId = isCompleted ? receiverIds[i] : null,
                     SubTotal = lineAmount,
                     GrandTotal = lineAmount,
-                    PaymentMethod = i == 0 ? "CASH" : "AP",
-                    CreateApOnConfirm = true,
+                    PaidAmount = paidAmount,
+                    PaymentMethod = paidAmount > 0m ? "CASH" : null,
                     Note = isCompleted ? "Nhập trực tiếp đầu kỳ từ NCC" : "Phiếu nháp kiểm hàng buổi chiều"
                 };
                 var line = new GoodsReceiptDetail
@@ -2274,37 +2273,37 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
                     UnitId = carton.Id,
                     UnitName = carton.UnitName,
                     ConversionRate = carton.ConversionRate,
-                    DeliveredQty = qty,
-                    AcceptedQty = qty,
+                    ReceivedQty = qty,
                     UnitPrice = cartonCost,
                     LineAmount = lineAmount,
-                    PurchaseUnitCost = cartonCost,
+                    PurchaseUnitCost = baseUnitCost,
                     BatchCode = $"LOT-{code}",
-                    ManufactureDate = receiptTime.Date.AddDays(-5),
                     ExpiryDate = receiptTime.Date.AddDays(isCompleted ? 45 : 60),
                     CreatedAt = receiptTime
                 };
                 if (isCompleted)
                 {
+                    var stockId = Domain.Common.Uuid7.NewGuid();
+                    var (normExpiry, normBatchCode) = Application.Inventory.BranchStockAvailability.ResolveLotIdentity(true, line.ExpiryDate, stockId);
+                    line.BatchCode = normBatchCode;
+                    line.ExpiryDate = normExpiry;
                     var stock = new BranchStock
                     {
+                        Id = stockId,
                         TenantId = tenantId,
                         BranchId = branch.Id,
-                        SupplierId = receipt.SupplierId,
                         ProductId = milk.Id,
-                        BatchCode = line.BatchCode,
-                        ManufactureDate = line.ManufactureDate,
-                        ExpiryDate = line.ExpiryDate,
+                        BatchCode = normBatchCode,
+                        ExpiryDate = normExpiry,
                         QuantityOnHand = qty * carton.ConversionRate,
-                        LandedCostPerUnit = Math.Round(cartonCost / carton.ConversionRate, 4),
                         CreatedAt = receiptTime
                     };
                     db.BranchStocks.Add(stock);
                     line.BranchStockId = stock.Id;
 
-                    if (receipt.PaymentMethod == "AP")
+                    if (receipt.GrandTotal > receipt.PaidAmount)
                     {
-                        supplierBDebt += lineAmount;
+                        supplierBDebt += receipt.GrandTotal - receipt.PaidAmount;
                         db.SupplierDebtHistories.Add(new SupplierDebtHistory
                         {
                             TenantId = tenantId,
@@ -2367,17 +2366,17 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
 
             foreach (var branch in branches)
             {
+                var rawStockId = Domain.Common.Uuid7.NewGuid();
+                var (rawExpiry, rawBatchCode) = Application.Inventory.BranchStockAvailability.ResolveLotIdentity(true, now.AddDays(90), rawStockId);
                 db.BranchStocks.Add(new BranchStock
                 {
+                    Id = rawStockId,
                     TenantId = tenantId,
                     BranchId = branch.Id,
-                    SupplierId = supplierC.Id,
                     ProductId = rawProd.Id,
-                    BatchCode = $"LOT-{rCode}-01",
-                    ManufactureDate = now.AddDays(-10),
-                    ExpiryDate = now.AddDays(90),
+                    BatchCode = rawBatchCode,
+                    ExpiryDate = rawExpiry,
                     QuantityOnHand = rQty,
-                    LandedCostPerUnit = rCost,
                     CreatedAt = now.AddDays(-10)
                 });
             }
@@ -2427,13 +2426,17 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
 
             foreach (var branch in branches)
             {
+                var mfgStockId = Domain.Common.Uuid7.NewGuid();
+                var (_, mfgBatchCode) = Application.Inventory.BranchStockAvailability.ResolveLotIdentity(false, null, mfgStockId);
                 db.BranchStocks.Add(new BranchStock
                 {
+                    Id = mfgStockId,
                     TenantId = tenantId,
                     BranchId = branch.Id,
                     ProductId = mfgProd.Id,
+                    BatchCode = mfgBatchCode,
+                    ExpiryDate = null,
                     QuantityOnHand = spec.InitStock,
-                    LandedCostPerUnit = bomCost,
                     CreatedAt = now.AddDays(-1)
                 });
             }
@@ -2759,16 +2762,17 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
             db.Products.Add(product);
             foreach (var branch in branches)
             {
+                var demoStockId = Domain.Common.Uuid7.NewGuid();
+                var (demoExpiry, demoBatchCode) = Application.Inventory.BranchStockAvailability.ResolveLotIdentity(true, now.AddDays(name.StartsWith("Sữa") ? 5 : 180), demoStockId);
                 db.BranchStocks.Add(new BranchStock
                 {
+                    Id = demoStockId,
                     TenantId = tenantId,
                     BranchId = branch.Id,
                     ProductId = product.Id,
-                    BatchCode = "DEMO-" + product.ProductCode,
-                    QuantityOnHand = stock,
-                    LandedCostPerUnit = cost,
-                    ManufactureDate = now.AddDays(-15),
-                    ExpiryDate = now.AddDays(name.StartsWith("Sữa") ? 5 : 180)
+                    BatchCode = demoBatchCode,
+                    ExpiryDate = demoExpiry,
+                    QuantityOnHand = stock
                 });
             }
         }

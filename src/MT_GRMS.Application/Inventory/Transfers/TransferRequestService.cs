@@ -178,15 +178,14 @@ public sealed class TransferRequestService(
                     SubmittedByUserId = tenant.CurrentUserId,
                     ExpectedDeliveryDate = request.RequiredAt,
                     Note = request.Note?.Trim(),
-                    IsStockReserved = true,
+                    IsStockReserved = false,
                     CreatedBy = tenant.CurrentUserId,
                     CreatedByStaff = tenant.CurrentRawUserId
                 };
 
                 foreach (var item in source)
                 {
-                    item.Stock.QuantityReserved += item.Quantity;
-                    stocks.Update(item.Stock);
+                    var unitCost = item.Product.CostPrice ?? 0m;
                     var line = new TransferDetail
                     {
                         TenantId = tenant.CurrentTenantId,
@@ -197,8 +196,8 @@ public sealed class TransferRequestService(
                         BatchNumber = item.Stock.BatchCode,
                         BranchStockId = item.Stock.Id,
                         ExpiryDate = item.Stock.ExpiryDate,
-                        UnitPrice = item.Stock.LandedCostPerUnit,
-                        Amount = item.Quantity * item.Stock.LandedCostPerUnit,
+                        UnitPrice = unitCost,
+                        Amount = item.Quantity * unitCost,
                         CreatedBy = tenant.CurrentUserId
                     };
                     transfer.Details.Add(line);

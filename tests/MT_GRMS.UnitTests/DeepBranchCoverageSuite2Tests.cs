@@ -8,8 +8,6 @@ using Xunit;
 using MT_GRMS.Application.Cashbook;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Application.Common.Interfaces;
-using MT_GRMS.Application.GoodsReceipts;
-using MT_GRMS.Application.GoodsReceipts.Dtos;
 using MT_GRMS.Application.PosOrders;
 using MT_GRMS.Application.PosOrders.Dtos;
 using MT_GRMS.Application.PosShifts;
@@ -155,9 +153,7 @@ public class DeepBranchCoverageSuite2Tests
             BranchId = branchId,
             ProductId = prodId,
             BatchCode = "LOT-SHORT-01",
-            QuantityOnHand = 5m,
-            QuantityReserved = 3m,
-            QuantityQuarantined = 1m, // Available: 5 - 3 - 1 = 1
+            QuantityOnHand = 1m, // Available: 1
             ExpiryDate = DateTime.UtcNow.AddDays(30)
         });
 
@@ -198,7 +194,6 @@ public class DeepBranchCoverageSuite2Tests
             ProductId = prodId,
             BatchCode = "LOT-OK-01",
             QuantityOnHand = 20m,
-            QuantityReserved = 2m,
             ExpiryDate = DateTime.UtcNow.AddDays(60)
         };
         fakeOrderRepo.BranchStocks.Add(stock);
@@ -364,7 +359,6 @@ public class DeepBranchCoverageSuite2Tests
         Assert.Equal(employeeName, res.CashierName);
         shiftServiceMock.Verify(r => r.RecordParticipantAsync(shiftId, userId, employeeName, employeeName, It.IsAny<CancellationToken>()), Times.Once);
     }
-
 
     [Fact]
     public async Task OrderService_ProcessReturnExchangeAsync_SettlementMethodDebt_IncreasesCustomerDebtAndSetsDebtStatus()

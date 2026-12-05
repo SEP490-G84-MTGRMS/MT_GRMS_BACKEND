@@ -12,7 +12,9 @@ using MT_GRMS.Application.Common;
 using MT_GRMS.Application.Inventory;
 using MT_GRMS.Application.PosOrders.Dtos;
 using MT_GRMS.Application.Stocktakes;
+using MT_GRMS.Domain.Common;
 using MT_GRMS.Domain.Entities.Catalog;
+using MT_GRMS.Domain.Entities.GoodsReceipts;
 using MT_GRMS.Domain.Entities.Inventory;
 using MT_GRMS.Domain.Entities.Finance;
 using MT_GRMS.Domain.Entities.Sales;
@@ -348,26 +350,21 @@ public class OrderService : IOrderService
         var stocks = new List<BranchStock>();
         if (request.InitialStock > 0m)
         {
-            DateTime? expiryDateUtc = null;
-            if (request.HasBatches && request.ExpiryDate.HasValue)
-            {
-                expiryDateUtc = DateTime.SpecifyKind(request.ExpiryDate.Value.Date, DateTimeKind.Utc);
-            }
+            var initialStockId = Uuid7.NewGuid();
+            var (normalizedExpiry, batchCode) = BranchStockAvailability.ResolveLotIdentity(
+                request.HasBatches,
+                request.ExpiryDate,
+                initialStockId);
 
             initialStock = new BranchStock
             {
-                Id = Guid.NewGuid(),
+                Id = initialStockId,
                 TenantId = tenantId,
                 BranchId = effectiveBranchId,
                 ProductId = productId,
-                BatchCode = $"NHAPNHANH-{utcNow:yyMMddHHmmss}",
-                ManufactureDate = utcNow.Date,
-                ExpiryDate = expiryDateUtc,
+                BatchCode = batchCode,
+                ExpiryDate = normalizedExpiry,
                 QuantityOnHand = request.InitialStock,
-                QuantityReserved = 0m,
-                QuantityQuarantined = 0m,
-                LandedCostPerUnit = request.CostPrice,
-                Status = "Active",
                 CreatedAt = utcNow,
                 UpdatedAt = utcNow
             };
@@ -464,31 +461,41 @@ public class OrderService : IOrderService
             : (_tenantContext?.CurrentTenantId ?? string.Empty);
         var utcNow = DateTime.UtcNow;
 
-        DateTime? expiryDateUtc = null;
-        if (product.HasBatches && request.ExpiryDate.HasValue)
+        var candidateStockId = Uuid7.NewGuid();
+        var (normalizedExpiry, batchCode) = BranchStockAvailability.ResolveLotIdentity(
+            product.HasBatches,
+            request.ExpiryDate,
+            candidateStockId);
+
+        // Tuân thủ UX_BranchStocks_UniqueLot: cộng dồn nếu lô (BranchId, ProductId, ExpiryDate) đã tồn tại
+        var targetStock = await _orderRepository.FindBranchStockByLotAsync(
+            effectiveBranchId,
+            productId,
+            normalizedExpiry,
+            cancellationToken);
+        var isNewStock = false;
+        if (targetStock != null)
         {
-            expiryDateUtc = DateTime.SpecifyKind(request.ExpiryDate.Value.Date, DateTimeKind.Utc);
+            targetStock.QuantityOnHand += request.Quantity;
+            targetStock.UpdatedAt = utcNow;
         }
-
-        var newStock = new BranchStock
+        else
         {
-            Id = Guid.NewGuid(),
-            TenantId = tenantId,
-            BranchId = effectiveBranchId,
-            ProductId = productId,
-            BatchCode = $"NHAPNHANH-{utcNow:yyMMddHHmmss}",
-            ManufactureDate = utcNow.Date,
-            ExpiryDate = expiryDateUtc,
-            QuantityOnHand = request.Quantity,
-            QuantityReserved = 0m,
-            QuantityQuarantined = 0m,
-            LandedCostPerUnit = resolvedCost,
-            Status = "Active",
-            CreatedAt = utcNow,
-            UpdatedAt = utcNow
-        };
-
-        await _orderRepository.AddBranchStockAsync(newStock, cancellationToken);
+            targetStock = new BranchStock
+            {
+                Id = candidateStockId,
+                TenantId = tenantId,
+                BranchId = effectiveBranchId,
+                ProductId = productId,
+                BatchCode = batchCode,
+                ExpiryDate = normalizedExpiry,
+                QuantityOnHand = request.Quantity,
+                CreatedAt = utcNow,
+                UpdatedAt = utcNow
+            };
+            await _orderRepository.AddBranchStockAsync(targetStock, cancellationToken);
+            isNewStock = true;
+        }
 
         // Cập nhật lại giá vốn bình quân gia quyền vào Products.CostPrice nếu nhập giá mới khác giá cũ
         if (resolvedCost > 0m)
@@ -513,7 +520,7 @@ public class OrderService : IOrderService
             tenantId,
             effectiveBranchId,
             product,
-            newStock,
+            targetStock,
             request.Quantity,
             resolvedCost,
             note,
@@ -521,7 +528,11 @@ public class OrderService : IOrderService
 
         await _unitOfWork.SaveChangesAsync(cancellationToken);
 
-        var allStocks = new List<BranchStock>(existingStocks) { newStock };
+        var allStocks = new List<BranchStock>(existingStocks);
+        if (isNewStock || !allStocks.Any(s => s.Id == targetStock.Id))
+        {
+            allStocks.Add(targetStock);
+        }
         return MapPosProductDto(product, allStocks, BranchStockAvailability.StoreToday, utcNow, matchedUnitId: null);
     }
 
@@ -550,7 +561,8 @@ public class OrderService : IOrderService
         var lineAmount = Math.Round(quantity * unitCost, 2);
         var baseUnitEntity = product.Units?.FirstOrDefault(u => u.IsBaseUnit && !u.IsDeleted);
 
-        var receiptId = Guid.NewGuid();
+        var receiptId = Uuid7.NewGuid();
+        var creatorId = _tenantContext != null && _tenantContext.CurrentUserId != Guid.Empty ? _tenantContext.CurrentUserId : (Guid?)null;
         var receipt = new GoodsReceipt
         {
             Id = receiptId,
@@ -559,44 +571,37 @@ public class OrderService : IOrderService
             SupplierId = supplier.Id,
             BranchId = branchId,
             Status = "COMPLETED",
-            ReceivedAtUtc = utcNow,
-            ReceiverUserId = receiverUserId,
-            ConfirmedByUserId = receiverUserId,
-            ConfirmedAtUtc = utcNow,
             SubTotal = lineAmount,
             DiscountAmount = 0m,
-            VatPercent = 0m,
-            VatAmount = 0m,
+            SupplierExpenseAmount = 0m,
             GrandTotal = lineAmount,
-            PaymentMethod = "CASH",
-            CreateApOnConfirm = false,
+            PaidAmount = 0m,
+            PaymentMethod = null,
             Note = note,
-            CreatedBy = _tenantContext != null && _tenantContext.CurrentUserId != Guid.Empty ? _tenantContext.CurrentUserId : null,
+            CreatedBy = creatorId,
             CreatedAt = utcNow,
             UpdatedAt = utcNow,
             Lines = new List<GoodsReceiptDetail>
             {
                 new()
                 {
-                    Id = Guid.NewGuid(),
+                    Id = Uuid7.NewGuid(),
                     TenantId = tenantId,
                     GoodsReceiptId = receiptId,
                     ProductId = product.Id,
                     UnitId = baseUnitEntity?.Id,
                     UnitName = product.BaseUnit,
                     ConversionRate = 1.0000m,
-                    DeliveredQty = quantity,
-                    AcceptedQty = quantity,
+                    ReceivedQty = quantity,
                     UnitPrice = unitCost,
+                    DiscountAmount = 0m,
                     LineAmount = lineAmount,
-                    BatchCode = stock.BatchCode,
-                    ManufactureDate = stock.ManufactureDate,
-                    ExpiryDate = stock.ExpiryDate,
                     PurchaseUnitCost = unitCost,
-                    QualityStatus = "ACCEPTED",
+                    BatchCode = stock.BatchCode,
+                    ExpiryDate = stock.ExpiryDate,
                     BranchStockId = stock.Id,
                     Note = note,
-                    CreatedBy = _tenantContext != null && _tenantContext.CurrentUserId != Guid.Empty ? _tenantContext.CurrentUserId : null,
+                    CreatedBy = creatorId,
                     CreatedAt = utcNow
                 }
             }
@@ -707,27 +712,18 @@ public class OrderService : IOrderService
             ));
         }
 
-        // Tính tổng tồn kho bán được và chọn lô FEFO đầu tiên từ BranchStocks
+        // Tính tổng tồn kho bán được và chọn lô FEFO đầu tiên từ BranchStocks (giá vốn lấy thống nhất từ Product.CostPrice)
         decimal sellableQuantity = 0m;
-        decimal physicalQty = 0m;
-        decimal weightedCostSum = 0m;
         BranchStock? earliestSellableLot = null;
 
         var orderedLots = productStocks
             .OrderBy(bs => bs.ExpiryDate ?? DateTime.MaxValue)
-            .ThenBy(bs => bs.ManufactureDate ?? DateTime.MaxValue)
             .ThenBy(bs => bs.CreatedAt);
 
         foreach (var lot in orderedLots)
         {
             var available = BranchStockAvailability.GetSellableAvailable(lot, storeToday);
             sellableQuantity += available;
-
-            if (lot.QuantityOnHand > 0m)
-            {
-                physicalQty += lot.QuantityOnHand;
-                weightedCostSum += lot.QuantityOnHand * lot.LandedCostPerUnit;
-            }
 
             if (earliestSellableLot == null && available > 0m)
             {
@@ -741,19 +737,7 @@ public class OrderService : IOrderService
             fefoDiscountPercent = earliestSellableLot.FefoDiscountPercent;
         }
 
-        decimal resolvedCostPrice;
-        if (physicalQty > 0m)
-        {
-            resolvedCostPrice = Math.Round(weightedCostSum / physicalQty, 2);
-        }
-        else if (product.CostPrice.HasValue)
-        {
-            resolvedCostPrice = product.CostPrice.Value;
-        }
-        else
-        {
-            resolvedCostPrice = 0m;
-        }
+        decimal resolvedCostPrice = product.CostPrice ?? 0m;
 
         string categoryName;
         if (product.Category != null && !string.IsNullOrWhiteSpace(product.Category.Name))
@@ -1066,7 +1050,8 @@ public class OrderService : IOrderService
 
             selectedStock.QuantityOnHand -= required;
             selectedStock.UpdatedAt = DateTime.UtcNow;
-            allocationsByItem[itemIndex] = new List<OrderStockAllocationDto> { new(selectedStock.Id, selectedStock.BatchCode, required, CostPerBase: selectedStock.LandedCostPerUnit, IsManualSelection: true) };
+            var selectedUnitCost = products[item.ProductId].CostPrice ?? 0m;
+            allocationsByItem[itemIndex] = new List<OrderStockAllocationDto> { new(selectedStock.Id, selectedStock.BatchCode, required, CostPerBase: selectedUnitCost, IsManualSelection: true) };
         }
 
         for (var itemIndex = 0; itemIndex < request.Items.Count; itemIndex++)
@@ -1078,7 +1063,7 @@ public class OrderService : IOrderService
             var prod = products[pId];
 
             var branchStocks = await GetStocksCachedAsync(pId);
-            allocationsByItem[itemIndex] = DeductSellableFefo(branchStocks, requiredBaseQty, prod.Name, "bán");
+            allocationsByItem[itemIndex] = DeductSellableFefo(branchStocks, requiredBaseQty, prod.Name, "bán", costPerBase: prod.CostPrice ?? 0m);
         }
 
         // 5. Tính toán chi tiết đơn hàng (Phân giải giá Product/ProductUnit & xử lý dòng quà tặng IsGift = 0đ) (REQ-POS-09, REQ-POS-10, REQ-ORD-BOGO-02)
@@ -1162,7 +1147,7 @@ public class OrderService : IOrderService
                     UnitPrice = resolvedUnitPrice,
                     DiscountAmount = refGiftValue,
                     ActualPrice = 0m,
-                    CostPriceAtSale = ResolveProductCostPriceAtSale(prod.CostPrice, giftAllocations, giftConvRate),
+                    CostPriceAtSale = (prod.CostPrice ?? 0m) * giftConvRate,
                     IsGift = true,
                     StockAllocationsJson = JsonSerializer.Serialize(giftAllocations),
                     AppliedVatRate = ResolveEffectiveProductVatRate(prod.VatRate, DateTime.UtcNow, _taxPolicy),
@@ -1224,11 +1209,7 @@ public class OrderService : IOrderService
                 UnitPrice = effectiveUnitPrice,
                 DiscountAmount = itemDiscount,
                 ActualPrice = actualPrice,
-                CostPriceAtSale = ResolveProductCostPriceAtSale(
-                    prod.CostPrice,
-                    lineAllocations,
-                    itemConvRate,
-                    allocatedStocks.Where(s => s != null).GroupBy(s => s!.Id).ToDictionary(g => g.Key, g => g.First()!.LandedCostPerUnit)),
+                CostPriceAtSale = (prod.CostPrice ?? 0m) * itemConvRate,
                 BatchId = lineAllocations.Count == 1 ? lineAllocations[0].BranchStockId : null,
                 BatchCode = lineAllocations.Count == 1 ? lineAllocations[0].BatchCode : null,
                 BatchExpiryDate = lineAllocations.Count == 1 ? allocatedStocks[0]?.ExpiryDate : null,
@@ -1901,14 +1882,7 @@ public class OrderService : IOrderService
             {
                 var stock = await _orderRepository.GetBranchStockByIdAsync(order.BranchId, detail.ProductId, allocation.BranchStockId, cancellationToken)
                     ?? throw new BusinessException("ORDER_STOCK_TRACE_MISSING", "Lô xuất trên hóa đơn không còn tồn tại.");
-                if (order.Status == "PendingPickup" && !string.IsNullOrWhiteSpace(detail.StockAllocationsJson))
-                {
-                    if (stock.QuantityReserved < allocation.QuantityBase)
-                        throw new BusinessException("PREORDER_RESERVATION_MISSING", "Lượng giữ cho đơn đặt trước đã thay đổi; cần đối soát trước khi hủy.");
-                    stock.QuantityReserved -= allocation.QuantityBase;
-                }
-                else
-                    stock.QuantityOnHand += allocation.QuantityBase - allocation.ReturnedBase;
+                stock.QuantityOnHand += allocation.QuantityBase - allocation.ReturnedBase;
                 stock.UpdatedAt = DateTime.UtcNow;
             }
         }
@@ -2255,8 +2229,8 @@ public class OrderService : IOrderService
             }
         }
 
-        // Hoàn lại kho BranchStock cho hàng trả Restock / Damaged (Hướng B: Linh hoạt thực tế cho hàng bán tự động FEFO/FIFO)
-        var damagedReturns = new Dictionary<Guid, (BranchStock Stock, decimal Quantity)>();
+        // Hoàn lại kho BranchStock cho hàng trả Restock / ghi nhận hàng lỗi Damaged qua Stocktake
+        var damagedReturns = new Dictionary<Guid, (BranchStock Stock, decimal Quantity, decimal UnitCost)>();
         foreach (var (retItem, origDetail) in resolvedReturns)
         {
             var allocations = ReadAllocations(origDetail);
@@ -2283,23 +2257,18 @@ public class OrderService : IOrderService
             {
                 if (stock.ExpiryDate.HasValue && stock.ExpiryDate.Value.Date < BranchStockAvailability.StoreToday)
                     throw new BusinessException("RETURN_BATCH_EXPIRED", $"Lô {stock.BatchCode} đã hết hạn sử dụng ({stock.ExpiryDate:dd/MM/yyyy}), không thể nhập lại kho bán (Restock). Vui lòng chọn tình trạng Hàng lỗi/hỏng hoặc chọn lô khác còn hạn.");
-                var batchStatus = (stock.Status ?? string.Empty).Trim();
-                bool isSellableStatus = string.IsNullOrEmpty(batchStatus)
-                    || string.Equals(batchStatus, "Active", StringComparison.OrdinalIgnoreCase)
-                    || string.Equals(batchStatus, "Good", StringComparison.OrdinalIgnoreCase)
-                    || string.Equals(batchStatus, "Normal", StringComparison.OrdinalIgnoreCase);
-                if (!isSellableStatus)
-                    throw new BusinessException("RETURN_BATCH_INACTIVE", $"Lô {stock.BatchCode} không còn hoạt động ({stock.Status}), không thể nhập lại kho bán.");
-            }
 
-            stock.QuantityOnHand += baseQty;
-            if (isDamaged)
-            {
-                stock.QuantityQuarantined += baseQty;
-                damagedReturns[stock.Id] = damagedReturns.TryGetValue(stock.Id, out var existing)
-                    ? (stock, existing.Quantity + baseQty) : (stock, baseQty);
+                stock.QuantityOnHand += baseQty;
+                stock.UpdatedAt = DateTime.UtcNow;
             }
-            stock.UpdatedAt = DateTime.UtcNow;
+            else
+            {
+                var unitCost = origDetail.Product?.CostPrice
+                    ?? (origDetail.ConversionRate > 0m ? origDetail.CostPriceAtSale / origDetail.ConversionRate : origDetail.CostPriceAtSale);
+                damagedReturns[stock.Id] = damagedReturns.TryGetValue(stock.Id, out var existing)
+                    ? (stock, existing.Quantity + baseQty, unitCost)
+                    : (stock, baseQty, unitCost);
+            }
 
             allocations[allocationIndex] = allocations[allocationIndex] with { ReturnedBase = allocations[allocationIndex].ReturnedBase + baseQty };
             origDetail.StockAllocationsJson = JsonSerializer.Serialize(allocations);
@@ -2341,7 +2310,7 @@ public class OrderService : IOrderService
                     UnitPrice = item.UnitPrice,
                     DiscountAmount = itemDiscount,
                     ActualPrice = actualPrice,
-                    CostPriceAtSale = CalculateAllocatedUnitCost(exchangeAllocations[itemIndex], prod.CostPrice, rate),
+                    CostPriceAtSale = (prod.CostPrice ?? 0m) * rate,
                     StockAllocationsJson = JsonSerializer.Serialize(exchangeAllocations[itemIndex]),
                     AppliedVatRate = vatRate,
                     VatAmount = vatAmount,
@@ -2548,16 +2517,16 @@ public class OrderService : IOrderService
                     ProductId = x.Stock.ProductId,
                     BranchStockId = x.Stock.Id,
                     BatchCode = x.Stock.BatchCode,
-                    ManufactureDate = x.Stock.ManufactureDate,
+                    ManufactureDate = null,
                     ExpiryDate = x.Stock.ExpiryDate,
-                    UnitCost = x.Stock.LandedCostPerUnit,
+                    UnitCost = x.UnitCost,
                     SystemQty = x.Stock.QuantityOnHand,
-                    GoodQty = x.Stock.QuantityOnHand - x.Quantity,
+                    GoodQty = x.Stock.QuantityOnHand,
                     DamagedQty = x.Quantity,
-                    ActualQty = x.Stock.QuantityOnHand,
+                    ActualQty = x.Stock.QuantityOnHand + x.Quantity,
                     VarianceQty = 0m,
-                    SupplierId = x.Stock.SupplierId,
-                    Note = $"Hàng lỗi trả từ đơn {originalOrder.OrderCode}; đã cách ly {x.Quantity:0.###}."
+                    SupplierId = null,
+                    Note = $"Hàng lỗi trả từ đơn {originalOrder.OrderCode}; không cộng lại kho bán ({x.Quantity:0.###})."
                 }).ToList()
             };
             await _stocktakeRepository.AddAsync(stocktake, cancellationToken);
@@ -3129,52 +3098,6 @@ public class OrderService : IOrderService
             ? new List<OrderStockAllocationDto>()
             : JsonSerializer.Deserialize<List<OrderStockAllocationDto>>(detail.StockAllocationsJson, _allocationJsonOptions) ?? new List<OrderStockAllocationDto>();
 
-    /// <summary>
-    /// Lấy giá vốn snapshot lúc bán ưu tiên từ Products.CostPrice (giá vốn bình quân theo ĐVT cơ bản) * ConversionRate;
-    /// chỉ fallback sang giá vốn từng lô BranchStocks.LandedCostPerUnit khi Products.CostPrice chưa được thiết lập (<= 0).
-    /// </summary>
-    private static decimal ResolveProductCostPriceAtSale(
-        decimal? productCostPrice,
-        IReadOnlyList<OrderStockAllocationDto>? allocations,
-        decimal conversionRate,
-        IReadOnlyDictionary<Guid, decimal>? stockCostLookup = null)
-    {
-        if (productCostPrice.HasValue && productCostPrice.Value > 0m)
-        {
-            return productCostPrice.Value * conversionRate;
-        }
-
-        return CalculateAllocatedUnitCost(allocations, productCostPrice, conversionRate, stockCostLookup);
-    }
-
-    /// <summary>Tính giá vốn bình quân gia quyền theo các lô đã phân bổ và quy đổi theo hệ số ĐVT bán.</summary>
-    private static decimal CalculateAllocatedUnitCost(
-        IReadOnlyList<OrderStockAllocationDto>? allocations,
-        decimal? fallbackBaseCost,
-        decimal conversionRate,
-        IReadOnlyDictionary<Guid, decimal>? stockCostLookup = null)
-    {
-        decimal fallback = fallbackBaseCost ?? 0m;
-        if (allocations == null || allocations.Count == 0)
-            return fallback * conversionRate;
-
-        decimal allocatedBase = allocations.Sum(a => a.QuantityBase);
-        if (allocatedBase <= 0m)
-            return fallback * conversionRate;
-
-        decimal weightedBaseCost = allocations.Sum(a =>
-        {
-            decimal batchCost = stockCostLookup != null
-                && stockCostLookup.TryGetValue(a.BranchStockId, out var latestCost)
-                && latestCost > 0m
-                ? latestCost
-                : (a.CostPerBase > 0m ? a.CostPerBase : fallback);
-            return a.QuantityBase * batchCost;
-        }) / allocatedBase;
-
-        return weightedBaseCost * conversionRate;
-    }
-
     /// <summary>Tính tổng số lượng tồn kho khả dụng để bán trên danh sách lô BranchStocks.</summary>
     private static decimal SumRawSellable(IReadOnlyList<BranchStock> stocks)
         => stocks.Sum(stock => BranchStockAvailability.GetSellableAvailable(stock));
@@ -3185,7 +3108,8 @@ public class OrderService : IOrderService
         decimal requiredBaseQty,
         string productName,
         string actionLabel,
-        bool throwIfInsufficient = true)
+        bool throwIfInsufficient = true,
+        decimal costPerBase = 0m)
     {
         var allocations = new List<OrderStockAllocationDto>();
         if (requiredBaseQty <= 0) return allocations;
@@ -3208,7 +3132,7 @@ public class OrderService : IOrderService
             stock.QuantityOnHand -= deduct;
             stock.UpdatedAt = DateTime.UtcNow;
             remainingToDeduct -= deduct;
-            allocations.Add(new OrderStockAllocationDto(stock.Id, stock.BatchCode, deduct, CostPerBase: stock.LandedCostPerUnit));
+            allocations.Add(new OrderStockAllocationDto(stock.Id, stock.BatchCode, deduct, CostPerBase: costPerBase));
         }
         return allocations;
     }

@@ -126,9 +126,9 @@ public class StocktakeService : IStocktakeService
                 ProductId = stock.ProductId,
                 BranchStockId = stock.Id,
                 BatchCode = stock.BatchCode,
-                ManufactureDate = stock.ManufactureDate,
+                ManufactureDate = null,
                 ExpiryDate = stock.ExpiryDate,
-                UnitCost = stock.LandedCostPerUnit,
+                UnitCost = stock.Product?.CostPrice ?? 0m,
                 SystemQty = systemQty,
                 GoodQty = goodQty,
                 DefectiveQty = defectiveQty,
@@ -147,7 +147,7 @@ public class StocktakeService : IStocktakeService
                 OriginalGrnId = trace.GrnId != Guid.Empty ? trace.GrnId : null,
                 OriginalGrnLineId = trace.GrnLineId != Guid.Empty ? trace.GrnLineId : null,
                 OriginalGrnCode = trace.GrnCode,
-                SupplierId = stock.SupplierId ?? (trace.SupplierId != Guid.Empty ? trace.SupplierId : null),
+                SupplierId = trace.SupplierId != Guid.Empty ? trace.SupplierId : null,
                 EvidenceUrl = input?.EvidenceUrl,
                 Note = input?.Note
             });
@@ -246,9 +246,9 @@ public class StocktakeService : IStocktakeService
                         ProductId = stock.ProductId,
                         BranchStockId = stock.Id,
                         BatchCode = stock.BatchCode,
-                        ManufactureDate = stock.ManufactureDate,
+                        ManufactureDate = null,
                         ExpiryDate = stock.ExpiryDate,
-                        UnitCost = stock.LandedCostPerUnit,
+                        UnitCost = stock.Product?.CostPrice ?? 0m,
                         SystemQty = stock.QuantityOnHand,
                         GoodQty = input.GoodQty,
                         DefectiveQty = input.DefectiveQty,
@@ -267,7 +267,7 @@ public class StocktakeService : IStocktakeService
                         OriginalGrnId = trace.GrnId != Guid.Empty ? trace.GrnId : null,
                         OriginalGrnLineId = trace.GrnLineId != Guid.Empty ? trace.GrnLineId : null,
                         OriginalGrnCode = trace.GrnCode,
-                        SupplierId = stock.SupplierId ?? (trace.SupplierId != Guid.Empty ? trace.SupplierId : null),
+                        SupplierId = trace.SupplierId != Guid.Empty ? trace.SupplierId : null,
                         EvidenceUrl = input.EvidenceUrl,
                         Note = input.Note
                     };
@@ -394,47 +394,41 @@ public class StocktakeService : IStocktakeService
             entity.Status = "APPROVED";
 
             // Chỉ điều chỉnh đúng BranchStock gắn với dòng (Batch/lô). Không FEFO / không phân bổ sang lô khác.
-            foreach (var line in entity.Lines)
+            // Hàng trả lỗi đổi/trả (CUSTOMER_RETURN) không cộng vào BranchStocks.QuantityOnHand ngay từ đầu nên không trừ lặp.
+            if (entity.ReasonType != "CUSTOMER_RETURN")
             {
-                if (!line.BranchStockId.HasValue) continue;
-                var stock = await _repository.GetBranchStockByIdAsync(tenantId, line.BranchStockId.Value, cancellationToken);
-                if (stock == null) continue;
-                if (stock.QuantityOnHand != line.SystemQty)
-                    throw new BusinessException("STOCKTAKE_STALE_SNAPSHOT", "Tồn của lô đã thay đổi sau khi lập/đếm phiếu; cần kiểm lại trước khi duyệt.");
-
-                // 1. Hết hạn / hư hỏng chọn WRITE_OFF → trừ OnHand.
-                //    Chọn RETURN_SUPPLIER → giữ OnHand + đưa vào Quarantine (không bán được) đến khi gửi phiếu trả.
-                var writeOffQty = GetLineWriteOffQty(line);
-                if (writeOffQty > 0)
+                foreach (var line in entity.Lines)
                 {
-                    if (entity.ReasonType == "CUSTOMER_RETURN")
-                        stock.QuantityQuarantined = Math.Max(0m, stock.QuantityQuarantined - writeOffQty);
-                    stock.QuantityOnHand = Math.Max(0, stock.QuantityOnHand - writeOffQty);
+                    if (!line.BranchStockId.HasValue) continue;
+                    var stock = await _repository.GetBranchStockByIdAsync(tenantId, line.BranchStockId.Value, cancellationToken);
+                    if (stock == null) continue;
+                    if (stock.QuantityOnHand != line.SystemQty)
+                        throw new BusinessException("STOCKTAKE_STALE_SNAPSHOT", "Tồn của lô đã thay đổi sau khi lập/đếm phiếu; cần kiểm lại trước khi duyệt.");
+
+                    // 1. Hết hạn / hư hỏng (WRITE_OFF) và hàng loại chờ trả NCC (RETURN_SUPPLIER) → trừ khỏi tồn bán OnHand.
+                    var writeOffQty = GetLineWriteOffQty(line);
+                    var returnHoldQty = GetLineEligibleReturnQty(line);
+                    var nonSellableQty = writeOffQty + returnHoldQty;
+                    if (nonSellableQty > 0)
+                    {
+                        stock.QuantityOnHand = Math.Max(0m, stock.QuantityOnHand - nonSellableQty);
+                    }
+
+                    // 2. Thiếu (Variance < 0) → giảm OnHand đúng lô
+                    if (line.VarianceQty < 0)
+                    {
+                        var missingQty = Math.Abs(line.VarianceQty);
+                        stock.QuantityOnHand = Math.Max(0m, stock.QuantityOnHand - missingQty);
+                    }
+
+                    // 3. Thừa (Variance > 0) — chỉ khi Owner ConfirmSurplusFound → cộng đúng lô
+                    if (line.VarianceQty > 0 && command.ConfirmSurplusFound)
+                    {
+                        stock.QuantityOnHand += line.VarianceQty;
+                    }
+
+                    stock.UpdatedAt = DateTime.UtcNow;
                 }
-
-                var returnHoldQty = GetLineEligibleReturnQty(line);
-                if (returnHoldQty > 0 && entity.ReasonType != "CUSTOMER_RETURN")
-                {
-                    stock.QuantityQuarantined += returnHoldQty;
-                }
-
-                // 2. Thiếu (Variance < 0) → giảm OnHand đúng lô
-                if (line.VarianceQty < 0)
-                {
-                    var missingQty = Math.Abs(line.VarianceQty);
-                    stock.QuantityOnHand = Math.Max(0, stock.QuantityOnHand - missingQty);
-                }
-
-                // 3. Thừa (Variance > 0) — chỉ khi Owner ConfirmSurplusFound → cộng đúng lô
-                if (line.VarianceQty > 0 && command.ConfirmSurplusFound)
-                {
-                    stock.QuantityOnHand += line.VarianceQty;
-                }
-
-                if (stock.QuantityOnHand < stock.QuantityReserved + stock.QuantityQuarantined)
-                    throw new BusinessException("STOCKTAKE_COMMITTED_STOCK", "Kiểm kê làm tồn thấp hơn lượng cách ly hoặc giữ chỗ; cần đối soát từng phần trước khi duyệt.");
-
-                stock.UpdatedAt = DateTime.UtcNow;
             }
         }
         else if (decision == "REJECT" || decision == "REJECTED")

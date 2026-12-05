@@ -16,6 +16,7 @@ using MT_GRMS.Application.Stocktakes;
 using MT_GRMS.Application.Promotions;
 using MT_GRMS.Application.Promotions.Dtos;
 using MT_GRMS.Domain.Entities.Catalog;
+using MT_GRMS.Domain.Entities.GoodsReceipts;
 using MT_GRMS.Application.PosShifts;
 using MT_GRMS.Application.PosShifts.Dtos;
 using MT_GRMS.Domain.Entities.Finance;
@@ -143,8 +144,7 @@ public class PosOrderServiceTests
                 ProductId = _prodHaoHaoId,
                 BatchCode = "BATCH-A-2026-01",
                 ExpiryDate = DateTime.UtcNow.AddMonths(2),
-                QuantityOnHand = 10m,
-                LandedCostPerUnit = 3800m
+                QuantityOnHand = 10m
             },
             // Lô B: Hạn sử dụng muộn hơn (06/2026) -> còn 20 gói
             new BranchStock
@@ -155,8 +155,7 @@ public class PosOrderServiceTests
                 ProductId = _prodHaoHaoId,
                 BatchCode = "BATCH-B-2026-06",
                 ExpiryDate = DateTime.UtcNow.AddMonths(6),
-                QuantityOnHand = 20m,
-                LandedCostPerUnit = 4000m
+                QuantityOnHand = 20m
             },
             // Tồn kho Coca-Cola chỉ có 3 lon
             new BranchStock
@@ -167,8 +166,7 @@ public class PosOrderServiceTests
                 ProductId = _prodCocaId,
                 BatchCode = "BATCH-COCA-01",
                 ExpiryDate = new DateTime(2026, 12, 31),
-                QuantityOnHand = 3m,
-                LandedCostPerUnit = 7500m
+                QuantityOnHand = 3m
             }
         });
 
@@ -696,11 +694,10 @@ public class PosOrderServiceTests
         // Act
         var result = await _orderService.ProcessReturnExchangeAsync(originalOrder.Id, request);
 
-        // Assert
+        // Assert: Hàng lỗi (Damaged) không cộng lại vào QuantityOnHand
         Assert.NotNull(result);
         var currentStock = _orderRepo.BranchStocks.First(s => s.ProductId == _prodHaoHaoId).QuantityOnHand;
-        Assert.Equal(initialHaoHaoStock + 1m, currentStock);
-        Assert.Equal(initialHaoHaoStock, currentStock - _orderRepo.BranchStocks.First(s => s.ProductId == _prodHaoHaoId).QuantityQuarantined);
+        Assert.Equal(initialHaoHaoStock, currentStock);
     }
 
     [Fact]
@@ -1462,8 +1459,7 @@ public class PosOrderServiceTests
             ProductId = _prodCocaId,
             BatchCode = "BATCH-COCA-VOUCHER",
             ExpiryDate = new DateTime(2026, 12, 1),
-            QuantityOnHand = 20m,
-            LandedCostPerUnit = 7000m
+            QuantityOnHand = 20m
         });
 
         var req = new OrderCreateRequest(
@@ -1803,8 +1799,7 @@ public class PosOrderServiceTests
             ProductId = prodXId,
             BatchCode = "BATCH-X-01",
             ExpiryDate = DateTime.UtcNow.AddMonths(6),
-            QuantityOnHand = 20m,
-            LandedCostPerUnit = 18000m
+            QuantityOnHand = 20m
         });
 
         var request = new OrderCreateRequest(
@@ -3003,7 +2998,7 @@ public class FakeOrderRepository : IOrderRepository
         var list = BranchStocks
             .Where(s => s.BranchId == branchId && s.ProductId == productId && s.QuantityOnHand > 0)
             .OrderBy(s => s.ExpiryDate ?? DateTime.MaxValue)
-            .ThenBy(s => s.ManufactureDate ?? DateTime.MaxValue)
+            .ThenBy(s => s.CreatedAt)
             .ToList();
 
         return Task.FromResult<IReadOnlyList<BranchStock>>(list);

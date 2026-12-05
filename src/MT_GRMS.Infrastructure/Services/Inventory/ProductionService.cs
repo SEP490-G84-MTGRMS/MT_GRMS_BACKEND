@@ -170,7 +170,7 @@ public class ProductionService : IProductionService
             : null;
 
         var now = DateTime.UtcNow;
-        var todayUtc = now.Date;
+        var storeToday = Application.Inventory.BranchStockAvailability.StoreToday;
         var allProductIds = compIds.Append(product.Id).Distinct().ToList();
 
         var stocks = await _context.BranchStocks
@@ -187,15 +187,13 @@ public class ProductionService : IProductionService
 
             var sellableLots = stocks
                 .Where(bs => bs.ProductId == comp.ProductId
-                             && !string.Equals(bs.Status, "Locked", StringComparison.OrdinalIgnoreCase)
-                             && (!bs.ExpiryDate.HasValue || bs.ExpiryDate.Value.Date >= todayUtc)
-                             && (bs.QuantityOnHand - bs.QuantityReserved - bs.QuantityQuarantined) > 0)
+                             && Application.Inventory.BranchStockAvailability.GetSellableAvailable(bs, storeToday) > 0)
                 .OrderBy(bs => bs.ExpiryDate.HasValue ? 0 : 1)
                 .ThenBy(bs => bs.ExpiryDate)
                 .ThenBy(bs => bs.CreatedAt)
                 .ToList();
 
-            var stockBefore = sellableLots.Sum(bs => Math.Max(0, bs.QuantityOnHand - bs.QuantityReserved - bs.QuantityQuarantined));
+            var stockBefore = sellableLots.Sum(bs => Application.Inventory.BranchStockAvailability.GetSellableAvailable(bs, storeToday));
             if (stockBefore + 0.0001m < requiredQty)
             {
                 throw new BusinessException(
@@ -204,28 +202,25 @@ public class ProductionService : IProductionService
             }
 
             var remaining = requiredQty;
+            var compUnitCost = compProd.CostPrice ?? comp.FallbackCost ?? 0m;
             decimal deductedCost = 0m;
 
             foreach (var lot in sellableLots)
             {
                 if (remaining <= 0) break;
-                var avail = Math.Max(0, lot.QuantityOnHand - lot.QuantityReserved - lot.QuantityQuarantined);
+                var avail = Application.Inventory.BranchStockAvailability.GetSellableAvailable(lot, storeToday);
                 var take = Math.Min(avail, remaining);
                 if (take <= 0) continue;
-
-                var lotCost = lot.LandedCostPerUnit > 0
-                    ? lot.LandedCostPerUnit
-                    : (compProd.CostPrice ?? comp.FallbackCost ?? 0m);
 
                 lot.QuantityOnHand -= take;
                 lot.UpdatedAt = now;
                 remaining -= take;
-                deductedCost += take * lotCost;
+                deductedCost += take * compUnitCost;
             }
 
             var unitCostSnapshot = requiredQty > 0
                 ? Math.Round(deductedCost / requiredQty, 4)
-                : (compProd.CostPrice ?? comp.FallbackCost ?? 0m);
+                : compUnitCost;
             totalCost += Math.Round(deductedCost, 2);
 
             orderComponents.Add(new ProductionOrderDetail
@@ -250,40 +245,42 @@ public class ProductionService : IProductionService
         var productStockAfter = Math.Round(productStockBefore + request.Quantity, 3);
         var producedUnitCost = request.Quantity > 0 ? Math.Round(totalCost / request.Quantity, 4) : 0m;
 
+        // Thành phẩm sản xuất (không theo lô => ExpiryDate = null, BatchCode = UID)
         var targetStock = producedStocks
-            .OrderBy(bs => string.IsNullOrWhiteSpace(bs.BatchCode) ? 0 : 1)
-            .ThenBy(bs => bs.CreatedAt)
+            .Where(bs => !bs.ExpiryDate.HasValue)
+            .OrderBy(bs => bs.CreatedAt)
             .FirstOrDefault();
 
         if (targetStock != null)
         {
-            var prevQty = Math.Max(0, targetStock.QuantityOnHand);
-            var nextQty = prevQty + request.Quantity;
-            targetStock.LandedCostPerUnit = nextQty > 0
-                ? Math.Round(((prevQty * targetStock.LandedCostPerUnit) + totalCost) / nextQty, 4)
-                : producedUnitCost;
-            targetStock.QuantityOnHand = nextQty;
+            var (_, normBatchCode) = Application.Inventory.BranchStockAvailability.ResolveLotIdentity(false, null, targetStock.Id);
+            targetStock.BatchCode = normBatchCode;
+            targetStock.QuantityOnHand = Math.Max(0m, targetStock.QuantityOnHand) + request.Quantity;
             targetStock.UpdatedAt = now;
         }
         else
         {
+            var newStockId = Domain.Common.Uuid7.NewGuid();
+            var (_, normBatchCode) = Application.Inventory.BranchStockAvailability.ResolveLotIdentity(false, null, newStockId);
             await _context.BranchStocks.AddAsync(new BranchStock
             {
-                Id = Guid.NewGuid(),
+                Id = newStockId,
                 TenantId = tenantId,
                 BranchId = branch.Id,
                 ProductId = product.Id,
+                BatchCode = normBatchCode,
+                ExpiryDate = null,
                 QuantityOnHand = request.Quantity,
-                QuantityReserved = 0,
-                LandedCostPerUnit = producedUnitCost,
-                Status = "Active",
                 CreatedAt = now
             }, cancellationToken);
         }
 
         if (producedUnitCost > 0)
         {
-            product.CostPrice = Math.Round(producedUnitCost, 2);
+            var prevCost = product.CostPrice ?? 0m;
+            product.CostPrice = productStockBefore > 0m && prevCost > 0m && productStockAfter > 0m
+                ? Math.Round(((productStockBefore * prevCost) + totalCost) / productStockAfter, 2, MidpointRounding.AwayFromZero)
+                : Math.Round(producedUnitCost, 2, MidpointRounding.AwayFromZero);
             product.UpdatedAt = now;
         }
 

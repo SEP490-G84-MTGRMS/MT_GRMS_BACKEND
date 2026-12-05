@@ -7,6 +7,7 @@ using Microsoft.EntityFrameworkCore;
 using MT_GRMS.Application.Inventory;
 using MT_GRMS.Application.PosOrders;
 using MT_GRMS.Domain.Entities.Catalog;
+using MT_GRMS.Domain.Entities.GoodsReceipts;
 using MT_GRMS.Domain.Entities.Inventory;
 using MT_GRMS.Domain.Entities.SaaS;
 using MT_GRMS.Domain.Entities.Sales;
@@ -62,7 +63,7 @@ public class OrderRepository : GenericRepository<Order>, IOrderRepository
                       AND ""QuantityOnHand"" > 0
                       AND (""ExpiryDate"" IS NULL OR ""ExpiryDate""::date >= {storeTodayDateOnly})
                       AND NOT ""IsDeleted""
-                    ORDER BY ""ExpiryDate"" ASC NULLS LAST, ""ManufactureDate"" ASC NULLS LAST
+                    ORDER BY ""ExpiryDate"" ASC NULLS LAST, ""CreatedAt"" ASC
                     FOR UPDATE")
                 .ToListAsync(cancellationToken);
         }
@@ -71,7 +72,7 @@ public class OrderRepository : GenericRepository<Order>, IOrderRepository
             .Where(s => s.BranchId == branchId && s.ProductId == productId && s.QuantityOnHand > 0 && !s.IsDeleted
                 && (!s.ExpiryDate.HasValue || s.ExpiryDate.Value.Date >= storeToday))
             .OrderBy(s => s.ExpiryDate ?? DateTime.MaxValue)
-            .ThenBy(s => s.ManufactureDate ?? DateTime.MaxValue)
+            .ThenBy(s => s.CreatedAt)
             .ToListAsync(cancellationToken);
     }
 
@@ -329,6 +330,35 @@ public class OrderRepository : GenericRepository<Order>, IOrderRepository
     public async Task AddBranchStockAsync(BranchStock stock, CancellationToken cancellationToken = default)
     {
         await _context.BranchStocks.AddAsync(stock, cancellationToken);
+    }
+
+    /// <summary>Tìm dòng tồn kho trùng khóa duy nhất (BranchId, ProductId, ExpiryDate) để cộng dồn đúng chuẩn UX_BranchStocks_UniqueLot.</summary>
+    public async Task<BranchStock?> FindBranchStockByLotAsync(
+        Guid branchId,
+        Guid productId,
+        DateTime? normalizedExpiryDate,
+        CancellationToken cancellationToken = default)
+    {
+        if (normalizedExpiryDate.HasValue)
+        {
+            var targetDate = normalizedExpiryDate.Value.Date;
+            return await _context.BranchStocks
+                .FirstOrDefaultAsync(
+                    bs => bs.BranchId == branchId
+                          && bs.ProductId == productId
+                          && !bs.IsDeleted
+                          && bs.ExpiryDate.HasValue
+                          && bs.ExpiryDate.Value.Date == targetDate,
+                    cancellationToken);
+        }
+
+        return await _context.BranchStocks
+            .FirstOrDefaultAsync(
+                bs => bs.BranchId == branchId
+                      && bs.ProductId == productId
+                      && !bs.IsDeleted
+                      && bs.ExpiryDate == null,
+                cancellationToken);
     }
 
     /// <summary>Lấy hoặc tạo nhà cung cấp mặc định 'NCC-NHAPNHANH' phục vụ phiếu nhập nhanh tại quầy POS.</summary>

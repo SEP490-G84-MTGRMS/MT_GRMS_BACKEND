@@ -66,10 +66,7 @@ public class PosSalesApiV1Tests
                 ProductId = productId,
                 BatchCode = "LOT-01",
                 ExpiryDate = DateTime.UtcNow.AddDays(15),
-                QuantityOnHand = 50m,
-                QuantityReserved = 5m,
-                QuantityQuarantined = 2m,
-                LandedCostPerUnit = 3200m,
+                QuantityOnHand = 43m,
                 FefoDiscountPercent = 10m,
                 IsFefoDiscountActive = true,
             }
@@ -108,7 +105,7 @@ public class PosSalesApiV1Tests
         Assert.Single(result.Items);
         var item = result.Items[0];
         Assert.Equal(5000m, item.BasePrice);
-        Assert.Equal(43m, item.QuantityOnHand); // 50 - 5 - 2
+        Assert.Equal(43m, item.QuantityOnHand);
         Assert.Equal(10m, item.FefoDiscountPercent);
         Assert.Equal("LOT-01", item.NearestBatchCode);
         Assert.Equal(2, item.UnitPrices.Count);
@@ -823,8 +820,7 @@ public class PosSalesApiV1Tests
             BranchId = branchId,
             ProductId = productId,
             BatchCode = "LOT-OLD",
-            QuantityOnHand = 4m,
-            LandedCostPerUnit = 6000m
+            QuantityOnHand = 4m
         });
 
         var tenant = new Mock<ITenantContext>();

@@ -466,8 +466,7 @@ public class PosOrderServiceExtendedTests
                 BranchId = _branchId,
                 ProductId = _productId,
                 BatchCode = "LOT-TEST-01",
-                QuantityOnHand = 10m,
-                Status = "Active"
+                QuantityOnHand = 10m
             });
 
         Order? capturedExchangeOrder = null;
@@ -551,8 +550,7 @@ public class PosOrderServiceExtendedTests
                 BranchId = _branchId,
                 ProductId = _productId,
                 BatchCode = "LOT-COCA-01",
-                QuantityOnHand = 20m,
-                Status = "Active"
+                QuantityOnHand = 20m
             });
 
         Order? capturedChildDt = null;
@@ -583,18 +581,18 @@ public class PosOrderServiceExtendedTests
 
 
     [Fact]
-    public async Task CreatePosOrder_GiftItem_UsesBatchLandedCostPerUnit_WhenProductCostPriceIsZero()
+    public async Task CreatePosOrder_GiftItem_UsesProductCostPrice()
     {
         var giftProductId = Guid.NewGuid();
-        var prod = new Product { Id = _productId, TenantId = "tenant-01", ProductCode = "P01", Name = "Main Item", Units = { new ProductUnit { UnitName = "Cái", ConversionRate = 1m, Price = 20000m, IsBaseUnit = true } }, CostPrice = 0m, BaseUnit = "Lon", Status = ProductStatus.Active };
-        var giftProd = new Product { Id = giftProductId, TenantId = "tenant-01", ProductCode = "G01", Name = "Gift Item", Units = { new ProductUnit { UnitName = "Cái", ConversionRate = 1m, Price = 10000m, IsBaseUnit = true } }, CostPrice = 0m, BaseUnit = "Lon", Status = ProductStatus.Active };
+        var prod = new Product { Id = _productId, TenantId = "tenant-01", ProductCode = "P01", Name = "Main Item", Units = { new ProductUnit { UnitName = "Cái", ConversionRate = 1m, Price = 20000m, IsBaseUnit = true } }, CostPrice = 15000m, BaseUnit = "Lon", Status = ProductStatus.Active };
+        var giftProd = new Product { Id = giftProductId, TenantId = "tenant-01", ProductCode = "G01", Name = "Gift Item", Units = { new ProductUnit { UnitName = "Cái", ConversionRate = 1m, Price = 10000m, IsBaseUnit = true } }, CostPrice = 7500m, BaseUnit = "Lon", Status = ProductStatus.Active };
 
         _orderRepoMock.Setup(r => r.GetProductsByIdsAsync(It.IsAny<IEnumerable<Guid>>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new Dictionary<Guid, Product> { { _productId, prod }, { giftProductId, giftProd } });
         _orderRepoMock.Setup(r => r.GetBranchStocksForProductFefoAsync(_branchId, _productId, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new List<BranchStock> { new() { Id = Guid.NewGuid(), BranchId = _branchId, ProductId = _productId, BatchCode = "LOT-M1", QuantityOnHand = 10m, LandedCostPerUnit = 15000m } });
+            .ReturnsAsync(new List<BranchStock> { new() { Id = Guid.NewGuid(), BranchId = _branchId, ProductId = _productId, BatchCode = "LOT-M1", QuantityOnHand = 10m } });
         _orderRepoMock.Setup(r => r.GetBranchStocksForProductFefoAsync(_branchId, giftProductId, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new List<BranchStock> { new() { Id = Guid.NewGuid(), BranchId = _branchId, ProductId = giftProductId, BatchCode = "LOT-G1", QuantityOnHand = 10m, LandedCostPerUnit = 7500m } });
+            .ReturnsAsync(new List<BranchStock> { new() { Id = Guid.NewGuid(), BranchId = _branchId, ProductId = giftProductId, BatchCode = "LOT-G1", QuantityOnHand = 10m } });
 
         Order? capturedOrder = null;
         _orderRepoMock.Setup(r => r.AddAsync(It.IsAny<Order>(), It.IsAny<CancellationToken>()))
@@ -621,7 +619,7 @@ public class PosOrderServiceExtendedTests
 
 
     [Fact]
-    public async Task ProcessReturnExchangeAsync_NewExchangeItem_UsesBatchLandedCostPerUnit()
+    public async Task ProcessReturnExchangeAsync_NewExchangeItem_UsesProductCostPrice()
     {
         _tenantContextMock.Setup(t => t.CurrentRole).Returns("STORE_OWNER");
         _uowMock.Setup(u => u.ExecuteInTransactionAsync(
@@ -636,7 +634,7 @@ public class PosOrderServiceExtendedTests
         var detailId = Guid.NewGuid();
         var batchId = Guid.NewGuid();
         var newProductId = Guid.NewGuid();
-        var newProd = new Product { Id = newProductId, TenantId = "tenant-01", ProductCode = "N01", Name = "New Exchange Item", Units = { new ProductUnit { UnitName = "Cái", ConversionRate = 1m, Price = 15000m, IsBaseUnit = true } }, CostPrice = 0m, BaseUnit = "Chai", Status = ProductStatus.Active };
+        var newProd = new Product { Id = newProductId, TenantId = "tenant-01", ProductCode = "N01", Name = "New Exchange Item", Units = { new ProductUnit { UnitName = "Cái", ConversionRate = 1m, Price = 15000m, IsBaseUnit = true } }, CostPrice = 11200m, BaseUnit = "Chai", Status = ProductStatus.Active };
 
         var originalOrder = new Order
         {
@@ -671,11 +669,11 @@ public class PosOrderServiceExtendedTests
         _orderRepoMock.Setup(r => r.GetOrderWithDetailsAsync(originalOrderId, It.IsAny<CancellationToken>()))
             .ReturnsAsync(originalOrder);
         _orderRepoMock.Setup(r => r.GetBranchStockByIdAsync(_branchId, _productId, batchId, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new BranchStock { Id = batchId, BranchId = _branchId, ProductId = _productId, BatchCode = "LOT-OLD", QuantityOnHand = 5m, Status = "Active" });
+            .ReturnsAsync(new BranchStock { Id = batchId, BranchId = _branchId, ProductId = _productId, BatchCode = "LOT-OLD", QuantityOnHand = 5m });
         _orderRepoMock.Setup(r => r.GetProductsByIdsAsync(It.IsAny<IEnumerable<Guid>>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new Dictionary<Guid, Product> { { newProductId, newProd } });
         _orderRepoMock.Setup(r => r.GetBranchStocksForProductFefoAsync(_branchId, newProductId, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new List<BranchStock> { new() { Id = Guid.NewGuid(), BranchId = _branchId, ProductId = newProductId, BatchCode = "LOT-NEW", QuantityOnHand = 10m, LandedCostPerUnit = 11200m } });
+            .ReturnsAsync(new List<BranchStock> { new() { Id = Guid.NewGuid(), BranchId = _branchId, ProductId = newProductId, BatchCode = "LOT-NEW", QuantityOnHand = 10m } });
 
         Order? capturedExchangeOrder = null;
         _orderRepoMock.Setup(r => r.AddAsync(It.IsAny<Order>(), It.IsAny<CancellationToken>()))
