@@ -84,7 +84,6 @@ public class Circular152TaxExportServiceTests
             Name = "Sữa Tươi Vinamilk 180ml",
             BaseUnit = "Hộp",
             CostPrice = 8000m,
-            SellingPrice = 10000m,
             Status = ProductStatus.Active
         };
         _context.Products.Add(product);
@@ -799,7 +798,7 @@ public class Circular152TaxExportServiceTests
         var tenant = new Tenant { Id = tenantId, Name = "HKD Thực Tế", TaxCode = "0311223344", Address = "TP.HCM" };
         var branch = new Branch { Id = Guid.NewGuid(), TenantId = tenantId, BranchCode = "CN01", Name = "CN1", Address = "TP.HCM", IsActive = true };
         var supplier = new Supplier { Id = Guid.NewGuid(), TenantId = tenantId, Code = "NCC-01", Name = "NCC Thực", Status = SupplierStatus.Active };
-        var product = new Product { Id = Guid.NewGuid(), TenantId = tenantId, ProductCode = "SP-01", Barcode = "8930001", Name = "Hàng A", BaseUnit = "Hộp", CostPrice = 8000m, SellingPrice = 10000m, Status = ProductStatus.Active };
+        var product = new Product { Id = Guid.NewGuid(), TenantId = tenantId, ProductCode = "SP-01", Barcode = "8930001", Name = "Hàng A", BaseUnit = "Hộp", CostPrice = 8000m, Status = ProductStatus.Active };
         tenantDb.Tenants.Add(tenant);
         tenantDb.Branches.Add(branch);
         tenantDb.Suppliers.Add(supplier);

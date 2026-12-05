@@ -83,7 +83,6 @@ public class InventoryRepositoryBatchTests
             Barcode = "8936099880059",
             Name = "Sữa tươi Mộc Châu",
             BaseUnit = "Chai",
-            SellingPrice = 39000m,
             CostPrice = 28000m,
             MinStock = 20m
         });

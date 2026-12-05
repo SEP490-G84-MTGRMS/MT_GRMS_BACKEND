@@ -30,12 +30,32 @@ public class ProductRepository : GenericRepository<Product>, IProductRepository
                 .ThenInclude(c => c.ComponentProduct)
             .Where(p => !p.IsDeleted);
 
+        query = ApplyFilters(query, filter);
+
+        var totalCount = await query.CountAsync(cancellationToken);
+
+        var pageIndex = Math.Max(1, filter.PageIndex);
+        var pageSize = Math.Clamp(filter.PageSize, 1, 100);
+
+        var items = await ApplySorting(query, filter.SortBy, filter.SortDir)
+            .ThenBy(p => p.Name)
+            .Skip((pageIndex - 1) * pageSize)
+            .Take(pageSize)
+            .ToListAsync(cancellationToken);
+
+        return (items, totalCount);
+    }
+
+    private static IQueryable<Product> ApplyFilters(IQueryable<Product> query, ProductQueryFilter filter)
+    {
+        // 1. Lọc theo chi nhánh
         if (filter.BranchId.HasValue && filter.BranchId.Value != Guid.Empty)
         {
             var branchId = filter.BranchId.Value;
             query = query.Where(p => p.BranchId == branchId);
         }
 
+        // 2. Tìm kiếm nhanh theo Tên / Mã hàng / Mã vạch (cả ĐVT quy đổi)
         if (!string.IsNullOrWhiteSpace(filter.SearchTerm))
         {
             var term = filter.SearchTerm.Trim().ToLower();
@@ -46,76 +66,62 @@ public class ProductRepository : GenericRepository<Product>, IProductRepository
                 p.Units.Any(u => !u.IsDeleted && u.Barcode != null && u.Barcode.ToLower().Contains(term)));
         }
 
+        // 3. Lọc theo danh sách chip (SKU, Tên, Barcode)
         var skuTerms = CleanTerms(filter.Skus);
         if (skuTerms.Count > 0)
-        {
             query = WhereAnyContains(query, p => p.ProductCode, skuTerms);
-        }
 
         var nameTerms = CleanTerms(filter.Names);
         if (nameTerms.Count > 0)
-        {
             query = WhereAnyContains(query, p => p.Name, nameTerms);
-        }
 
         var barcodeTerms = CleanTerms(filter.Barcodes);
         if (barcodeTerms.Count > 0)
-        {
             query = WhereAnyBarcodeContains(query, barcodeTerms);
-        }
 
-        if (filter.CategoryIds != null && filter.CategoryIds.Any())
-        {
-            var validIds = filter.CategoryIds.Where(id => id != Guid.Empty).ToList();
-            if (validIds.Any())
-            {
-                query = query.Where(p => validIds.Contains(p.CategoryId));
-            }
-        }
+        // 4. Lọc theo nhóm hàng
+        var categoryIds = filter.CategoryIds?.Where(id => id != Guid.Empty).ToList();
+        if (categoryIds is { Count: > 0 })
+            query = query.Where(p => categoryIds.Contains(p.CategoryId));
         else if (filter.CategoryId.HasValue)
-        {
             query = query.Where(p => p.CategoryId == filter.CategoryId.Value);
-        }
 
+        // 5. Lọc theo trạng thái
         if (!string.IsNullOrWhiteSpace(filter.Status))
         {
-            var normalizedStatus = filter.Status.Trim();
-            if (normalizedStatus.Equals("Discontinued", StringComparison.OrdinalIgnoreCase))
-            {
-                normalizedStatus = nameof(ProductStatus.Inactive);
-            }
-            if (Enum.TryParse<ProductStatus>(normalizedStatus, true, out var prodStatus))
-            {
+            var rawStatus = filter.Status.Trim();
+            if (rawStatus.Equals("Discontinued", StringComparison.OrdinalIgnoreCase))
+                rawStatus = nameof(ProductStatus.Inactive);
+
+            if (Enum.TryParse<ProductStatus>(rawStatus, true, out var prodStatus))
                 query = query.Where(p => p.Status == prodStatus);
-            }
         }
 
-        var totalCount = await query.CountAsync(cancellationToken);
-
-        var pageIndex = Math.Max(1, filter.PageIndex);
-        var pageSize = Math.Clamp(filter.PageSize, 1, 100);
-
-        var isDesc = string.Equals(filter.SortDir, "desc", StringComparison.OrdinalIgnoreCase);
-        var sortBy = filter.SortBy?.Trim().ToLowerInvariant();
-        IOrderedQueryable<Product> orderedQuery = sortBy switch
-        {
-            "name" => isDesc ? query.OrderByDescending(p => p.Name) : query.OrderBy(p => p.Name),
-            "costprice" => isDesc ? query.OrderByDescending(p => p.CostPrice ?? 0m) : query.OrderBy(p => p.CostPrice ?? 0m),
-            "sellingprice" => isDesc
-                ? query.OrderByDescending(p => p.Units.Where(u => !u.IsDeleted && u.IsBaseUnit).Select(u => u.Price).FirstOrDefault())
-                : query.OrderBy(p => p.Units.Where(u => !u.IsDeleted && u.IsBaseUnit).Select(u => u.Price).FirstOrDefault()),
-            "status" => isDesc ? query.OrderByDescending(p => p.Status) : query.OrderBy(p => p.Status),
-            _ => isDesc ? query.OrderByDescending(p => p.ProductCode) : query.OrderBy(p => p.ProductCode),
-        };
-
-        var items = await orderedQuery
-            .ThenBy(p => p.Name)
-            .Skip((pageIndex - 1) * pageSize)
-            .Take(pageSize)
-            .ToListAsync(cancellationToken);
-
-        return (items, totalCount);
+        return query;
     }
+
+    private static IOrderedQueryable<Product> ApplySorting(IQueryable<Product> query, string? sortBy, string? sortDir)
+    {
+        var isDesc = string.Equals(sortDir, "desc", StringComparison.OrdinalIgnoreCase);
+
+        return sortBy?.Trim().ToLowerInvariant() switch
+        {
+            "name" => OrderByDirection(query, p => p.Name, isDesc),
+            "costprice" => OrderByDirection(query, p => p.CostPrice ?? 0m, isDesc),
+            "sellingprice" => OrderByDirection(query, p => p.Units
+                .Where(u => !u.IsDeleted && u.IsBaseUnit)
+                .Select(u => u.Price)
+                .FirstOrDefault(), isDesc),
+            "status" => OrderByDirection(query, p => p.Status, isDesc),
+            _ => OrderByDirection(query, p => p.ProductCode, isDesc),
+        };
+    }
+
+    private static IOrderedQueryable<Product> OrderByDirection<TKey>(
+        IQueryable<Product> query,
+        Expression<Func<Product, TKey>> keySelector,
+        bool isDesc)
+        => isDesc ? query.OrderByDescending(keySelector) : query.OrderBy(keySelector);
 
     public async Task<Product?> GetByIdWithCategoryAsync(Guid id, CancellationToken cancellationToken = default)
     {

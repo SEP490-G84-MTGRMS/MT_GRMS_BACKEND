@@ -255,41 +255,6 @@ public class BranchesControllerTests
     }
 
     [Fact]
-    public async Task GetAssignableProducts_ReturnsOk()
-    {
-        var id = Guid.NewGuid();
-        IReadOnlyList<AssignableBranchProductDto> list = new List<AssignableBranchProductDto>
-        {
-            new() { ProductId = Guid.NewGuid(), Sku = "SKU-01" }
-        };
-        _mockBranchProductService.Setup(s => s.GetAssignableProductsAsync(id, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(list);
-
-        var result = await _controller.GetAssignableProducts(id, CancellationToken.None);
-
-        var ok = Assert.IsType<OkObjectResult>(result);
-        var resp = Assert.IsType<ApiResponse<IReadOnlyList<AssignableBranchProductDto>>>(ok.Value);
-        Assert.True(resp.Success);
-        Assert.Single(resp.Data!);
-    }
-
-    [Fact]
-    public async Task AssignProducts_ReturnsOk()
-    {
-        var id = Guid.NewGuid();
-        var command = new AssignBranchProductsCommand();
-        IReadOnlyList<BranchProductDto> list = new List<BranchProductDto>();
-        _mockBranchProductService.Setup(s => s.AssignProductsAsync(id, command, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(list);
-
-        var result = await _controller.AssignProducts(id, command, CancellationToken.None);
-
-        var ok = Assert.IsType<OkObjectResult>(result);
-        var resp = Assert.IsType<ApiResponse<IReadOnlyList<BranchProductDto>>>(ok.Value);
-        Assert.True(resp.Success);
-    }
-
-    [Fact]
     public async Task UpdateProduct_ReturnsOk()
     {
         var id = Guid.NewGuid();
@@ -320,21 +285,6 @@ public class BranchesControllerTests
 
         var ok = Assert.IsType<OkObjectResult>(result);
         var resp = Assert.IsType<ApiResponse<BranchProductDto>>(ok.Value);
-        Assert.True(resp.Success);
-    }
-
-    [Fact]
-    public async Task RemoveProduct_ReturnsOk()
-    {
-        var id = Guid.NewGuid();
-        var productId = Guid.NewGuid();
-        _mockBranchProductService.Setup(s => s.RemoveProductAsync(id, productId, It.IsAny<CancellationToken>()))
-            .Returns(Task.CompletedTask);
-
-        var result = await _controller.RemoveProduct(id, productId, CancellationToken.None);
-
-        var ok = Assert.IsType<OkObjectResult>(result);
-        var resp = Assert.IsType<ApiResponse<object>>(ok.Value);
         Assert.True(resp.Success);
     }
 

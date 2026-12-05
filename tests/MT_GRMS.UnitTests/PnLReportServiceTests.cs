@@ -1,4 +1,4 @@
-﻿using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore;
 using MT_GRMS.Application.Reports;
 using MT_GRMS.Application.Reports.Dtos;
 using MT_GRMS.Application.Common;
@@ -286,7 +286,6 @@ public class PnLReportServiceTests
             ProductCode = "SP-NOCOST",
             Name = "Hàng chưa nhập giá gốc",
             CostPrice = null,
-            SellingPrice = 100_000m
         });
 
         var order = new Order

@@ -253,7 +253,7 @@ public class SupplierAndTransferBranchCoverageTests
                     ProductId = giftProdId,
                     ProductRole = "GIFT",
                     MinQty = 2,
-                    Product = new Product { Id = giftProdId, Name = "Ly Thủy Tinh", SellingPrice = 20000m }
+                    Product = new Product { Id = giftProdId, Name = "Ly Thủy Tinh"}
                 }
             }
         };
