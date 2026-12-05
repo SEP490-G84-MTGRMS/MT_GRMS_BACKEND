@@ -391,18 +391,19 @@ public class ShiftConfigService : IShiftConfigService
         }
     }
 
-    /// <summary>Tính thời lượng ca (hỗ trợ ca vắt đêm qua 24h) và kiểm tra điều kiện 0 &lt; durationHours &lt;= 24.</summary>
+    /// <summary>Tính thời lượng ca (hỗ trợ ca vắt đêm qua 24h) và kiểm tra điều kiện 0 &lt; durationHours &lt;= 12.</summary>
     private static decimal ResolveAndValidateDuration(TimeSpan startTime, TimeSpan endTime, decimal? requestedDuration)
     {
+        decimal calculatedDuration = CalculateDuration(startTime, endTime);
         decimal durationHours = requestedDuration.HasValue
             ? requestedDuration.Value
-            : CalculateDuration(startTime, endTime);
+            : calculatedDuration;
 
-        if (durationHours <= 0 || durationHours > 24)
+        if (durationHours <= 0 || durationHours > 12 || calculatedDuration <= 0 || calculatedDuration > 12)
         {
             throw new BusinessException(
                 "INVALID_SHIFT_DURATION",
-                "Thời lượng ca làm việc phải lớn hơn 0 và không được vượt quá 24 giờ.");
+                "Thời lượng ca làm việc phải lớn hơn 0 và không được vượt quá 12 giờ/ngày.");
         }
 
         return durationHours;

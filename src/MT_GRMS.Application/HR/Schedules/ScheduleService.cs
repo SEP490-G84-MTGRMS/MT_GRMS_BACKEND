@@ -990,6 +990,346 @@ public class ScheduleService : IScheduleService
         await _unitOfWork.SaveChangesAsync(cancellationToken);
     }
 
+    public async Task<SwapScheduleResponse> SwapScheduleAsync(
+        SwapScheduleRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        if (request.SourceScheduleId == Guid.Empty)
+        {
+            throw new BusinessException("INVALID_SWAP_SOURCE", "Vui lòng chọn ca làm việc cần đổi.");
+        }
+
+        if (request.TargetEmployeeId == Guid.Empty)
+        {
+            throw new BusinessException("INVALID_SWAP_TARGET", "Vui lòng chọn nhân viên đổi ca.");
+        }
+
+        EmployeeSchedule? sourceSchedule = await _scheduleRepository.GetByIdAsync(request.SourceScheduleId, cancellationToken);
+        if (sourceSchedule == null || sourceSchedule.IsDeleted)
+        {
+            throw new NotFoundException($"Lịch làm việc với ID {request.SourceScheduleId} không tồn tại.");
+        }
+
+        EnsureScheduleEligibleForSwap(sourceSchedule, allowPendingShiftSwapRequest: true);
+
+        Employee? sourceEmployee = sourceSchedule.Employee
+            ?? await _employeeRepository.GetByIdAsync(sourceSchedule.EmployeeId, cancellationToken);
+        if (sourceEmployee == null || sourceEmployee.IsDeleted)
+        {
+            throw new NotFoundException($"Nhân viên với ID {sourceSchedule.EmployeeId} không tồn tại.");
+        }
+
+        if (request.TargetEmployeeId == sourceSchedule.EmployeeId)
+        {
+            throw new BusinessException("INVALID_SWAP_TARGET", "Không thể đổi ca cho chính nhân viên đang phụ trách ca này.");
+        }
+
+        Employee? targetEmployee = await _employeeRepository.GetByIdAsync(request.TargetEmployeeId, cancellationToken);
+        if (targetEmployee == null || targetEmployee.IsDeleted)
+        {
+            throw new NotFoundException($"Nhân viên với ID {request.TargetEmployeeId} không tồn tại.");
+        }
+
+        if (targetEmployee.Status != EmployeeStatus.Active)
+        {
+            throw new BusinessException(
+                "EMPLOYEE_INACTIVE",
+                $"Không thể đổi ca cho nhân viên \"{targetEmployee.FullName}\" vì đã ngừng làm việc.");
+        }
+
+        if (targetEmployee.BranchId != sourceEmployee.BranchId || targetEmployee.BranchId != sourceSchedule.BranchId)
+        {
+            throw new BusinessException(
+                "SHIFT_SWAP_DIFFERENT_BRANCH",
+                "Chỉ được phép đổi ca giữa các nhân viên thuộc cùng một chi nhánh.");
+        }
+
+        EmployeeSchedule? targetSchedule = null;
+        if (request.TargetScheduleId.HasValue && request.TargetScheduleId.Value != Guid.Empty)
+        {
+            if (request.TargetScheduleId.Value == sourceSchedule.Id)
+            {
+                throw new BusinessException("INVALID_SWAP_TARGET", "Không thể đổi chéo với chính ca làm việc hiện tại.");
+            }
+
+            targetSchedule = await _scheduleRepository.GetByIdAsync(request.TargetScheduleId.Value, cancellationToken);
+            if (targetSchedule == null || targetSchedule.IsDeleted)
+            {
+                throw new NotFoundException($"Ca làm việc đối ứng với ID {request.TargetScheduleId.Value} không tồn tại.");
+            }
+
+            if (targetSchedule.EmployeeId != targetEmployee.Id)
+            {
+                throw new BusinessException("INVALID_SWAP_TARGET", "Ca đối ứng không thuộc nhân viên được chọn.");
+            }
+
+            if (targetSchedule.BranchId != sourceSchedule.BranchId)
+            {
+                throw new BusinessException(
+                    "SHIFT_SWAP_DIFFERENT_BRANCH",
+                    "Chỉ được phép đổi ca giữa các ca thuộc cùng một chi nhánh.");
+            }
+
+            EnsureScheduleEligibleForSwap(targetSchedule, allowPendingShiftSwapRequest: false);
+        }
+
+        // Kiểm tra khóa kỳ lương cho cả 2 nhân viên
+        await EnsurePeriodNotLockedByPaidPayslipAsync(sourceEmployee.Id, sourceSchedule.WorkDate, sourceEmployee.FullName, cancellationToken);
+        await EnsurePeriodNotLockedByPaidPayslipAsync(targetEmployee.Id, sourceSchedule.WorkDate, targetEmployee.FullName, cancellationToken);
+        EnsureWorkDateNotBeforeStartDate(targetEmployee, sourceSchedule.WorkDate);
+
+        if (targetSchedule != null)
+        {
+            await EnsurePeriodNotLockedByPaidPayslipAsync(targetEmployee.Id, targetSchedule.WorkDate, targetEmployee.FullName, cancellationToken);
+            await EnsurePeriodNotLockedByPaidPayslipAsync(sourceEmployee.Id, targetSchedule.WorkDate, sourceEmployee.FullName, cancellationToken);
+            EnsureWorkDateNotBeforeStartDate(sourceEmployee, targetSchedule.WorkDate);
+        }
+
+        // Kiểm tra trùng giờ & trần 12h/ngày cho nhân viên đích khi nhận ca nguồn
+        DateTime sourceStart = GetStartDateTime(sourceSchedule.WorkDate, sourceSchedule.PlannedStartTime);
+        DateTime sourceEnd = GetEndDateTime(
+            sourceSchedule.WorkDate,
+            sourceSchedule.PlannedStartTime,
+            sourceSchedule.PlannedEndTime,
+            sourceSchedule.IsCheckInNextDay);
+        decimal sourceDuration = sourceSchedule.DurationHours > 0
+            ? sourceSchedule.DurationHours
+            : (decimal)(sourceEnd - sourceStart).TotalHours;
+
+        IReadOnlyList<EmployeeSchedule> targetExistingRaw = await _scheduleRepository.GetActiveSchedulesForEmployeesAsync(
+            new[] { targetEmployee.Id },
+            sourceSchedule.WorkDate.Date.AddDays(-1),
+            sourceSchedule.WorkDate.Date.AddDays(1),
+            cancellationToken);
+
+        List<EmployeeSchedule> targetExistingFiltered = new List<EmployeeSchedule>();
+        foreach (EmployeeSchedule existing in targetExistingRaw)
+        {
+            if (existing.Id == sourceSchedule.Id)
+            {
+                continue;
+            }
+
+            if (targetSchedule != null && existing.Id == targetSchedule.Id)
+            {
+                continue;
+            }
+
+            targetExistingFiltered.Add(existing);
+        }
+
+        CheckConflict(
+            targetEmployee,
+            sourceSchedule.ShiftConfigId,
+            sourceSchedule.ShiftName,
+            sourceStart,
+            sourceEnd,
+            sourceDuration,
+            sourceSchedule.WorkDate,
+            targetExistingFiltered);
+
+        // Nếu đổi chéo: kiểm tra trùng giờ & trần 12h/ngày cho nhân viên nguồn khi nhận ca đích
+        if (targetSchedule != null)
+        {
+            DateTime targetStart = GetStartDateTime(targetSchedule.WorkDate, targetSchedule.PlannedStartTime);
+            DateTime targetEnd = GetEndDateTime(
+                targetSchedule.WorkDate,
+                targetSchedule.PlannedStartTime,
+                targetSchedule.PlannedEndTime,
+                targetSchedule.IsCheckInNextDay);
+            decimal targetDuration = targetSchedule.DurationHours > 0
+                ? targetSchedule.DurationHours
+                : (decimal)(targetEnd - targetStart).TotalHours;
+
+            IReadOnlyList<EmployeeSchedule> sourceExistingRaw = await _scheduleRepository.GetActiveSchedulesForEmployeesAsync(
+                new[] { sourceEmployee.Id },
+                targetSchedule.WorkDate.Date.AddDays(-1),
+                targetSchedule.WorkDate.Date.AddDays(1),
+                cancellationToken);
+
+            List<EmployeeSchedule> sourceExistingFiltered = new List<EmployeeSchedule>();
+            foreach (EmployeeSchedule existing in sourceExistingRaw)
+            {
+                if (existing.Id == sourceSchedule.Id || existing.Id == targetSchedule.Id)
+                {
+                    continue;
+                }
+
+                sourceExistingFiltered.Add(existing);
+            }
+
+            CheckConflict(
+                sourceEmployee,
+                targetSchedule.ShiftConfigId,
+                targetSchedule.ShiftName,
+                targetStart,
+                targetEnd,
+                targetDuration,
+                targetSchedule.WorkDate,
+                sourceExistingFiltered);
+        }
+
+        // Thực thi đổi ca trong 1 transaction
+        DateTime vnNow = DateTime.UtcNow.AddHours(7);
+        DateTime utcNow = DateTime.UtcNow;
+        string actor = GetCurrentActorLabel();
+        ShiftSwapType swapType = targetSchedule != null ? ShiftSwapType.CrossSwap : ShiftSwapType.Cover;
+
+        string summaryMessage;
+        if (targetSchedule != null)
+        {
+            summaryMessage = $"Đã đổi chéo ca [{sourceSchedule.ShiftName}] ({sourceSchedule.WorkDate:dd/MM/yyyy}) của {sourceEmployee.FullName} với ca [{targetSchedule.ShiftName}] ({targetSchedule.WorkDate:dd/MM/yyyy}) của {targetEmployee.FullName}.";
+        }
+        else
+        {
+            summaryMessage = $"Đã chuyển ca [{sourceSchedule.ShiftName}] ({sourceSchedule.WorkDate:dd/MM/yyyy}) từ {sourceEmployee.FullName} sang cho {targetEmployee.FullName}.";
+        }
+
+        sourceSchedule.EmployeeId = targetEmployee.Id;
+        sourceSchedule.Employee = targetEmployee;
+        sourceSchedule.ApprovalType = "SHIFT_SWAP";
+        sourceSchedule.ApprovalStatus = ScheduleApprovalStatus.Approved;
+        sourceSchedule.ApprovalReason = summaryMessage;
+        sourceSchedule.ApprovedBy = actor;
+        sourceSchedule.ApprovedAt = vnNow;
+        sourceSchedule.UpdatedAt = utcNow;
+
+        if (sourceSchedule.ApprovalRequests != null)
+        {
+            foreach (ScheduleApprovalRequest pendingRequest in sourceSchedule.ApprovalRequests)
+            {
+                if (!pendingRequest.IsDeleted
+                    && pendingRequest.Status == ScheduleApprovalStatus.Pending
+                    && pendingRequest.RequestType == ScheduleRequestType.ShiftSwap)
+                {
+                    pendingRequest.Status = ScheduleApprovalStatus.Approved;
+                    pendingRequest.ApprovedBy = actor;
+                    pendingRequest.ApprovedAt = vnNow;
+                    pendingRequest.ReviewNote = summaryMessage;
+                    pendingRequest.UpdatedAt = utcNow;
+                }
+            }
+        }
+
+        _scheduleRepository.Update(sourceSchedule);
+
+        if (targetSchedule != null)
+        {
+            targetSchedule.EmployeeId = sourceEmployee.Id;
+            targetSchedule.Employee = sourceEmployee;
+            targetSchedule.ApprovalType = "SHIFT_SWAP";
+            targetSchedule.ApprovalStatus = ScheduleApprovalStatus.Approved;
+            targetSchedule.ApprovalReason = summaryMessage;
+            targetSchedule.ApprovedBy = actor;
+            targetSchedule.ApprovedAt = vnNow;
+            targetSchedule.UpdatedAt = utcNow;
+            _scheduleRepository.Update(targetSchedule);
+        }
+
+        await _unitOfWork.SaveChangesAsync(cancellationToken);
+        await NotifyShiftSwapSafeAsync(sourceEmployee, targetEmployee, summaryMessage, cancellationToken);
+
+        Branch? policy = await GetBranchPolicyAsync(sourceSchedule.BranchId, cancellationToken);
+        ScheduleResponse mappedSource = MapToResponse(sourceSchedule, policy);
+        ScheduleResponse? mappedTarget = targetSchedule != null ? MapToResponse(targetSchedule, policy) : null;
+
+        return new SwapScheduleResponse(swapType, mappedSource, mappedTarget, summaryMessage);
+    }
+
+    private static void EnsureScheduleEligibleForSwap(EmployeeSchedule schedule, bool allowPendingShiftSwapRequest)
+    {
+        bool isLeaveSchedule = schedule.IsLeave
+            || schedule.Status == ScheduleStatus.OnLeave
+            || string.Equals(schedule.ApprovalType, "PAID_LEAVE", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(schedule.ApprovalType, "UNPAID_LEAVE", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(schedule.CheckInMethod, "MANUAL_PAID_LEAVE", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(schedule.CheckInMethod, "MANUAL_UNPAID_LEAVE", StringComparison.OrdinalIgnoreCase);
+
+        if (isLeaveSchedule)
+        {
+            throw new BusinessException(
+                "SCHEDULE_ALREADY_ATTENDED",
+                $"Ca [{schedule.ShiftName}] ngày {schedule.WorkDate:dd/MM/yyyy} đang ở trạng thái nghỉ phép, không thể đổi ca.");
+        }
+
+        bool isAttendedOrClosed = schedule.CheckInTime.HasValue
+            || schedule.CheckOutTime.HasValue
+            || schedule.Status == ScheduleStatus.InProgress
+            || schedule.Status == ScheduleStatus.Completed
+            || schedule.Status == ScheduleStatus.Cancelled;
+
+        if (isAttendedOrClosed)
+        {
+            throw new BusinessException(
+                "SCHEDULE_ALREADY_ATTENDED",
+                $"Ca [{schedule.ShiftName}] ngày {schedule.WorkDate:dd/MM/yyyy} đã chấm công hoặc đã kết thúc, không thể đổi ca.");
+        }
+
+        if (schedule.ApprovalRequests != null)
+        {
+            foreach (ScheduleApprovalRequest approvalRequest in schedule.ApprovalRequests)
+            {
+                if (approvalRequest.IsDeleted || approvalRequest.Status != ScheduleApprovalStatus.Pending)
+                {
+                    continue;
+                }
+
+                if (allowPendingShiftSwapRequest && approvalRequest.RequestType == ScheduleRequestType.ShiftSwap)
+                {
+                    continue;
+                }
+
+                throw new BusinessException(
+                    "SCHEDULE_HAS_PENDING_REQUEST",
+                    $"Ca [{schedule.ShiftName}] ngày {schedule.WorkDate:dd/MM/yyyy} đang có phiếu yêu cầu chờ phê duyệt khác, không thể đổi ca.");
+            }
+        }
+    }
+
+    private async Task NotifyShiftSwapSafeAsync(
+        Employee sourceEmployee,
+        Employee targetEmployee,
+        string summaryMessage,
+        CancellationToken cancellationToken)
+    {
+        if (_notificationService == null)
+        {
+            return;
+        }
+
+        try
+        {
+            List<string> userIds = new List<string>();
+            if (!string.IsNullOrWhiteSpace(sourceEmployee.UserId))
+            {
+                userIds.Add(sourceEmployee.UserId);
+            }
+
+            if (!string.IsNullOrWhiteSpace(targetEmployee.UserId) && !userIds.Contains(targetEmployee.UserId))
+            {
+                userIds.Add(targetEmployee.UserId);
+            }
+
+            if (userIds.Count == 0)
+            {
+                return;
+            }
+
+            await _notificationService.CreateAndPushAsync(
+                _tenantContext.CurrentTenantId,
+                userIds,
+                "SCHEDULE_SWAPPED",
+                "Lịch làm việc đã được đổi ca",
+                summaryMessage,
+                "/employee/attendance",
+                cancellationToken);
+        }
+        catch
+        {
+            // Không làm gián đoạn luồng đổi ca nếu lỗi gửi thông báo
+        }
+    }
+
     public async Task<ScheduleResponse> GetByIdAsync(Guid id, CancellationToken cancellationToken = default)
     {
         EmployeeSchedule? schedule = await _scheduleRepository.GetByIdAsync(id, cancellationToken);

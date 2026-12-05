@@ -240,6 +240,22 @@ public class SchedulesController : BaseApiController
     }
 
     /// <summary>
+    /// Đổi ca làm việc giữa 2 nhân viên cùng chi nhánh (đổi chéo hoặc chuyển ca làm thay)
+    /// </summary>
+    [Authorize(Roles = SystemRoles.StoreOwner)]
+    [HttpPost("swap")]
+    public Task<IActionResult> Swap(
+        [FromBody] SwapScheduleRequest request,
+        CancellationToken cancellationToken)
+    {
+        return ExecuteAsync(async () =>
+        {
+            SwapScheduleResponse result = await _scheduleService.SwapScheduleAsync(request, cancellationToken);
+            return Ok(ApiResponse<SwapScheduleResponse>.Ok(result, result.Message));
+        }, defaultBusinessErrorCode: "SHIFT_SWAP_CONFLICT");
+    }
+
+    /// <summary>
     /// Chấm công thủ công (Đi làm, Nghỉ phép có lương, Nghỉ phép không lương)
     /// </summary>
     [Authorize(Roles = SystemRoles.StoreOwner)]

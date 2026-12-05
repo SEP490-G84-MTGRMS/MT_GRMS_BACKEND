@@ -25,5 +25,6 @@ public interface IScheduleService
     Task<PublishSchedulesResponse> PublishAsync(PublishSchedulesRequest request, CancellationToken cancellationToken = default);
     Task<ScheduleResponse> RecordManualAttendanceAsync(Guid id, ManualAttendanceRequest request, CancellationToken cancellationToken = default);
     Task<ResetAttendanceResponse> ResetManualAttendanceAsync(Guid id, ResetAttendanceRequest? request, CancellationToken cancellationToken = default);
+    Task<SwapScheduleResponse> SwapScheduleAsync(SwapScheduleRequest request, CancellationToken cancellationToken = default);
 }
 
