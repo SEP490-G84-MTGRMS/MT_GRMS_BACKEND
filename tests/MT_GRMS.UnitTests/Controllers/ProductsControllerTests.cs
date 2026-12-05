@@ -82,20 +82,42 @@ public class ProductsControllerTests
     public async Task GetProducts_ReturnsOk()
     {
         var filter = new ProductQueryFilter();
-        var paged = new PagedResult<ProductResponse>
+        var paged = new PagedResult<StaffProductResponse>
         {
-            Items = new List<ProductResponse> { CreateSampleProductResponse(Guid.NewGuid()) },
+            Items = new List<StaffProductResponse>
+            {
+                new(
+                    Id: Guid.NewGuid(),
+                    ProductCode: "SP001",
+                    Barcode: "893123",
+                    Name: "Test Product",
+                    CategoryId: Guid.NewGuid(),
+                    CategoryName: "Test Cat",
+                    BaseUnit: "Cái",
+                    SellingPrice: 10000m,
+                    MinStock: 5m,
+                    MaxStock: 100m,
+                    VatRate: 10m,
+                    ProductType: "STANDARD",
+                    Status: "Active",
+                    ImageUrl: null,
+                    Description: null,
+                    HasBatches: false,
+                    IsFavorite: false,
+                    CreatedAt: DateTime.UtcNow,
+                    UpdatedAt: null)
+            },
             TotalItems = 1,
             Page = 1,
             PageSize = 20
         };
-        _mockCatalogService.Setup(s => s.GetProductsPagedAsync(filter, It.IsAny<CancellationToken>()))
+        _mockCatalogService.Setup(s => s.GetStaffProductsPagedAsync(filter, It.IsAny<CancellationToken>()))
             .ReturnsAsync(paged);
 
         var result = await _controller.GetProducts(filter, CancellationToken.None);
 
         var ok = Assert.IsType<OkObjectResult>(result);
-        var resp = Assert.IsType<ApiResponse<PagedResult<ProductResponse>>>(ok.Value);
+        var resp = Assert.IsType<ApiResponse<PagedResult<StaffProductResponse>>>(ok.Value);
         Assert.True(resp.Success);
         Assert.Single(resp.Data!.Items);
     }
@@ -345,26 +367,6 @@ public class ProductsControllerTests
         var badReq = Assert.IsType<BadRequestObjectResult>(result);
         var resp = Assert.IsType<ApiResponse<object>>(badReq.Value);
         Assert.Equal("CANNOT_DELETE", resp.ErrorCode);
-    }
-
-    [Fact]
-    public async Task GetPriceHistory_ReturnsOk()
-    {
-        var id = Guid.NewGuid();
-        IReadOnlyList<ProductPriceHistoryDto> list = new List<ProductPriceHistoryDto>
-        {
-            new(Guid.NewGuid(), id, null, null, null, null, "MASTER", "SELLING", 1000m, 1200m, 800m, false, null, null, "USER-1", "Admin", "Reason", DateTime.UtcNow)
-        };
-        var query = new ProductPriceHistoryQuery();
-        _mockCatalogService.Setup(s => s.GetPriceHistoryAsync(id, query, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new PagedResult<ProductPriceHistoryDto> { Items = list, Page = 1, PageSize = 15, TotalItems = 1 });
-
-        var result = await _controller.GetPriceHistory(id, query, CancellationToken.None);
-
-        var ok = Assert.IsType<OkObjectResult>(result);
-        var resp = Assert.IsType<ApiResponse<PagedResult<ProductPriceHistoryDto>>>(ok.Value);
-        Assert.True(resp.Success);
-        Assert.Single(resp.Data!.Items);
     }
 
     [Theory]

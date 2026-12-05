@@ -75,8 +75,7 @@ public class DeepBranchCoverageSuite2Tests
         var missingBatchId = Guid.NewGuid();
 
         fakeOrderRepo.Branches.Add(new Branch { Id = branchId, TenantId = tenantContext.CurrentTenantId, Name = "Branch 1", IsActive = true });
-        fakeOrderRepo.Products.Add(new Product { Id = prodId, Name = "SP 1", SellingPrice = 50000m, IsActive = true, Units = new List<ProductUnit>() });
-        fakeOrderRepo.BranchProducts.Add(new BranchProduct { BranchId = branchId, ProductId = prodId, Status = "Active" });
+        fakeOrderRepo.Products.Add(new Product { Id = prodId, Name = "SP 1", Units = { new ProductUnit { UnitName = "Cái", ConversionRate = 1m, Price = 50000m, IsBaseUnit = true } }, Status = ProductStatus.Active });
 
         var service = new OrderService(fakeOrderRepo, uow, printMock.Object, tenantContext: tenantContext);
 
@@ -107,8 +106,7 @@ public class DeepBranchCoverageSuite2Tests
         var batchId = Guid.NewGuid();
 
         fakeOrderRepo.Branches.Add(new Branch { Id = branchId, TenantId = tenantContext.CurrentTenantId, Name = "Branch 1", IsActive = true });
-        fakeOrderRepo.Products.Add(new Product { Id = prodId, Name = "SP Expired", SellingPrice = 40000m, IsActive = true, Units = new List<ProductUnit>() });
-        fakeOrderRepo.BranchProducts.Add(new BranchProduct { BranchId = branchId, ProductId = prodId, Status = "Active" });
+        fakeOrderRepo.Products.Add(new Product { Id = prodId, Name = "SP Expired", Units = { new ProductUnit { UnitName = "Cái", ConversionRate = 1m, Price = 40000m, IsBaseUnit = true } }, Status = ProductStatus.Active });
         fakeOrderRepo.BranchStocks.Add(new BranchStock
         {
             Id = batchId,
@@ -148,8 +146,7 @@ public class DeepBranchCoverageSuite2Tests
         var batchId = Guid.NewGuid();
 
         fakeOrderRepo.Branches.Add(new Branch { Id = branchId, TenantId = tenantContext.CurrentTenantId, Name = "Branch 1", IsActive = true });
-        fakeOrderRepo.Products.Add(new Product { Id = prodId, Name = "SP Short", SellingPrice = 40000m, IsActive = true, Units = new List<ProductUnit>() });
-        fakeOrderRepo.BranchProducts.Add(new BranchProduct { BranchId = branchId, ProductId = prodId, Status = "Active" });
+        fakeOrderRepo.Products.Add(new Product { Id = prodId, Name = "SP Short", Units = { new ProductUnit { UnitName = "Cái", ConversionRate = 1m, Price = 40000m, IsBaseUnit = true } }, Status = ProductStatus.Active });
         fakeOrderRepo.BranchStocks.Add(new BranchStock
         {
             Id = batchId,
@@ -191,8 +188,7 @@ public class DeepBranchCoverageSuite2Tests
         var batchId = Guid.NewGuid();
 
         fakeOrderRepo.Branches.Add(new Branch { Id = branchId, TenantId = tenantContext.CurrentTenantId, Name = "Branch 1", IsActive = true });
-        fakeOrderRepo.Products.Add(new Product { Id = prodId, Name = "SP Valid Batch", SellingPrice = 25000m, IsActive = true, Units = new List<ProductUnit>() });
-        fakeOrderRepo.BranchProducts.Add(new BranchProduct { BranchId = branchId, ProductId = prodId, Status = "Active" });
+        fakeOrderRepo.Products.Add(new Product { Id = prodId, Name = "SP Valid Batch", Units = { new ProductUnit { UnitName = "Cái", ConversionRate = 1m, Price = 25000m, IsBaseUnit = true } }, Status = ProductStatus.Active });
         var stock = new BranchStock
         {
             Id = batchId,
@@ -236,26 +232,18 @@ public class DeepBranchCoverageSuite2Tests
         var unitId = Guid.NewGuid();
 
         fakeOrderRepo.Branches.Add(new Branch { Id = branchId, TenantId = tenantContext.CurrentTenantId, Name = "Branch 1", IsActive = true });
-        // Product has base SellingPrice = 10,000, and a unit with Price = 0 (no specific unit price) and ConversionRate = 3.0
+        // Product has base Units = { new ProductUnit { UnitName = "Cái", ConversionRate = 1m, Price = 10, IsBaseUnit = true } },000, and a unit with Price = 0 (no specific unit price) and ConversionRate = 3.0
         fakeOrderRepo.Products.Add(new Product
         {
             Id = prodId,
+            BranchId = branchId,
             Name = "SP Thung",
-            SellingPrice = 10000m,
-            IsActive = true,
+            Status = ProductStatus.Active,
             Units = new List<ProductUnit>
             {
-                new ProductUnit { Id = unitId, UnitName = "Thùng", Price = 0m, ConversionRate = 3.0m, IsDeleted = false }
+                new ProductUnit { ProductId = prodId, UnitName = "Cái", Price = 12000m, ConversionRate = 1m, IsBaseUnit = true, IsDeleted = false },
+                new ProductUnit { Id = unitId, ProductId = prodId, UnitName = "Thùng", Price = 0m, ConversionRate = 3.0m, IsDeleted = false }
             }
-        });
-        // BranchProduct has SellingPriceOverride = 12,000, and NO unit price override
-        fakeOrderRepo.BranchProducts.Add(new BranchProduct
-        {
-            BranchId = branchId,
-            ProductId = prodId,
-            Status = "Active",
-            SellingPriceOverride = 12000m,
-            UnitPriceOverrides = new List<BranchProductUnitPrice>()
         });
         fakeOrderRepo.BranchStocks.Add(new BranchStock
         {
@@ -296,10 +284,8 @@ public class DeepBranchCoverageSuite2Tests
         var giftProdId = Guid.NewGuid();
 
         fakeOrderRepo.Branches.Add(new Branch { Id = branchId, TenantId = tenantContext.CurrentTenantId, Name = "Branch 1", IsActive = true });
-        fakeOrderRepo.Products.Add(new Product { Id = normalProdId, Name = "SP Chinh", SellingPrice = 50000m, IsActive = true });
-        fakeOrderRepo.Products.Add(new Product { Id = giftProdId, Name = "SP Qua Tang", SellingPrice = 20000m, IsActive = true });
-        fakeOrderRepo.BranchProducts.Add(new BranchProduct { BranchId = branchId, ProductId = normalProdId, Status = "Active" });
-        fakeOrderRepo.BranchProducts.Add(new BranchProduct { BranchId = branchId, ProductId = giftProdId, Status = "Inactive" }); // Inactive!
+        fakeOrderRepo.Products.Add(new Product { Id = normalProdId, BranchId = branchId, Name = "SP Chinh", Units = { new ProductUnit { UnitName = "Cái", ConversionRate = 1m, Price = 50000m, IsBaseUnit = true } }, Status = ProductStatus.Active });
+        fakeOrderRepo.Products.Add(new Product { Id = giftProdId, BranchId = branchId, Name = "SP Qua Tang", Units = { new ProductUnit { UnitName = "Cái", ConversionRate = 1m, Price = 20000m, IsBaseUnit = true } }, Status = ProductStatus.Inactive });
 
         fakeOrderRepo.BranchStocks.Add(new BranchStock { Id = Guid.NewGuid(), BranchId = branchId, ProductId = normalProdId, QuantityOnHand = 50m });
         fakeOrderRepo.BranchStocks.Add(new BranchStock { Id = Guid.NewGuid(), BranchId = branchId, ProductId = giftProdId, QuantityOnHand = 50m });
@@ -339,8 +325,7 @@ public class DeepBranchCoverageSuite2Tests
         var userId = tenantContext.CurrentUserId;
 
         fakeOrderRepo.Branches.Add(new Branch { Id = branchId, TenantId = tenantContext.CurrentTenantId, Name = "Branch 1", IsActive = true });
-        fakeOrderRepo.Products.Add(new Product { Id = prodId, Name = "SP 1", SellingPrice = 50000m, IsActive = true });
-        fakeOrderRepo.BranchProducts.Add(new BranchProduct { BranchId = branchId, ProductId = prodId, Status = "Active" });
+        fakeOrderRepo.Products.Add(new Product { Id = prodId, Name = "SP 1", Units = { new ProductUnit { UnitName = "Cái", ConversionRate = 1m, Price = 50000m, IsBaseUnit = true } }, Status = ProductStatus.Active });
         fakeOrderRepo.BranchStocks.Add(new BranchStock { Id = Guid.NewGuid(), BranchId = branchId, ProductId = prodId, QuantityOnHand = 50m });
 
         var activeShift = new ShiftZReport
@@ -392,8 +377,7 @@ public class DeepBranchCoverageSuite2Tests
 
         fakeOrderRepo.Branches.Add(new Branch { Id = branchId, TenantId = tenantContext.CurrentTenantId, Name = "Branch 1", IsActive = true });
         fakeOrderRepo.Customers.Add(new Customer { Id = customerId, Name = "Khach Hang A" });
-        fakeOrderRepo.Products.Add(new Product { Id = prodId, Name = "SP Pre", SellingPrice = 100000m, IsActive = true });
-        fakeOrderRepo.BranchProducts.Add(new BranchProduct { BranchId = branchId, ProductId = prodId, Status = "Active" });
+        fakeOrderRepo.Products.Add(new Product { Id = prodId, Name = "SP Pre", Units = { new ProductUnit { UnitName = "Cái", ConversionRate = 1m, Price = 100000m, IsBaseUnit = true } }, Status = ProductStatus.Active });
 
         var service = new OrderService(fakeOrderRepo, uow, printMock.Object, tenantContext: tenantContext);
 
@@ -423,8 +407,7 @@ public class DeepBranchCoverageSuite2Tests
 
         fakeOrderRepo.Branches.Add(new Branch { Id = branchId, TenantId = tenantContext.CurrentTenantId, Name = "Branch 1", IsActive = true });
         fakeOrderRepo.Customers.Add(new Customer { Id = customerId, Name = "Khach Hang A" });
-        fakeOrderRepo.Products.Add(new Product { Id = prodId, Name = "SP Pre 2", SellingPrice = 100000m, IsActive = true });
-        fakeOrderRepo.BranchProducts.Add(new BranchProduct { BranchId = branchId, ProductId = prodId, Status = "Active" });
+        fakeOrderRepo.Products.Add(new Product { Id = prodId, Name = "SP Pre 2", Units = { new ProductUnit { UnitName = "Cái", ConversionRate = 1m, Price = 100000m, IsBaseUnit = true } }, Status = ProductStatus.Active });
         fakeOrderRepo.BranchStocks.Add(new BranchStock { Id = Guid.NewGuid(), BranchId = branchId, ProductId = prodId, QuantityOnHand = 10m });
 
         var service = new OrderService(fakeOrderRepo, uow, printMock.Object, tenantContext: tenantContext);
@@ -465,12 +448,10 @@ public class DeepBranchCoverageSuite2Tests
         fakeOrderRepo.Customers.Add(customer);
         fakeOrderRepo.Branches.Add(new Branch { Id = branchId, TenantId = tenantContext.CurrentTenantId, Name = "Branch 1", IsActive = true });
 
-        var oldProd = new Product { Id = oldProdId, Name = "SP Cu", SellingPrice = 100000m, IsActive = true };
-        var newProd = new Product { Id = newProdId, Name = "SP Moi", SellingPrice = 180000m, IsActive = true };
+        var oldProd = new Product { Id = oldProdId, Name = "SP Cu", Units = { new ProductUnit { UnitName = "Cái", ConversionRate = 1m, Price = 100000m, IsBaseUnit = true } }, Status = ProductStatus.Active };
+        var newProd = new Product { Id = newProdId, Name = "SP Moi", Units = { new ProductUnit { UnitName = "Cái", ConversionRate = 1m, Price = 180000m, IsBaseUnit = true } }, Status = ProductStatus.Active };
         fakeOrderRepo.Products.Add(oldProd);
         fakeOrderRepo.Products.Add(newProd);
-        fakeOrderRepo.BranchProducts.Add(new BranchProduct { BranchId = branchId, ProductId = oldProdId, Status = "Active" });
-        fakeOrderRepo.BranchProducts.Add(new BranchProduct { BranchId = branchId, ProductId = newProdId, Status = "Active" });
         fakeOrderRepo.BranchStocks.Add(new BranchStock { Id = Guid.NewGuid(), BranchId = branchId, ProductId = oldProdId, QuantityOnHand = 10m });
         fakeOrderRepo.BranchStocks.Add(new BranchStock { Id = Guid.NewGuid(), BranchId = branchId, ProductId = newProdId, QuantityOnHand = 10m });
 
@@ -533,12 +514,10 @@ public class DeepBranchCoverageSuite2Tests
         fakeOrderRepo.Customers.Add(customer);
         fakeOrderRepo.Branches.Add(new Branch { Id = branchId, TenantId = tenantContext.CurrentTenantId, Name = "Branch 1", IsActive = true });
 
-        var oldProd = new Product { Id = oldProdId, Name = "SP Gia Cao", SellingPrice = 150000m, IsActive = true };
-        var newProd = new Product { Id = newProdId, Name = "SP Gia Thap", SellingPrice = 80000m, IsActive = true };
+        var oldProd = new Product { Id = oldProdId, Name = "SP Gia Cao", Units = { new ProductUnit { UnitName = "Cái", ConversionRate = 1m, Price = 150000m, IsBaseUnit = true } }, Status = ProductStatus.Active };
+        var newProd = new Product { Id = newProdId, Name = "SP Gia Thap", Units = { new ProductUnit { UnitName = "Cái", ConversionRate = 1m, Price = 80000m, IsBaseUnit = true } }, Status = ProductStatus.Active };
         fakeOrderRepo.Products.Add(oldProd);
         fakeOrderRepo.Products.Add(newProd);
-        fakeOrderRepo.BranchProducts.Add(new BranchProduct { BranchId = branchId, ProductId = oldProdId, Status = "Active" });
-        fakeOrderRepo.BranchProducts.Add(new BranchProduct { BranchId = branchId, ProductId = newProdId, Status = "Active" });
         fakeOrderRepo.BranchStocks.Add(new BranchStock { Id = Guid.NewGuid(), BranchId = branchId, ProductId = oldProdId, QuantityOnHand = 10m });
         fakeOrderRepo.BranchStocks.Add(new BranchStock { Id = Guid.NewGuid(), BranchId = branchId, ProductId = newProdId, QuantityOnHand = 10m });
 

@@ -565,7 +565,7 @@ public class PromotionEvaluationTests
             Conditions = new List<PromotionCondition>
             {
                 new() { Id = Guid.NewGuid(), PromotionId = bogoPromoId, ProductId = _productAId, ProductRole = "BUY", MinQty = 2 },
-                new() { Id = Guid.NewGuid(), PromotionId = bogoPromoId, ProductId = _productBId, Product = new Product { Id = _productBId, Name = "Trà xanh 0 độ", SellingPrice = 15000m }, ProductRole = "GIFT", MinQty = 1 }
+                new() { Id = Guid.NewGuid(), PromotionId = bogoPromoId, ProductId = _productBId, Product = new Product { Id = _productBId, Name = "Trà xanh 0 độ"}, ProductRole = "GIFT", MinQty = 1 }
             }
         });
 
@@ -627,7 +627,7 @@ public class PromotionEvaluationTests
             Conditions = new List<PromotionCondition>
             {
                 new() { Id = Guid.NewGuid(), PromotionId = promoId, ProductId = _productAId, ProductRole = "BUY", MinQty = 1 },
-                new() { Id = Guid.NewGuid(), PromotionId = promoId, ProductId = _productBId, Product = new Product { Id = _productBId, Name = "Bánh Oreo", SellingPrice = 10000m }, ProductRole = "GIFT", MinQty = 1 }
+                new() { Id = Guid.NewGuid(), PromotionId = promoId, ProductId = _productBId, Product = new Product { Id = _productBId, Name = "Bánh Oreo"}, ProductRole = "GIFT", MinQty = 1 }
             }
         });
 
@@ -706,7 +706,7 @@ public class PromotionEvaluationTests
             Conditions = new List<PromotionCondition>
             {
                 new() { Id = Guid.NewGuid(), PromotionId = promoId, ProductId = _productAId, ProductRole = "BUY", MinQty = 4 },
-                new() { Id = Guid.NewGuid(), PromotionId = promoId, ProductId = _productBId, Product = new Product { Id = _productBId, Name = "Bánh Oreo", SellingPrice = 12000m }, ProductRole = "GIFT", MinQty = 1 }
+                new() { Id = Guid.NewGuid(), PromotionId = promoId, ProductId = _productBId, Product = new Product { Id = _productBId, Name = "Bánh Oreo"}, ProductRole = "GIFT", MinQty = 1 }
             }
         });
 

@@ -466,18 +466,14 @@ public class CoreServicesBranchCoverageTests
         var prod = new Product
         {
             Id = prodId,
+            BranchId = branchId,
             Name = "Sản phẩm A",
-            SellingPrice = 100000m,
             CostPrice = 60000m,
-            BaseUnit = "Cái"
+            BaseUnit = "Cái",
+            Units = { new ProductUnit(prodId, "Cái", 1m, 100000m, isBaseUnit: true) }
         };
         orderRepo.Setup(r => r.GetProductsByIdsAsync(It.IsAny<List<Guid>>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new Dictionary<Guid, Product> { [prodId] = prod });
-        orderRepo.Setup(r => r.GetBranchProductsByProductIdsAsync(branchId, It.IsAny<List<Guid>>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new Dictionary<Guid, BranchProduct>
-            {
-                [prodId] = new BranchProduct { BranchId = branchId, ProductId = prodId, Status = "Active" }
-            });
 
         var preOrderReqNegDeposit = new PreOrderCreateRequest(
             branchId,

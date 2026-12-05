@@ -66,7 +66,6 @@ public class PnLAndTaxCogsAccuracyTests
             Name = "Sữa hộp 180ml",
             BaseUnit = "Hộp",
             CostPrice = 8_000m,
-            SellingPrice = 12_000m,
             Units = new List<ProductUnit>
             {
                 new() { Id = Guid.NewGuid(), ProductId = productId, UnitName = "Hộp", ConversionRate = 1m, IsBaseUnit = true },
@@ -195,7 +194,6 @@ public class PnLAndTaxCogsAccuracyTests
             Name = "Nước ngọt lon",
             BaseUnit = "Lon",
             CostPrice = 10_000m, // Cost per 1 BaseUnit (Lon)
-            SellingPrice = 12_000m
         });
 
         // Legacy order missing CostPriceAtSale (0), sold in 2 Thùng (ConversionRate = 24)
@@ -270,7 +268,6 @@ public class PnLAndTaxCogsAccuracyTests
             ProductCode = "SP-PROMO",
             Name = "Sữa khuyến mãi",
             CostPrice = 60_000m,
-            SellingPrice = 100_000m
         });
 
         var order = new Order
@@ -323,8 +320,8 @@ public class PnLAndTaxCogsAccuracyTests
         var toUtc = new DateTime(2026, 11, 1, 0, 0, 0, DateTimeKind.Utc);
 
         db.Products.AddRange(
-            new Product { Id = milkId, TenantId = tenant.CurrentTenantId, ProductCode = "SP-MILK", Name = "Sữa", CostPrice = 90_000m, SellingPrice = 100_000m },
-            new Product { Id = accessoryId, TenantId = tenant.CurrentTenantId, ProductCode = "SP-ACC", Name = "Phụ kiện", CostPrice = 40_000m, SellingPrice = 100_000m });
+            new Product { Id = milkId, TenantId = tenant.CurrentTenantId, ProductCode = "SP-MILK", Name = "Sữa", CostPrice = 90_000m},
+            new Product { Id = accessoryId, TenantId = tenant.CurrentTenantId, ProductCode = "SP-ACC", Name = "Phụ kiện", CostPrice = 40_000m});
 
         // Original order: 2 Milk (sell 100k, cost 90k each = 180k) + 2 Accessories (sell 100k, cost 40k each = 80k). Total COGS = 260k.
         // Customer returned 1 Milk (exact cost = 90k), tracked in StockAllocationsJson.ReturnedBase.
@@ -440,7 +437,7 @@ public class PnLAndTaxCogsAccuracyTests
         var fromUtc = new DateTime(2026, 10, 1, 0, 0, 0, DateTimeKind.Utc);
         var toUtc = new DateTime(2026, 11, 1, 0, 0, 0, DateTimeKind.Utc);
 
-        db.Products.Add(new Product { Id = prodId, TenantId = tenant.CurrentTenantId, ProductCode = "SP-1", Name = "SP 1", CostPrice = 60_000m, SellingPrice = 100_000m });
+        db.Products.Add(new Product { Id = prodId, TenantId = tenant.CurrentTenantId, ProductCode = "SP-1", Name = "SP 1", CostPrice = 60_000m});
 
         // Legacy discounted order (no StockAllocationsJson): 1,000,000 - 200,000 discount = 800,000 paid, COGS = 600,000, full refund 800,000
         var order = new Order
@@ -503,7 +500,6 @@ public class PnLAndTaxCogsAccuracyTests
             Name = "Sữa thùng",
             BaseUnit = "Hộp",
             CostPrice = 25_000m,
-            SellingPrice = 30_000m,
             Units = new List<ProductUnit>
             {
                 new() { Id = Guid.NewGuid(), ProductId = prodId, UnitName = "Hộp", ConversionRate = 1m, IsBaseUnit = true },
@@ -662,7 +658,7 @@ public class PnLAndTaxCogsAccuracyTests
         var novToUtc = new DateTime(2026, 11, 30, 17, 0, 0, DateTimeKind.Utc);
         var txTimeUtc = new DateTime(2026, 11, 15, 5, 0, 0, DateTimeKind.Utc);
 
-        db.Products.Add(new Product { Id = prodId, TenantId = tenant.CurrentTenantId, ProductCode = "SP-NOV", Name = "Gạo", CostPrice = 80_000m, SellingPrice = 100_000m });
+        db.Products.Add(new Product { Id = prodId, TenantId = tenant.CurrentTenantId, ProductCode = "SP-NOV", Name = "Gạo", CostPrice = 80_000m});
         db.Orders.Add(new Order
         {
             Id = Guid.NewGuid(),

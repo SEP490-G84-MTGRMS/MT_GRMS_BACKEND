@@ -100,7 +100,6 @@ public class TaxLaw2026ReconciliationTests
             Name = "Sữa tươi hộp",
             BaseUnit = "Thùng",
             CostPrice = 200_000m,
-            SellingPrice = 250_000m,
             VatRate = 0.008m,
             EligibleForVatReduction = true,
             Status = ProductStatus.Active
@@ -114,7 +113,6 @@ public class TaxLaw2026ReconciliationTests
             Name = "Bia lon (không giảm VAT)",
             BaseUnit = "Thùng",
             CostPrice = 300_000m,
-            SellingPrice = 400_000m,
             VatRate = 0.01m,
             EligibleForVatReduction = false,
             Status = ProductStatus.Active
@@ -128,7 +126,6 @@ public class TaxLaw2026ReconciliationTests
             Name = "Hàng chưa nhập giá vốn",
             BaseUnit = "Cái",
             CostPrice = null,
-            SellingPrice = 100_000m,
             VatRate = 0.01m,
             EligibleForVatReduction = false,
             Status = ProductStatus.Active

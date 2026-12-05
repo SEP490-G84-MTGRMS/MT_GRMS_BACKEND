@@ -1,5 +1,6 @@
 using System.Text.RegularExpressions;
 using MT_GRMS.Application.Catalog.Dtos;
+using MT_GRMS.Application.Catalog.Validators;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Application.Common.Interfaces;
 using MT_GRMS.Domain.Entities.Catalog;
@@ -11,6 +12,7 @@ namespace MT_GRMS.Application.Catalog;
 public class CatalogService : ICatalogService
 {
     private static readonly Regex ProductCodeRegex = new(@"^[A-Z0-9_-]{1,50}$", RegexOptions.Compiled);
+    private static readonly ProductCreateRequestValidator CreateValidator = new();
     private const decimal MaxAllowedPrice = 1_000_000_000m;
     private readonly IProductRepository _productRepository;
     private readonly ICategoryRepository _categoryRepository;
@@ -269,137 +271,32 @@ public class CatalogService : ICatalogService
 
     public async Task<ProductResponse> CreateProductAsync(ProductCreateRequest request, CancellationToken cancellationToken = default)
     {
-        if (string.IsNullOrWhiteSpace(request.Name))
-        {
-            throw new ArgumentException("Tên sản phẩm không được để trống.");
-        }
+        // 1. Validate dữ liệu đầu vào qua FluentValidation (ProductCreateRequestValidator)
+        var validation = CreateValidator.Validate(request);
+        if (!validation.IsValid)
+            throw new ArgumentException(validation.Errors[0].ErrorMessage);
 
         var trimmedName = request.Name.Trim();
-        if (trimmedName.Length > 200)
-        {
-            throw new ArgumentException("Tên sản phẩm không được vượt quá 200 ký tự.");
-        }
-
-        if (string.IsNullOrWhiteSpace(request.BaseUnit))
-        {
-            throw new ArgumentException("Tên đơn vị cơ bản không được để trống.");
-        }
-
         var trimmedBaseUnit = request.BaseUnit.Trim();
-        if (trimmedBaseUnit.Length > 30)
-        {
-            throw new ArgumentException("Tên đơn vị cơ bản không được vượt quá 30 ký tự.");
-        }
-
-        if (request.IsRawMaterial)
-        {
-            if (request.SellingPrice < 0 || request.SellingPrice > MaxAllowedPrice)
-            {
-                throw new ArgumentException("Giá bán không được nhỏ hơn 0 hoặc vượt quá 1.000.000.000 đ.");
-            }
-        }
-        else if (request.SellingPrice <= 0 || request.SellingPrice > MaxAllowedPrice)
-        {
-            throw new ArgumentException("Giá bán phải lớn hơn 0 và không vượt quá 1.000.000.000 đ.");
-        }
-
-        if (request.VatRate < 0 || request.VatRate > 100)
-        {
-            throw new ArgumentException("Thuế suất VAT phải nằm trong khoảng 0% đến 100%.");
-        }
-
-        if (request.NearExpiryThresholdDays.HasValue && (request.NearExpiryThresholdDays.Value < 1 || request.NearExpiryThresholdDays.Value > 3650))
-        {
-            throw new ArgumentException("Số ngày cảnh báo cận hạn phải nằm trong khoảng từ 1 đến 3650 ngày.");
-        }
-
-        if (!string.IsNullOrWhiteSpace(request.Status) && !Enum.TryParse<ProductStatus>(request.Status.Trim(), true, out _))
-        {
-            throw new ArgumentException("Trạng thái sản phẩm không hợp lệ (chỉ chấp nhận Active, Inactive, Discontinued).");
-        }
-
-        if (request.CostPrice.HasValue && (request.CostPrice.Value < 0 || request.CostPrice.Value > MaxAllowedPrice))
-        {
-            throw new ArgumentException("Giá vốn không được nhỏ hơn 0 hoặc vượt quá 1.000.000.000 đ.");
-        }
-
-        if (request.MinStock < 0 || request.MaxStock < request.MinStock)
-        {
-            throw new ArgumentException("Định mức tồn kho không hợp lệ (Tồn tối đa phải lớn hơn hoặc bằng tồn tối thiểu).");
-        }
-
         var trimmedDescription = string.IsNullOrWhiteSpace(request.Description) ? null : request.Description.Trim();
-        if (trimmedDescription != null && trimmedDescription.Length > 1000)
-        {
-            throw new ArgumentException("Mô tả sản phẩm không được vượt quá 1000 ký tự.");
-        }
-
         var trimmedInternalNote = string.IsNullOrWhiteSpace(request.InternalNote) ? null : request.InternalNote.Trim();
-        if (trimmedInternalNote != null && trimmedInternalNote.Length > 500)
-        {
-            throw new ArgumentException("Ghi chú nội bộ không được vượt quá 500 ký tự.");
-        }
+        var productStatus = !string.IsNullOrWhiteSpace(request.Status) && Enum.TryParse<ProductStatus>(request.Status.Trim(), true, out var parsedStatus)
+            ? parsedStatus
+            : ProductStatus.Active;
 
-        if (request.CategoryId == Guid.Empty)
-        {
-            throw new ArgumentException("Vui lòng chọn nhóm hàng hợp lệ.");
-        }
-
+        // 2. Kiểm tra nhóm hàng tồn tại
         var category = await _categoryRepository.GetByIdAsync(request.CategoryId, cancellationToken);
         if (category == null)
-        {
             throw new BusinessException("CATEGORY_NOT_FOUND", "Nhóm hàng không tồn tại trong hệ thống.");
-        }
 
-        string code;
-        if (string.IsNullOrWhiteSpace(request.ProductCode))
-        {
-            var maxCode = await _productRepository.GetMaxSequentialCodeAsync("SP", 8, cancellationToken);
-            var nextNumber = 1;
-            if (!string.IsNullOrWhiteSpace(maxCode) && maxCode.Length == 8 && int.TryParse(maxCode[2..], out var currentMax))
-            {
-                nextNumber = currentMax + 1;
-            }
+        // 3. Tự sinh hoặc kiểm tra trùng Mã hàng (SKU) và Mã vạch (Barcode)
+        var code = await ResolveProductCodeAsync(request.ProductCode, cancellationToken);
+        var barcode = await ValidateAndNormalizeBarcodeAsync(request.Barcode, cancellationToken);
 
-            code = $"SP{nextNumber:D6}";
-            while (await _productRepository.ExistsByCodeAsync(code, null, cancellationToken))
-            {
-                nextNumber++;
-                code = $"SP{nextNumber:D6}";
-            }
-        }
-        else
-        {
-            code = request.ProductCode.Trim().ToUpper();
-            if (code.Length > 50 || !ProductCodeRegex.IsMatch(code))
-            {
-                throw new ArgumentException("Mã hàng không được vượt quá 50 ký tự và chỉ gồm chữ cái không dấu, số, gạch ngang/dưới.");
-            }
-            if (await _productRepository.ExistsByCodeAsync(code, null, cancellationToken))
-            {
-                throw new BusinessException("PRODUCT_CODE_EXISTS", $"Mã sản phẩm '{code}' đã tồn tại trong hệ thống.");
-            }
-        }
-
-        string? barcode = string.IsNullOrWhiteSpace(request.Barcode) ? null : request.Barcode.Trim();
-        if (!string.IsNullOrWhiteSpace(barcode))
-        {
-            if (barcode.Length > 50 || barcode.Any(char.IsWhiteSpace))
-            {
-                throw new ArgumentException("Mã vạch không hợp lệ (tối đa 50 ký tự, không chứa khoảng trắng).");
-            }
-            if (await _productRepository.ExistsByBarcodeAsync(barcode, null, cancellationToken))
-            {
-                throw new BusinessException("PRODUCT_BARCODE_EXISTS", $"Mã vạch '{barcode}' đã được sử dụng bởi sản phẩm khác.");
-            }
-        }
-
+        // 4. Chuẩn hóa & upload danh sách ảnh sản phẩm lên Cloudinary (nếu là data URL)
         var imageUrls = BuildOrderedImageList(request.ImageUrl, request.ImageUrls);
-
         if (imageUrls.Any(u => !CloudinaryDataUrlHelper.IsDataImageUrl(u) && u.Length > 500))
-        {
             throw new ArgumentException("Đường dẫn ảnh hàng hóa không được vượt quá 500 ký tự.");
-        }
 
         imageUrls = await CloudinaryDataUrlHelper.ResolveImageUrlsAsync(
             _cloudinaryService,
@@ -408,10 +305,7 @@ public class CatalogService : ICatalogService
             $"product-{code}",
             cancellationToken);
 
-        var productStatus = !string.IsNullOrWhiteSpace(request.Status) && Enum.TryParse<ProductStatus>(request.Status, true, out var parsedStatus)
-            ? parsedStatus
-            : ProductStatus.Active;
-
+        // 5. Xác định loại hàng (STANDARD / MANUFACTURED) và tính định mức nguyên liệu (BOM) nếu có
         var hasComponents = request.ComboComponents != null && request.ComboComponents.Count > 0;
         var resolvedProductType = !string.IsNullOrWhiteSpace(request.ProductType)
             ? request.ProductType.Trim().ToUpperInvariant()
@@ -422,6 +316,7 @@ public class CatalogService : ICatalogService
             request.ComboComponents,
             cancellationToken);
 
+        // 6. Khởi tạo entity Product, gắn thành phần BOM và các đơn vị tính (cơ bản + quy đổi)
         var product = new Product
         {
             Id = Guid.NewGuid(),
@@ -459,11 +354,65 @@ public class CatalogService : ICatalogService
             product.Components.Add(comp);
         }
 
+        await AttachProductUnitsAsync(product, request, cancellationToken);
+
+        // 7. Lưu vào DB, nạp lại đầy đủ navigation (Category, Units, Components) và trả DTO
+        await _productRepository.AddAsync(product, cancellationToken);
+        await _unitOfWork.SaveChangesAsync(cancellationToken);
+
+        var reloaded = await _productRepository.GetByIdWithCategoryAsync(product.Id, cancellationToken);
+        return MapToResponse(reloaded ?? product, CanViewCostPrice());
+    }
+
+    private async Task<string> ResolveProductCodeAsync(string? requestedCode, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(requestedCode))
+        {
+            var maxCode = await _productRepository.GetMaxSequentialCodeAsync("SP", 8, cancellationToken);
+            var nextNumber = 1;
+            if (!string.IsNullOrWhiteSpace(maxCode) && maxCode.Length == 8 && int.TryParse(maxCode[2..], out var currentMax))
+                nextNumber = currentMax + 1;
+
+            var code = $"SP{nextNumber:D6}";
+            while (await _productRepository.ExistsByCodeAsync(code, null, cancellationToken))
+            {
+                nextNumber++;
+                code = $"SP{nextNumber:D6}";
+            }
+            return code;
+        }
+
+        var normalized = requestedCode.Trim().ToUpper();
+        if (normalized.Length > 50 || !ProductCodeRegex.IsMatch(normalized))
+            throw new ArgumentException("Mã hàng không được vượt quá 50 ký tự và chỉ gồm chữ cái không dấu, số, gạch ngang/dưới.");
+
+        if (await _productRepository.ExistsByCodeAsync(normalized, null, cancellationToken))
+            throw new BusinessException("PRODUCT_CODE_EXISTS", $"Mã sản phẩm '{normalized}' đã tồn tại trong hệ thống.");
+
+        return normalized;
+    }
+
+    private async Task<string?> ValidateAndNormalizeBarcodeAsync(string? requestedBarcode, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(requestedBarcode))
+            return null;
+
+        var barcode = requestedBarcode.Trim();
+        if (barcode.Length > 50 || barcode.Any(char.IsWhiteSpace))
+            throw new ArgumentException("Mã vạch không hợp lệ (tối đa 50 ký tự, không chứa khoảng trắng).");
+
+        if (await _productRepository.ExistsByBarcodeAsync(barcode, null, cancellationToken))
+            throw new BusinessException("PRODUCT_BARCODE_EXISTS", $"Mã vạch '{barcode}' đã được sử dụng bởi sản phẩm khác.");
+
+        return barcode;
+    }
+
+    private async Task AttachProductUnitsAsync(Product product, ProductCreateRequest request, CancellationToken cancellationToken)
+    {
         var conversionUnits = (request.Units ?? [])
             .Where(u => !string.IsNullOrWhiteSpace(u.UnitName))
             .ToList();
-        var hasConversionPurchaseUnit = conversionUnits.Any(u => u.IsPurchaseUnit);
-        var baseIsPurchaseUnit = hasConversionPurchaseUnit ? false : request.IsBaseUnitPurchaseUnit;
+        var baseIsPurchaseUnit = !conversionUnits.Any(u => u.IsPurchaseUnit) && request.IsBaseUnitPurchaseUnit;
 
         product.Units.Add(new ProductUnit(
             product.Id,
@@ -477,79 +426,60 @@ public class CatalogService : ICatalogService
             TenantId = _tenantContext.CurrentTenantId
         });
 
-        if (conversionUnits.Count > 0)
+        if (conversionUnits.Count == 0)
+            return;
+
+        var seenUnitNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { product.BaseUnit };
+        var seenBarcodes = new HashSet<string>(StringComparer.Ordinal);
+        if (!string.IsNullOrWhiteSpace(product.Barcode))
+            seenBarcodes.Add(product.Barcode);
+
+        var assignedPurchaseUnit = baseIsPurchaseUnit;
+        foreach (var u in conversionUnits)
         {
-            var seenUnitNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { product.BaseUnit };
-            var seenBarcodes = new HashSet<string>(StringComparer.Ordinal);
-            if (!string.IsNullOrWhiteSpace(product.Barcode))
+            var uName = u.UnitName.Trim();
+            if (uName.Length > 30)
+                throw new ArgumentException($"Tên đơn vị tính '{uName}' không được vượt quá 30 ký tự.");
+
+            var lowerName = uName.ToLowerInvariant();
+            if (lowerName is "khay" or "tray" or "hộp khay" or "hop khay")
+                throw new ArgumentException("Không sử dụng đơn vị quy đổi \"Khay/Tray\".");
+
+            if (!seenUnitNames.Add(uName))
+                throw new ArgumentException($"Đơn vị tính '{uName}' bị trùng lặp.");
+
+            if (u.ConversionRate <= 0 || u.ConversionRate > 100_000m)
+                throw new ArgumentException($"Tỷ lệ quy đổi của '{uName}' phải lớn hơn 0 và không vượt quá 100.000.");
+
+            if (u.Price <= 0 || u.Price > MaxAllowedPrice)
+                throw new ArgumentException($"Giá bán của đơn vị '{uName}' phải lớn hơn 0 và không vượt quá 1.000.000.000 đ.");
+
+            var uBarcode = string.IsNullOrWhiteSpace(u.Barcode) ? null : u.Barcode.Trim();
+            if (!string.IsNullOrWhiteSpace(uBarcode))
             {
-                seenBarcodes.Add(product.Barcode);
+                if (uBarcode.Length > 50 || uBarcode.Any(char.IsWhiteSpace))
+                    throw new ArgumentException($"Mã vạch đơn vị '{uName}' không hợp lệ (tối đa 50 ký tự, không chứa khoảng trắng).");
+
+                if (!seenBarcodes.Add(uBarcode) || await _productRepository.ExistsByBarcodeAsync(uBarcode, null, cancellationToken))
+                    throw new BusinessException("PRODUCT_BARCODE_EXISTS", $"Mã vạch '{uBarcode}' đã tồn tại trong hệ thống.");
             }
 
-            var assignedPurchaseUnit = baseIsPurchaseUnit;
-            foreach (var u in conversionUnits)
+            var isPurchase = !assignedPurchaseUnit && u.IsPurchaseUnit;
+            if (isPurchase)
+                assignedPurchaseUnit = true;
+
+            product.Units.Add(new ProductUnit(
+                product.Id,
+                uName,
+                u.ConversionRate,
+                u.Price,
+                uBarcode,
+                isBaseUnit: false,
+                isPurchaseUnit: isPurchase)
             {
-                var uName = u.UnitName.Trim();
-                if (uName.Length > 30)
-                {
-                    throw new ArgumentException($"Tên đơn vị tính '{uName}' không được vượt quá 30 ký tự.");
-                }
-                var lowerName = uName.ToLowerInvariant();
-                if (lowerName is "khay" or "tray" or "hộp khay" or "hop khay")
-                {
-                    throw new ArgumentException("Không sử dụng đơn vị quy đổi \"Khay/Tray\".");
-                }
-                if (!seenUnitNames.Add(uName))
-                {
-                    throw new ArgumentException($"Đơn vị tính '{uName}' bị trùng lặp.");
-                }
-                if (u.ConversionRate <= 0 || u.ConversionRate > 100_000m)
-                {
-                    throw new ArgumentException($"Tỷ lệ quy đổi của '{uName}' phải lớn hơn 0 và không vượt quá 100.000.");
-                }
-                if (u.Price <= 0 || u.Price > MaxAllowedPrice)
-                {
-                    throw new ArgumentException($"Giá bán của đơn vị '{uName}' phải lớn hơn 0 và không vượt quá 1.000.000.000 đ.");
-                }
-
-                var uBarcode = string.IsNullOrWhiteSpace(u.Barcode) ? null : u.Barcode.Trim();
-                if (!string.IsNullOrWhiteSpace(uBarcode))
-                {
-                    if (uBarcode.Length > 50 || uBarcode.Any(char.IsWhiteSpace))
-                    {
-                        throw new ArgumentException($"Mã vạch đơn vị '{uName}' không hợp lệ (tối đa 50 ký tự, không chứa khoảng trắng).");
-                    }
-                    if (!seenBarcodes.Add(uBarcode) || await _productRepository.ExistsByBarcodeAsync(uBarcode, null, cancellationToken))
-                    {
-                        throw new BusinessException("PRODUCT_BARCODE_EXISTS", $"Mã vạch '{uBarcode}' đã tồn tại trong hệ thống.");
-                    }
-                }
-
-                var isPurchase = !assignedPurchaseUnit && u.IsPurchaseUnit;
-                if (isPurchase)
-                {
-                    assignedPurchaseUnit = true;
-                }
-
-                product.Units.Add(new ProductUnit(
-                    product.Id,
-                    uName,
-                    u.ConversionRate,
-                    u.Price,
-                    uBarcode,
-                    isBaseUnit: false,
-                    isPurchaseUnit: isPurchase)
-                {
-                    TenantId = _tenantContext.CurrentTenantId
-                });
-            }
+                TenantId = _tenantContext.CurrentTenantId
+            });
         }
-
-        await _productRepository.AddAsync(product, cancellationToken);
-        await _unitOfWork.SaveChangesAsync(cancellationToken);
-
-        var reloaded = await _productRepository.GetByIdWithCategoryAsync(product.Id, cancellationToken);
-        return MapToResponse(reloaded ?? product, CanViewCostPrice());
     }
 
     public async Task<ProductResponse> UpdateProductAsync(Guid id, ProductUpdateRequest request, CancellationToken cancellationToken = default)
