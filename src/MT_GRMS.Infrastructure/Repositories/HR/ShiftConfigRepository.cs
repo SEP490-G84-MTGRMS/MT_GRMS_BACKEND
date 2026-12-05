@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore;
 using MT_GRMS.Application.HR.ShiftConfigs;
 using MT_GRMS.Application.HR.ShiftConfigs.Dtos;
 using MT_GRMS.Domain.Entities.HR;
+using MT_GRMS.Domain.Enums;
 using MT_GRMS.Infrastructure.Persistence;
 
 namespace MT_GRMS.Infrastructure.Repositories;
@@ -144,6 +145,19 @@ public class ShiftConfigRepository : IShiftConfigRepository
         CancellationToken cancellationToken = default)
     {
         return await _dbSet.AnyAsync(predicate, cancellationToken);
+    }
+
+    public async Task<bool> HasReferencedSchedulesAsync(
+        Guid shiftConfigId,
+        CancellationToken cancellationToken = default)
+    {
+        return await _context.Set<EmployeeSchedule>()
+            .AsNoTracking()
+            .AnyAsync(
+                s => s.ShiftConfigId == shiftConfigId
+                     && !s.IsDeleted
+                     && s.Status != ScheduleStatus.Cancelled,
+                cancellationToken);
     }
 
     public async Task AddAsync(ShiftConfig shiftConfig, CancellationToken cancellationToken = default)

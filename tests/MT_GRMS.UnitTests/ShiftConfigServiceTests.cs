@@ -44,6 +44,12 @@ public class ShiftConfigServiceTests
     private class FakeShiftConfigRepository : IShiftConfigRepository
     {
         public List<ShiftConfig> ShiftConfigs { get; } = new();
+        public HashSet<Guid> ReferencedShiftConfigIds { get; } = new();
+
+        public Task<bool> HasReferencedSchedulesAsync(Guid shiftConfigId, CancellationToken cancellationToken = default)
+        {
+            return Task.FromResult(ReferencedShiftConfigIds.Contains(shiftConfigId));
+        }
 
         public Task<ShiftConfig?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default)
         {
@@ -459,6 +465,36 @@ public class ShiftConfigServiceTests
 
         // Khi truy vấn lại thì không tìm thấy
         await Assert.ThrowsAsync<NotFoundException>(() => service.GetShiftConfigByIdAsync(shiftId));
+    }
+
+    [Fact]
+    public async Task DeleteShiftConfig_WhenReferencedBySchedules_ThrowsBusinessException()
+    {
+        // Arrange
+        var repo = new FakeShiftConfigRepository();
+        var uow = new FakeUnitOfWork();
+        var tenantContext = new FakeTenantContext();
+        var service = new ShiftConfigService(repo, uow, tenantContext);
+
+        var shiftId = Guid.NewGuid();
+        var shift = new ShiftConfig
+        {
+            Id = shiftId,
+            TenantId = "tenant_test_01",
+            BranchId = Guid.NewGuid(),
+            ShiftCode = "SANG",
+            ShiftName = "Ca sáng",
+            IsActive = true,
+            IsDeleted = false
+        };
+        repo.ShiftConfigs.Add(shift);
+        repo.ReferencedShiftConfigIds.Add(shiftId);
+
+        // Act & Assert
+        var ex = await Assert.ThrowsAsync<BusinessException>(() => service.DeleteShiftConfigAsync(shiftId));
+        Assert.Equal("SHIFT_CONFIG_IN_USE", ex.ErrorCode);
+        Assert.False(shift.IsDeleted);
+        Assert.False(uow.SaveChangesCalled);
     }
 
     [Fact]

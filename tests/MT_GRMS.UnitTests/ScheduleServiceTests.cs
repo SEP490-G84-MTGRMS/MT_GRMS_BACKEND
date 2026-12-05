@@ -1883,6 +1883,88 @@ public class ScheduleServiceTests
     }
 
     [Fact]
+    public async Task DeleteAsync_WithPendingApprovalRequest_ThrowsBusinessException()
+    {
+        var scheduleRepo = new FakeScheduleRepository();
+        var employeeRepo = new FakeEmployeeRepository();
+        var shiftConfigRepo = new FakeShiftConfigRepository();
+        var uow = new FakeUnitOfWork();
+        var tenantContext = new FakeTenantContext();
+
+        var sched = new EmployeeSchedule
+        {
+            Id = Guid.NewGuid(),
+            TenantId = "tenant_test_01",
+            EmployeeId = Guid.NewGuid(),
+            BranchId = Guid.NewGuid(),
+            WorkDate = DateTime.Today,
+            Status = ScheduleStatus.Published,
+            ApprovalRequests = new List<ScheduleApprovalRequest>
+            {
+                new ScheduleApprovalRequest
+                {
+                    Id = Guid.NewGuid(),
+                    Status = ScheduleApprovalStatus.Pending,
+                    IsDeleted = false
+                }
+            }
+        };
+        scheduleRepo.Schedules.Add(sched);
+
+        var service = new ScheduleService(scheduleRepo, employeeRepo, shiftConfigRepo, uow, tenantContext);
+
+        var ex = await Assert.ThrowsAsync<BusinessException>(() => service.DeleteAsync(sched.Id));
+        Assert.Equal("SCHEDULE_HAS_PENDING_REQUEST", ex.ErrorCode);
+        Assert.False(sched.IsDeleted);
+    }
+
+    [Fact]
+    public async Task DeleteAsync_LinkedToOpenPosShift_ThrowsBusinessException()
+    {
+        var scheduleRepo = new FakeScheduleRepository();
+        var employeeRepo = new FakeEmployeeRepository();
+        var shiftConfigRepo = new FakeShiftConfigRepository();
+        var uow = new FakeUnitOfWork();
+        var tenantContext = new FakeTenantContext();
+
+        var branchId = Guid.NewGuid();
+        var sched = new EmployeeSchedule
+        {
+            Id = Guid.NewGuid(),
+            TenantId = "tenant_test_01",
+            EmployeeId = Guid.NewGuid(),
+            BranchId = branchId,
+            WorkDate = DateTime.Today,
+            Status = ScheduleStatus.Published
+        };
+        scheduleRepo.Schedules.Add(sched);
+
+        var shiftRepoMock = new Moq.Mock<MT_GRMS.Application.PosShifts.IShiftRepository>();
+        shiftRepoMock
+            .Setup(r => r.GetActiveShiftAsync(branchId, null, Moq.It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new MT_GRMS.Domain.Entities.Finance.ShiftZReport
+            {
+                Id = Guid.NewGuid(),
+                BranchId = branchId,
+                ShiftCode = "CA-POS-001",
+                Status = ShiftState.Open,
+                OpenedScheduleId = sched.Id
+            });
+
+        var service = new ScheduleService(
+            scheduleRepo,
+            employeeRepo,
+            shiftConfigRepo,
+            uow,
+            tenantContext,
+            shiftRepository: shiftRepoMock.Object);
+
+        var ex = await Assert.ThrowsAsync<BusinessException>(() => service.DeleteAsync(sched.Id));
+        Assert.Equal("POS_SHIFT_STILL_OPEN", ex.ErrorCode);
+        Assert.False(sched.IsDeleted);
+    }
+
+    [Fact]
     public async Task RecordManualAttendanceAsync_InvalidAttendanceType_ThrowsBusinessException()
     {
         var scheduleRepo = new FakeScheduleRepository();

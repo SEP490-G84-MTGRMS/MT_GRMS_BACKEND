@@ -8,6 +8,8 @@ using MT_GRMS.Application.HR.Payslips;
 using MT_GRMS.Application.HR.Schedules.Dtos;
 using MT_GRMS.Application.HR.ShiftConfigs;
 using MT_GRMS.Application.Notifications;
+using MT_GRMS.Application.PosShifts;
+using MT_GRMS.Domain.Entities.Finance;
 using MT_GRMS.Domain.Entities.HR;
 using MT_GRMS.Domain.Entities.SaaS;
 using MT_GRMS.Domain.Enums;
@@ -41,6 +43,7 @@ public class ScheduleService : IScheduleService
     private readonly IUnitOfWork _unitOfWork;
     private readonly ITenantContext _tenantContext;
     private readonly INotificationService? _notificationService;
+    private readonly IShiftRepository? _shiftRepository;
 
     public ScheduleService(
         IScheduleRepository scheduleRepository,
@@ -51,7 +54,8 @@ public class ScheduleService : IScheduleService
         IBranchRepository? branchRepository = null,
         ICloudinaryService? cloudinaryService = null,
         IPayslipRepository? payslipRepository = null,
-        INotificationService? notificationService = null)
+        INotificationService? notificationService = null,
+        IShiftRepository? shiftRepository = null)
     {
         _scheduleRepository = scheduleRepository;
         _employeeRepository = employeeRepository;
@@ -61,6 +65,7 @@ public class ScheduleService : IScheduleService
         _branchRepository = branchRepository;
         _payslipRepository = payslipRepository;
         _notificationService = notificationService;
+        _shiftRepository = shiftRepository;
     }
 
     #region Phân ca & Tra cứu lịch làm việc
@@ -942,6 +947,41 @@ public class ScheduleService : IScheduleService
         if (schedule.CheckInTime.HasValue)
         {
             throw new BusinessException("Không thể xóa ca làm việc đã có dữ liệu chấm công.");
+        }
+
+        bool hasPendingApprovalRequest = false;
+        if (schedule.ApprovalRequests != null)
+        {
+            foreach (ScheduleApprovalRequest approvalRequest in schedule.ApprovalRequests)
+            {
+                if (!approvalRequest.IsDeleted && approvalRequest.Status == ScheduleApprovalStatus.Pending)
+                {
+                    hasPendingApprovalRequest = true;
+                    break;
+                }
+            }
+        }
+
+        if (hasPendingApprovalRequest)
+        {
+            throw new BusinessException(
+                "SCHEDULE_HAS_PENDING_REQUEST",
+                "Không thể xóa ca làm việc đang có phiếu yêu cầu chờ phê duyệt. Vui lòng duyệt hoặc từ chối phiếu yêu cầu trước.");
+        }
+
+        if (_shiftRepository != null)
+        {
+            ShiftZReport? activePosShift = await _shiftRepository.GetActiveShiftAsync(schedule.BranchId, null, cancellationToken);
+            bool isLinkedToActivePosShift = activePosShift != null
+                && (activePosShift.Status == ShiftState.Open || activePosShift.Status == ShiftState.Closing)
+                && activePosShift.OpenedScheduleId == schedule.Id;
+
+            if (isLinkedToActivePosShift)
+            {
+                throw new BusinessException(
+                    "POS_SHIFT_STILL_OPEN",
+                    $"Không thể xóa ca làm việc vì đang gắn với ca POS #{activePosShift!.ShiftCode} chưa chốt. Vui lòng chốt ca POS trước.");
+            }
         }
 
         _scheduleRepository.Delete(schedule);

@@ -141,6 +141,11 @@ public class ShiftConfigsController : BaseApiController
         {
             return NotFound(ApiResponse<object>.Fail("NOT_FOUND", ex.Message));
         }
+        catch (BusinessException ex)
+        {
+            string errorCode = ex.ErrorCode ?? "BAD_REQUEST";
+            return BadRequest(ApiResponse<object>.Fail(errorCode, ex.Message));
+        }
     }
 }
 

@@ -266,6 +266,14 @@ public class ShiftConfigService : IShiftConfigService
             throw new NotFoundException("ShiftConfig", id);
         }
 
+        bool hasReferencedSchedules = await _repository.HasReferencedSchedulesAsync(id, cancellationToken);
+        if (hasReferencedSchedules)
+        {
+            throw new BusinessException(
+                "SHIFT_CONFIG_IN_USE",
+                "Không thể xóa ca làm việc đang được sử dụng trong lịch làm việc. Vui lòng tắt trạng thái hoạt động (Ngừng hoạt động) thay vì xóa.");
+        }
+
         _repository.Delete(shift);
         await _unitOfWork.SaveChangesAsync(cancellationToken);
     }
