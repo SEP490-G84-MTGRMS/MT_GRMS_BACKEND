@@ -1209,30 +1209,7 @@ END $$;
                         DROP INDEX IF EXISTS ""IX_Products_Barcode"";
                         DROP INDEX IF EXISTS ""IX_Products_TenantID_Barcode"";
                         CREATE UNIQUE INDEX IF NOT EXISTS ""IX_Products_TenantID_Barcode"" ON ""Products"" (""TenantID"", ""Barcode"") WHERE ""IsDeleted"" = false AND ""Barcode"" IS NOT NULL;
-                        CREATE TABLE IF NOT EXISTS ""ProductPriceHistories"" (
-                            ""Id"" uuid NOT NULL PRIMARY KEY,
-                            ""TenantId"" character varying(50) NOT NULL,
-                            ""ProductId"" uuid NOT NULL,
-                            ""BranchId"" uuid NULL,
-                            ""ProductUnitId"" uuid NULL,
-                            ""PriceScope"" character varying(20) NOT NULL DEFAULT 'MASTER',
-                            ""PriceType"" character varying(20) NOT NULL DEFAULT 'SELLING_PRICE',
-                            ""OldPrice"" numeric(18,2) NOT NULL,
-                            ""NewPrice"" numeric(18,2) NOT NULL,
-                            ""CostPriceSnapshot"" numeric(18,2) NULL,
-                            ""IsBelowCost"" boolean NOT NULL DEFAULT false,
-                            ""ManagerApprovedBy"" character varying(100) NULL,
-                            ""ManagerApprovalReason"" character varying(255) NULL,
-                            ""ChangedByUserId"" character varying(50) NOT NULL,
-                            ""ChangedByUserName"" character varying(100) NOT NULL,
-                            ""Reason"" character varying(255) NOT NULL DEFAULT 'Điều chỉnh giá bán',
-                            ""CreatedBy"" uuid NULL,
-                            ""CreatedAt"" timestamp without time zone NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                            ""UpdatedAt"" timestamp without time zone NULL,
-                            ""IsDeleted"" boolean NOT NULL DEFAULT false
-                        );
-                        CREATE INDEX IF NOT EXISTS ""IX_ProductPriceHistories_Tenant_Product"" ON ""ProductPriceHistories"" (""TenantId"", ""ProductId"", ""CreatedAt"" DESC);
-                        CREATE INDEX IF NOT EXISTS ""IX_ProductPriceHistories_Tenant_Branch"" ON ""ProductPriceHistories"" (""TenantId"", ""BranchId"");
+                        DROP TABLE IF EXISTS ""ProductPriceHistories"";
                     ");
                 }
                 catch (Exception ex)

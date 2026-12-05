@@ -41,43 +41,6 @@ public class CatalogServiceTests
         }
     }
 
-    private class FakePriceHistoryRepository : IProductPriceHistoryRepository
-    {
-        public List<ProductPriceHistory> Histories { get; } = new();
-
-        public Task AddAsync(ProductPriceHistory history, CancellationToken cancellationToken = default)
-        {
-            Histories.Add(history);
-            return Task.CompletedTask;
-        }
-
-        public Task<(IReadOnlyList<ProductPriceHistory> Items, int TotalCount)> GetPagedByProductIdAsync(
-            Guid productId,
-            ProductPriceHistoryQuery filter,
-            CancellationToken cancellationToken = default)
-        {
-            var query = Histories.Where(h => h.ProductId == productId);
-            if (filter.BranchId.HasValue)
-            {
-                query = query.Where(h => h.BranchId == filter.BranchId.Value || h.BranchId == null);
-            }
-            if (filter.ProductUnitId.HasValue)
-                query = query.Where(h => h.ProductUnitId == filter.ProductUnitId.Value);
-            if (!string.IsNullOrWhiteSpace(filter.PriceScope))
-                query = query.Where(h => h.PriceScope == filter.PriceScope);
-            if (filter.FromDate.HasValue)
-                query = query.Where(h => h.CreatedAt >= filter.FromDate.Value);
-            if (filter.ToDate.HasValue)
-                query = query.Where(h => h.CreatedAt <= filter.ToDate.Value);
-            if (!string.IsNullOrWhiteSpace(filter.SearchTerm))
-                query = query.Where(h => h.ChangedByUserName.Contains(filter.SearchTerm, StringComparison.OrdinalIgnoreCase) || h.Reason.Contains(filter.SearchTerm, StringComparison.OrdinalIgnoreCase));
-
-            var filtered = query.OrderByDescending(h => h.CreatedAt).ToList();
-            return Task.FromResult<(IReadOnlyList<ProductPriceHistory>, int)>(
-                (filtered.Skip((filter.Page - 1) * filter.PageSize).Take(filter.PageSize).ToList(), filtered.Count));
-        }
-    }
-
     private class FakeProductRepository : IProductRepository
     {
         public List<Product> Products { get; } = new();
@@ -265,25 +228,24 @@ public class CatalogServiceTests
         public void Delete(Category entity) { }
     }
 
-    private static (CatalogService Service, FakeProductRepository ProdRepo, FakeCategoryRepo CatRepo, FakePriceHistoryRepository HistoryRepo, FakeUnitOfWork Uow, FakeTenantContext Tenant, Guid CategoryId) CreateSut(string role = "STORE_OWNER")
+    private static (CatalogService Service, FakeProductRepository ProdRepo, FakeCategoryRepo CatRepo, FakeUnitOfWork Uow, FakeTenantContext Tenant, Guid CategoryId) CreateSut(string role = "STORE_OWNER")
     {
         var prodRepo = new FakeProductRepository();
         var catRepo = new FakeCategoryRepo();
-        var historyRepo = new FakePriceHistoryRepository();
         var uow = new FakeUnitOfWork();
         var tenant = new FakeTenantContext { CurrentRole = role };
 
         var catId = Guid.NewGuid();
         catRepo.Categories.Add(new Category { Id = catId, Name = "Bánh kẹo", CategoryCode = "CAT000001" });
 
-        var service = new CatalogService(prodRepo, catRepo, historyRepo, uow, tenant);
-        return (service, prodRepo, catRepo, historyRepo, uow, tenant, catId);
+        var service = new CatalogService(prodRepo, catRepo, uow, tenant);
+        return (service, prodRepo, catRepo, uow, tenant, catId);
     }
 
     [Fact]
     public async Task GetProductsPagedAsync_SearchFilter_ReturnsCorrectResult()
     {
-        var (service, prodRepo, _, _, _, _, catId) = CreateSut();
+        var (service, prodRepo, _, _, _, catId) = CreateSut();
 
         prodRepo.Products.Add(new Product { Id = Guid.NewGuid(), Name = "Bánh quy Danisa", CategoryId = catId, ProductCode = "SP-01", Barcode = "111" });
         prodRepo.Products.Add(new Product { Id = Guid.NewGuid(), Name = "Kẹo mút Chupa Chups", CategoryId = catId, ProductCode = "SP-02", Barcode = "222" });
@@ -299,7 +261,7 @@ public class CatalogServiceTests
     [Fact]
     public async Task CreateProductAsync_ValidRequest_AutoGeneratesSkuAndDefaultBaseUnit()
     {
-        var (service, prodRepo, _, _, uow, _, catId) = CreateSut();
+        var (service, prodRepo, _, uow, _, catId) = CreateSut();
 
         var request = new ProductCreateRequest(
             Name: "  Coca Cola 320ml  ",
@@ -328,7 +290,7 @@ public class CatalogServiceTests
     [Fact]
     public async Task CreateProductAsync_WhenProductCodeIsEmptyAndPreviousExists_GeneratesNextCode_SP000002()
     {
-        var (service, prodRepo, _, _, _, _, catId) = CreateSut();
+        var (service, prodRepo, _, _, _, catId) = CreateSut();
         prodRepo.Products.Add(new Product { Id = Guid.NewGuid(), Name = "Sản phẩm 1", ProductCode = "SP000001" });
 
         var request = new ProductCreateRequest("Bánh AFC", catId, 15000m, ProductCode: null, Barcode: "");
@@ -344,7 +306,7 @@ public class CatalogServiceTests
     [InlineData("   ")]
     public async Task CreateProductAsync_EmptyName_ThrowsArgumentException(string invalidName)
     {
-        var (service, _, _, _, _, _, catId) = CreateSut();
+        var (service, _, _, _, _, catId) = CreateSut();
         var request = new ProductCreateRequest(invalidName, catId, 10000m);
 
         var ex = await Assert.ThrowsAsync<ArgumentException>(() => service.CreateProductAsync(request));
@@ -354,7 +316,7 @@ public class CatalogServiceTests
     [Fact]
     public async Task CreateProductAsync_NameExceeds200Chars_ThrowsArgumentException()
     {
-        var (service, _, _, _, _, _, catId) = CreateSut();
+        var (service, _, _, _, _, catId) = CreateSut();
         var request = new ProductCreateRequest(new string('A', 201), catId, 10000m);
 
         var ex = await Assert.ThrowsAsync<ArgumentException>(() => service.CreateProductAsync(request));
@@ -364,7 +326,7 @@ public class CatalogServiceTests
     [Fact]
     public async Task CreateProductAsync_BaseUnitExceeds30Chars_ThrowsArgumentException()
     {
-        var (service, _, _, _, _, _, catId) = CreateSut();
+        var (service, _, _, _, _, catId) = CreateSut();
         var request = new ProductCreateRequest("Bánh quy", catId, 10000m, BaseUnit: new string('U', 31));
 
         var ex = await Assert.ThrowsAsync<ArgumentException>(() => service.CreateProductAsync(request));
@@ -376,7 +338,7 @@ public class CatalogServiceTests
     [InlineData(1_000_000_001)]
     public async Task CreateProductAsync_InvalidSellingPrice_ThrowsArgumentException(decimal invalidSellingPrice)
     {
-        var (service, _, _, _, _, _, catId) = CreateSut();
+        var (service, _, _, _, _, catId) = CreateSut();
         var request = new ProductCreateRequest("Bánh quy", catId, invalidSellingPrice);
 
         var ex = await Assert.ThrowsAsync<ArgumentException>(() => service.CreateProductAsync(request));
@@ -388,7 +350,7 @@ public class CatalogServiceTests
     [InlineData(1_000_000_001)]
     public async Task CreateProductAsync_InvalidCostPrice_ThrowsArgumentException(decimal invalidCostPrice)
     {
-        var (service, _, _, _, _, _, catId) = CreateSut();
+        var (service, _, _, _, _, catId) = CreateSut();
         var request = new ProductCreateRequest("Bánh quy", catId, 20000m, CostPrice: invalidCostPrice);
 
         var ex = await Assert.ThrowsAsync<ArgumentException>(() => service.CreateProductAsync(request));
@@ -400,7 +362,7 @@ public class CatalogServiceTests
     [InlineData(50, 20)]
     public async Task CreateProductAsync_InvalidStockThresholds_ThrowsArgumentException(decimal minStock, decimal maxStock)
     {
-        var (service, _, _, _, _, _, catId) = CreateSut();
+        var (service, _, _, _, _, catId) = CreateSut();
         var request = new ProductCreateRequest("Bánh quy", catId, 20000m, MinStock: minStock, MaxStock: maxStock);
 
         var ex = await Assert.ThrowsAsync<ArgumentException>(() => service.CreateProductAsync(request));
@@ -410,7 +372,7 @@ public class CatalogServiceTests
     [Fact]
     public async Task CreateProductAsync_DescriptionOrInternalNoteTooLong_ThrowsArgumentException()
     {
-        var (service, _, _, _, _, _, catId) = CreateSut();
+        var (service, _, _, _, _, catId) = CreateSut();
 
         var reqLongDesc = new ProductCreateRequest("Bánh quy", catId, 20000m, Description: new string('D', 1001));
         await Assert.ThrowsAsync<ArgumentException>(() => service.CreateProductAsync(reqLongDesc));
@@ -425,7 +387,7 @@ public class CatalogServiceTests
     [InlineData("MÃ_CÓ_DẤU")]
     public async Task CreateProductAsync_InvalidProductCodeFormat_ThrowsArgumentException(string invalidCode)
     {
-        var (service, _, _, _, _, _, catId) = CreateSut();
+        var (service, _, _, _, _, catId) = CreateSut();
         var request = new ProductCreateRequest("Bánh quy", catId, 20000m, ProductCode: invalidCode);
 
         var ex = await Assert.ThrowsAsync<ArgumentException>(() => service.CreateProductAsync(request));
@@ -435,7 +397,7 @@ public class CatalogServiceTests
     [Fact]
     public async Task CreateProductAsync_DuplicateProductCode_ThrowsBusinessException()
     {
-        var (service, prodRepo, _, _, _, _, catId) = CreateSut();
+        var (service, prodRepo, _, _, _, catId) = CreateSut();
         prodRepo.Products.Add(new Product { Id = Guid.NewGuid(), Name = "Pepsi", ProductCode = "SP-01", CategoryId = catId });
 
         var request = new ProductCreateRequest("Coca Cola", catId, 10000m, ProductCode: "sp-01");
@@ -449,7 +411,7 @@ public class CatalogServiceTests
     [InlineData("123456789012345678901234567890123456789012345678901")] // 51 chars
     public async Task CreateProductAsync_InvalidBarcodeFormatOrLength_ThrowsArgumentException(string invalidBarcode)
     {
-        var (service, _, _, _, _, _, catId) = CreateSut();
+        var (service, _, _, _, _, catId) = CreateSut();
         var request = new ProductCreateRequest("Bánh quy", catId, 20000m, Barcode: invalidBarcode);
 
         var ex = await Assert.ThrowsAsync<ArgumentException>(() => service.CreateProductAsync(request));
@@ -459,7 +421,7 @@ public class CatalogServiceTests
     [Fact]
     public async Task CreateProductAsync_DuplicateBarcode_ThrowsBusinessException()
     {
-        var (service, prodRepo, _, _, _, _, catId) = CreateSut();
+        var (service, prodRepo, _, _, _, catId) = CreateSut();
         prodRepo.Products.Add(new Product { Id = Guid.NewGuid(), Name = "Pepsi 320ml", Barcode = "893111222", ProductCode = "SP-01", CategoryId = catId });
 
         var request = new ProductCreateRequest(
@@ -476,7 +438,7 @@ public class CatalogServiceTests
     [Fact]
     public async Task CreateProductAsync_EmptyCategoryIdOrNonExistentCategory_ThrowsException()
     {
-        var (service, _, _, _, _, _, _) = CreateSut();
+        var (service, _, _, _, _, _) = CreateSut();
 
         await Assert.ThrowsAsync<ArgumentException>(() =>
             service.CreateProductAsync(new ProductCreateRequest("SP", Guid.Empty, 10000m)));
@@ -489,7 +451,7 @@ public class CatalogServiceTests
     [Fact]
     public async Task BR_SEC_01_CashierRole_ConcealsCostPrice()
     {
-        var (service, prodRepo, _, _, _, _, _) = CreateSut(role: "CASHIER");
+        var (service, prodRepo, _, _, _, _) = CreateSut(role: "CASHIER");
 
         var prodId = Guid.NewGuid();
         prodRepo.Products.Add(new Product
@@ -512,7 +474,7 @@ public class CatalogServiceTests
     [Fact]
     public async Task BR_SEC_01_StoreOwnerRole_RevealsCostPrice()
     {
-        var (service, prodRepo, _, _, _, _, _) = CreateSut(role: "STORE_OWNER");
+        var (service, prodRepo, _, _, _, _) = CreateSut(role: "STORE_OWNER");
 
         var prodId = Guid.NewGuid();
         prodRepo.Products.Add(new Product
@@ -533,9 +495,9 @@ public class CatalogServiceTests
     }
 
     [Fact]
-    public async Task UpdateProductAsync_PriceChanged_RecordsPriceHistoryAndUpdatesBaseUnit()
+    public async Task UpdateProductAsync_PriceChanged_UpdatesBaseUnitAndPurchaseUnit()
     {
-        var (service, prodRepo, _, historyRepo, uow, _, catId) = CreateSut();
+        var (service, prodRepo, _, uow, _, catId) = CreateSut();
 
         var prodId = Guid.NewGuid();
         var product = new Product
@@ -567,10 +529,6 @@ public class CatalogServiceTests
         Assert.Equal("Hộp", response.BaseUnit);
         Assert.True(response.IsBaseUnitPurchaseUnit);
         Assert.Equal("Hộp", response.PurchaseUnit);
-        Assert.Single(historyRepo.Histories);
-        Assert.Equal(20000m, historyRepo.Histories[0].OldPrice);
-        Assert.Equal(12000m, historyRepo.Histories[0].NewPrice);
-        Assert.True(historyRepo.Histories[0].IsBelowCost);
 
         var secondaryUnit = product.Units.First(u => !u.IsBaseUnit);
         Assert.False(secondaryUnit.IsPurchaseUnit);
@@ -578,170 +536,9 @@ public class CatalogServiceTests
     }
 
     [Fact]
-    public async Task UpdateProductAsync_PriceUnchanged_DoesNotCreateDuplicatePriceHistory()
-    {
-        var (service, prodRepo, _, historyRepo, _, _, catId) = CreateSut();
-        var prodId = Guid.NewGuid();
-        var product = new Product
-        {
-            Id = prodId,
-            Name = "Nước suối",
-            ProductCode = "SP000009",
-            CategoryId = catId,
-            BaseUnit = "Chai",
-            CostPrice = 3000m,
-            SellingPrice = 5000m
-        };
-        product.Units.Add(new ProductUnit(prodId, "Chai", 1m, 5000m, isBaseUnit: true, isPurchaseUnit: false));
-        prodRepo.Products.Add(product);
-
-        await service.UpdateProductAsync(prodId, new ProductUpdateRequest(
-            Name: "Nước suối 500ml",
-            CategoryId: catId,
-            SellingPrice: 5000m,
-            CostPrice: 3000m,
-            BaseUnit: "Chai"
-        ));
-
-        Assert.Empty(historyRepo.Histories);
-    }
-
-    [Fact]
-    public async Task GetPriceHistoryAsync_ReturnsRequestedPageAndTotalCount()
-    {
-        var (service, _, _, historyRepo, _, _, _) = CreateSut();
-        var productId = Guid.NewGuid();
-        for (var i = 1; i <= 5; i++)
-        {
-            historyRepo.Histories.Add(new ProductPriceHistory
-            {
-                ProductId = productId,
-                PriceScope = "MASTER",
-                OldPrice = i * 1000,
-                NewPrice = i * 1100,
-                ChangedByUserId = Guid.NewGuid().ToString(),
-                ChangedByUserName = "Chủ cửa hàng",
-                Reason = $"Lần đổi {i}",
-                CreatedAt = DateTime.UtcNow.AddMinutes(i)
-            });
-        }
-
-        var result = await service.GetPriceHistoryAsync(productId, new ProductPriceHistoryQuery
-        {
-            Page = 2,
-            PageSize = 2
-        });
-
-        Assert.Equal(5, result.TotalItems);
-        Assert.Equal(2, result.Page);
-        Assert.Equal(2, result.PageSize);
-        Assert.Equal(2, result.Items.Count);
-    }
-
-    [Fact]
-    public async Task GetPriceHistoryAsync_ProductUnitFilter_ReturnsOnlySelectedUnit()
-    {
-        var (service, _, _, historyRepo, _, _, _) = CreateSut();
-        var productId = Guid.NewGuid();
-        var selectedUnitId = Guid.NewGuid();
-        historyRepo.Histories.AddRange([
-            new ProductPriceHistory
-            {
-                ProductId = productId, ProductUnitId = selectedUnitId, PriceScope = "MASTER",
-                ChangedByUserId = "owner", ChangedByUserName = "Chủ cửa hàng", Reason = "Giá thùng"
-            },
-            new ProductPriceHistory
-            {
-                ProductId = productId, ProductUnitId = Guid.NewGuid(), PriceScope = "MASTER",
-                ChangedByUserId = "owner", ChangedByUserName = "Chủ cửa hàng", Reason = "Giá lốc"
-            }
-        ]);
-
-        var result = await service.GetPriceHistoryAsync(productId, new ProductPriceHistoryQuery
-        {
-            ProductUnitId = selectedUnitId
-        });
-
-        var item = Assert.Single(result.Items);
-        Assert.Equal(selectedUnitId, item.ProductUnitId);
-        Assert.Equal(1, result.TotalItems);
-    }
-
-    [Fact]
-    public async Task GetPriceHistoryAsync_ForBranch_IncludesMasterAndThatBranchHistory()
-    {
-        var (service, _, _, historyRepo, _, _, _) = CreateSut();
-        var productId = Guid.NewGuid();
-        var branchId = Guid.NewGuid();
-        historyRepo.Histories.AddRange([
-            new ProductPriceHistory
-            {
-                ProductId = productId, BranchId = null, PriceScope = "MASTER",
-                ChangedByUserId = "owner", ChangedByUserName = "Chủ cửa hàng", Reason = "Giá chung"
-            },
-            new ProductPriceHistory
-            {
-                ProductId = productId, BranchId = branchId, PriceScope = "BRANCH",
-                ChangedByUserId = "owner", ChangedByUserName = "Chủ cửa hàng", Reason = "Giá chi nhánh"
-            },
-            new ProductPriceHistory
-            {
-                ProductId = productId, BranchId = Guid.NewGuid(), PriceScope = "BRANCH",
-                ChangedByUserId = "owner", ChangedByUserName = "Chủ cửa hàng", Reason = "Chi nhánh khác"
-            }
-        ]);
-
-        var result = await service.GetPriceHistoryAsync(productId, new ProductPriceHistoryQuery
-        {
-            BranchId = branchId
-        });
-
-        Assert.Equal(2, result.TotalItems);
-        Assert.Contains(result.Items, item => item.PriceScope == "MASTER");
-        Assert.Contains(result.Items, item => item.BranchId == branchId && item.PriceScope == "BRANCH");
-        Assert.DoesNotContain(result.Items, item => item.Reason == "Chi nhánh khác");
-    }
-
-    [Theory]
-    [InlineData("UNKNOWN")]
-    [InlineData("COST")]
-    public async Task GetPriceHistoryAsync_InvalidScope_ThrowsArgumentException(string scope)
-    {
-        var (service, _, _, _, _, _, _) = CreateSut();
-
-        await Assert.ThrowsAsync<ArgumentException>(() => service.GetPriceHistoryAsync(
-            Guid.NewGuid(),
-            new ProductPriceHistoryQuery { PriceScope = scope }));
-    }
-
-    [Fact]
-    public async Task GetPriceHistoryAsync_InvalidDateRange_ThrowsArgumentException()
-    {
-        var (service, _, _, _, _, _, _) = CreateSut();
-
-        await Assert.ThrowsAsync<ArgumentException>(() => service.GetPriceHistoryAsync(
-            Guid.NewGuid(),
-            new ProductPriceHistoryQuery
-            {
-                FromDate = new DateTime(2026, 11, 16),
-                ToDate = new DateTime(2026, 11, 15)
-            }));
-    }
-
-    [Fact]
-    public async Task GetPriceHistoryAsync_NormalizesPagingAndRejectsLongSearchTerm()
-    {
-        var (service, _, _, _, _, _, _) = CreateSut();
-
-        await Assert.ThrowsAsync<ArgumentException>(() => service.GetPriceHistoryAsync(
-            Guid.NewGuid(),
-            new ProductPriceHistoryQuery { Page = 0, PageSize = 1000, SearchTerm = new string('x', 101) }));
-    }
-
-    [Fact]
     public async Task DeleteProductAsync_ExistingProduct_SoftDeletesProductAndUnits()
     {
-        var (service, prodRepo, _, _, uow, _, _) = CreateSut();
+        var (service, prodRepo, _, uow, _, _) = CreateSut();
 
         var prodId = Guid.NewGuid();
         var product = new Product { Id = prodId, Name = "Sản phẩm test", ProductCode = "SP-DEL", Barcode = "DEL123" };
@@ -759,7 +556,7 @@ public class CatalogServiceTests
     [Fact]
     public async Task DeleteProductAsync_WhenProductHasOrders_ThrowsBusinessException()
     {
-        var (service, prodRepo, _, _, _, _, _) = CreateSut();
+        var (service, prodRepo, _, _, _, _) = CreateSut();
 
         var prodId = Guid.NewGuid();
         var product = new Product { Id = prodId, Name = "Sản phẩm đã có đơn hàng", ProductCode = "SP-ORDERED" };
@@ -774,7 +571,7 @@ public class CatalogServiceTests
     [Fact]
     public async Task CreateProduct_WithMultipleImageUrls_StoresListAndSetsAvatarAsFirstImage()
     {
-        var (service, prodRepo, _, _, _, _, catId) = CreateSut();
+        var (service, prodRepo, _, _, _, catId) = CreateSut();
 
         var request = new ProductCreateRequest(
             Name: "Nước tăng lực RedBull",
@@ -795,7 +592,7 @@ public class CatalogServiceTests
     [Fact]
     public async Task GetByBarcodeAsync_Variants_ShouldWork()
     {
-        var (service, prodRepo, _, _, _, _, catId) = CreateSut();
+        var (service, prodRepo, _, _, _, catId) = CreateSut();
 
         // 1. Empty/null returns null
         Assert.Null(await service.GetByBarcodeAsync(""));
@@ -820,7 +617,7 @@ public class CatalogServiceTests
     [Fact]
     public async Task GetAllAsync_ShouldReturnAllProductsWithOrderFlags()
     {
-        var (service, prodRepo, _, _, _, _, catId) = CreateSut();
+        var (service, prodRepo, _, _, _, catId) = CreateSut();
 
         var prod1 = new Product { Id = Guid.NewGuid(), Name = "Kem đánh răng", ProductCode = "SP-KDR", CategoryId = catId };
         var prod2 = new Product { Id = Guid.NewGuid(), Name = "Bàn chải", ProductCode = "SP-BC", CategoryId = catId };
@@ -835,36 +632,9 @@ public class CatalogServiceTests
     }
 
     [Fact]
-    public async Task GetPriceHistoryAsync_ShouldReturnHistoryDtos()
-    {
-        var (service, prodRepo, _, historyRepo, _, _, catId) = CreateSut();
-        var prodId = Guid.NewGuid();
-        var branchId = Guid.NewGuid();
-
-        historyRepo.Histories.Add(new ProductPriceHistory
-        {
-            Id = Guid.NewGuid(),
-            ProductId = prodId,
-            BranchId = branchId,
-            PriceScope = "BRANCH",
-            PriceType = "SELLING",
-            OldPrice = 10000m,
-            NewPrice = 12000m,
-            Reason = "Lạm phát",
-            CreatedAt = DateTime.UtcNow
-        });
-
-        var history = await service.GetPriceHistoryAsync(prodId, new ProductPriceHistoryQuery { BranchId = branchId });
-        var entry = Assert.Single(history.Items);
-        Assert.Equal(10000m, entry.OldPrice);
-        Assert.Equal(12000m, entry.NewPrice);
-        Assert.Equal("Lạm phát", entry.Reason);
-    }
-
-    [Fact]
     public async Task UpdateProductAsync_ValidationErrors_ShouldThrowExpectedExceptions()
     {
-        var (service, prodRepo, catRepo, _, _, _, catId) = CreateSut();
+        var (service, prodRepo, catRepo, _, _, catId) = CreateSut();
         var prodId = Guid.NewGuid();
         var existing = new Product
         {
@@ -952,7 +722,7 @@ public class CatalogServiceTests
     [Fact]
     public async Task CreateAndUpdateProduct_EmptyBaseUnit_ThrowsArgumentException()
     {
-        var (service, _, _, _, _, _, catId) = CreateSut();
+        var (service, _, _, _, _, catId) = CreateSut();
 
         await Assert.ThrowsAsync<ArgumentException>(() => service.CreateProductAsync(new ProductCreateRequest(
             Name: "Nước lọc",
@@ -979,7 +749,7 @@ public class CatalogServiceTests
     [Fact]
     public async Task UpdateProduct_MultiImageSync_MovesPrimaryImageUrlFirstAndPreservesAllImages()
     {
-        var (service, _, _, _, _, _, catId) = CreateSut();
+        var (service, _, _, _, _, catId) = CreateSut();
 
         var created = await service.CreateProductAsync(new ProductCreateRequest(
             Name: "Sữa tươi",

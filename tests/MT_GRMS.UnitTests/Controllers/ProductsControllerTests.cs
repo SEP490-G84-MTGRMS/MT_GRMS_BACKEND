@@ -347,26 +347,6 @@ public class ProductsControllerTests
         Assert.Equal("CANNOT_DELETE", resp.ErrorCode);
     }
 
-    [Fact]
-    public async Task GetPriceHistory_ReturnsOk()
-    {
-        var id = Guid.NewGuid();
-        IReadOnlyList<ProductPriceHistoryDto> list = new List<ProductPriceHistoryDto>
-        {
-            new(Guid.NewGuid(), id, null, null, null, null, "MASTER", "SELLING", 1000m, 1200m, 800m, false, null, null, "USER-1", "Admin", "Reason", DateTime.UtcNow)
-        };
-        var query = new ProductPriceHistoryQuery();
-        _mockCatalogService.Setup(s => s.GetPriceHistoryAsync(id, query, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new PagedResult<ProductPriceHistoryDto> { Items = list, Page = 1, PageSize = 15, TotalItems = 1 });
-
-        var result = await _controller.GetPriceHistory(id, query, CancellationToken.None);
-
-        var ok = Assert.IsType<OkObjectResult>(result);
-        var resp = Assert.IsType<ApiResponse<PagedResult<ProductPriceHistoryDto>>>(ok.Value);
-        Assert.True(resp.Success);
-        Assert.Single(resp.Data!.Items);
-    }
-
     [Theory]
     [InlineData(nameof(ProductsController.Create))]
     [InlineData(nameof(ProductsController.Update))]

@@ -14,7 +14,6 @@ public class CatalogService : ICatalogService
     private const decimal MaxAllowedPrice = 1_000_000_000m;
     private readonly IProductRepository _productRepository;
     private readonly ICategoryRepository _categoryRepository;
-    private readonly IProductPriceHistoryRepository? _priceHistoryRepository;
     private readonly IUnitOfWork _unitOfWork;
     private readonly ITenantContext _tenantContext;
     private readonly ICloudinaryService? _cloudinaryService;
@@ -23,22 +22,11 @@ public class CatalogService : ICatalogService
         IProductRepository productRepository,
         ICategoryRepository categoryRepository,
         IUnitOfWork unitOfWork,
-        ITenantContext tenantContext)
-        : this(productRepository, categoryRepository, null, unitOfWork, tenantContext, null)
-    {
-    }
-
-    public CatalogService(
-        IProductRepository productRepository,
-        ICategoryRepository categoryRepository,
-        IProductPriceHistoryRepository? priceHistoryRepository,
-        IUnitOfWork unitOfWork,
         ITenantContext tenantContext,
         ICloudinaryService? cloudinaryService = null)
     {
         _productRepository = productRepository;
         _categoryRepository = categoryRepository;
-        _priceHistoryRepository = priceHistoryRepository;
         _unitOfWork = unitOfWork;
         _tenantContext = tenantContext;
         _cloudinaryService = cloudinaryService;
@@ -507,42 +495,6 @@ public class CatalogService : ICatalogService
             product.Barcode = null;
         }
 
-        var oldPrice = product.SellingPrice;
-        var newPrice = request.SellingPrice;
-        if (oldPrice != newPrice)
-        {
-            var costSnapshot = request.CostPrice ?? product.CostPrice;
-            var isBelowCost = costSnapshot.HasValue && newPrice < costSnapshot.Value;
-            var history = new ProductPriceHistory
-            {
-                Id = Guid.NewGuid(),
-                TenantId = _tenantContext.CurrentTenantId,
-                ProductId = product.Id,
-                ProductUnitId = product.Units.FirstOrDefault(u => u.IsBaseUnit && !u.IsDeleted)?.Id,
-                BranchId = null,
-                PriceScope = "MASTER",
-                PriceType = "SELLING_PRICE",
-                OldPrice = oldPrice,
-                NewPrice = newPrice,
-                CostPriceSnapshot = costSnapshot,
-                IsBelowCost = isBelowCost,
-                ManagerApprovedBy = null,
-                ManagerApprovalReason = null,
-                ChangedByUserId = !string.IsNullOrWhiteSpace(_tenantContext.CurrentRawUserId)
-                    ? _tenantContext.CurrentRawUserId
-                    : (_tenantContext.CurrentUserId != Guid.Empty ? _tenantContext.CurrentUserId.ToString() : "SYSTEM"),
-                ChangedByUserName = !string.IsNullOrWhiteSpace(_tenantContext.CurrentUserName)
-                    ? _tenantContext.CurrentUserName
-                    : (!string.IsNullOrEmpty(_tenantContext.CurrentRole) ? _tenantContext.CurrentRole : "Quản lý"),
-                Reason = isBelowCost ? "Điều chỉnh giá bán (Dưới giá vốn)" : "Điều chỉnh giá bán",
-                CreatedAt = DateTime.UtcNow
-            };
-            if (_priceHistoryRepository != null)
-            {
-                await _priceHistoryRepository.AddAsync(history, cancellationToken);
-            }
-        }
-
         product.Name = trimmedName;
         product.CategoryId = request.CategoryId;
         product.Category = category;
@@ -762,64 +714,6 @@ public class CatalogService : ICatalogService
         var itemIds = items.Select(x => x.Id).ToList();
         var productIdsWithOrders = await _productRepository.GetProductIdsWithOrdersAsync(itemIds, cancellationToken);
         return items.Select(p => MapToResponse(p, canSeeCost, productIdsWithOrders.Contains(p.Id))).ToList();
-    }
-
-    public async Task<PagedResult<ProductPriceHistoryDto>> GetPriceHistoryAsync(Guid productId, ProductPriceHistoryQuery query, CancellationToken cancellationToken = default)
-    {
-        if (productId == Guid.Empty)
-            throw new ArgumentException("Mã sản phẩm không hợp lệ.", nameof(productId));
-        ArgumentNullException.ThrowIfNull(query);
-
-        query.Page = Math.Max(1, query.Page);
-        query.PageSize = Math.Clamp(query.PageSize, 1, 100);
-        query.SearchTerm = string.IsNullOrWhiteSpace(query.SearchTerm) ? null : query.SearchTerm.Trim();
-        if (query.SearchTerm?.Length > 100)
-            throw new ArgumentException("Từ khóa tìm kiếm không được vượt quá 100 ký tự.", nameof(query.SearchTerm));
-
-        query.PriceScope = string.IsNullOrWhiteSpace(query.PriceScope)
-            ? null
-            : query.PriceScope.Trim().ToUpperInvariant();
-        if (query.PriceScope is not null and not "MASTER" and not "BRANCH")
-            throw new ArgumentException("Phạm vi giá chỉ nhận MASTER hoặc BRANCH.", nameof(query.PriceScope));
-        if (query.BranchId == Guid.Empty)
-            query.BranchId = null;
-        if (query.ProductUnitId == Guid.Empty)
-            query.ProductUnitId = null;
-        if (query.FromDate.HasValue && query.ToDate.HasValue && query.FromDate > query.ToDate)
-            throw new ArgumentException("Ngày bắt đầu không được sau ngày kết thúc.");
-
-        if (_priceHistoryRepository == null)
-            return new PagedResult<ProductPriceHistoryDto> { Page = query.Page, PageSize = query.PageSize };
-
-        var (items, totalCount) = await _priceHistoryRepository.GetPagedByProductIdAsync(productId, query, cancellationToken);
-        var dtos = items.Select(h => new ProductPriceHistoryDto(
-            h.Id,
-            h.ProductId,
-            h.BranchId,
-            h.Branch?.Name,
-            h.ProductUnitId,
-            h.ProductUnit?.UnitName,
-            h.PriceScope,
-            h.PriceType,
-            h.OldPrice,
-            h.NewPrice,
-            h.CostPriceSnapshot,
-            h.IsBelowCost,
-            h.ManagerApprovedBy,
-            h.ManagerApprovalReason,
-            h.ChangedByUserId,
-            h.ChangedByUserName,
-            h.Reason,
-            DateTime.SpecifyKind(h.CreatedAt, DateTimeKind.Utc)
-        )).ToList();
-
-        return new PagedResult<ProductPriceHistoryDto>
-        {
-            Items = dtos,
-            Page = query.Page,
-            PageSize = query.PageSize,
-            TotalItems = totalCount
-        };
     }
 
     private bool CanViewCostPrice()

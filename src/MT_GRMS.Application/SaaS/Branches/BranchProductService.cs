@@ -18,7 +18,6 @@ namespace MT_GRMS.Application.Branches;
 public class BranchProductService : IBranchProductService
 {
     private readonly IBranchProductRepository _repository;
-    private readonly IProductPriceHistoryRepository? _priceHistoryRepository;
     private readonly IUnitOfWork _unitOfWork;
     private readonly ITenantContext _tenantContext;
 
@@ -26,18 +25,8 @@ public class BranchProductService : IBranchProductService
         IBranchProductRepository repository,
         IUnitOfWork unitOfWork,
         ITenantContext tenantContext)
-        : this(repository, null, unitOfWork, tenantContext)
-    {
-    }
-
-    public BranchProductService(
-        IBranchProductRepository repository,
-        IProductPriceHistoryRepository? priceHistoryRepository,
-        IUnitOfWork unitOfWork,
-        ITenantContext tenantContext)
     {
         _repository = repository;
-        _priceHistoryRepository = priceHistoryRepository;
         _unitOfWork = unitOfWork;
         _tenantContext = tenantContext;
     }
@@ -266,11 +255,6 @@ public class BranchProductService : IBranchProductService
         }
 
         var productForUnits = catalog.Product ?? product;
-        var oldUnitPrices = (productForUnits.Units ?? [])
-            .Where(u => !u.IsDeleted)
-            .ToDictionary(
-                u => u.Id,
-                u => catalog.UnitPriceOverrides?.FirstOrDefault(o => !o.IsDeleted && o.ProductUnitId == u.Id)?.SellingPriceOverride ?? u.Price);
         await ApplyUnitPriceOverridesAsync(catalog, productForUnits, command.UnitPrices, cancellationToken);
 
         if (!string.IsNullOrWhiteSpace(command.Name))
@@ -286,8 +270,6 @@ public class BranchProductService : IBranchProductService
                 product.UpdatedAt = DateTime.UtcNow;
             }
         }
-
-        var oldEffective = catalog.SellingPriceOverride ?? product.SellingPrice;
 
         var retailToPersist = ResolveBranchRetailPrice(command, product.SellingPrice);
         if (retailToPersist > 0)
@@ -309,72 +291,6 @@ public class BranchProductService : IBranchProductService
         catalog.UpdatedAt = DateTime.UtcNow;
 
         var effectiveRetail = catalog.SellingPriceOverride ?? product.SellingPrice;
-
-        if (oldEffective != effectiveRetail)
-        {
-            var costSnapshot = product.CostPrice;
-            var isBelowCost = costSnapshot.HasValue && effectiveRetail < costSnapshot.Value;
-            var history = new ProductPriceHistory
-            {
-                Id = Guid.NewGuid(),
-                TenantId = _tenantContext.CurrentTenantId,
-                ProductId = product.Id,
-                ProductUnitId = productForUnits.Units?.FirstOrDefault(u => u.IsBaseUnit && !u.IsDeleted)?.Id,
-                BranchId = branchId,
-                PriceScope = "BRANCH",
-                PriceType = "SELLING_PRICE",
-                OldPrice = oldEffective,
-                NewPrice = effectiveRetail,
-                CostPriceSnapshot = costSnapshot,
-                IsBelowCost = isBelowCost,
-                ManagerApprovedBy = null,
-                ManagerApprovalReason = null,
-                ChangedByUserId = !string.IsNullOrWhiteSpace(_tenantContext.CurrentRawUserId)
-                    ? _tenantContext.CurrentRawUserId
-                    : (_tenantContext.CurrentUserId != Guid.Empty ? _tenantContext.CurrentUserId.ToString() : "SYSTEM"),
-                ChangedByUserName = !string.IsNullOrWhiteSpace(_tenantContext.CurrentUserName)
-                    ? _tenantContext.CurrentUserName
-                    : (!string.IsNullOrEmpty(_tenantContext.CurrentRole) ? $"{_tenantContext.CurrentRole} ({branch.Name})" : branch.Name),
-                Reason = isBelowCost ? "Điều chỉnh giá chi nhánh (Dưới giá vốn)" : "Điều chỉnh giá chi nhánh",
-                CreatedAt = DateTime.UtcNow
-            };
-            if (_priceHistoryRepository != null)
-            {
-                await _priceHistoryRepository.AddAsync(history, cancellationToken);
-            }
-        }
-
-        if (_priceHistoryRepository != null && command.UnitPrices is { Count: > 0 })
-        {
-            foreach (var row in command.UnitPrices.Where(x => x.UnitId.HasValue && x.UnitId.Value != Guid.Empty && !x.IsBaseUnit))
-            {
-                var unit = productForUnits.Units?.FirstOrDefault(u => !u.IsDeleted && u.Id == row.UnitId!.Value);
-                if (unit == null || !oldUnitPrices.TryGetValue(unit.Id, out var oldUnitPrice) || oldUnitPrice == row.Price)
-                    continue;
-
-                var unitCost = product.CostPrice.HasValue ? product.CostPrice.Value * unit.ConversionRate : (decimal?)null;
-                await _priceHistoryRepository.AddAsync(new ProductPriceHistory
-                {
-                    TenantId = _tenantContext.CurrentTenantId,
-                    ProductId = product.Id,
-                    BranchId = branchId,
-                    ProductUnitId = unit.Id,
-                    PriceScope = "BRANCH",
-                    PriceType = "SELLING_PRICE",
-                    OldPrice = oldUnitPrice,
-                    NewPrice = row.Price,
-                    CostPriceSnapshot = unitCost,
-                    IsBelowCost = unitCost.HasValue && row.Price < unitCost.Value,
-                    ChangedByUserId = !string.IsNullOrWhiteSpace(_tenantContext.CurrentRawUserId)
-                        ? _tenantContext.CurrentRawUserId
-                        : (_tenantContext.CurrentUserId != Guid.Empty ? _tenantContext.CurrentUserId.ToString() : "SYSTEM"),
-                    ChangedByUserName = !string.IsNullOrWhiteSpace(_tenantContext.CurrentUserName)
-                        ? _tenantContext.CurrentUserName
-                        : (!string.IsNullOrEmpty(_tenantContext.CurrentRole) ? $"{_tenantContext.CurrentRole} ({branch.Name})" : branch.Name),
-                    Reason = $"Cập nhật giá đơn vị {unit.UnitName} tại chi nhánh"
-                }, cancellationToken);
-            }
-        }
 
         // Lấy snapshot để dựng DTO. Không update các entity BranchStock đang tracked:
         // RowVersion của chúng thuộc luồng biến động tồn kho và có thể đổi do bán/nhập
