@@ -30,6 +30,10 @@ public class ExceptionHandlingMiddleware
         {
             await _next(context);
         }
+        catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
+        {
+            _logger.LogInformation("Request was canceled by the client.");
+        }
         catch (Exception ex)
         {
             await HandleExceptionAsync(context, ex);
@@ -38,6 +42,12 @@ public class ExceptionHandlingMiddleware
 
     private async Task HandleExceptionAsync(HttpContext context, Exception exception)
     {
+        if (exception is OperationCanceledException || context.RequestAborted.IsCancellationRequested)
+        {
+            _logger.LogInformation("Request was canceled by the client.");
+            return;
+        }
+
         var statusCode = (int)HttpStatusCode.InternalServerError;
         ApiResponse<object> apiResponse;
 
@@ -56,7 +66,7 @@ public class ExceptionHandlingMiddleware
 
             case InvalidOperationException invEx:
                 statusCode = (int)HttpStatusCode.UnprocessableEntity;
-                apiResponse = ApiResponse<object>.Fail("INVALID_OPERATION", invEx.Message);
+                apiResponse = ApiResponse<object>.Fail("INVALID_OPERATION", invEx.Message, statusCode);
                 _logger.LogWarning(invEx, "Invalid operation occurred: {Message}", invEx.Message);
                 break;
 
@@ -67,23 +77,52 @@ public class ExceptionHandlingMiddleware
                 break;
 
             case UnauthorizedAccessException unauthEx:
-                statusCode = (int)HttpStatusCode.Unauthorized;
-                apiResponse = ApiResponse<object>.Fail("UNAUTHORIZED", unauthEx.Message, statusCode);
-                _logger.LogWarning(unauthEx, "Unauthorized access: {Message}", unauthEx.Message);
+                var isAuthenticated = context.User?.Identity?.IsAuthenticated == true;
+                statusCode = isAuthenticated
+                    ? (int)HttpStatusCode.Forbidden
+                    : (int)HttpStatusCode.Unauthorized;
+                apiResponse = ApiResponse<object>.Fail(
+                    isAuthenticated ? "FORBIDDEN" : "UNAUTHORIZED",
+                    unauthEx.Message,
+                    statusCode);
+                _logger.LogWarning(unauthEx, "Access denied ({StatusCode}): {Message}", statusCode, unauthEx.Message);
+                break;
+
+            case KeyNotFoundException keyNotFoundEx:
+                statusCode = (int)HttpStatusCode.NotFound;
+                apiResponse = ApiResponse<object>.Fail(ErrorCodes.NotFound, keyNotFoundEx.Message, statusCode);
+                _logger.LogWarning(keyNotFoundEx, "Resource not found: {Message}", keyNotFoundEx.Message);
+                break;
+
+            case DbUpdateConcurrencyException concurrencyEx:
+                statusCode = (int)HttpStatusCode.Conflict;
+                apiResponse = ApiResponse<object>.Fail(
+                    "CONCURRENCY_CONFLICT",
+                    "Dữ liệu đã thay đổi trong lúc cập nhật. Vui lòng tải lại và thử lại.",
+                    statusCode);
+                _logger.LogWarning(concurrencyEx,
+                    "Concurrency conflict on {Method} {Path}. Entries: {Entries}",
+                    context.Request.Method,
+                    context.Request.Path,
+                    string.Join(", ", concurrencyEx.Entries.Select(entry =>
+                        $"{entry.Metadata.ClrType.Name}({string.Join(",", entry.Metadata.FindPrimaryKey()?.Properties.Select(property => entry.Property(property.Name).CurrentValue) ?? [])})")));
                 break;
 
             case DbUpdateException dbUpdateEx when dbUpdateEx.InnerException is Npgsql.PostgresException pgEx && pgEx.SqlState == "23505":
                 statusCode = (int)HttpStatusCode.Conflict;
                 var friendlyMsg = pgEx.ConstraintName switch
                 {
+                    "IX_Suppliers_TenantId_BranchId_Phone_Active" => "Số điện thoại đã tồn tại trong chi nhánh này.",
+                    "IX_Suppliers_TenantId_Code" => "Mã nhà cung cấp đã tồn tại. Vui lòng tải lại và thử lại.",
                     var c when c != null && c.Contains("IX_Users_Phone", StringComparison.OrdinalIgnoreCase) => "Số điện thoại này đã được đăng ký tài khoản.",
                     var c when c != null && c.Contains("IX_Users_Email", StringComparison.OrdinalIgnoreCase) => "Địa chỉ email này đã được sử dụng trong hệ thống.",
                     var c when c != null && c.Contains("IX_Users_UserName", StringComparison.OrdinalIgnoreCase) => "Tên đăng nhập hoặc số điện thoại này đã tồn tại.",
                     var c when c != null && c.Contains("IX_Tenants", StringComparison.OrdinalIgnoreCase) => "Tên cửa hàng hoặc mã cửa hàng đã tồn tại.",
                     var c when c != null && c.Contains("IX_Branches", StringComparison.OrdinalIgnoreCase) => "Mã chi nhánh bị trùng lặp trong cửa hàng.",
+                    var c when c != null && c.Contains("IX_Payslips", StringComparison.OrdinalIgnoreCase) => "Bảng lương kỳ này đang được khởi tạo hoặc mã phiếu lương bị trùng. Vui lòng tải lại trang và thử lại.",
                     _ => "Dữ liệu bị trùng lặp trong hệ thống (vi phạm ràng buộc duy nhất)."
                 };
-                apiResponse = ApiResponse<object>.Fail("DUPLICATE_KEY", friendlyMsg);
+                apiResponse = ApiResponse<object>.Fail("DUPLICATE_KEY", friendlyMsg, statusCode);
                 _logger.LogWarning(dbUpdateEx, "Postgres unique constraint 23505: {Constraint}", pgEx.ConstraintName);
                 break;
 

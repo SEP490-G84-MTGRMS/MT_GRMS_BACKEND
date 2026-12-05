@@ -1,0 +1,39 @@
+using MT_GRMS.Application.Common;
+using MT_GRMS.Application.Suppliers.Dtos;
+using MT_GRMS.Domain.Enums;
+
+namespace MT_GRMS.Application.Suppliers;
+
+public interface ISupplierService
+{
+    /// <summary>Kiểm tra bộ lọc, lấy danh sách phân trang, tính công nợ theo quyền và map sang SupplierSummaryDto.</summary>
+    Task<PagedResult<SupplierSummaryDto>> GetSuppliersAsync(SupplierQueryFilter filter, CancellationToken cancellationToken = default);
+    /// <summary>Lấy chi tiết nhà cung cấp theo ID, kiểm tra quyền xem và ẩn công nợ với người không phải Owner/Admin.</summary>
+    Task<SupplierDetailDto?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default);
+    /// <summary>Kiểm tra quyền và dữ liệu, sinh mã nếu thiếu, kiểm tra trùng mã/MST, lưu NCC rồi trả DTO chi tiết.</summary>
+    Task<SupplierDetailDto> CreateSupplierAsync(CreateSupplierCommand command, CancellationToken cancellationToken = default);
+    /// <summary>Validate và cập nhật đầy đủ hồ sơ; ngăn thu hẹp loại NCC nếu đã có giao dịch không phù hợp.</summary>
+    Task<SupplierDetailDto> UpdateSupplierAsync(Guid id, UpdateSupplierCommand command, CancellationToken cancellationToken = default);
+    /// <summary>Validate và cập nhật thông tin cơ bản, giữ nguyên dữ liệu ngân hàng và các trường không thuộc yêu cầu.</summary>
+    Task<SupplierDetailDto> UpdateBasicSupplierAsync(Guid id, UpdateBasicSupplierCommand command, CancellationToken cancellationToken = default);
+    /// <summary>Kiểm tra quyền và dữ liệu ngân hàng rồi cập nhật tài khoản của nhà cung cấp.</summary>
+    Task<SupplierDetailDto> UpdateBankAsync(Guid id, UpdateSupplierBankCommand command, CancellationToken cancellationToken = default);
+    /// <summary>Kiểm tra quyền, thông tin hóa đơn và trùng MST trước khi cập nhật hồ sơ VAT.</summary>
+    Task<SupplierDetailDto> UpdateVatAsync(Guid id, UpdateSupplierVatCommand command, CancellationToken cancellationToken = default);
+    /// <summary>Kiểm tra quyền và trạng thái hợp lệ trước khi đổi trạng thái hoạt động của NCC.</summary>
+    Task<SupplierDetailDto> UpdateStatusAsync(Guid id, UpdateSupplierStatusRequest request, CancellationToken cancellationToken = default);
+    /// <summary>Chỉ cho Owner/Admin xóa mềm nhà cung cấp chưa có lịch sử giao dịch công nợ.</summary>
+    Task DeleteSupplierAsync(Guid id, CancellationToken cancellationToken = default);
+
+    /// <summary>Lấy sổ công nợ theo thời gian, loại chứng từ và phân trang; bổ sung tên người tạo nếu có.</summary>
+    Task<PagedResult<SupplierAPLedgerDto>> GetAPLedgerAsync(Guid supplierId, DateTime? fromDate, DateTime? toDate, int pageIndex = 1, int pageSize = 20, CancellationToken cancellationToken = default, APDocType? docType = null);
+    /// <summary>Kiểm tra quyền, chống ghi trùng và trả vượt nợ; lưu lịch sử, ghi sổ quỹ khi cần và gửi email sau giao dịch.</summary>
+    Task<SupplierAPLedgerDto> RecordAPTransactionAsync(RecordAPTransactionCommand command, CancellationToken cancellationToken = default);
+    /// <summary>Tính tổng dư nợ và tuổi nợ từ lịch sử; không ghi số dư trở lại bảng Suppliers.</summary>
+    Task<SupplierApSummaryDto> GetApSummaryAsync(Guid supplierId, CancellationToken cancellationToken = default);
+
+    /// <summary>Lấy gợi ý tìm kiếm theo từ khóa; kết quả gồm các nhóm được repository hỗ trợ.</summary>
+    Task<SupplierSearchSuggestionsDto> GetSearchSuggestionsAsync(string query, int limit = 10, CancellationToken cancellationToken = default);
+    /// <summary>Kiểm tra quyền xem rồi lấy lịch sử nhập hàng; nhân viên chỉ xem chi nhánh được phân quyền.</summary>
+    Task<PagedResult<SupplierTransactionDto>> GetTransactionsAsync(Guid supplierId, int pageIndex = 1, int pageSize = 20, CancellationToken cancellationToken = default);
+}

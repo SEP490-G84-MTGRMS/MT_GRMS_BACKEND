@@ -1,0 +1,165 @@
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using MT_GRMS.Application.Common;
+using MT_GRMS.Application.PosOrders;
+using MT_GRMS.Application.PosOrders.Dtos;
+using MT_GRMS.Domain.Constants;
+using MT_GRMS.Infrastructure.Persistence;
+
+namespace MT_GRMS.Infrastructure.Workers;
+
+/// <summary>
+/// Tự động hủy các đơn chờ chuyển khoản (PendingPayment) quá hạn chưa có tiền về
+/// và hoàn trả tồn kho / khay hàng / điểm / khuyến mãi.
+/// </summary>
+public sealed class PendingPaymentExpirationWorker(
+    IServiceScopeFactory scopes,
+    IConfiguration configuration,
+    ILogger<PendingPaymentExpirationWorker> logger,
+    TimeProvider? timeProvider = null) : BackgroundService
+{
+    private const long SchedulerLockId = 0x4D5447524D531020;
+    private const int DefaultTimeoutMinutes = 5;
+    private static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(30);
+
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        using var timer = new PeriodicTimer(PollInterval);
+        do
+        {
+            try
+            {
+                await CancelExpiredPendingOrdersAsync(stoppingToken);
+            }
+            catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
+            {
+                logger.LogError(ex, "Unable to process expired PendingPayment orders.");
+            }
+        } while (await timer.WaitForNextTickAsync(stoppingToken));
+    }
+
+    public async Task<int> CancelExpiredPendingOrdersAsync(CancellationToken ct = default)
+    {
+        var configuredTimeout = configuration.GetValue<int?>("Payments:PendingOrderTimeoutMinutes");
+        var timeoutMinutes = configuredTimeout.HasValue && configuredTimeout.Value >= 1
+            ? configuredTimeout.Value
+            : DefaultTimeoutMinutes;
+
+        var utcNow = (timeProvider ?? TimeProvider.System).GetUtcNow().UtcDateTime;
+        var cutoffUtc = utcNow.AddMinutes(-timeoutMinutes);
+
+        List<ExpiredPendingOrderCandidate> candidates;
+        using (var scanScope = scopes.CreateScope())
+        {
+            var db = scanScope.ServiceProvider.GetRequiredService<AppDbContext>();
+            candidates = await db.Orders
+                .IgnoreQueryFilters()
+                .AsNoTracking()
+                .Where(o => !o.IsDeleted
+                    && o.Status == "PendingPayment"
+                    && o.PaymentStatus == "PENDING_PAYMENT"
+                    && o.DepositAmount <= 0m
+                    && o.CreatedAt <= cutoffUtc
+                    && !db.PaymentTransactions.IgnoreQueryFilters()
+                        .Any(tx => !tx.IsDeleted && tx.OrderId == o.Id && tx.AmountIn > 0m))
+                .OrderBy(o => o.CreatedAt)
+                .Select(o => new ExpiredPendingOrderCandidate(o.Id, o.TenantId, o.OrderCode))
+                .Take(50)
+                .ToListAsync(ct);
+        }
+
+        if (candidates.Count == 0)
+        {
+            return 0;
+        }
+
+        var cancelledCount = 0;
+        foreach (var candidate in candidates)
+        {
+            ct.ThrowIfCancellationRequested();
+            try
+            {
+                var cancelled = await CancelSingleCandidateAsync(candidate, timeoutMinutes, cutoffUtc, ct);
+                if (cancelled)
+                {
+                    cancelledCount++;
+                }
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested)
+            {
+                logger.LogWarning(
+                    ex,
+                    "Failed to auto-cancel expired PendingPayment order {OrderCode} ({OrderId}) for tenant {TenantId}.",
+                    candidate.OrderCode,
+                    candidate.Id,
+                    candidate.TenantId);
+            }
+        }
+
+        return cancelledCount;
+    }
+
+    private async Task<bool> CancelSingleCandidateAsync(
+        ExpiredPendingOrderCandidate candidate,
+        int timeoutMinutes,
+        DateTime cutoffUtc,
+        CancellationToken ct)
+    {
+        using var scope = scopes.CreateScope();
+        var services = scope.ServiceProvider;
+        var tenantContext = services.GetRequiredService<ITenantContext>();
+        tenantContext.SetContext(candidate.TenantId, Guid.Empty, null);
+        tenantContext.SetRole(SystemRoles.StoreOwner);
+
+        var db = services.GetRequiredService<AppDbContext>();
+        var unitOfWork = services.GetRequiredService<IUnitOfWork>();
+        var orderService = services.GetRequiredService<IOrderService>();
+
+        return await unitOfWork.ExecuteInTransactionAsync(async token =>
+        {
+            if (db.Database.IsNpgsql() && !await db.Database.SqlQuery<bool>(
+                    $"SELECT pg_try_advisory_xact_lock({SchedulerLockId}) AS \"Value\"").SingleAsync(token))
+            {
+                return false;
+            }
+
+            var stillEligible = await db.Orders
+                .AsNoTracking()
+                .AnyAsync(o => o.Id == candidate.Id
+                    && !o.IsDeleted
+                    && o.Status == "PendingPayment"
+                    && o.PaymentStatus == "PENDING_PAYMENT"
+                    && o.DepositAmount <= 0m
+                    && o.CreatedAt <= cutoffUtc
+                    && !db.PaymentTransactions.IgnoreQueryFilters()
+                        .Any(tx => !tx.IsDeleted && tx.OrderId == o.Id && tx.AmountIn > 0m), token);
+
+            if (!stillEligible)
+            {
+                return false;
+            }
+
+            await orderService.CancelOrderAsync(
+                candidate.Id,
+                new CancelOrderRequest(
+                    Reason: $"Tự động hủy đơn chờ chuyển khoản quá {timeoutMinutes} phút",
+                    Note: "Hệ thống tự động hoàn trả tồn kho giữ tạm do hết thời gian chờ thanh toán.",
+                    UserRole: SystemRoles.StoreOwner),
+                token);
+
+            logger.LogInformation(
+                "Auto-cancelled expired PendingPayment order {OrderCode} ({OrderId}) for tenant {TenantId} after {TimeoutMinutes} minutes.",
+                candidate.OrderCode,
+                candidate.Id,
+                candidate.TenantId,
+                timeoutMinutes);
+            return true;
+        }, ct);
+    }
+
+    private sealed record ExpiredPendingOrderCandidate(Guid Id, string TenantId, string OrderCode);
+}
+

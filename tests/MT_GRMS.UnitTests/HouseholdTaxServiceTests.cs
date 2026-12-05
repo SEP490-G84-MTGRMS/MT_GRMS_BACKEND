@@ -1,4 +1,6 @@
-﻿using MT_GRMS.Application.Tax.Security;
+using System.Data;
+using MT_GRMS.Application.Common;
+using MT_GRMS.Application.Tax.Security;
 
 using MT_GRMS.Application.Tax;
 
@@ -17,6 +19,20 @@ namespace MT_GRMS.UnitTests;
 public class HouseholdTaxServiceTests
 
 {
+    private sealed class OwnerTenantContext : ITenantContext
+    {
+        public string CurrentTenantId { get; set; } = "tenant-tax-test";
+        public Guid CurrentUserId { get; set; } = Guid.NewGuid();
+        public Guid? CurrentBranchId { get; set; }
+        public string CurrentRole { get; set; } = "STORE_OWNER";
+        public void SetContext(string tenantId, Guid userId, Guid? branchId)
+        {
+            CurrentTenantId = tenantId;
+            CurrentUserId = userId;
+            CurrentBranchId = branchId;
+        }
+        public void SetRole(string? role) => CurrentRole = role ?? string.Empty;
+    }
 
     private class FakeHouseholdTaxRepository : IHouseholdTaxRepository
 
@@ -39,6 +55,8 @@ public class HouseholdTaxServiceTests
         public HouseholdTaxSnapshot? ExistingSnapshot { get; set; }
 
         public List<HouseholdTaxSnapshot> SavedSnapshots { get; } = new();
+
+        public HouseholdTaxpayerProfileDto TaxpayerProfile { get; set; } = new();
 
         public decimal PriorYearAccumulatedRevenue { get; set; } = 0m;
         public Dictionary<int, decimal> AnnualRevenuesByYear { get; } = new();
@@ -161,35 +179,45 @@ public class HouseholdTaxServiceTests
         }
 
         public Task<HouseholdTaxSnapshot?> GetSnapshotAsync(int year, TaxPeriodType periodType, int periodNumber, Guid? branchId, CancellationToken cancellationToken = default) =>
-            Task.FromResult(SavedSnapshots.FirstOrDefault(s => s.Year == year && s.PeriodType == periodType && s.PeriodNumber == periodNumber && (branchId == null || s.BranchId == branchId)) ?? (ExistingSnapshot != null && ExistingSnapshot.PeriodNumber == periodNumber ? ExistingSnapshot : null));
+            Task.FromResult(SavedSnapshots.LastOrDefault(s => s.Year == year && s.PeriodType == periodType && s.PeriodNumber == periodNumber && (branchId == null || s.BranchId == branchId || s.BranchId == null) && s.Status == TaxSnapshotStatus.Finalized) ?? (ExistingSnapshot != null && ExistingSnapshot.PeriodNumber == periodNumber && ExistingSnapshot.Status == TaxSnapshotStatus.Finalized ? ExistingSnapshot : null));
 
         public Task<HouseholdTaxSnapshot?> GetSnapshotByIdAsync(Guid id, CancellationToken cancellationToken = default) =>
-
             Task.FromResult(SavedSnapshots.FirstOrDefault(s => s.Id == id) ?? ExistingSnapshot);
 
-        public Task<List<HouseholdTaxSnapshot>> GetSnapshotsAsync(int? year, Guid? branchId, CancellationToken cancellationToken = default) =>
+        public Task<HouseholdTaxSnapshot?> GetSnapshotForUpdateAsync(Guid id, CancellationToken cancellationToken = default) =>
+            GetSnapshotByIdAsync(id, cancellationToken);
 
+        public Task<List<HouseholdTaxSnapshot>> GetSnapshotsAsync(int? year, Guid? branchId, CancellationToken cancellationToken = default) =>
             Task.FromResult(SavedSnapshots);
 
+        public Task<HouseholdTaxpayerProfileDto> GetTaxpayerProfileAsync(Guid? branchId, CancellationToken cancellationToken = default) =>
+            Task.FromResult(TaxpayerProfile);
+
         public Task<HouseholdTaxSnapshot> AddSnapshotAsync(HouseholdTaxSnapshot snapshot, CancellationToken cancellationToken = default)
-
         {
-
             snapshot.Id = Guid.NewGuid();
-
             SavedSnapshots.Add(snapshot);
-
             ExistingSnapshot = snapshot;
-
             return Task.FromResult(snapshot);
+        }
 
+        public Task UpdateSnapshotAsync(HouseholdTaxSnapshot snapshot, CancellationToken cancellationToken = default)
+        {
+            var idx = SavedSnapshots.FindIndex(s => s.Id == snapshot.Id);
+            if (idx >= 0)
+            {
+                SavedSnapshots[idx] = snapshot;
+            }
+            if (ExistingSnapshot?.Id == snapshot.Id)
+            {
+                ExistingSnapshot = snapshot;
+            }
+            return Task.CompletedTask;
         }
 
         public decimal ReducedVatRevenue { get; set; } = 0m;
 
         public decimal StandardVatRevenue { get; set; } = 0m;
-
-        public Dictionary<int, HouseholdTaxYearSetting> YearSettings { get; } = new();
 
         public Task<(decimal ReducedVatRevenue, decimal StandardVatRevenue)> GetPeriodRevenueSplitAsync(
             DateTime fromDateUtc,
@@ -210,36 +238,26 @@ public class HouseholdTaxServiceTests
             return Task.FromResult((net, 0m));
         }
 
-        public Task<HouseholdTaxYearSetting?> GetYearSettingAsync(int year, CancellationToken cancellationToken = default)
+    }
 
+    private sealed class RecordingUnitOfWork : IUnitOfWork
+    {
+        public IsolationLevel? RequestedIsolationLevel { get; private set; }
+        public int TransactionExecutionCount { get; private set; }
+        public List<string>? CallOrder { get; init; }
+
+        public Task<int> SaveChangesAsync(CancellationToken cancellationToken = default) => Task.FromResult(0);
+
+        public Task<T> ExecuteInTransactionAsync<T>(
+            Func<CancellationToken, Task<T>> operation,
+            CancellationToken cancellationToken = default,
+            IsolationLevel isolationLevel = IsolationLevel.ReadCommitted)
         {
-
-            if (YearSettings.TryGetValue(year, out var direct))
-
-                return Task.FromResult<HouseholdTaxYearSetting?>(direct);
-
-            var locked = YearSettings.Values
-
-                .Where(s => s.Year <= year && s.LockedUntilYear >= year)
-
-                .OrderByDescending(s => s.Year)
-
-                .FirstOrDefault();
-
-            return Task.FromResult(locked);
-
+            TransactionExecutionCount++;
+            CallOrder?.Add("ExecuteInTransaction");
+            RequestedIsolationLevel = isolationLevel;
+            return operation(cancellationToken);
         }
-
-        public Task UpsertYearSettingAsync(HouseholdTaxYearSetting setting, CancellationToken cancellationToken = default)
-
-        {
-
-            YearSettings[setting.Year] = setting;
-
-            return Task.CompletedTask;
-
-        }
-
     }
 
     private readonly FakeHouseholdTaxRepository _fakeRepo = new();
@@ -250,8 +268,32 @@ public class HouseholdTaxServiceTests
 
     {
 
-        _service = new HouseholdTaxService(_fakeRepo);
+        _service = CreateService(_fakeRepo);
 
+    }
+
+    private static HouseholdTaxService CreateService(
+        IHouseholdTaxRepository repository,
+        IUnitOfWork? unitOfWork = null,
+        ITenantContext? tenantContext = null) =>
+        new(
+            repository,
+            new MT_GRMS.Application.Tax.Strategies.TaxCalculationStrategyFactory(new MT_GRMS.Application.Tax.Strategies.ITaxCalculationStrategy[]
+            {
+                new MT_GRMS.Application.Tax.Strategies.RevenuePercentageTaxStrategy(),
+                new MT_GRMS.Application.Tax.Strategies.DeclarationBasedTaxStrategy()
+            }),
+            null,
+            null,
+            tenantContext ?? new OwnerTenantContext(),
+            unitOfWork);
+
+    private static Task<HouseholdTaxSnapshotDto> FinalizeAsync(
+        HouseholdTaxService service,
+        CreateTaxSnapshotRequest request,
+        string actor)
+    {
+        return service.FinalizeTaxSnapshotAsync(request, actor, "owner-user-id");
     }
 
     [Fact]
@@ -362,13 +404,17 @@ public class HouseholdTaxServiceTests
         Assert.Equal(3_000_000m, result.QuarterlyVatAmount);
         Assert.Equal(12_000_000m, result.RetrospectiveVatAmount);
 
-        // TNCN CHỈ tính trên phần vượt 1 tỷ: (1.2 tỷ - 1.0 tỷ) - 0 = 200M * 0.5% = 1.000.000 VNĐ
+        // TNCN CHỈ tính trên phần vượt 1 tỷ: (1.2 tỷ - 1.0 tỷ) = 200M * 0.5% = 1.000.000 VNĐ
+        // Năm 2026 doanh thu <= 10 tỷ: giảm 30% TNCN theo NQ 43/2026 & NĐ 398/2026 (-300.000đ) -> còn 700.000 VNĐ
         Assert.Equal(0.5m, result.PitRate);
         Assert.Equal(200_000_000m, result.PitTaxableRevenue);
-        Assert.Equal(1_000_000m, result.PitAmount);
+        Assert.Equal(1_000_000m, result.PitBeforeReduction);
+        Assert.Equal(300_000m, result.PitReductionAmount);
+        Assert.True(result.IsPitReduced);
+        Assert.Equal(700_000m, result.PitAmount);
 
-        // Tổng thuế = 12M (GTGT thận trọng) + 1M (TNCN) = 13.000.000 VNĐ
-        Assert.Equal(13_000_000m, result.TotalTaxAmount);
+        // Tổng thuế = 12M (GTGT thận trọng) + 700k (TNCN sau giảm 30%) = 12.700.000 VNĐ
+        Assert.Equal(12_700_000m, result.TotalTaxAmount);
 
         Assert.Equal("S2a-HKD", result.BooksSummary.PrimaryBookCode);
 
@@ -380,7 +426,7 @@ public class HouseholdTaxServiceTests
 
     {
 
-        // Arrange: Phương pháp Kê khai theo mô hình lũy kế YTD (Nhóm 2 doanh thu 1.5B > 1B)
+        // Arrange: Phương pháp Kê khai quyết toán năm (Year) theo NĐ 68/2026 & giảm 30% TNCN theo NĐ 398/2026 (Nhóm 2 doanh thu 1.5B > 1B)
 
         _fakeRepo.AnnualAccumulatedRevenue = 1_500_000_000m;
 
@@ -400,9 +446,9 @@ public class HouseholdTaxServiceTests
 
             Year = 2026,
 
-            PeriodType = TaxPeriodType.Quarter,
+            PeriodType = TaxPeriodType.Year,
 
-            PeriodNumber = 2,
+            PeriodNumber = 1,
 
             CalculationMethod = TaxCalculationMethod.DeclarationBased,
 
@@ -414,19 +460,25 @@ public class HouseholdTaxServiceTests
 
         var result = await _service.GetTaxSummaryAsync(filter);
 
-        // Assert
+        // Assert: 200M * 15% = 30M; giảm 30% NĐ 398 (-9M) => 21M; hạn quyết toán 31/03/2027
 
         Assert.Equal(500_000_000m, result.TaxableRevenueInPeriod);
 
         Assert.Equal(1_300_000_000m, result.DeductibleExpensesInPeriod);
 
-        Assert.Equal(200_000_000m, result.TaxableIncomeYtd); // 1.5B - 1.3B = 200M
+        Assert.Equal(200_000_000m, result.TaxableIncomeYtd);
 
-        Assert.Equal(30_000_000m, result.TaxDueYtd); // 200M * 15% = 30M
+        Assert.Equal(30_000_000m, result.TaxDueYtdBeforeReduction);
 
-        Assert.Equal(30_000_000m, result.DeclarationPitAmount); // Phải nộp kỳ 2: 30M
+        Assert.Equal(9_000_000m, result.PitReductionYtd);
+
+        Assert.Equal(21_000_000m, result.TaxDueYtd);
+
+        Assert.Equal(21_000_000m, result.DeclarationPitAmount);
 
         Assert.Equal(0m, result.OverpaidTaxCarry);
+
+        Assert.Equal(new DateTime(2027, 3, 31), result.FilingDeadlineLocal.Date);
 
     }
 
@@ -436,141 +488,67 @@ public class HouseholdTaxServiceTests
 
     {
 
-        // Kịch bản đối chiếu 4 quý theo chuẩn phản biện (Doanh thu năm thuộc Nhóm 2 > 1 tỷ):
-
-        // Q1: DT YTD=1.1B, CP YTD=1.15B (Lỗ -50M) -> YTD Lỗ -50M -> Thuế Q1 = 0
-
-        // Q2: DT YTD=1.3B, CP YTD=1.25B (Lãi +100M) -> YTD Lãi +50M -> Thuế Q2 = 50M * 15% = 7.5M
-
-        // Q3: DT YTD=1.4B, CP YTD=1.37B (Lỗ -20M) -> YTD Lãi +30M (Thuế YTD=4.5M, đã nộp 7.5M) -> Thuế Q3 = 0, nộp thừa 3M
-
-        // Q4: DT YTD=1.6B, CP YTD=1.47B (Lãi +100M) -> YTD Lãi +130M (Thuế YTD=19.5M, đã nộp 7.5M) -> Thuế Q4 = 12M
-
-        // Tổng thuế 4 quý = 0 + 7.5 + 0 + 12 = 19.5M (khớp đúng 130M * 15%)
-
-        // --- Quý 1 ---
+        // Kịch bản đối chiếu 4 quý tạm nộp (Khoản 2 Điều 10 NĐ 68) + Quyết toán năm (15% lợi nhuận, giảm 30% NĐ 398):
+        // Q1: DT YTD=1.1B -> vượt 100M -> tạm nộp = 100M * 0.5% * 70% = 350k
+        // Q2: DT YTD=1.3B -> vượt 300M -> YTD tạm nộp = 1.05M -> Q2 nộp thêm 700k
+        // Q3: DT YTD=1.4B -> vượt 400M -> YTD tạm nộp = 1.4M -> Q3 nộp thêm 350k
+        // Q4: DT YTD=1.6B -> vượt 600M -> YTD tạm nộp = 2.1M -> Q4 nộp thêm 700k (Tổng 4 quý = 2.1M)
+        // Quyết toán năm: DT 1.6B - CP 1.47B = Lãi 130M -> 130M * 15% * 70% = 13.65M -> Nộp bổ sung 13.65M - 2.1M = 11.55M
 
         _fakeRepo.AnnualAccumulatedRevenue = 1_100_000_000m;
-
         _fakeRepo.DeductibleExpenses = 1_150_000_000m;
-
         var q1 = await _service.GetTaxSummaryAsync(new HouseholdTaxFilterDto
-
         {
-
-            Year = 2026,
-
-            PeriodType = TaxPeriodType.Quarter,
-
-            PeriodNumber = 1,
-
-            CalculationMethod = TaxCalculationMethod.DeclarationBased,
-
-            PriorDeclaredPitTaxOverride = 0m
-
+            Year = 2026, PeriodType = TaxPeriodType.Quarter, PeriodNumber = 1,
+            CalculationMethod = TaxCalculationMethod.DeclarationBased, PriorDeclaredPitTaxOverride = 0m
         });
-
+        Assert.True(q1.IsProvisionalPitPeriod);
         Assert.Equal(0m, q1.TaxableIncomeYtd);
-
-        Assert.Equal(0m, q1.DeclarationPitAmount);
-
-        Assert.Equal(0m, q1.OverpaidTaxCarry);
-
-        // --- Quý 2 ---
+        Assert.Equal(350_000m, q1.PitAmount);
 
         _fakeRepo.AnnualAccumulatedRevenue = 1_300_000_000m;
-
         _fakeRepo.DeductibleExpenses = 1_250_000_000m;
-
         var q2 = await _service.GetTaxSummaryAsync(new HouseholdTaxFilterDto
-
         {
-
-            Year = 2026,
-
-            PeriodType = TaxPeriodType.Quarter,
-
-            PeriodNumber = 2,
-
-            CalculationMethod = TaxCalculationMethod.DeclarationBased,
-
-            PriorDeclaredPitTaxOverride = 0m // Q1 nộp 0
-
+            Year = 2026, PeriodType = TaxPeriodType.Quarter, PeriodNumber = 2,
+            CalculationMethod = TaxCalculationMethod.DeclarationBased, PriorDeclaredPitTaxOverride = q1.PitAmount
         });
-
-        Assert.Equal(50_000_000m, q2.TaxableIncomeYtd); // YTD = 1.3B - 1.25B = 50M
-
-        Assert.Equal(7_500_000m, q2.TaxDueYtd); // 50M * 15% = 7.5M
-
-        Assert.Equal(7_500_000m, q2.DeclarationPitAmount); // Q2 phải nộp = 7.5M
-
-        Assert.Equal(0m, q2.OverpaidTaxCarry);
-
-        // --- Quý 3 ---
+        Assert.Equal(50_000_000m, q2.TaxableIncomeYtd);
+        Assert.Equal(700_000m, q2.PitAmount);
 
         _fakeRepo.AnnualAccumulatedRevenue = 1_400_000_000m;
-
         _fakeRepo.DeductibleExpenses = 1_370_000_000m;
-
         var q3 = await _service.GetTaxSummaryAsync(new HouseholdTaxFilterDto
-
         {
-
-            Year = 2026,
-
-            PeriodType = TaxPeriodType.Quarter,
-
-            PeriodNumber = 3,
-
-            CalculationMethod = TaxCalculationMethod.DeclarationBased,
-
-            PriorDeclaredPitTaxOverride = 7_500_000m // Đã nộp Q1(0) + Q2(7.5M)
-
+            Year = 2026, PeriodType = TaxPeriodType.Quarter, PeriodNumber = 3,
+            CalculationMethod = TaxCalculationMethod.DeclarationBased, PriorDeclaredPitTaxOverride = q1.PitAmount + q2.PitAmount
         });
-
-        Assert.Equal(30_000_000m, q3.TaxableIncomeYtd); // YTD = 1.4B - 1.37B = 30M
-
-        Assert.Equal(4_500_000m, q3.TaxDueYtd); // 30M * 15% = 4.5M
-
-        Assert.Equal(0m, q3.DeclarationPitAmount); // Q3 phải nộp = 0 (vì đã nộp 7.5M > 4.5M)
-
-        Assert.Equal(3_000_000m, q3.OverpaidTaxCarry); // Nộp thừa 3.0M chuyển sang kỳ sau
-
-        // --- Quý 4 ---
+        Assert.Equal(30_000_000m, q3.TaxableIncomeYtd);
+        Assert.Equal(350_000m, q3.PitAmount);
 
         _fakeRepo.AnnualAccumulatedRevenue = 1_600_000_000m;
-
         _fakeRepo.DeductibleExpenses = 1_470_000_000m;
-
         var q4 = await _service.GetTaxSummaryAsync(new HouseholdTaxFilterDto
-
         {
-
-            Year = 2026,
-
-            PeriodType = TaxPeriodType.Quarter,
-
-            PeriodNumber = 4,
-
-            CalculationMethod = TaxCalculationMethod.DeclarationBased,
-
-            PriorDeclaredPitTaxOverride = 7_500_000m // Đã nộp Q1(0) + Q2(7.5M) + Q3(0)
-
+            Year = 2026, PeriodType = TaxPeriodType.Quarter, PeriodNumber = 4,
+            CalculationMethod = TaxCalculationMethod.DeclarationBased, PriorDeclaredPitTaxOverride = q1.PitAmount + q2.PitAmount + q3.PitAmount
         });
+        Assert.Equal(130_000_000m, q4.TaxableIncomeYtd);
+        Assert.Equal(700_000m, q4.PitAmount);
 
-        Assert.Equal(130_000_000m, q4.TaxableIncomeYtd); // YTD cả năm = 1.6B - 1.47B = 130M
+        var totalProvisional = q1.PitAmount + q2.PitAmount + q3.PitAmount + q4.PitAmount;
+        Assert.Equal(2_100_000m, totalProvisional);
 
-        Assert.Equal(19_500_000m, q4.TaxDueYtd); // Cả năm = 130M * 15% = 19.5M
-
-        Assert.Equal(12_000_000m, q4.DeclarationPitAmount); // Q4 phải nộp = 19.5M - 7.5M = 12M
-
-        Assert.Equal(0m, q4.OverpaidTaxCarry);
-
-        // Tổng số thuế TNCN tạm nộp 4 quý khớp 100% nghĩa vụ thuế cả năm:
-
-        var totalTaxPaid = q1.DeclarationPitAmount + q2.DeclarationPitAmount + q3.DeclarationPitAmount + q4.DeclarationPitAmount;
-
-        Assert.Equal(19_500_000m, totalTaxPaid);
+        // Quyết toán năm 2026: 130M * 15% * 70% = 13.65M -> Nộp thêm = 11.55M
+        var annualSettlement = await _service.GetTaxSummaryAsync(new HouseholdTaxFilterDto
+        {
+            Year = 2026, PeriodType = TaxPeriodType.Year, PeriodNumber = 1,
+            CalculationMethod = TaxCalculationMethod.DeclarationBased, PriorDeclaredPitTaxOverride = totalProvisional
+        });
+        Assert.False(annualSettlement.IsProvisionalPitPeriod);
+        Assert.Equal(13_650_000m, annualSettlement.TaxDueYtd);
+        Assert.Equal(11_550_000m, annualSettlement.PitAmount);
+        Assert.Equal(13_650_000m, totalProvisional + annualSettlement.PitAmount);
 
     }
 
@@ -580,7 +558,7 @@ public class HouseholdTaxServiceTests
 
     {
 
-        // Kịch bản: 2 quý liên tiếp bị lỗ (Doanh thu YTD 1.15B, Chi phí YTD 1.22B -> YTD lỗ -70M)
+        // Kịch bản quyết toán năm bị lỗ (Doanh thu YTD 1.15B, Chi phí YTD 1.22B -> YTD lỗ -70M)
 
         _fakeRepo.AnnualAccumulatedRevenue = 1_150_000_000m;
 
@@ -592,13 +570,13 @@ public class HouseholdTaxServiceTests
 
             Year = 2026,
 
-            PeriodType = TaxPeriodType.Quarter,
+            PeriodType = TaxPeriodType.Year,
 
-            PeriodNumber = 2,
+            PeriodNumber = 1,
 
             CalculationMethod = TaxCalculationMethod.DeclarationBased,
 
-            PriorDeclaredPitTaxOverride = 0m
+            PriorDeclaredPitTaxOverride = 525_000m // Đã tạm nộp quý trước
 
         };
 
@@ -610,7 +588,7 @@ public class HouseholdTaxServiceTests
 
         Assert.Equal(0m, result.DeclarationPitAmount);
 
-        Assert.Equal(0m, result.OverpaidTaxCarry);
+        Assert.Equal(525_000m, result.OverpaidTaxCarry); // Hoàn / bù trừ theo Điều 12 NĐ 68
 
     }
 
@@ -620,11 +598,11 @@ public class HouseholdTaxServiceTests
 
     {
 
-        // Kịch bản: Đang nộp thừa 5M ở quý trước, quý này lãi nhẹ khiến thuế YTD tăng lên 4M -> vẫn nộp 0, nộp thừa còn 1M
+        // Kịch bản quyết toán năm: Đã tạm nộp 5M, lãi YTD = 26.666.667đ -> 15% = 4M, giảm 30% NĐ 398 = 2.8M -> nộp thêm 0, nộp thừa 2.2M
 
         _fakeRepo.AnnualAccumulatedRevenue = 1_400_000_000m;
 
-        _fakeRepo.DeductibleExpenses = 1_373_333_333m; // Lãi YTD ~ 26.666.667đ * 15% = 4.000.000đ
+        _fakeRepo.DeductibleExpenses = 1_373_333_333m; // Lãi YTD ~ 26.666.667đ * 15% = 4.000.000đ -> sau giảm 30% = 2.800.000đ
 
         var filter = new HouseholdTaxFilterDto
 
@@ -632,23 +610,25 @@ public class HouseholdTaxServiceTests
 
             Year = 2026,
 
-            PeriodType = TaxPeriodType.Quarter,
+            PeriodType = TaxPeriodType.Year,
 
-            PeriodNumber = 3,
+            PeriodNumber = 1,
 
             CalculationMethod = TaxCalculationMethod.DeclarationBased,
 
-            PriorDeclaredPitTaxOverride = 5_000_000m // Đã nộp trước 5M
+            PriorDeclaredPitTaxOverride = 5_000_000m // Đã tạm nộp 5M
 
         };
 
         var result = await _service.GetTaxSummaryAsync(filter);
 
-        Assert.Equal(4_000_000m, result.TaxDueYtd);
+        Assert.Equal(4_000_000m, result.TaxDueYtdBeforeReduction);
+
+        Assert.Equal(2_800_000m, result.TaxDueYtd);
 
         Assert.Equal(0m, result.DeclarationPitAmount); // Không phải nộp thêm
 
-        Assert.Equal(1_000_000m, result.OverpaidTaxCarry); // Nộp thừa còn lại: 5M - 4M = 1M
+        Assert.Equal(2_200_000m, result.OverpaidTaxCarry); // Nộp thừa còn lại: 5M - 2.8M = 2.2M
 
     }
 
@@ -690,10 +670,127 @@ public class HouseholdTaxServiceTests
 
         var ex = await Assert.ThrowsAsync<BusinessException>(() =>
 
-            _service.FinalizeTaxSnapshotAsync(request, "accountant-user"));
+            FinalizeAsync(_service, request, "accountant-user"));
 
         Assert.Equal("TAX_PERIOD_LOCKED", ex.ErrorCode);
 
+    }
+
+    [Fact]
+    public async Task FinalizeTaxSnapshot_WhenAllowSupersedeWithoutReason_ShouldThrowBusinessException()
+    {
+        // Arrange: Đã tồn tại snapshot nhưng yêu cầu supersede không cung cấp lý do
+        _fakeRepo.ExistingSnapshot = new HouseholdTaxSnapshot
+        {
+            Id = Guid.NewGuid(),
+            Year = 2026,
+            PeriodType = TaxPeriodType.Quarter,
+            PeriodNumber = 1,
+            Status = TaxSnapshotStatus.Finalized,
+            RevisionNumber = 0
+        };
+
+        var request = new CreateTaxSnapshotRequest
+        {
+            Year = 2026,
+            PeriodType = TaxPeriodType.Quarter,
+            PeriodNumber = 1,
+            AllowSupersedeExisting = true,
+            RectificationReason = "" // Rỗng
+        };
+
+        // Act & Assert
+        var ex = await Assert.ThrowsAsync<BusinessException>(() =>
+            FinalizeAsync(_service, request, "store-owner"));
+
+        Assert.Equal("RECTIFICATION_REASON_REQUIRED", ex.ErrorCode);
+    }
+
+    [Fact]
+    public async Task FinalizeTaxSnapshot_WhenAllowSupersedeWithValidReason_ShouldSupersedeAndIncrementRevision()
+    {
+        // Arrange: Snapshot ban đầu (Revision 0)
+        var initialSnapshotId = Guid.NewGuid();
+        var initialSnapshot = new HouseholdTaxSnapshot
+        {
+            Id = initialSnapshotId,
+            Year = 2026,
+            PeriodType = TaxPeriodType.Quarter,
+            PeriodNumber = 1,
+            Status = TaxSnapshotStatus.Finalized,
+            RevisionNumber = 0
+        };
+        _fakeRepo.SavedSnapshots.Add(initialSnapshot);
+        _fakeRepo.ExistingSnapshot = initialSnapshot;
+
+        var request = new CreateTaxSnapshotRequest
+        {
+            Year = 2026,
+            PeriodType = TaxPeriodType.Quarter,
+            PeriodNumber = 1,
+            AllowSupersedeExisting = true,
+            RectificationReason = "BBĐC-01/2026: Điều chỉnh bổ sung 2 hóa đơn đầu vào bỏ sót"
+        };
+
+        // Act
+        var result = await FinalizeAsync(_service, request, "store-owner");
+
+        // Assert
+        Assert.NotNull(result);
+        Assert.Equal(TaxSnapshotStatus.Finalized, result.Status);
+        Assert.Equal(1, result.RevisionNumber);
+        Assert.Equal(initialSnapshotId, result.SupersededSnapshotId);
+        Assert.Equal("BBĐC-01/2026: Điều chỉnh bổ sung 2 hóa đơn đầu vào bỏ sót", result.RectificationReason);
+        Assert.True(result.IsIntegrityValid);
+
+        // Snapshot cũ phải được cập nhật sang Superseded
+        Assert.Equal(TaxSnapshotStatus.Superseded, initialSnapshot.Status);
+    }
+
+    [Fact]
+    public async Task FinalizeTaxSnapshot_WhenSupersededTwice_ShouldIncrementRevisionToTwoAndLinkPrevious()
+    {
+        // Arrange: Tạo snapshot gốc (Rev 0)
+        var rev0 = new HouseholdTaxSnapshot
+        {
+            Id = Guid.NewGuid(),
+            Year = 2026,
+            PeriodType = TaxPeriodType.Quarter,
+            PeriodNumber = 1,
+            Status = TaxSnapshotStatus.Finalized,
+            RevisionNumber = 0
+        };
+        _fakeRepo.SavedSnapshots.Add(rev0);
+        _fakeRepo.ExistingSnapshot = rev0;
+
+        // Lần 1: Supersede Rev 0 -> Rev 1
+        var req1 = new CreateTaxSnapshotRequest
+        {
+            Year = 2026,
+            PeriodType = TaxPeriodType.Quarter,
+            PeriodNumber = 1,
+            AllowSupersedeExisting = true,
+            RectificationReason = "Lý do lần 1"
+        };
+        var res1 = await FinalizeAsync(_service, req1, "owner-01");
+        Assert.Equal(1, res1.RevisionNumber);
+
+        // Lần 2: Supersede Rev 1 -> Rev 2
+        var req2 = new CreateTaxSnapshotRequest
+        {
+            Year = 2026,
+            PeriodType = TaxPeriodType.Quarter,
+            PeriodNumber = 1,
+            AllowSupersedeExisting = true,
+            RectificationReason = "Lý do lần 2: Điều chỉnh tiếp lần hai"
+        };
+        var res2 = await FinalizeAsync(_service, req2, "owner-01");
+
+        // Assert: Rev 2 nối với Id của Rev 1
+        Assert.Equal(2, res2.RevisionNumber);
+        Assert.Equal(res1.Id, res2.SupersededSnapshotId);
+        Assert.Equal(TaxSnapshotStatus.Finalized, res2.Status);
+        Assert.Equal(TaxSnapshotStatus.Superseded, _fakeRepo.SavedSnapshots.First(s => s.Id == res1.Id).Status);
     }
 
     [Fact]
@@ -722,7 +819,7 @@ public class HouseholdTaxServiceTests
 
         var ex = await Assert.ThrowsAsync<BusinessException>(() =>
 
-            _service.FinalizeTaxSnapshotAsync(request, "accountant-user"));
+            FinalizeAsync(_service, request, "accountant-user"));
 
         Assert.Equal("PRIOR_PERIOD_NOT_FINALIZED", ex.ErrorCode);
 
@@ -772,9 +869,11 @@ public class HouseholdTaxServiceTests
 
         Assert.Equal(0.5m, result.PitRate);
 
-        Assert.Equal(2_500_000m, result.PitAmount); // 500M * 0.5% = 2.500.000 VNĐ
+        Assert.Equal(2_500_000m, result.PitBeforeReduction); // 500M * 0.5% = 2.500.000 VNĐ
+        Assert.Equal(750_000m, result.PitReductionAmount); // Giảm 30% NQ 43/2026 & NĐ 398/2026
+        Assert.Equal(1_750_000m, result.PitAmount); // Sau giảm 30% = 1.750.000 VNĐ
 
-        Assert.Equal(6_500_000m, result.TotalTaxAmount);
+        Assert.Equal(5_750_000m, result.TotalTaxAmount);
 
     }
 
@@ -880,11 +979,11 @@ public class HouseholdTaxServiceTests
 
     {
 
-        // Arrange: Doanh thu năm đạt 3.500.000.000 VNĐ (> 3 tỷ)
+        // Arrange: Doanh thu năm đạt 3.500.000.000 VNĐ (> 3 tỷ, kỳ trước đã > 3 tỷ) — Quyết toán năm Nhóm 3 (17% lợi nhuận, giảm 30% NĐ 398)
 
         _fakeRepo.AnnualAccumulatedRevenue = 3_500_000_000m;
 
-        _fakeRepo.PriorPeriodsAccumulatedRevenue = 2_800_000_000m;
+        _fakeRepo.PriorPeriodsAccumulatedRevenue = 3_100_000_000m;
 
         _fakeRepo.GrossRevenue = 700_000_000m;
 
@@ -900,9 +999,9 @@ public class HouseholdTaxServiceTests
 
             Year = 2026,
 
-            PeriodType = TaxPeriodType.Quarter,
+            PeriodType = TaxPeriodType.Year,
 
-            PeriodNumber = 4,
+            PeriodNumber = 1,
 
             CalculationMethod = TaxCalculationMethod.RevenuePercentage // Dù người dùng chọn Tỷ lệ
 
@@ -912,7 +1011,7 @@ public class HouseholdTaxServiceTests
 
         var result = await _service.GetTaxSummaryAsync(filter);
 
-        // Assert: Tự động chuyển sang Nhóm 3 bắt buộc tính theo Thu nhập tính thuế (thuế suất 17%)
+        // Assert: Tự động chuyển sang Nhóm 3 bắt buộc tính theo Thu nhập tính thuế (17%, giảm 30% NĐ 398 vì <= 10 tỷ)
 
         Assert.Equal(HouseholdTaxGroup.Group3_3BTo50B, result.HouseholdGroup);
 
@@ -920,13 +1019,15 @@ public class HouseholdTaxServiceTests
 
         Assert.Equal(7_000_000m, result.VatAmount); // 700M * 1% = 7M
 
-        // YTD = 3.5B - 500M = 3.0B
+        // YTD = 3.5B - 500M = 3.0B; 3.0B * 17% = 510M; giảm 30% NĐ 398 (-153M) = 357M
 
         Assert.Equal(3_000_000_000m, result.TaxableIncomeYtd);
 
-        Assert.Equal(17.0m, result.PitRate); // Thuế suất Nhóm 3: 17%
+        Assert.Equal(17.0m, result.PitRate); // Thuế suất quyết toán Nhóm 3: 17%
 
-        Assert.Equal(510_000_000m, result.DeclarationPitAmount); // 3.0B * 17% = 510M
+        Assert.Equal(510_000_000m, result.TaxDueYtdBeforeReduction);
+
+        Assert.Equal(357_000_000m, result.DeclarationPitAmount);
 
         Assert.Equal("Bộ 5 sổ: S2b, S2c, S2d, S2e, S3a-HKD", result.BooksSummary.PrimaryBookCode);
 
@@ -1042,6 +1143,42 @@ public class HouseholdTaxServiceTests
 
     [Fact]
 
+    public async Task FinalizeTaxSnapshot_UsesSerializableTransaction_WhenUnitOfWorkIsAvailable()
+
+    {
+
+        var unitOfWork = new RecordingUnitOfWork();
+
+        var service = CreateService(_fakeRepo, unitOfWork);
+
+        var request = new CreateTaxSnapshotRequest
+
+        {
+
+            Year = 2026,
+
+            PeriodType = TaxPeriodType.Quarter,
+
+            PeriodNumber = 1
+
+        };
+
+
+
+        var result = await FinalizeAsync(service, request, "store_owner");
+
+
+
+        Assert.Equal(IsolationLevel.Serializable, unitOfWork.RequestedIsolationLevel);
+
+        Assert.Equal(2026, result.Year);
+
+        Assert.Single(_fakeRepo.SavedSnapshots);
+
+    }
+
+    [Fact]
+
     public async Task FinalizeTaxSnapshot_WhenCogsEstimatedWithoutConfirmation_ThrowsBusinessException()
 
     {
@@ -1072,7 +1209,7 @@ public class HouseholdTaxServiceTests
 
         var ex = await Assert.ThrowsAsync<BusinessException>(() =>
 
-            _service.FinalizeTaxSnapshotAsync(request, "admin_user"));
+            FinalizeAsync(_service, request, "admin_user"));
 
         Assert.Equal("ESTIMATED_COGS_CONFIRMATION_REQUIRED", ex.ErrorCode);
 
@@ -1110,7 +1247,7 @@ public class HouseholdTaxServiceTests
 
         };
 
-        var result = await _service.FinalizeTaxSnapshotAsync(request, "store_owner_nguyen");
+        var result = await FinalizeAsync(_service, request, "store_owner_nguyen");
 
         Assert.NotNull(result);
 
@@ -1123,6 +1260,9 @@ public class HouseholdTaxServiceTests
         Assert.NotNull(savedSnapshot);
 
         Assert.Contains("ownerConfirmation", savedSnapshot.BookDataJson);
+
+        Assert.Contains("ExemptionThreshold", savedSnapshot.TaxPolicyJson);
+        Assert.Equal(savedSnapshot.TaxPolicyJson, result.TaxPolicyJson);
 
         Assert.Contains("store_owner_nguyen", savedSnapshot.BookDataJson);
 
@@ -1172,6 +1312,26 @@ public class HouseholdTaxServiceTests
 
         Assert.False(sigService.VerifySignature(snapshot));
 
+    }
+
+    [Fact]
+    public void TaxSnapshotSignatureService_WhenTaxPolicyJsonTampered_VerificationFails()
+    {
+        var signatureService = new TaxSnapshotSignatureService();
+        var snapshot = new HouseholdTaxSnapshot
+        {
+            Year = 2026,
+            PeriodType = TaxPeriodType.Quarter,
+            PeriodNumber = 1,
+            TaxPolicyJson = "{\"version\":\"2026\"}",
+            FinalizedAtUtc = DateTime.UtcNow,
+            FinalizedBy = "owner"
+        };
+        snapshot.AuditSignatureHash = signatureService.ComputeSignature(snapshot);
+        Assert.True(signatureService.VerifySignature(snapshot));
+
+        snapshot.TaxPolicyJson = "{\"version\":\"tampered\"}";
+        Assert.False(signatureService.VerifySignature(snapshot));
     }
 
     [Fact]
@@ -1252,9 +1412,9 @@ public class HouseholdTaxServiceTests
 
             Year = 2026,
 
-            PeriodType = TaxPeriodType.Quarter,
+            PeriodType = TaxPeriodType.Year,
 
-            PeriodNumber = 3,
+            PeriodNumber = 1,
 
             Tier2Method = "PROFIT_15"
 
@@ -1270,11 +1430,12 @@ public class HouseholdTaxServiceTests
 
         Assert.Equal(TaxCalculationMethod.DeclarationBased, summary.CalculationMethod);
 
-        // Mô hình YTD Kê khai: Thu nhập tính thuế lũy kế = 1.500tr (YTD Rev) - 250tr (YTD Exp: 200tr COGS + 50tr OPEX) = 1.250.000.000đ
+        // Mô hình quyết toán năm Kê khai: Thu nhập tính thuế lũy kế = 1.500tr - 250tr = 1.250.000.000đ
+        // Thuế TNCN 15% = 187.500.000đ -> Giảm 30% NĐ 398 (-56.250.000đ) = 131.250.000đ
 
-        // Thuế TNCN (15% theo PROFIT_15) = 1.250tr * 15% = 187.500.000đ
+        Assert.Equal(187_500_000m, summary.PitBeforeReduction);
 
-        Assert.Equal(187_500_000m, summary.PitAmount);
+        Assert.Equal(131_250_000m, summary.PitAmount);
 
         Assert.Equal(15.0m, summary.PitRate);
 
@@ -1310,68 +1471,6 @@ public class HouseholdTaxServiceTests
     }
 
     [Fact]
-    public async Task GetTaxSummary_WhenLockedFromPriorYear_ShouldEnforceDeclarationMethod()
-    {
-        // Arrange: Năm trước (2026) đã khóa bắt buộc kê khai cho 2027-2028
-        await _fakeRepo.UpsertYearSettingAsync(new HouseholdTaxYearSetting
-        {
-            Year = 2027,
-            PitMethod = TaxCalculationMethod.DeclarationBased,
-            LockedUntilYear = 2028,
-            LockReason = "REVENUE_EXCEEDED_3B"
-        });
-
-        _fakeRepo.AnnualAccumulatedRevenue = 400_000_000m; // Doanh thu mới đầu năm
-        _fakeRepo.GrossRevenue = 400_000_000m;
-        _fakeRepo.CogsAmount = 250_000_000m;
-
-        var filter = new HouseholdTaxFilterDto
-        {
-            Year = 2027,
-            PeriodType = TaxPeriodType.Quarter,
-            PeriodNumber = 1,
-            CalculationMethod = TaxCalculationMethod.RevenuePercentage // Người dùng cố chọn % nhưng bị khóa
-        };
-
-        // Act
-        var result = await _service.GetTaxSummaryAsync(filter);
-
-        // Assert: Bắt buộc dùng phương pháp kê khai theo khóa
-        Assert.Equal(TaxCalculationMethod.DeclarationBased, result.CalculationMethod);
-    }
-
-    [Fact]
-    public async Task FinalizeTaxSnapshot_WhenCrossed3BMidYear_ShouldLockDeclarationMethodForNextTwoYears()
-    {
-        // Arrange: Chốt kỳ 1 trước để thỏa mãn tính tuần tự
-        _fakeRepo.SavedSnapshots.Add(new HouseholdTaxSnapshot { Year = 2026, PeriodType = TaxPeriodType.Quarter, PeriodNumber = 1 });
-
-        _fakeRepo.AnnualAccumulatedRevenue = 3_200_000_000m;
-        _fakeRepo.PriorPeriodsAccumulatedRevenue = 2_100_000_000m; // Vừa vượt 3 tỷ giữa năm (tại Q2)
-        _fakeRepo.GrossRevenue = 1_100_000_000m;
-
-        var request = new CreateTaxSnapshotRequest
-        {
-            Year = 2026,
-            PeriodType = TaxPeriodType.Quarter,
-            PeriodNumber = 2,
-            CalculationMethod = TaxCalculationMethod.RevenuePercentage
-        };
-
-        // Act
-        var snapshotDto = await _service.FinalizeTaxSnapshotAsync(request, "owner-01");
-
-        // Assert: Phương pháp snapshot kỳ hiện tại vẫn là tỷ lệ %
-        Assert.Equal(TaxCalculationMethod.RevenuePercentage, snapshotDto.CalculationMethod);
-
-        // Kiểm tra setting năm sau (2027) đã được khóa tự động ổn định 2 năm (2027-2028)
-        var nextYearSetting = await _fakeRepo.GetYearSettingAsync(2027);
-        Assert.NotNull(nextYearSetting);
-        Assert.Equal(TaxCalculationMethod.DeclarationBased, nextYearSetting.PitMethod);
-        Assert.Equal(2028, nextYearSetting.LockedUntilYear);
-        Assert.Equal("REVENUE_EXCEEDED_3B", nextYearSetting.LockReason);
-    }
-    [Fact]
     public async Task GetTaxSummary_ThresholdBoundaryExact3Billion_ShouldNotBeExceeding3B()
     {
         // Arrange: Doanh thu đúng tròn 3 tỷ VNĐ (biên)
@@ -1394,56 +1493,6 @@ public class HouseholdTaxServiceTests
         Assert.False(result.IsExceeding3BThreshold);
         Assert.False(result.Is3BCrossedMidYear);
         Assert.Equal(TaxCalculationMethod.RevenuePercentage, result.CalculationMethod);
-    }
-
-    [Fact]
-    public async Task GetTaxSummary_Year2028_InheritsLockFrom2027Setting()
-    {
-        // Arrange: Năm 2027 đã khóa kê khai ổn định 2 năm (2027-2028)
-        _fakeRepo.YearSettings[2027] = new HouseholdTaxYearSetting
-        {
-            Year = 2027,
-            PitMethod = TaxCalculationMethod.DeclarationBased,
-            LockedUntilYear = 2028,
-            LockReason = "REVENUE_EXCEEDED_3B"
-        };
-
-        var filter = new HouseholdTaxFilterDto
-        {
-            Year = 2028,
-            PeriodType = TaxPeriodType.Quarter,
-            PeriodNumber = 1,
-            CalculationMethod = TaxCalculationMethod.RevenuePercentage // User yêu cầu tỷ lệ %
-        };
-
-        // Act
-        var result = await _service.GetTaxSummaryAsync(filter);
-
-        // Assert: Năm 2028 vẫn bị khóa kê khai do thừa kế khóa 2 năm 2027-2028
-        Assert.Equal(TaxCalculationMethod.DeclarationBased, result.CalculationMethod);
-    }
-
-    [Fact]
-    public async Task GetTaxSummary_WhenPriorYearExceeded3B_WithoutPriorFinalize_ShouldFallbackToDeclaration()
-    {
-        // Arrange: Chưa có bản ghi khóa nào trong YearSettings, nhưng năm 2025 doanh thu đã là 3.5 tỷ
-        _fakeRepo.PriorYearAccumulatedRevenue = 3_500_000_000m;
-        _fakeRepo.AnnualAccumulatedRevenue = 500_000_000m;
-
-        var filter = new HouseholdTaxFilterDto
-        {
-            Year = 2026,
-            PeriodType = TaxPeriodType.Quarter,
-            PeriodNumber = 1,
-            CalculationMethod = TaxCalculationMethod.RevenuePercentage
-        };
-
-        // Act
-        var result = await _service.GetTaxSummaryAsync(filter);
-
-        // Assert: Tự động suy ra năm nay phải Kê khai theo NĐ 68
-        Assert.Equal(TaxCalculationMethod.DeclarationBased, result.CalculationMethod);
-        Assert.Equal(2026, result.DeclarationMethodStartYear);
     }
 
     [Fact]
@@ -1499,59 +1548,6 @@ public class HouseholdTaxServiceTests
         // Assert: An toàn tuyệt đối, thuế = 0
         Assert.Equal(0m, result.TaxableRevenueInPeriod);
         Assert.Equal(0m, result.TotalTaxAmount);
-    }
-
-    [Fact]
-    public async Task FinalizeTaxSnapshot_WhenGroup2VoluntaryDeclaration_ShouldLockTwoYears()
-    {
-        // Arrange: Hộ Nhóm 2 (1-3 tỷ) tự nguyện chọn Kê khai
-        _fakeRepo.AnnualAccumulatedRevenue = 1_800_000_000m;
-        _fakeRepo.PriorPeriodsAccumulatedRevenue = 0m;
-        _fakeRepo.GrossRevenue = 1_800_000_000m;
-
-        var request = new CreateTaxSnapshotRequest
-        {
-            Year = 2026,
-            PeriodType = TaxPeriodType.Quarter,
-            PeriodNumber = 1,
-            CalculationMethod = TaxCalculationMethod.DeclarationBased
-        };
-
-        // Act
-        var snapshotDto = await _service.FinalizeTaxSnapshotAsync(request, "owner-01");
-
-        // Assert: Năm 2026 được khóa ổn định 2 năm (2026-2027) theo NĐ 68
-        var currentSetting = await _fakeRepo.GetYearSettingAsync(2026);
-        Assert.NotNull(currentSetting);
-        Assert.Equal(TaxCalculationMethod.DeclarationBased, currentSetting.PitMethod);
-        Assert.Equal(2027, currentSetting.LockedUntilYear);
-        Assert.Equal("VOLUNTARY_DECLARATION_GROUP2", currentSetting.LockReason);
-    }
-    [Fact]
-    public async Task GetTaxSummary_FallbackTwoYears_WhenYearMinus2Exceeded3B_YearMinus1Dropped_ShouldStillBeDeclarationAndStartAtYearMinus1()
-    {
-        // Arrange: Năm 2026 vượt 3.5 tỷ nhưng chủ hộ chưa từng bấm chốt kỳ.
-        // Năm 2027 doanh thu rớt xuống 2.2 tỷ (chưa chốt).
-        // Sang năm 2028 (năm thứ 2 của chu kỳ 2 năm): vẫn phải bắt buộc Kê khai, startYear = 2027!
-        _fakeRepo.AnnualRevenuesByYear[2026] = 3_500_000_000m;
-        _fakeRepo.AnnualRevenuesByYear[2027] = 2_200_000_000m;
-        _fakeRepo.AnnualAccumulatedRevenue = 500_000_000m; // Đầu năm 2028 mới 500tr
-        _fakeRepo.PriorPeriodsAccumulatedRevenue = 0m;
-        _fakeRepo.GrossRevenue = 500_000_000m;
-
-        var filter = new HouseholdTaxFilterDto
-        {
-            Year = 2028,
-            PeriodType = TaxPeriodType.Quarter,
-            PeriodNumber = 1
-        };
-
-        // Act
-        var result = await _service.GetTaxSummaryAsync(filter);
-
-        // Assert: Thừa kế bắt buộc Kê khai từ chu kỳ 2027-2028, startYear là 2027
-        Assert.Equal(TaxCalculationMethod.DeclarationBased, result.CalculationMethod);
-        Assert.Equal(2027, result.DeclarationMethodStartYear);
     }
 
     [Fact]
@@ -1681,37 +1677,6 @@ public class HouseholdTaxServiceTests
     }
 
     [Fact]
-    public async Task GetTaxSummary_WhenLockedDeclaration_ButRevenueUnder1B_ShouldStillBeExempt()
-    {
-        // Arrange: Hộ bị khóa Kê khai (2027-2028), sang 2028 doanh thu rớt xuống 800 triệu (<= 1 tỷ)
-        _fakeRepo.YearSettings[2027] = new HouseholdTaxYearSetting
-        {
-            Year = 2027,
-            LockedUntilYear = 2028,
-            PitMethod = TaxCalculationMethod.DeclarationBased,
-            LockReason = "REVENUE_EXCEEDED_3B"
-        };
-
-        _fakeRepo.AnnualAccumulatedRevenue = 800_000_000m; // Dưới 1 tỷ
-        _fakeRepo.GrossRevenue = 800_000_000m;
-
-        var filter = new HouseholdTaxFilterDto
-        {
-            Year = 2028,
-            PeriodType = TaxPeriodType.Quarter,
-            PeriodNumber = 1
-        };
-
-        // Act
-        var result = await _service.GetTaxSummaryAsync(filter);
-
-        // Assert: Theo Điều 10 NĐ 141, doanh thu <= 1 tỷ được miễn thuế hoàn toàn dù có khóa Kê khai
-        Assert.True(result.IsTaxExempt);
-        Assert.Equal(0m, result.TotalTaxAmount);
-        Assert.Equal(HouseholdTaxGroup.Group1_Under1B, result.HouseholdGroup);
-    }
-
-    [Fact]
     public async Task GetTaxSummary_MidYearExceeded_WhenOptionQuarterOnly_ShouldReturnQuarterlyVat()
     {
         // Arrange: Vượt 1 tỷ giữa năm (từ 800tr lên 1.2 tỷ), Q2 phát sinh 400tr
@@ -1733,11 +1698,11 @@ public class HouseholdTaxServiceTests
         // Act
         var result = await _service.GetTaxSummaryAsync(filter);
 
-        // Assert: Trả về số theo quý (400M * 1% = 4.000.000đ), nhưng vẫn lưu số thận trọng (12.000.000đ)
-        Assert.Equal(4_000_000m, result.VatAmount);
+        // Assert: Tùy chọn QUARTER_ONLY đã bị bãi bỏ vì thiếu căn cứ pháp lý; luôn áp dụng PRUDENT_YTD (12.000.000đ)
+        Assert.Equal(12_000_000m, result.VatAmount);
         Assert.Equal(4_000_000m, result.QuarterlyVatAmount);
         Assert.Equal(12_000_000m, result.RetrospectiveVatAmount);
-        Assert.Equal("QUARTER_ONLY", result.VatCalculationOption);
+        Assert.Equal("PRUDENT_YTD", result.VatCalculationOption);
     }
     [Fact]
     public async Task GetTaxSummary_Sequence35_35_20_Year2029_ShouldBeFree()
@@ -1881,6 +1846,198 @@ public class HouseholdTaxServiceTests
 
         // Tổng doanh thu tính thuế của cả 2 chi nhánh khớp chính xác 1.1 tỷ của Tenant
         Assert.Equal(1_100_000_000m, resultA.TaxableRevenueInPeriod + resultB.TaxableRevenueInPeriod);
+    }
+
+    [Fact]
+    public void GetFilingDeadlineLocal_QuarterDeadlineOnWeekend_RollsToMonday()
+    {
+        var deadline = HouseholdTaxService.GetFilingDeadlineLocal(2026, TaxPeriodType.Quarter, 3);
+
+        Assert.Equal(new DateTime(2026, 11, 2), deadline);
+        Assert.Equal(DayOfWeek.Monday, deadline.DayOfWeek);
+    }
+
+    [Fact]
+    public async Task GetDeclarationPreview_ReturnsTaxpayerIndicatorsAndAppendixData()
+    {
+        _fakeRepo.AnnualAccumulatedRevenue = 1_500_000_000m;
+        _fakeRepo.GrossRevenue = 400_000_000m;
+        _fakeRepo.CogsAmount = 180_000_000m;
+        _fakeRepo.OpexAmount = 40_000_000m;
+        _fakeRepo.TaxpayerProfile = new HouseholdTaxpayerProfileDto
+        {
+            TaxpayerName = "Hộ kinh doanh Minh Tâm",
+            TaxCode = "0312345678",
+            BusinessLocation = "Quận 1, TP.HCM",
+            PhoneNumber = "0909000000",
+            TaxAuthorityName = "Thuế cơ sở 1 TP.HCM"
+        };
+
+        var result = await _service.GetDeclarationPreviewAsync(new HouseholdTaxFilterDto
+        {
+            Year = 2026,
+            PeriodType = TaxPeriodType.Quarter,
+            PeriodNumber = 1,
+            CalculationMethod = TaxCalculationMethod.DeclarationBased
+        });
+
+        Assert.Equal("01/CNKD", result.FormCode);
+        Assert.Equal("0312345678", result.Taxpayer.TaxCode);
+        Assert.True(result.IsProfileComplete);
+        Assert.True(result.RequiresBusinessActivityAppendix);
+        Assert.Equal("01-2/BK-HĐKD", result.AppendixCode);
+        Assert.Single(result.Lines);
+        Assert.Equal(result.TotalTaxAmount, result.TotalVatAmount + result.TotalPitAmount);
+    }
+
+    [Fact]
+    public async Task ExportDeclarationXml_FinalizedAndValidSnapshot_ReturnsServerXmlWithEscapedText()
+    {
+        var signatureService = new TaxSnapshotSignatureService();
+        var snapshot = new HouseholdTaxSnapshot
+        {
+            Id = Guid.NewGuid(),
+            TenantId = "tenant-a",
+            Year = 2026,
+            PeriodType = TaxPeriodType.Quarter,
+            PeriodNumber = 1,
+            TaxableRevenueInPeriod = 250_000_000m,
+            VatRate = 0.8m,
+            VatAmount = 2_000_000m,
+            PitRate = 0.5m,
+            PitAmount = 1_250_000m,
+            TotalTaxAmount = 3_250_000m,
+            Status = TaxSnapshotStatus.Finalized,
+            FinalizedAtUtc = new DateTime(2026, 4, 10, 2, 0, 0, DateTimeKind.Utc),
+            FinalizedBy = "owner-a",
+            BookDataJson = "{}"
+        };
+        snapshot.AuditSignatureHash = signatureService.ComputeSignature(snapshot);
+        _fakeRepo.SavedSnapshots.Add(snapshot);
+        _fakeRepo.TaxpayerProfile = new HouseholdTaxpayerProfileDto
+        {
+            TaxpayerName = "HKD A & B <!ENTITY xxe SYSTEM 'file:///etc/passwd'>",
+            TaxCode = "0312345678"
+        };
+
+        var result = await _service.ExportDeclarationXmlAsync(snapshot.Id);
+        var xml = System.Text.Encoding.UTF8.GetString(result.Content).TrimStart('\uFEFF');
+        var document = System.Xml.Linq.XDocument.Parse(xml);
+
+        Assert.StartsWith("ToKhai_01_CNKD", result.FileName);
+        Assert.DoesNotContain("<!DOCTYPE", xml, StringComparison.OrdinalIgnoreCase);
+        Assert.Null(document.DocumentType);
+        Assert.Contains("HKD A &amp; B &lt;!ENTITY", xml);
+    }
+
+    [Fact]
+    public async Task ExportDeclarationXml_NonFinalizedSnapshot_IsRejected()
+    {
+        var snapshot = new HouseholdTaxSnapshot { Id = Guid.NewGuid(), Status = TaxSnapshotStatus.Superseded };
+        _fakeRepo.SavedSnapshots.Add(snapshot);
+
+        var error = await Assert.ThrowsAsync<BusinessException>(() => _service.ExportDeclarationXmlAsync(snapshot.Id));
+
+        Assert.Equal("SNAPSHOT_NOT_ACTIVE", error.ErrorCode);
+    }
+
+    [Fact]
+    public async Task ExportDeclarationXml_TamperedSnapshot_IsRejected()
+    {
+        var signatureService = new TaxSnapshotSignatureService();
+        var snapshot = new HouseholdTaxSnapshot
+        {
+            Id = Guid.NewGuid(),
+            TenantId = "tenant-a",
+            Year = 2026,
+            PeriodType = TaxPeriodType.Quarter,
+            PeriodNumber = 2,
+            TaxableRevenueInPeriod = 200_000_000m,
+            TotalTaxAmount = 2_000_000m,
+            Status = TaxSnapshotStatus.Finalized,
+            FinalizedAtUtc = DateTime.UtcNow,
+            FinalizedBy = "owner-a"
+        };
+        snapshot.AuditSignatureHash = signatureService.ComputeSignature(snapshot);
+        snapshot.TotalTaxAmount = 99_000_000m;
+        _fakeRepo.SavedSnapshots.Add(snapshot);
+
+        var error = await Assert.ThrowsAsync<BusinessException>(() => _service.ExportDeclarationXmlAsync(snapshot.Id));
+
+        Assert.Equal("SNAPSHOT_INTEGRITY_INVALID", error.ErrorCode);
+    }
+
+    [Theory]
+    [InlineData("ADMIN")]
+    [InlineData("STAFF")]
+    [InlineData("MANAGER")]
+    [InlineData("CASHIER")]
+    [InlineData("StoreOwner")]
+    public async Task GetTaxSummary_WhenRoleIsNotCanonicalOwner_Rejects(string role)
+    {
+        var context = new OwnerTenantContext { CurrentRole = role };
+        var service = CreateService(_fakeRepo, tenantContext: context);
+
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => service.GetTaxSummaryAsync(new HouseholdTaxFilterDto
+        {
+            Year = 2026,
+            PeriodType = TaxPeriodType.Quarter,
+            PeriodNumber = 1
+        }));
+    }
+
+    [Fact]
+    public async Task GetTaxSummary_WhenTenantIsMissing_Rejects()
+    {
+        var context = new OwnerTenantContext { CurrentTenantId = string.Empty };
+        var service = CreateService(_fakeRepo, tenantContext: context);
+
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => service.GetTaxSummaryAsync(new HouseholdTaxFilterDto
+        {
+            Year = 2026,
+            PeriodType = TaxPeriodType.Quarter,
+            PeriodNumber = 1
+        }));
+    }
+
+    [Fact]
+    public async Task FinalizeTaxSnapshot_WhenUserIdentityIsMissing_RejectsFinalization()
+    {
+        var request = new CreateTaxSnapshotRequest
+        {
+            Year = 2026,
+            PeriodType = TaxPeriodType.Quarter,
+            PeriodNumber = 1
+        };
+
+        var error = await Assert.ThrowsAsync<BusinessException>(() =>
+            _service.FinalizeTaxSnapshotAsync(request, "owner"));
+
+        Assert.Equal("USER_ID_REQUIRED", error.ErrorCode);
+    }
+
+    [Fact]
+    public async Task FinalizeTaxSnapshot_WithoutPin_ExecutesInsideSerializableTransaction()
+    {
+        var callOrder = new List<string>();
+        var unitOfWork = new RecordingUnitOfWork { CallOrder = callOrder };
+        var service = CreateService(_fakeRepo, unitOfWork: unitOfWork);
+
+        var request = new CreateTaxSnapshotRequest
+        {
+            Year = 2026,
+            PeriodType = TaxPeriodType.Quarter,
+            PeriodNumber = 1,
+            BranchId = Guid.NewGuid()
+        };
+
+        var snapshot = await service.FinalizeTaxSnapshotAsync(request, "owner", "owner-user-id");
+
+        Assert.NotNull(snapshot);
+        Assert.Null(request.BranchId);
+        Assert.Equal(1, unitOfWork.TransactionExecutionCount);
+        Assert.Equal(IsolationLevel.Serializable, unitOfWork.RequestedIsolationLevel);
+        Assert.Equal(new[] { "ExecuteInTransaction" }, callOrder);
     }
 
 }

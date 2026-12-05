@@ -11,6 +11,8 @@ public class ProductUnitService : IProductUnitService
     private readonly IProductUnitRepository _unitRepository;
     private readonly IProductRepository _productRepository;
     private readonly IUnitOfWork _unitOfWork;
+    private readonly IProductPriceHistoryRepository? _priceHistoryRepository;
+    private readonly ITenantContext? _tenantContext;
 
     public ProductUnitService(
         IProductUnitRepository unitRepository,
@@ -20,6 +22,18 @@ public class ProductUnitService : IProductUnitService
         _unitRepository = unitRepository;
         _productRepository = productRepository;
         _unitOfWork = unitOfWork;
+    }
+
+    public ProductUnitService(
+        IProductUnitRepository unitRepository,
+        IProductRepository productRepository,
+        IUnitOfWork unitOfWork,
+        IProductPriceHistoryRepository priceHistoryRepository,
+        ITenantContext tenantContext)
+        : this(unitRepository, productRepository, unitOfWork)
+    {
+        _priceHistoryRepository = priceHistoryRepository;
+        _tenantContext = tenantContext;
     }
 
     public async Task<IReadOnlyList<ProductUnitResponse>> GetUnitsByProductIdAsync(Guid productId, CancellationToken cancellationToken = default)
@@ -43,7 +57,7 @@ public class ProductUnitService : IProductUnitService
 
     public async Task<ProductUnitResponse> CreateAsync(Guid productId, ProductUnitCreateRequest request, CancellationToken cancellationToken = default)
     {
-        ValidateRequest(request.UnitName, request.ConversionRate, request.Price, request.Barcode);
+        ValidateRequest(request.UnitName, request.ConversionRate, request.Price, request.Barcode, request.IsBaseUnit);
 
         var product = await _productRepository.GetByIdAsync(productId, cancellationToken);
         if (product == null)
@@ -60,8 +74,9 @@ public class ProductUnitService : IProductUnitService
         if (!string.IsNullOrWhiteSpace(request.Barcode))
         {
             var trimmedBarcode = request.Barcode.Trim();
-            var barcodeExists = await _unitRepository.ExistsByBarcodeAsync(trimmedBarcode, null, cancellationToken);
-            if (barcodeExists)
+            var barcodeExistsInUnits = await _unitRepository.ExistsByBarcodeAsync(trimmedBarcode, null, cancellationToken);
+            var barcodeExistsInProducts = await _productRepository.ExistsByBarcodeAsync(trimmedBarcode, null, cancellationToken);
+            if (barcodeExistsInUnits || barcodeExistsInProducts)
             {
                 throw new InvalidOperationException($"Mã vạch '{trimmedBarcode}' đã tồn tại trong hệ thống.");
             }
@@ -73,6 +88,10 @@ public class ProductUnitService : IProductUnitService
             var oldBaseUnit = await _unitRepository.GetBaseUnitByProductIdAsync(productId, cancellationToken);
             if (oldBaseUnit != null)
             {
+                if (await _productRepository.HasOrdersAsync(productId, cancellationToken))
+                {
+                    throw new InvalidOperationException("Không thể thay đổi đơn vị cơ bản khi sản phẩm đã phát sinh giao dịch.");
+                }
                 oldBaseUnit.IsBaseUnit = false;
                 _unitRepository.Update(oldBaseUnit);
             }
@@ -115,13 +134,15 @@ public class ProductUnitService : IProductUnitService
 
     public async Task<ProductUnitResponse> UpdateAsync(Guid id, ProductUnitUpdateRequest request, CancellationToken cancellationToken = default)
     {
-        ValidateRequest(request.UnitName, request.ConversionRate, request.Price, request.Barcode);
+        ValidateRequest(request.UnitName, request.ConversionRate, request.Price, request.Barcode, request.IsBaseUnit);
 
         var unit = await _unitRepository.GetByIdAsync(id, cancellationToken);
         if (unit == null)
         {
             throw new KeyNotFoundException("Không tìm thấy đơn vị tính.");
         }
+
+        var oldPrice = unit.Price;
 
         var nameExists = await _unitRepository.ExistsByNameAsync(unit.ProductId, request.UnitName.Trim(), id, cancellationToken);
         if (nameExists)
@@ -132,8 +153,9 @@ public class ProductUnitService : IProductUnitService
         if (!string.IsNullOrWhiteSpace(request.Barcode))
         {
             var trimmedBarcode = request.Barcode.Trim();
-            var barcodeExists = await _unitRepository.ExistsByBarcodeAsync(trimmedBarcode, id, cancellationToken);
-            if (barcodeExists)
+            var barcodeExistsInUnits = await _unitRepository.ExistsByBarcodeAsync(trimmedBarcode, id, cancellationToken);
+            var barcodeExistsInProducts = await _productRepository.ExistsByBarcodeAsync(trimmedBarcode, unit.IsBaseUnit ? unit.ProductId : null, cancellationToken);
+            if (barcodeExistsInUnits || barcodeExistsInProducts)
             {
                 throw new InvalidOperationException($"Mã vạch '{trimmedBarcode}' đã tồn tại trong hệ thống.");
             }
@@ -142,6 +164,11 @@ public class ProductUnitService : IProductUnitService
         // Xử lý cờ IsBaseUnit
         if (request.IsBaseUnit && !unit.IsBaseUnit)
         {
+            if (await _productRepository.HasOrdersAsync(unit.ProductId, cancellationToken))
+            {
+                throw new InvalidOperationException("Không thể thay đổi đơn vị cơ bản khi sản phẩm đã phát sinh giao dịch.");
+            }
+
             var oldBaseUnit = await _unitRepository.GetBaseUnitByProductIdAsync(unit.ProductId, cancellationToken);
             if (oldBaseUnit != null && oldBaseUnit.Id != unit.Id)
             {
@@ -185,6 +212,33 @@ public class ProductUnitService : IProductUnitService
         unit.IsBaseUnit = request.IsBaseUnit;
         unit.IsPurchaseUnit = request.IsPurchaseUnit;
 
+        if (oldPrice != request.Price && _priceHistoryRepository != null)
+        {
+            var productForAudit = await _productRepository.GetByIdAsync(unit.ProductId, cancellationToken);
+            decimal? costSnapshot = productForAudit?.CostPrice is decimal cost
+                ? cost * (request.IsBaseUnit ? 1m : request.ConversionRate)
+                : (decimal?)null;
+            await _priceHistoryRepository.AddAsync(new ProductPriceHistory
+            {
+                TenantId = _tenantContext?.CurrentTenantId ?? productForAudit?.TenantId ?? string.Empty,
+                ProductId = unit.ProductId,
+                ProductUnitId = unit.Id,
+                PriceScope = "MASTER",
+                PriceType = "SELLING_PRICE",
+                OldPrice = oldPrice,
+                NewPrice = request.Price,
+                CostPriceSnapshot = costSnapshot,
+                IsBelowCost = costSnapshot.HasValue && request.Price < costSnapshot.Value,
+                ChangedByUserId = !string.IsNullOrWhiteSpace(_tenantContext?.CurrentRawUserId)
+                    ? _tenantContext.CurrentRawUserId
+                    : (_tenantContext?.CurrentUserId != Guid.Empty ? _tenantContext?.CurrentUserId.ToString() ?? "SYSTEM" : "SYSTEM"),
+                ChangedByUserName = !string.IsNullOrWhiteSpace(_tenantContext?.CurrentUserName)
+                    ? _tenantContext.CurrentUserName
+                    : (_tenantContext?.CurrentRole ?? "SYSTEM"),
+                Reason = $"Cập nhật giá đơn vị {request.UnitName.Trim()}"
+            }, cancellationToken);
+        }
+
         _unitRepository.Update(unit);
         await _unitOfWork.SaveChangesAsync(cancellationToken);
 
@@ -212,7 +266,13 @@ public class ProductUnitService : IProductUnitService
         await _unitOfWork.SaveChangesAsync(cancellationToken);
     }
 
-    private static void ValidateRequest(string unitName, decimal conversionRate, decimal price, string? barcode = null)
+    private static bool IsTrayUnitName(string unitName)
+    {
+        var n = unitName.Trim().ToLowerInvariant();
+        return n is "khay" or "tray" or "hộp khay" or "hop khay";
+    }
+
+    private static void ValidateRequest(string unitName, decimal conversionRate, decimal price, string? barcode = null, bool isBaseUnit = false)
     {
         if (string.IsNullOrWhiteSpace(unitName))
         {
@@ -224,14 +284,19 @@ public class ProductUnitService : IProductUnitService
             throw new ArgumentException("Tên đơn vị tính không được vượt quá 30 ký tự.");
         }
 
-        if (conversionRate <= 0)
+        if (!isBaseUnit && IsTrayUnitName(unitName))
         {
-            throw new ArgumentException("Tỷ lệ quy đổi phải lớn hơn 0.");
+            throw new ArgumentException("Không sử dụng đơn vị quy đổi \"Khay/Tray\". Hãy dùng cấu hình chia khay theo kg.");
         }
 
-        if (price < 0 || price > 1_000_000_000m)
+        if (conversionRate <= 0 || conversionRate > 100_000m)
         {
-            throw new ArgumentException("Giá bán của đơn vị tính không được nhỏ hơn 0 hoặc vượt quá 1.000.000.000 đ.");
+            throw new ArgumentException("Tỷ lệ quy đổi phải lớn hơn 0 và không vượt quá 100.000.");
+        }
+
+        if (price <= 0 || price > 1_000_000_000m)
+        {
+            throw new ArgumentException("Giá bán của đơn vị tính phải lớn hơn 0 và không vượt quá 1.000.000.000 đ.");
         }
 
         if (!string.IsNullOrWhiteSpace(barcode))

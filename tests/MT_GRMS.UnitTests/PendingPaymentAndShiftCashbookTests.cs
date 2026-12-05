@@ -1,0 +1,535 @@
+using System.Linq.Expressions;
+using System.Security.Claims;
+using System.Text.Json;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
+using Moq;
+using MT_GRMS.Api.Controllers;
+using MT_GRMS.Application.Cashbook;
+using MT_GRMS.Application.Common;
+using MT_GRMS.Application.Common.Services;
+using MT_GRMS.Application.PosOrders;
+using MT_GRMS.Application.PosOrders.Dtos;
+using MT_GRMS.Application.PosShifts;
+using MT_GRMS.Application.PosShifts.Dtos;
+using MT_GRMS.Domain.Common;
+using MT_GRMS.Domain.Entities.Catalog;
+using MT_GRMS.Domain.Entities.Finance;
+using MT_GRMS.Domain.Entities.Inventory;
+using MT_GRMS.Domain.Entities.Sales;
+using MT_GRMS.Domain.Enums;
+using MT_GRMS.Infrastructure.Persistence;
+using MT_GRMS.Infrastructure.Workers;
+using Xunit;
+
+namespace MT_GRMS.UnitTests;
+
+public class PendingPaymentAndShiftCashbookTests
+{
+    private sealed class TestTenantContext : ITenantContext
+    {
+        public string CurrentTenantId { get; set; } = "tenant-01";
+        public Guid CurrentUserId { get; set; } = Guid.NewGuid();
+        public Guid? CurrentBranchId { get; set; }
+        public string CurrentRole { get; set; } = "STORE_OWNER";
+
+        public void SetContext(string tenantId, Guid userId, Guid? branchId)
+        {
+            CurrentTenantId = tenantId;
+            CurrentUserId = userId;
+            CurrentBranchId = branchId;
+        }
+
+        public void SetRole(string? role) => CurrentRole = role?.Trim() ?? string.Empty;
+    }
+
+    private sealed class TestUnitOfWork : IUnitOfWork
+    {
+        public Task<int> SaveChangesAsync(CancellationToken cancellationToken = default) => Task.FromResult(1);
+    }
+
+    private class TestGenericRepo<T> : IRepository<T> where T : class, ITenantEntity
+    {
+        public List<T> Items { get; } = new();
+
+        public Task<T?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default) =>
+            Task.FromResult(Items.FirstOrDefault(x => x.Id == id));
+
+        public Task<IReadOnlyList<T>> GetAllAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult((IReadOnlyList<T>)Items.ToList());
+
+        public Task<IReadOnlyList<T>> FindAsync(Expression<Func<T, bool>> predicate, CancellationToken cancellationToken = default) =>
+            Task.FromResult((IReadOnlyList<T>)Items.AsQueryable().Where(predicate).ToList());
+
+        public Task AddAsync(T entity, CancellationToken cancellationToken = default)
+        {
+            if (entity.Id == Guid.Empty) entity.Id = Guid.NewGuid();
+            Items.Add(entity);
+            return Task.CompletedTask;
+        }
+
+        public void Update(T entity) { }
+        public void Delete(T entity) => Items.Remove(entity);
+    }
+
+    private sealed class TestCashbookRepo : TestGenericRepo<CashbookEntry>, ICashbookRepository
+    {
+        public TestGenericRepo<FinanceAccount> AccountRepo { get; } = new();
+        public List<ShiftZReport> Shifts { get; } = new();
+
+        public Task<FinanceAccount?> GetAccountWithLockAsync(Guid accountId, CancellationToken ct = default) =>
+            Task.FromResult(AccountRepo.Items.FirstOrDefault(a => a.Id == accountId));
+
+        public Task<string> GetLastAuditHashAsync(Guid accountId, CancellationToken ct = default)
+        {
+            var last = Items.Where(e => e.AccountId == accountId).OrderByDescending(e => e.OccurredAtUtc).FirstOrDefault();
+            return Task.FromResult(last?.AuditHash ?? "GENESIS_HASH");
+        }
+
+        public Task<ShiftZReport?> GetActiveShiftByTillIdAsync(Guid tillId, CancellationToken ct = default) =>
+            Task.FromResult(Shifts.FirstOrDefault(s => s.TillId == tillId && s.Status == ShiftState.Open));
+
+        public Task<ShiftZReport?> GetLastClosedShiftByTillIdAsync(Guid tillId, CancellationToken ct = default) =>
+            Task.FromResult(Shifts.Where(s => s.TillId == tillId && s.Status == ShiftState.Closed).OrderByDescending(s => s.ClosedAtUtc).FirstOrDefault());
+    }
+
+    private sealed class TestAuditHashService : IAuditHashService
+    {
+        public string ComputeEntryHash(string prevHash, CashbookEntry entry) =>
+            $"H-{entry.AccountId:N}-{entry.Amount}-{entry.BalanceAfter}";
+
+        public bool VerifyEntryHash(string prevHash, CashbookEntry entry) => true;
+    }
+
+    private sealed class FixedTimeProvider(DateTimeOffset now) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => now;
+    }
+
+    private static OrdersController BuildOrdersController(Mock<IOrderService> orderService, string role)
+    {
+        var tenant = new Mock<ITenantContext>();
+        tenant.SetupGet(t => t.CurrentTenantId).Returns("tenant-01");
+        tenant.SetupGet(t => t.CurrentRole).Returns(role);
+
+        var auth = new Mock<IAuthorizationService>();
+        auth.Setup(a => a.AuthorizeAsync(It.IsAny<ClaimsPrincipal>(), It.IsAny<object>(), "TenantOwnerOrAssignedBranchStaff"))
+            .ReturnsAsync(AuthorizationResult.Success());
+
+        return new OrdersController(orderService.Object, tenant.Object, auth.Object)
+        {
+            ControllerContext = new ControllerContext
+            {
+                HttpContext = new DefaultHttpContext
+                {
+                    User = new ClaimsPrincipal(new ClaimsIdentity(new[]
+                    {
+                        new Claim(ClaimTypes.Role, role),
+                        new Claim(ClaimTypes.Name, "Cashier1")
+                    }, "TestAuth"))
+                }
+            }
+        };
+    }
+
+    private static OrderResponse BuildOrderDto(Guid id, string status, string paymentStatus, decimal depositAmount) =>
+        new(
+            Id: id,
+            OrderCode: "ORD-TEST-01",
+            BranchId: Guid.NewGuid(),
+            BranchName: "Chi nhánh 1",
+            CustomerId: null,
+            CustomerName: "Khách lẻ",
+            OrderDate: DateTime.UtcNow,
+            TotalAmount: 100_000m,
+            DiscountAmount: 0m,
+            FinalAmount: 100_000m,
+            CashTendered: 0m,
+            ChangeAmount: 0m,
+            PaymentMethod: "VIETQR",
+            PaymentStatus: paymentStatus,
+            Status: status,
+            Items: new List<OrderItemResponse>(),
+            DepositAmount: depositAmount);
+
+    [Fact]
+    public async Task CancelOrderController_Employee_AllowedForUnpaidPendingPayment_ForbiddenForPartiallyPaidAndCompleted()
+    {
+        var orderId = Guid.NewGuid();
+        var mockOrderService = new Mock<IOrderService>();
+        var controller = BuildOrdersController(mockOrderService, "EMPLOYEE");
+
+        // 1. Unpaid PendingPayment -> Allowed
+        var unpaidPending = BuildOrderDto(orderId, "PendingPayment", "PENDING_PAYMENT", 0m);
+        mockOrderService.Setup(s => s.GetOrderByIdAsync(orderId, It.IsAny<CancellationToken>())).ReturnsAsync(unpaidPending);
+        mockOrderService.Setup(s => s.CancelOrderAsync(orderId, It.IsAny<CancelOrderRequest>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(BuildOrderDto(orderId, "Cancelled", "CANCELLED", 0m));
+
+        var okResult = await controller.CancelOrder(orderId, new CancelOrderRequest("Khách đổi sang tiền mặt"), CancellationToken.None);
+        Assert.IsType<OkObjectResult>(okResult);
+
+        // 2. Partially paid PendingPayment -> Forbid
+        var partiallyPaid = BuildOrderDto(orderId, "PendingPayment", "PARTIALLY_PAID", 20_000m);
+        mockOrderService.Setup(s => s.GetOrderByIdAsync(orderId, It.IsAny<CancellationToken>())).ReturnsAsync(partiallyPaid);
+
+        var partialResult = await controller.CancelOrder(orderId, new CancelOrderRequest("Thử hủy đơn thiếu tiền"), CancellationToken.None);
+        Assert.IsType<ForbidResult>(partialResult);
+
+        // 3. Completed -> Forbid
+        var completed = BuildOrderDto(orderId, "Completed", "PAID", 100_000m);
+        mockOrderService.Setup(s => s.GetOrderByIdAsync(orderId, It.IsAny<CancellationToken>())).ReturnsAsync(completed);
+
+        var completedResult = await controller.CancelOrder(orderId, new CancelOrderRequest("Thử hủy đơn đã bán"), CancellationToken.None);
+        Assert.IsType<ForbidResult>(completedResult);
+    }
+
+    [Fact]
+    public async Task CancelOrderService_Employee_CanCancelUnpaidPendingPaymentAndRestoreStock_CannotCancelPartiallyPaid()
+    {
+        var branchId = Guid.NewGuid();
+        var productId = Guid.NewGuid();
+        var stockId = Guid.NewGuid();
+        var orderId = Guid.NewGuid();
+
+        var stock = new BranchStock
+        {
+            Id = stockId,
+            BranchId = branchId,
+            ProductId = productId,
+            BatchCode = "LOT-01",
+            QuantityOnHand = 8m
+        };
+
+        var order = new Order
+        {
+            Id = orderId,
+            TenantId = "tenant-01",
+            BranchId = branchId,
+            OrderCode = "ORD-PENDING-01",
+            Status = "PendingPayment",
+            PaymentMethod = "VIETQR",
+            PaymentStatus = "PENDING_PAYMENT",
+            DepositAmount = 0m,
+            TotalAmount = 50_000m,
+            FinalAmount = 50_000m,
+            Details = new List<OrderDetail>
+            {
+                new()
+                {
+                    Id = Guid.NewGuid(),
+                    OrderId = orderId,
+                    ProductId = productId,
+                    Qty = 2m,
+                    ConversionRate = 1m,
+                    BatchId = stockId,
+                    BatchCode = "LOT-01",
+                    StockAllocationsJson = JsonSerializer.Serialize(new[]
+                    {
+                        new OrderStockAllocationDto(stockId, "LOT-01", 2m)
+                    })
+                }
+            }
+        };
+
+        var orderRepo = new Mock<IOrderRepository>();
+        orderRepo.Setup(r => r.GetOrderWithDetailsAsync(orderId, It.IsAny<CancellationToken>())).ReturnsAsync(order);
+        orderRepo.Setup(r => r.GetBranchStockByIdAsync(branchId, productId, stockId, It.IsAny<CancellationToken>())).ReturnsAsync(stock);
+
+        var tenant = new TestTenantContext { CurrentRole = "EMPLOYEE", CurrentBranchId = branchId };
+        var service = new OrderService(orderRepo.Object, new TestUnitOfWork(), new Mock<IThermalPrintService>().Object, tenantContext: tenant);
+
+        var result = await service.CancelOrderAsync(orderId, new CancelOrderRequest("Khách hủy chuyển khoản", UserRole: "EMPLOYEE"));
+        Assert.Equal("Cancelled", result.Status);
+        Assert.Equal("CANCELLED", result.PaymentStatus);
+        Assert.Equal(10m, stock.QuantityOnHand);
+
+        // Partially paid PendingPayment still blocked for EMPLOYEE
+        var partialOrderId = Guid.NewGuid();
+        var partialOrder = new Order
+        {
+            Id = partialOrderId,
+            TenantId = "tenant-01",
+            BranchId = branchId,
+            OrderCode = "ORD-PARTIAL-01",
+            Status = "PendingPayment",
+            PaymentMethod = "VIETQR",
+            PaymentStatus = "PARTIALLY_PAID",
+            DepositAmount = 10_000m,
+            FinalAmount = 50_000m
+        };
+        orderRepo.Setup(r => r.GetOrderWithDetailsAsync(partialOrderId, It.IsAny<CancellationToken>())).ReturnsAsync(partialOrder);
+
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+            service.CancelOrderAsync(partialOrderId, new CancelOrderRequest("Thử hủy", UserRole: "EMPLOYEE")));
+    }
+
+    [Fact]
+    public async Task PendingPaymentExpirationWorker_CancelsOnlyUnpaidExpiredOrdersOlderThan5Minutes()
+    {
+        var now = new DateTimeOffset(2026, 11, 29, 15, 0, 0, TimeSpan.Zero);
+        var dbName = $"pending-expire-{Guid.NewGuid():N}";
+        var tenantCtx = new TestTenantContext();
+
+        var expiredOrderId = Guid.NewGuid();
+        var freshOrderId = Guid.NewGuid();
+        var partialOrderId = Guid.NewGuid();
+        var paidTxOrderId = Guid.NewGuid();
+        var branchId = Guid.NewGuid();
+
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseInMemoryDatabase(dbName)
+            .Options;
+
+        await using (var seedDb = new AppDbContext(options, tenantCtx))
+        {
+            seedDb.Orders.AddRange(
+                new Order
+                {
+                    Id = expiredOrderId, TenantId = "tenant-01", BranchId = branchId, OrderCode = "ORD-EXP-1",
+                    Status = "PendingPayment", PaymentStatus = "PENDING_PAYMENT", PaymentMethod = "VIETQR",
+                    DepositAmount = 0m, FinalAmount = 100_000m, CreatedAt = now.UtcDateTime.AddMinutes(-6)
+                },
+                new Order
+                {
+                    Id = freshOrderId, TenantId = "tenant-01", BranchId = branchId, OrderCode = "ORD-FRESH-1",
+                    Status = "PendingPayment", PaymentStatus = "PENDING_PAYMENT", PaymentMethod = "VIETQR",
+                    DepositAmount = 0m, FinalAmount = 100_000m, CreatedAt = now.UtcDateTime.AddMinutes(-3)
+                },
+                new Order
+                {
+                    Id = partialOrderId, TenantId = "tenant-01", BranchId = branchId, OrderCode = "ORD-PARTIAL-1",
+                    Status = "PendingPayment", PaymentStatus = "PARTIALLY_PAID", PaymentMethod = "VIETQR",
+                    DepositAmount = 20_000m, FinalAmount = 100_000m, CreatedAt = now.UtcDateTime.AddMinutes(-10)
+                },
+                new Order
+                {
+                    Id = paidTxOrderId, TenantId = "tenant-01", BranchId = branchId, OrderCode = "ORD-TX-1",
+                    Status = "PendingPayment", PaymentStatus = "PENDING_PAYMENT", PaymentMethod = "VIETQR",
+                    DepositAmount = 0m, FinalAmount = 100_000m, CreatedAt = now.UtcDateTime.AddMinutes(-10)
+                });
+
+            seedDb.PaymentTransactions.Add(new PaymentTransaction
+            {
+                Id = Guid.NewGuid(),
+                TenantId = "tenant-01",
+                OrderId = paidTxOrderId,
+                AmountIn = 100_000m,
+                Gateway = "MBBank",
+                BankTransactionId = "TX-999"
+            });
+            await seedDb.SaveChangesAsync();
+        }
+
+        var cancelledIds = new List<Guid>();
+        var mockOrderService = new Mock<IOrderService>();
+        mockOrderService
+            .Setup(s => s.CancelOrderAsync(It.IsAny<Guid>(), It.IsAny<CancelOrderRequest>(), It.IsAny<CancellationToken>()))
+            .Callback<Guid, CancelOrderRequest, CancellationToken>((id, _, _) => cancelledIds.Add(id))
+            .ReturnsAsync((Guid id, CancelOrderRequest _, CancellationToken _) => BuildOrderDto(id, "Cancelled", "CANCELLED", 0m));
+
+        var services = new ServiceCollection();
+        services.AddScoped<ITenantContext>(_ => new TestTenantContext());
+        services.AddScoped(sp => new AppDbContext(options, sp.GetRequiredService<ITenantContext>()));
+        services.AddScoped<IUnitOfWork, TestUnitOfWork>();
+        services.AddScoped<IOrderService>(_ => mockOrderService.Object);
+        await using var provider = services.BuildServiceProvider();
+
+        var config = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?> { ["Payments:PendingOrderTimeoutMinutes"] = "5" })
+            .Build();
+
+        var worker = new PendingPaymentExpirationWorker(
+            provider.GetRequiredService<IServiceScopeFactory>(),
+            config,
+            NullLogger<PendingPaymentExpirationWorker>.Instance,
+            new FixedTimeProvider(now));
+
+        var count = await worker.CancelExpiredPendingOrdersAsync(CancellationToken.None);
+
+        Assert.Equal(1, count);
+        Assert.Equal(new[] { expiredOrderId }, cancelledIds);
+    }
+
+    [Fact]
+    public async Task ConfirmHandover_AutoCreatesTillAndSafe_PostsShiftCashFlows_AndKeepsTillAtRetainedFloatAcrossShifts()
+    {
+        var branchId = Guid.NewGuid();
+        var tenant = new TestTenantContext { CurrentRole = "STORE_OWNER", CurrentBranchId = branchId };
+        var uow = new TestUnitOfWork();
+        var cashbookRepo = new TestCashbookRepo();
+        var cashbookService = new CashbookService(
+            cashbookRepo,
+            cashbookRepo.AccountRepo,
+            new TestGenericRepo<ShiftZReport>(),
+            new TestAuditHashService(),
+            tenant,
+            uow);
+
+        var shift1Id = Guid.NewGuid();
+        var shift1 = new ShiftZReport
+        {
+            Id = shift1Id,
+            TenantId = tenant.CurrentTenantId,
+            BranchId = branchId,
+            ShiftCode = "CA-20261129-001",
+            ShiftName = "Ca sáng",
+            Status = ShiftState.Closed,
+            HandoverStatus = HandoverStatus.PENDING,
+            CashbookPostingStatus = CashbookPostingStatus.NotPosted,
+            OpeningFloat = 500_000m,
+            TotalCashSales = 1_000_000m,
+            TotalOrdersCount = 12,
+            TotalCashIn = 100_000m,
+            TotalCashOut = 180_000m,
+            ExpectedCash = 1_420_000m,
+            ActualCashCounted = 1_410_000m,
+            Discrepancy = -10_000m,
+            RetainedFloatAmount = 500_000m,
+            DroppedToSafeAmount = 910_000m,
+            CashMovements = new List<ShiftCashMovement>
+            {
+                new() { Id = Guid.NewGuid(), ShiftId = shift1Id, MovementType = CashMovementType.IN, Category = CashMovementCategory.CASH_DEPOSIT, Amount = 100_000m, Reason = "Đổi tiền lẻ", Status = CashMovementStatus.Recorded },
+                new() { Id = Guid.NewGuid(), ShiftId = shift1Id, MovementType = CashMovementType.OUT, Category = CashMovementCategory.EXPENSE, Amount = 50_000m, Reason = "Mua túi bóng", Status = CashMovementStatus.Recorded },
+                new() { Id = Guid.NewGuid(), ShiftId = shift1Id, MovementType = CashMovementType.OUT, Category = CashMovementCategory.RETURN_REFUND, Amount = 30_000m, Reason = "Trả hàng lỗi", Status = CashMovementStatus.Recorded },
+                new() { Id = Guid.NewGuid(), ShiftId = shift1Id, MovementType = CashMovementType.OUT, Category = CashMovementCategory.CASH_DRAW, Amount = 100_000m, Reason = "Rút két giữa ca", Status = CashMovementStatus.Recorded, IsConfirmedByOwner = true }
+            }
+        };
+
+        var shiftRepo = new Mock<IShiftRepository>();
+        shiftRepo.Setup(r => r.GetByIdAsync(shift1Id, It.IsAny<CancellationToken>())).ReturnsAsync(shift1);
+        var shiftService = new ShiftService(shiftRepo.Object, uow, tenant, cashbookService);
+
+        await shiftService.ConfirmHandoverAsync(shift1Id, new ConfirmHandoverRequest(HandoverStatus.CONFIRMED), "owner-1");
+
+        var till = Assert.Single(cashbookRepo.AccountRepo.Items, a => a.AccountType == FinanceAccountType.Till);
+        var safe = Assert.Single(cashbookRepo.AccountRepo.Items, a => a.AccountType == FinanceAccountType.Safe);
+        Assert.Equal("Két quầy chính", till.AccountName);
+        Assert.Equal("Két Sắt Chi Nhánh", safe.AccountName);
+        Assert.Equal(500_000m, till.CurrentBalance);
+        Assert.Equal(910_000m, safe.CurrentBalance);
+        Assert.Equal(CashbookPostingStatus.Posted, shift1.CashbookPostingStatus);
+
+        // Verify all expected entries posted and none fell into ReviewRequired
+        Assert.DoesNotContain(cashbookRepo.Items, e => e.TaxTreatment == CashbookTaxTreatment.ReviewRequired);
+        Assert.Contains(cashbookRepo.Items, e => e.AccountId == till.Id && e.SourceType == "SHIFT_OPENING_FLOAT" && e.Amount == 500_000m);
+        Assert.Contains(cashbookRepo.Items, e => e.AccountId == till.Id && e.SourceType == "POS_SALE" && e.Amount == 1_000_000m);
+        Assert.Contains(cashbookRepo.Items, e => e.AccountId == till.Id && e.SourceType == "SHIFT_CASH_IN" && e.Amount == 100_000m);
+        Assert.Contains(cashbookRepo.Items, e => e.AccountId == till.Id && e.SourceType == "SHIFT_EXPENSE" && e.Amount == 50_000m);
+        Assert.Contains(cashbookRepo.Items, e => e.AccountId == till.Id && e.SourceType == "RETURN_REFUND" && e.Amount == 30_000m);
+        Assert.Contains(cashbookRepo.Items, e => e.AccountId == till.Id && e.SourceType == "CASH_DROP" && e.Amount == 100_000m);
+        Assert.Contains(cashbookRepo.Items, e => e.AccountId == till.Id && e.SourceType == "ADJUSTMENT" && e.EntryType == CashbookEntryType.Payment && e.Amount == 10_000m);
+        Assert.Contains(cashbookRepo.Items, e => e.AccountId == till.Id && e.SourceType == "CASH_DROP" && e.EntryType == CashbookEntryType.Payment && e.Amount == 910_000m);
+        Assert.Contains(cashbookRepo.Items, e => e.AccountId == safe.Id && e.SourceType == "CASH_DROP" && e.EntryType == CashbookEntryType.Receipt && e.Amount == 910_000m);
+
+        // Shift #2 starts with RetainedFloatAmount (500k) -> must NOT post duplicate SHIFT_OPENING_FLOAT
+        var shift2Id = Guid.NewGuid();
+        var shift2 = new ShiftZReport
+        {
+            Id = shift2Id,
+            TenantId = tenant.CurrentTenantId,
+            BranchId = branchId,
+            ShiftCode = "CA-20261129-002",
+            ShiftName = "Ca chiều",
+            Status = ShiftState.Closed,
+            HandoverStatus = HandoverStatus.PENDING,
+            CashbookPostingStatus = CashbookPostingStatus.NotPosted,
+            OpeningFloat = 500_000m,
+            TotalCashSales = 600_000m,
+            TotalOrdersCount = 7,
+            ExpectedCash = 1_100_000m,
+            ActualCashCounted = 1_120_000m,
+            Discrepancy = 20_000m,
+            RetainedFloatAmount = 400_000m,
+            DroppedToSafeAmount = 720_000m,
+            CashMovements = new List<ShiftCashMovement>()
+        };
+        shiftRepo.Setup(r => r.GetByIdAsync(shift2Id, It.IsAny<CancellationToken>())).ReturnsAsync(shift2);
+
+        await shiftService.ConfirmHandoverAsync(shift2Id, new ConfirmHandoverRequest(HandoverStatus.CONFIRMED), "owner-1");
+
+        Assert.Single(cashbookRepo.Items, e => e.SourceType == "SHIFT_OPENING_FLOAT");
+        Assert.Equal(400_000m, till.CurrentBalance);
+        Assert.Equal(1_630_000m, safe.CurrentBalance);
+    }
+
+    [Fact]
+    public async Task ForceCloseShift_AutoPostsTillAndSafeImmediately_AndMarksCashbookPosted()
+    {
+        var branchId = Guid.NewGuid();
+        var ownerId = Guid.NewGuid();
+        var cashierId = Guid.NewGuid();
+        var tenant = new TestTenantContext { CurrentRole = "STORE_OWNER", CurrentUserId = ownerId, CurrentBranchId = branchId };
+        var uow = new TestUnitOfWork();
+        var cashbookRepo = new TestCashbookRepo();
+        var cashbookService = new CashbookService(
+            cashbookRepo,
+            cashbookRepo.AccountRepo,
+            new TestGenericRepo<ShiftZReport>(),
+            new TestAuditHashService(),
+            tenant,
+            uow);
+
+        var shiftId = Guid.NewGuid();
+        var shift = new ShiftZReport
+        {
+            Id = shiftId,
+            TenantId = tenant.CurrentTenantId,
+            BranchId = branchId,
+            ShiftCode = "CA-20261130-001",
+            ShiftName = "Ca sáng",
+            CashierUserId = cashierId,
+            Status = ShiftState.Open,
+            HandoverStatus = HandoverStatus.PENDING,
+            CashbookPostingStatus = CashbookPostingStatus.NotPosted,
+            OpeningFloat = 300_000m,
+            TotalCashIn = 0m,
+            TotalCashOut = 50_000m,
+            CashMovements = new List<ShiftCashMovement>
+            {
+                new()
+                {
+                    Id = Guid.NewGuid(),
+                    ShiftId = shiftId,
+                    MovementType = CashMovementType.OUT,
+                    Category = CashMovementCategory.EXPENSE,
+                    Amount = 50_000m,
+                    Reason = "Mua đá lạnh",
+                    Status = CashMovementStatus.Recorded
+                }
+            }
+        };
+
+        var shiftRepo = new Mock<IShiftRepository>();
+        shiftRepo.Setup(r => r.GetByIdAsync(shiftId, It.IsAny<CancellationToken>())).ReturnsAsync(shift);
+        shiftRepo.Setup(r => r.GetShiftSalesMetricsAsync(shiftId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync((700_000m, 200_000m, 5));
+
+        var shiftService = new ShiftService(shiftRepo.Object, uow, tenant, cashbookService);
+        var result = await shiftService.ForceCloseShiftAsync(
+            shiftId,
+            ownerId,
+            new ForceCloseShiftRequest(
+                ActualCashCounted: 950_000m,
+                RetainedFloatAmount: 300_000m,
+                DroppedToSafeAmount: 650_000m,
+                Reason: "Nhân viên về đột xuất"));
+
+        Assert.Equal(ShiftState.ForceClosed, shift.Status);
+        Assert.Equal(HandoverStatus.CONFIRMED, shift.HandoverStatus);
+        Assert.Equal(CashbookPostingStatus.Posted, shift.CashbookPostingStatus);
+
+        var till = Assert.Single(cashbookRepo.AccountRepo.Items, a => a.AccountType == FinanceAccountType.Till);
+        var safe = Assert.Single(cashbookRepo.AccountRepo.Items, a => a.AccountType == FinanceAccountType.Safe);
+        Assert.Equal(300_000m, till.CurrentBalance);
+        Assert.Equal(650_000m, safe.CurrentBalance);
+        Assert.Contains(cashbookRepo.Items, e => e.AccountId == till.Id && e.SourceType == "POS_SALE" && e.Description == "Doanh thu tiền mặt ca 'CA-20261130-001'");
+        Assert.Contains(cashbookRepo.Items, e => e.AccountId == till.Id && e.SourceType == "SHIFT_EXPENSE" && e.Amount == 50_000m);
+        Assert.Contains(cashbookRepo.Items, e => e.AccountId == safe.Id && e.SourceType == "CASH_DROP" && e.Amount == 650_000m);
+        Assert.NotNull(result);
+    }
+}

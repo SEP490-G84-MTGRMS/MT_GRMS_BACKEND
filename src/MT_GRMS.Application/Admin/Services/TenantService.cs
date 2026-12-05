@@ -1,3 +1,5 @@
+using MT_GRMS.Application.Admin.Validators;
+using MT_GRMS.Domain.Exceptions;
 using MT_GRMS.Application.Admin.Dtos;
 using MT_GRMS.Application.Admin.Repositories;
 using MT_GRMS.Application.Common;
@@ -84,15 +86,6 @@ public class TenantService : ITenantService
             throw new KeyNotFoundException($"Không tìm thấy khách thuê với mã định danh '{id}'.");
         }
 
-        var branches = t.Branches.Select(b => new TenantDetailBranchSummaryDto(
-            Id: b.Id,
-            BranchCode: b.BranchCode,
-            Name: b.Name,
-            Address: b.Address,
-            Phone: b.Phone,
-            IsActive: b.IsActive
-        )).ToList();
-
         var now = DateTime.UtcNow;
         var (status, _, _) = ComputeStatus(t, now);
         var isNoPlan = string.Equals(t.SubscriptionStatus, "NO_PLAN", StringComparison.OrdinalIgnoreCase);
@@ -119,10 +112,12 @@ public class TenantService : ITenantService
             MaxBranches: t.SubscriptionPlan?.MaxBranches ?? 1,
             StaffCount: t.TenantUsers.Count,
             MaxStaff: t.SubscriptionPlan?.MaxStaff ?? 5,
-            Branches: branches,
+            Branches: new List<TenantDetailBranchSummaryDto>(),
             CreatedAt: t.CreatedAt,
             UpdatedAt: t.UpdatedAt,
-            WalletBalance: t.WalletBalance
+            WalletBalance: t.WalletBalance,
+            StaffManagementLocked: Tenant.RequiresStaffManagementAddon(t.CurrentPlan, t.HasStaffManagementAddon),
+            CanPurchaseStaffManagementAddon: t.CanPurchaseStaffManagementAddon(now)
         );
     }
 
@@ -134,10 +129,11 @@ public class TenantService : ITenantService
             throw new KeyNotFoundException($"Không tìm thấy khách thuê với mã định danh '{id}'.");
         }
 
-        if (!string.IsNullOrWhiteSpace(request.Name))
-        {
-            tenant.Name = request.Name.Trim();
-        }
+        var validation = new UpdateStoreInfoRequestValidator().Validate(request);
+        if (!validation.IsValid)
+            throw new BusinessException("VALIDATION_ERROR", validation.Errors[0].ErrorMessage);
+
+        tenant.Name = request.Name.Trim();
         tenant.TaxCode = request.TaxCode?.Trim();
         tenant.Hotline = request.Hotline?.Trim();
         tenant.Address = request.Address?.Trim();
@@ -258,6 +254,12 @@ public class TenantService : ITenantService
         if (daysUntilExpiry.HasValue && daysUntilExpiry <= 7)
         {
             return ("EXPIRING", graceDays, daysUntilExpiry);
+        }
+
+        if (string.Equals(t.Status, "NO_PLAN", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(t.Status, "PENDING", StringComparison.OrdinalIgnoreCase))
+        {
+            return ("PENDING", graceDays, daysUntilExpiry);
         }
 
         return (t.Status, graceDays, daysUntilExpiry);

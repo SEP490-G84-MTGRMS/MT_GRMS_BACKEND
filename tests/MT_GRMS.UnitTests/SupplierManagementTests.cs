@@ -39,9 +39,18 @@ public class SupplierManagementTests
 
     private class FakeSupplierRepository : ISupplierRepository
     {
+        public Task<string?> GetDeletionBlockReasonAsync(Guid supplierId, CancellationToken cancellationToken = default)
+            => Task.FromResult<string?>(Ledgers.Any(l => l.SupplierId == supplierId) ? "Nhà cung cấp đã có lịch sử công nợ." : null);
+
+        public Task<bool> ExistsByPhoneAsync(string phone, Guid? branchId, Guid? excludeSupplierId = null, CancellationToken cancellationToken = default)
+            => Task.FromResult(Suppliers.Any(s => !s.IsDeleted && s.BranchId == branchId && s.Id != excludeSupplierId && MT_GRMS.Domain.Common.VietnamPhoneNumber.Normalize(s.Phone) == MT_GRMS.Domain.Common.VietnamPhoneNumber.Normalize(phone)));
+        public Task<bool> ExistsByTaxCodeInBranchAsync(string taxCode, Guid? branchId, Guid? excludeSupplierId = null, CancellationToken cancellationToken = default)
+            => Task.FromResult(Suppliers.Any(s => !s.IsDeleted && s.BranchId == branchId && s.Id != excludeSupplierId && s.TaxCode == taxCode));
+
+        public Task<bool> IsActiveBranchAsync(Guid branchId, CancellationToken cancellationToken = default) => Task.FromResult(branchId != Guid.Empty);
+
         public List<Supplier> Suppliers { get; } = new();
-        public List<SupplierAPLedger> Ledgers { get; } = new();
-        public List<SupplierBlackoutDate> BlackoutDates { get; } = new();
+        public List<SupplierDebtHistory> Ledgers { get; } = new();
 
         public Task AddAsync(Supplier entity, CancellationToken cancellationToken = default)
         {
@@ -80,10 +89,6 @@ public class SupplierManagementTests
         public Task<Supplier?> GetByIdWithDetailsAsync(Guid id, CancellationToken cancellationToken = default)
         {
             var supplier = Suppliers.FirstOrDefault(s => s.Id == id && !s.IsDeleted);
-            if (supplier != null)
-            {
-                supplier.BlackoutDates = BlackoutDates.Where(b => b.SupplierId == id).ToList();
-            }
             return Task.FromResult(supplier);
         }
 
@@ -92,14 +97,22 @@ public class SupplierManagementTests
             return Task.FromResult(Suppliers.Any(s => s.Code.Equals(code, StringComparison.OrdinalIgnoreCase) && !s.IsDeleted));
         }
 
+        public bool CreationLockAcquired { get; private set; }
+        public bool CodeReadUnderLock { get; private set; }
+        public Task AcquireCreationLockAsync(CancellationToken cancellationToken = default)
+        {
+            CreationLockAcquired = true;
+            return Task.CompletedTask;
+        }
+
         public Task<int> CountTodayAsync(CancellationToken cancellationToken = default)
         {
+            CodeReadUnderLock = CreationLockAcquired;
             return Task.FromResult(Suppliers.Count);
         }
 
         public Task<(IReadOnlyList<Supplier> Items, int TotalCount)> GetPagedListAsync(
             string? searchTerm,
-            SupplierType? supplierType,
             SupplierStatus? status,
             Guid? categoryId,
             int pageIndex,
@@ -115,9 +128,10 @@ public class SupplierManagementTests
             List<string>? codes = null,
             List<string>? names = null,
             string? category = null,
-            CancellationToken cancellationToken = default)
+            CancellationToken cancellationToken = default, Guid? branchId = null)
         {
             var query = Suppliers.Where(s => !s.IsDeleted).AsEnumerable();
+            if (branchId.HasValue) query = query.Where(s => s.BranchId == branchId);
 
             if (supplierIds != null && supplierIds.Any()) query = query.Where(s => supplierIds.Contains(s.Id));
             if (contactPersons != null && contactPersons.Any()) query = query.Where(s => contactPersons.Any(c => s.ContactPerson.Equals(c, StringComparison.OrdinalIgnoreCase)));
@@ -133,7 +147,6 @@ public class SupplierManagementTests
                 var term = searchTerm.ToLower();
                 query = query.Where(s => s.Name.ToLower().Contains(term) || s.Code.ToLower().Contains(term) || s.Phone.Contains(term));
             }
-            if (supplierType.HasValue) query = query.Where(s => s.SupplierType == supplierType.Value);
             if (status.HasValue) query = query.Where(s => s.Status == status.Value);
             var list = query.ToList();
             var paged = list.Skip((pageIndex - 1) * pageSize).Take(pageSize).ToList();
@@ -159,236 +172,65 @@ public class SupplierManagementTests
             return Task.FromResult(Ledgers.Any(l => l.SupplierId == supplierId && l.DocType == docType));
         }
 
-        public Task<SupplierAPLedger?> GetLedgerByIdempotencyKeyAsync(string idempotencyKey, CancellationToken cancellationToken = default)
+        public Task<SupplierDebtHistory?> GetLedgerByIdempotencyKeyAsync(string idempotencyKey, CancellationToken cancellationToken = default)
         {
             return Task.FromResult(Ledgers.FirstOrDefault(l => l.IdempotencyKey == idempotencyKey));
         }
 
-        public Task AddLedgerAsync(SupplierAPLedger ledger, CancellationToken cancellationToken = default)
+        public Task AddLedgerAsync(SupplierDebtHistory ledger, CancellationToken cancellationToken = default)
         {
             Ledgers.Add(ledger);
             return Task.CompletedTask;
         }
 
-        public Task<(IReadOnlyList<SupplierAPLedger> Items, int TotalCount)> GetPagedLedgerAsync(
+        public Task<(IReadOnlyList<SupplierDebtHistory> Items, int TotalCount)> GetPagedLedgerAsync(
             Guid supplierId,
             DateTime? fromDate,
             DateTime? toDate,
             int pageIndex,
             int pageSize,
-            CancellationToken cancellationToken = default)
+            CancellationToken cancellationToken = default,
+            APDocType? docType = null)
         {
             var query = Ledgers.Where(l => l.SupplierId == supplierId).AsEnumerable();
             if (fromDate.HasValue) query = query.Where(l => l.TransactionDate >= fromDate.Value);
             if (toDate.HasValue) query = query.Where(l => l.TransactionDate <= toDate.Value);
+            if (docType.HasValue) query = query.Where(l => l.DocType == docType.Value);
 
             var list = query.OrderByDescending(l => l.TransactionDate).ToList();
             var paged = list.Skip((pageIndex - 1) * pageSize).Take(pageSize).ToList();
-            return Task.FromResult(((IReadOnlyList<SupplierAPLedger>)paged, list.Count));
+            return Task.FromResult(((IReadOnlyList<SupplierDebtHistory>)paged, list.Count));
         }
 
-        public Task<IReadOnlyList<SupplierBlackoutDate>> GetBlackoutDatesAsync(Guid supplierId, CancellationToken cancellationToken = default)
+        public Task<int> CountLedgersByDocNoPrefixAsync(string docNoPrefix, CancellationToken cancellationToken = default)
         {
-            IReadOnlyList<SupplierBlackoutDate> list = BlackoutDates.Where(b => b.SupplierId == supplierId).ToList();
+            return Task.FromResult(Ledgers.Count(l => l.DocNo.StartsWith(docNoPrefix, StringComparison.Ordinal)));
+        }
+
+        public Dictionary<string, DateTime?> ConfirmedGrnDueDates { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+        public Task<IReadOnlyList<SupplierDebtHistory>> GetAllLedgersForSupplierAsync(Guid supplierId, CancellationToken cancellationToken = default)
+        {
+            IReadOnlyList<SupplierDebtHistory> list = Ledgers
+                .Where(l => l.SupplierId == supplierId)
+                .OrderBy(l => l.TransactionDate)
+                .ThenBy(l => l.CreatedAt)
+                .ToList();
             return Task.FromResult(list);
         }
 
-        public Task ReplaceBlackoutDatesAsync(Guid supplierId, IEnumerable<SupplierBlackoutDate> blackoutDates, CancellationToken cancellationToken = default)
-        {
-            BlackoutDates.RemoveAll(b => b.SupplierId == supplierId);
-            BlackoutDates.AddRange(blackoutDates);
-            return Task.CompletedTask;
-        }
-
-        public List<SupplierProduct> SupplierProducts { get; } = new();
-        public List<MT_GRMS.Domain.Entities.Catalog.Product> Products { get; } = new();
-
-        public Task<SupplierProduct?> GetSupplierProductAsync(Guid supplierId, Guid productId, CancellationToken cancellationToken = default)
-        {
-            return Task.FromResult(SupplierProducts.FirstOrDefault(sp => sp.SupplierId == supplierId && sp.ProductId == productId));
-        }
-
-        public Task<(IReadOnlyList<SupplierProduct> Items, int TotalCount)> GetPagedSupplierProductsAsync(
+        public Task<IReadOnlyDictionary<string, DateTime?>> GetConfirmedGrnDueDatesByCodesAsync(
             Guid supplierId,
-            string? searchTerm,
-            Guid? categoryId,
-            SupplierProductStatus? status,
-            int pageIndex,
-            int pageSize,
-            string? supplierSearch = null,
-            string? categoryName = null,
-            IReadOnlyList<string>? skus = null,
-            IReadOnlyList<string>? names = null,
-            IReadOnlyList<string>? supplierCodes = null,
-            IReadOnlyList<string>? supplierNames = null,
+            IEnumerable<string> grnCodes,
             CancellationToken cancellationToken = default)
         {
-            var query = SupplierProducts.AsEnumerable();
-            if (supplierId != Guid.Empty) query = query.Where(sp => sp.SupplierId == supplierId);
-            if (status.HasValue) query = query.Where(sp => sp.Status == status.Value);
-            var list = query.ToList();
-            var paged = list.Skip((pageIndex - 1) * pageSize).Take(pageSize).ToList();
-            return Task.FromResult(((IReadOnlyList<SupplierProduct>)paged, list.Count));
-        }
-
-        public Task AddSupplierProductAsync(SupplierProduct supplierProduct, CancellationToken cancellationToken = default)
-        {
-            SupplierProducts.Add(supplierProduct);
-            return Task.CompletedTask;
-        }
-
-        public Task ClearPrimarySupplierFlagAsync(Guid productId, Guid? excludeSupplierId = null, CancellationToken cancellationToken = default)
-        {
-            var primaries = SupplierProducts.Where(sp => sp.ProductId == productId && sp.IsPrimarySupplier);
-            if (excludeSupplierId.HasValue && excludeSupplierId != Guid.Empty)
-            {
-                primaries = primaries.Where(sp => sp.SupplierId != excludeSupplierId.Value);
-            }
-            foreach (var sp in primaries)
-            {
-                sp.IsPrimarySupplier = false;
-            }
-            return Task.CompletedTask;
-        }
-
-        public Task<IReadOnlyList<SupplierProduct>> GetSuppliersForProductAsync(Guid productId, bool onlyActive = false, CancellationToken cancellationToken = default)
-        {
-            var query = SupplierProducts.Where(sp => sp.ProductId == productId);
-            if (onlyActive)
-            {
-                query = query.Where(sp => sp.Status == SupplierProductStatus.Active);
-            }
-            return Task.FromResult((IReadOnlyList<SupplierProduct>)query.ToList());
-        }
-
-        public Task<bool> ProductExistsAsync(Guid productId, CancellationToken cancellationToken = default)
-        {
-            return Task.FromResult(Products.Any(p => p.Id == productId));
-        }
-
-        public Task<MT_GRMS.Domain.Entities.Catalog.Product?> GetProductByIdAsync(Guid productId, CancellationToken cancellationToken = default)
-        {
-            return Task.FromResult(Products.FirstOrDefault(p => p.Id == productId));
-        }
-
-        public List<SupplierBranchAssignment> BranchAssignments { get; } = new();
-
-        public Task<(IReadOnlyList<SupplierBranchAssignment> Items, int TotalCount)> GetPagedBranchAssignmentsAsync(
-            string? supplierSearch,
-            string? branchSearch,
-            IReadOnlyList<string>? supplierCodes,
-            IReadOnlyList<string>? supplierNames,
-            IReadOnlyList<string>? branchCodes,
-            IReadOnlyList<string>? branchNames,
-            Guid? supplierId,
-            Guid? branchId,
-            SupplierStatus? status,
-            int pageIndex,
-            int pageSize,
-            CancellationToken cancellationToken = default)
-        {
-            var query = BranchAssignments.AsEnumerable();
-            if (supplierId.HasValue && supplierId.Value != Guid.Empty)
-            {
-                query = query.Where(x => x.SupplierId == supplierId.Value);
-            }
-            if (branchId.HasValue && branchId.Value != Guid.Empty)
-            {
-                query = query.Where(x => x.BranchId == branchId.Value);
-            }
-            if (status.HasValue)
-            {
-                query = query.Where(x => x.Status == status.Value);
-            }
-            var list = query.ToList();
-            var paged = list.Skip((pageIndex - 1) * pageSize).Take(pageSize).ToList();
-            return Task.FromResult(((IReadOnlyList<SupplierBranchAssignment>)paged, list.Count));
-        }
-
-        public Task<SupplierBranchAssignment?> GetBranchAssignmentAsync(Guid supplierId, Guid branchId, CancellationToken cancellationToken = default)
-        {
-            return Task.FromResult(BranchAssignments.FirstOrDefault(x => x.SupplierId == supplierId && x.BranchId == branchId));
-        }
-
-        public Task<bool> BranchAssignmentExistsAsync(Guid supplierId, Guid branchId, CancellationToken cancellationToken = default)
-        {
-            return Task.FromResult(BranchAssignments.Any(x => x.SupplierId == supplierId && x.BranchId == branchId));
-        }
-
-        public Task AddBranchAssignmentAsync(SupplierBranchAssignment assignment, CancellationToken cancellationToken = default)
-        {
-            BranchAssignments.Add(assignment);
-            return Task.CompletedTask;
-        }
-
-        public Task RemoveBranchAssignmentAsync(Guid supplierId, Guid branchId, CancellationToken cancellationToken = default)
-        {
-            var item = BranchAssignments.FirstOrDefault(x => x.SupplierId == supplierId && x.BranchId == branchId);
-            if (item != null)
-            {
-                BranchAssignments.Remove(item);
-            }
-            return Task.CompletedTask;
-        }
-
-        public List<MT_GRMS.Domain.Entities.SaaS.Branch> Branches { get; } = new();
-
-        public Task<bool> BranchExistsAsync(Guid branchId, CancellationToken cancellationToken = default)
-        {
-            return Task.FromResult(Branches.Any(x => x.Id == branchId));
-        }
-
-        public Task<MT_GRMS.Domain.Entities.SaaS.Branch?> GetBranchByIdAsync(Guid branchId, CancellationToken cancellationToken = default)
-        {
-            return Task.FromResult(Branches.FirstOrDefault(x => x.Id == branchId));
-        }
-
-        public List<MT_GRMS.Domain.Entities.Catalog.BranchProduct> BranchProducts { get; } = new();
-
-        public Task<bool> BranchProductExistsAsync(Guid branchId, Guid productId, CancellationToken cancellationToken = default)
-        {
-            return Task.FromResult(BranchProducts.Any(bp => bp.BranchId == branchId && bp.ProductId == productId && !bp.IsDeleted));
-        }
-
-        public Task AddBranchProductAsync(MT_GRMS.Domain.Entities.Catalog.BranchProduct branchProduct, CancellationToken cancellationToken = default)
-        {
-            BranchProducts.Add(branchProduct);
-            return Task.CompletedTask;
-        }
-
-        public List<MT_GRMS.Domain.Entities.Inventory.BranchStock> BranchStocks { get; } = new();
-
-        public Task<IReadOnlyList<Guid>> GetActiveBranchIdsForSupplierAsync(Guid supplierId, CancellationToken cancellationToken = default)
-        {
-            var branchIds = BranchAssignments
-                .Where(sba => sba.SupplierId == supplierId && sba.Status == SupplierStatus.Active && !sba.IsDeleted)
-                .Select(sba => sba.BranchId)
-                .Distinct()
-                .ToList();
-            return Task.FromResult<IReadOnlyList<Guid>>(branchIds);
-        }
-
-        public Task<IReadOnlyList<SupplierProduct>> GetActiveSupplierProductsForSupplierAsync(Guid supplierId, CancellationToken cancellationToken = default)
-        {
-            var products = SupplierProducts
-                .Where(sp => sp.SupplierId == supplierId && sp.Status == SupplierProductStatus.Active && !sp.IsDeleted)
-                .ToList();
-            return Task.FromResult<IReadOnlyList<SupplierProduct>>(products);
-        }
-
-        public Task<bool> BranchStockExistsAsync(Guid branchId, Guid productId, CancellationToken cancellationToken = default)
-        {
-            return Task.FromResult(BranchStocks.Any(bs => bs.BranchId == branchId && bs.ProductId == productId && !bs.IsDeleted));
-        }
-
-        public Task AddBranchStockAsync(MT_GRMS.Domain.Entities.Inventory.BranchStock branchStock, CancellationToken cancellationToken = default)
-        {
-            BranchStocks.Add(branchStock);
-            return Task.CompletedTask;
+            var codeSet = new HashSet<string>(grnCodes, StringComparer.OrdinalIgnoreCase);
+            IReadOnlyDictionary<string, DateTime?> result = ConfirmedGrnDueDates
+                .Where(kv => codeSet.Contains(kv.Key))
+                .ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.OrdinalIgnoreCase);
+            return Task.FromResult(result);
         }
     }
-
-
 
     [Fact]
     public async Task REQ01_CreateSupplier_ValidData_GeneratesCodeAndSucceeds()
@@ -400,11 +242,12 @@ public class SupplierManagementTests
 
         var cmd = new CreateSupplierCommand
         {
+            BranchId = Guid.Parse("22222222-2222-2222-2222-222222222222"),
             Name = "Công ty Thực phẩm Fresh Farm",
-            SupplierType = SupplierType.Goods,
+
             Phone = "0901234567",
-            PaymentTermDays = 30,
-            CreditLimit = 50000000
+            Email = "freshfarm@supplier.vn",
+
         };
 
         // ACT
@@ -413,8 +256,8 @@ public class SupplierManagementTests
         // ASSERT
         Assert.NotNull(result);
         Assert.StartsWith("SUP-", result.Code);
+        Assert.True(repo.CodeReadUnderLock);
         Assert.Equal("Công ty Thực phẩm Fresh Farm", result.Name);
-        Assert.Equal(SupplierType.Goods, result.SupplierType);
         Assert.Equal(0, result.CurrentDebt);
         Assert.Equal(SupplierStatus.Active, result.Status);
         Assert.Equal(1, uow.SaveChangesCallCount);
@@ -437,14 +280,65 @@ public class SupplierManagementTests
 
         var cmd = new CreateSupplierCommand
         {
+            BranchId = Guid.Parse("22222222-2222-2222-2222-222222222222"),
             Code = "SUP-001",
             Name = "Nhà cung cấp trùng mã",
-            Phone = "0911111111"
+            Phone = "0911111111",
+            Email = "duplicate@supplier.vn"
         };
 
         // ACT & ASSERT
         var ex = await Assert.ThrowsAsync<BusinessException>(() => service.CreateSupplierAsync(cmd));
         Assert.Equal("DUPLICATE_SUPPLIER_CODE", ex.ErrorCode);
+    }
+
+    [Fact]
+    public async Task REQ01_CreateSupplier_EmptyEmail_IsAllowed()
+    {
+        var repo = new FakeSupplierRepository();
+        var uow = new FakeUnitOfWork();
+        var service = new SupplierService(repo, uow, new FakeTenantContext());
+
+        var cmd = new CreateSupplierCommand
+        {
+            BranchId = Guid.Parse("22222222-2222-2222-2222-222222222222"),
+            Name = "NCC Thiếu Email",
+            Phone = "0912345678",
+            Email = "   "
+        };
+
+        var result = await service.CreateSupplierAsync(cmd);
+        Assert.Null(result.Email);
+    }
+
+    [Fact]
+    public async Task REQ02_UpdateBasicSupplier_EmptyEmail_ClearsEmail()
+    {
+        var repo = new FakeSupplierRepository();
+        var uow = new FakeUnitOfWork();
+        var service = new SupplierService(repo, uow, new FakeTenantContext());
+
+        var suppId = Guid.NewGuid();
+        await repo.AddAsync(new Supplier
+        {
+            Id = suppId,
+            Code = "SUP-EMAIL-01",
+            Name = "NCC Cần Email",
+            Phone = "0912345678",
+            Email = "old@supplier.vn",
+            Status = SupplierStatus.Active
+        });
+
+        var updateCmd = new UpdateBasicSupplierCommand
+        {
+            Name = "NCC Cần Email",
+            Phone = "0912345678",
+            Email = "",
+            Status = SupplierStatus.Active
+        };
+
+        var result = await service.UpdateBasicSupplierAsync(suppId, updateCmd);
+        Assert.Null(result.Email);
     }
 
     [Fact]
@@ -457,10 +351,11 @@ public class SupplierManagementTests
 
         var supplier = new Supplier
         {
+            BranchId = Guid.Parse("22222222-2222-2222-2222-222222222222"),
             Id = Guid.NewGuid(),
             Code = "SUP-002",
             Name = "NCC Hàng Khai Anh",
-            SupplierType = SupplierType.Goods,
+
             Phone = "0902222222"
         };
         await repo.AddAsync(supplier);
@@ -468,56 +363,15 @@ public class SupplierManagementTests
         var updateCmd = new UpdateSupplierCommand
         {
             Name = "NCC Hàng Khai Anh",
-            SupplierType = SupplierType.Both,
-            Phone = "0902222222"
+
+            Phone = "0902222222",
+            Email = "khaianh@supplier.vn"
         };
 
         // ACT
         var result = await service.UpdateSupplierAsync(supplier.Id, updateCmd);
 
         // ASSERT
-        Assert.Equal(SupplierType.Both, result.SupplierType);
-    }
-
-    [Fact]
-    public async Task REQ02_UpdateSupplier_NarrowBothToGoods_WhenServiceInvoiceExists_ThrowsBusinessException()
-    {
-        // ARRANGE
-        var repo = new FakeSupplierRepository();
-        var uow = new FakeUnitOfWork();
-        var service = new SupplierService(repo, uow, new FakeTenantContext());
-
-        var supplierId = Guid.NewGuid();
-        var supplier = new Supplier
-        {
-            Id = supplierId,
-            Code = "SUP-003",
-            Name = "Công ty Tiện ích Green",
-            SupplierType = SupplierType.Both,
-            Phone = "0903333333"
-        };
-        await repo.AddAsync(supplier);
-
-        // Đã từng phát sinh hóa đơn dịch vụ
-        await repo.AddLedgerAsync(new SupplierAPLedger
-        {
-            SupplierId = supplierId,
-            DocType = APDocType.ServiceInvoice,
-            DocNo = "SVC-001",
-            Amount = 1000000,
-            Direction = 1
-        });
-
-        var updateCmd = new UpdateSupplierCommand
-        {
-            Name = "Công ty Tiện ích Green",
-            SupplierType = SupplierType.Goods, // Cố gắng thu hẹp về Goods
-            Phone = "0903333333"
-        };
-
-        // ACT & ASSERT (BR-S07)
-        var ex = await Assert.ThrowsAsync<BusinessException>(() => service.UpdateSupplierAsync(supplierId, updateCmd));
-        Assert.Equal("INVALID_SUPPLIER_TYPE_NARROWING", ex.ErrorCode);
     }
 
     [Fact]
@@ -530,10 +384,11 @@ public class SupplierManagementTests
 
         var supplier = new Supplier
         {
+            BranchId = Guid.Parse("22222222-2222-2222-2222-222222222222"),
             Id = Guid.NewGuid(),
             Code = "SUP-004",
             Name = "NCC Rau Củ Quả",
-            CurrentDebt = 0,
+
             Status = SupplierStatus.Active,
             Phone = "0904444444"
         };
@@ -558,14 +413,20 @@ public class SupplierManagementTests
 
         var supplier = new Supplier
         {
+            BranchId = Guid.Parse("22222222-2222-2222-2222-222222222222"),
             Id = Guid.NewGuid(),
             Code = "SUP-005",
             Name = "Công ty Đông Lạnh Frozen Food",
-            CurrentDebt = 15000000,
+
             Status = SupplierStatus.Active,
             Phone = "0905555555"
         };
         await repo.AddAsync(supplier);
+        await repo.AddLedgerAsync(new SupplierDebtHistory
+        {
+            SupplierId = supplier.Id, DocNo = "OPENING", DocType = APDocType.PurchaseInvoice,
+            Amount = 15000000, Direction = 1, TransactionDate = DateTime.UtcNow.AddDays(-10)
+        });
 
         var result = await service.UpdateStatusAsync(supplier.Id, new UpdateSupplierStatusRequest
         {
@@ -585,13 +446,19 @@ public class SupplierManagementTests
 
         var supplier = new Supplier
         {
+            BranchId = Guid.Parse("22222222-2222-2222-2222-222222222222"),
             Id = Guid.NewGuid(),
             Code = "SUP-006",
             Name = "Nhà cung cấp A",
-            CurrentDebt = 10000000,
+
             Phone = "0906666666"
         };
         await repo.AddAsync(supplier);
+        await repo.AddLedgerAsync(new SupplierDebtHistory
+        {
+            SupplierId = supplier.Id, DocNo = "OPENING", DocType = APDocType.PurchaseInvoice,
+            Amount = 10000000, Direction = 1, TransactionDate = DateTime.UtcNow.AddDays(-10)
+        });
 
         var cmd = new RecordAPTransactionCommand
         {
@@ -608,8 +475,96 @@ public class SupplierManagementTests
 
         // ASSERT
         Assert.Equal(15000000, result.BalanceAfter);
-        Assert.Equal(15000000, supplier.CurrentDebt);
+        Assert.Equal(15000000, repo.Ledgers.Where(l => l.SupplierId == supplier.Id).Sum(l => l.Amount * l.Direction));
+        Assert.Single(repo.Ledgers.Where(l => l.DocNo != "OPENING"));
+    }
+
+    [Fact]
+    public async Task REQ04_RecordAPTransaction_PaymentVoucher_Overpay_Throws()
+    {
+        var repo = new FakeSupplierRepository();
+        var uow = new FakeUnitOfWork();
+        var service = new SupplierService(repo, uow, new FakeTenantContext());
+
+        var supplier = new Supplier
+        {
+            BranchId = Guid.Parse("22222222-2222-2222-2222-222222222222"),
+            Id = Guid.NewGuid(),
+            Code = "SUP-PAY-01",
+            Name = "NCC Overpay",
+
+            Phone = "0901111222"
+        };
+        await repo.AddAsync(supplier);
+        await repo.AddLedgerAsync(new SupplierDebtHistory
+        {
+            SupplierId = supplier.Id, DocNo = "OPENING", DocType = APDocType.PurchaseInvoice,
+            Amount = 1_000_000, Direction = 1, TransactionDate = DateTime.UtcNow.AddDays(-10)
+        });
+
+        var cmd = new RecordAPTransactionCommand
+        {
+            SupplierId = supplier.Id,
+            Amount = 1_500_000,
+            Direction = -1,
+            DocType = APDocType.PaymentVoucher,
+            Description = "Trả vượt",
+            PaymentMethod = "CASH",
+            PaymentSourceAccountId = Guid.NewGuid(),
+            PaymentSourceType = FinanceAccountType.Till,
+            IdempotencyKey = "PAY-OVER-1"
+        };
+
+        await Assert.ThrowsAsync<BusinessException>(() => service.RecordAPTransactionAsync(cmd));
+        Assert.Equal(1_000_000, repo.Ledgers.Where(l => l.SupplierId == supplier.Id).Sum(l => l.Amount * l.Direction));
         Assert.Single(repo.Ledgers);
+    }
+
+    [Fact]
+    public async Task REQ04_RecordAPTransaction_PaymentVoucher_GeneratesDocNoAndDecreasesDebt()
+    {
+        var repo = new FakeSupplierRepository();
+        var uow = new FakeUnitOfWork();
+        var service = new SupplierService(repo, uow, new FakeTenantContext(), cashbookService: new Moq.Mock<MT_GRMS.Application.Cashbook.ICashbookService>().Object);
+
+        var supplier = new Supplier
+        {
+            BranchId = Guid.Parse("22222222-2222-2222-2222-222222222222"),
+            Id = Guid.NewGuid(),
+            Code = "SUP-PAY-02",
+            Name = "NCC Pay",
+
+            Phone = "0903333444"
+        };
+        await repo.AddAsync(supplier);
+        await repo.AddLedgerAsync(new SupplierDebtHistory
+        {
+            SupplierId = supplier.Id, DocNo = "OPENING", DocType = APDocType.PurchaseInvoice,
+            Amount = 2_000_000, Direction = 1, TransactionDate = DateTime.UtcNow.AddDays(-10)
+        });
+
+        var cmd = new RecordAPTransactionCommand
+        {
+            SupplierId = supplier.Id,
+            Amount = 500_000,
+            Direction = -1,
+            DocType = APDocType.PaymentVoucher,
+            Description = "Thanh toán một phần",
+            PaymentMethod = "BANK_TRANSFER",
+            PaymentSourceAccountId = Guid.NewGuid(),
+            PaymentSourceType = FinanceAccountType.Bank,
+            ReferenceNo = "FT001",
+            IdempotencyKey = "PAY-OK-1"
+        };
+
+        var result = await service.RecordAPTransactionAsync(cmd);
+
+        Assert.StartsWith($"PAY-{DateTime.UtcNow:yyyyMMdd}-", result.DocNo);
+        Assert.Equal(1_500_000, result.BalanceAfter);
+        Assert.Equal(1_500_000, repo.Ledgers.Where(l => l.SupplierId == supplier.Id).Sum(l => l.Amount * l.Direction));
+        Assert.Equal("BANK_TRANSFER", result.PaymentMethod);
+        Assert.Equal("FT001", result.ReferenceNo);
+        Assert.Single(repo.Ledgers.Where(l => l.DocNo != "OPENING"));
     }
 
     [Fact]
@@ -622,16 +577,22 @@ public class SupplierManagementTests
 
         var supplier = new Supplier
         {
+            BranchId = Guid.Parse("22222222-2222-2222-2222-222222222222"),
             Id = Guid.NewGuid(),
             Code = "SUP-007",
             Name = "Nhà cung cấp B",
-            CurrentDebt = 15000000,
+
             Phone = "0907777777"
         };
         await repo.AddAsync(supplier);
+        await repo.AddLedgerAsync(new SupplierDebtHistory
+        {
+            SupplierId = supplier.Id, DocNo = "OPENING", DocType = APDocType.PurchaseInvoice,
+            Amount = 10000000, Direction = 1, TransactionDate = DateTime.UtcNow.AddDays(-10)
+        });
 
         // Đã có transaction trước đó
-        await repo.AddLedgerAsync(new SupplierAPLedger
+        await repo.AddLedgerAsync(new SupplierDebtHistory
         {
             Id = Guid.NewGuid(),
             SupplierId = supplier.Id,
@@ -656,378 +617,10 @@ public class SupplierManagementTests
 
         // ASSERT (BR-S08: Không cộng dồn thêm tiền, giữ nguyên nợ 15,000,000)
         Assert.Equal(15000000, result.BalanceAfter);
-        Assert.Equal(15000000, supplier.CurrentDebt);
-        Assert.Single(repo.Ledgers); // Vẫn chỉ có 1 bản ghi
+        Assert.Equal(15000000, repo.Ledgers.Where(l => l.SupplierId == supplier.Id).Sum(l => l.Amount * l.Direction));
+        Assert.Single(repo.Ledgers.Where(l => l.DocNo != "OPENING")); // Vẫn chỉ có 1 bản ghi
     }
 
-    [Fact]
-    public async Task REQ05_LinkCustomer_DualRole_SucceedsWithoutInterferingDebt()
-    {
-        // ARRANGE
-        var repo = new FakeSupplierRepository();
-        var uow = new FakeUnitOfWork();
-        var service = new SupplierService(repo, uow, new FakeTenantContext());
-
-        var supplier = new Supplier
-        {
-            Id = Guid.NewGuid(),
-            Code = "SUP-008",
-            Name = "Đại lý Bán lẻ & Cung ứng An Bình",
-            CurrentDebt = 8000000,
-            Phone = "0908888888"
-        };
-        await repo.AddAsync(supplier);
-
-        var customerId = Guid.NewGuid();
-
-        // ACT
-        var result = await service.LinkCustomerAsync(supplier.Id, new LinkCustomerRequest { CustomerId = customerId });
-
-        // ASSERT (BR-S11)
-        Assert.Equal(customerId, result.LinkedCustomerId);
-        Assert.Equal(8000000, result.CurrentDebt); // Công nợ AP giữ nguyên
-    }
-
-    [Fact]
-    public void REQDEL01_CalculateEarliestDeliveryDate_AfterCutoffOnFriday_SelectsSaturday()
-    {
-        // Đơn Thứ Sáu 16:30 (vượt Cutoff 16:00), giao T2–T7
-        var orderTime = new DateTime(2026, 10, 16, 16, 30, 0, DateTimeKind.Utc); // Friday
-        string cutoffTime = "16:00";
-        int weekdaysMask = 63; // Mon–Sat
-
-        var earliest = DeliveryScheduleCalculator.CalculateEarliestDeliveryDate(
-            orderTime,
-            cutoffTime,
-            weekdaysMask,
-            blackoutDates: null);
-
-        // Quá cutoff → từ Thứ 7; Thứ 7 vẫn giao → 2026-10-17
-        Assert.Equal(DayOfWeek.Saturday, earliest.DayOfWeek);
-        Assert.Equal(new DateTime(2026, 10, 17), earliest.Date);
-    }
-
-    [Fact]
-    public void REQDEL02_CalculateEarliestDeliveryDate_WhenHolidayBlackoutDatesExist_SkipsHolidays()
-    {
-        // Đặt sau cutoff Thứ 2 → bắt đầu Thứ 3 01/09 nhưng blackout 1–3/9 → 04/09
-        var orderTime = new DateTime(2026, 8, 31, 18, 0, 0, DateTimeKind.Utc); // Monday after cutoff
-        string cutoffTime = "17:00";
-        int weekdaysMask = 127;
-
-        var blackoutDates = new List<SupplierBlackoutDate>
-        {
-            new()
-            {
-                StartDate = new DateTime(2026, 9, 1),
-                EndDate = new DateTime(2026, 9, 3),
-                Reason = "Nghỉ lễ Quốc khánh 2/9",
-                IsRecurringAnnual = false
-            }
-        };
-
-        var earliest = DeliveryScheduleCalculator.CalculateEarliestDeliveryDate(
-            orderTime,
-            cutoffTime,
-            weekdaysMask,
-            blackoutDates);
-
-        Assert.Equal(new DateTime(2026, 9, 4), earliest.Date);
-        Assert.Equal(DayOfWeek.Friday, earliest.DayOfWeek);
-    }
-
-    [Fact]
-    public void REQDEL03_CalculateEarliestDeliveryDate_CutoffBoundary_ExactAtCutoff_Vs_AfterCutoff()
-    {
-        var exactOrderTime = new DateTime(2026, 11, 2, 17, 0, 0, DateTimeKind.Utc); // Monday 17:00
-        var earliestExact = DeliveryScheduleCalculator.CalculateEarliestDeliveryDate(
-            exactOrderTime,
-            cutoffTimeStr: "17:00",
-            deliveryWeekdaysMask: 127,
-            blackoutDates: null);
-
-        // Đúng giờ cutoff → vẫn cùng ngày
-        Assert.Equal(new DateTime(2026, 11, 2), earliestExact.Date);
-
-        var afterCutoffOrderTime = new DateTime(2026, 11, 2, 17, 1, 0, DateTimeKind.Utc); // Monday 17:01
-        var earliestAfter = DeliveryScheduleCalculator.CalculateEarliestDeliveryDate(
-            afterCutoffOrderTime,
-            cutoffTimeStr: "17:00",
-            deliveryWeekdaysMask: 127,
-            blackoutDates: null);
-
-        Assert.Equal(new DateTime(2026, 11, 3), earliestAfter.Date);
-    }
-
-    [Fact]
-    public void REQDEL04_CalculateEarliestDeliveryDate_ConsecutiveNonDeliveryDays_SkipsToNextActiveDay()
-    {
-        var orderTime = new DateTime(2026, 11, 3, 9, 0, 0, DateTimeKind.Utc); // Tuesday
-        var earliest = DeliveryScheduleCalculator.CalculateEarliestDeliveryDate(
-            orderTime,
-            cutoffTimeStr: "17:00",
-            deliveryWeekdaysMask: 1, // Only Monday
-            blackoutDates: null);
-
-        Assert.Equal(DayOfWeek.Monday, earliest.DayOfWeek);
-        Assert.Equal(new DateTime(2026, 11, 9), earliest.Date);
-    }
-
-    [Fact]
-    public void REQDEL05_CalculateEarliestDeliveryDate_BeforeCutoff_SameDayDelivery()
-    {
-        var orderTime = new DateTime(2026, 11, 2, 10, 0, 0, DateTimeKind.Utc); // Monday 10:00 AM
-        var earliest = DeliveryScheduleCalculator.CalculateEarliestDeliveryDate(
-            orderTime,
-            cutoffTimeStr: "17:00",
-            deliveryWeekdaysMask: 127,
-            blackoutDates: null);
-
-        Assert.Equal(new DateTime(2026, 11, 2), earliest.Date);
-        Assert.Equal(DayOfWeek.Monday, earliest.DayOfWeek);
-    }
-
-    [Fact]
-    public async Task REQDEL06_UpdateDeliveryConfig_EmptyDeliveryDays_ThrowsBusinessException()
-    {
-        var repo = new FakeSupplierRepository();
-        var uow = new FakeUnitOfWork();
-        var service = new SupplierService(repo, uow, new FakeTenantContext());
-
-        var supplierId = Guid.NewGuid();
-        await repo.AddAsync(new Supplier { Id = supplierId, Name = "NCC Thực Phẩm Sạch", TenantId = "tenant-01" });
-
-        var command = new UpdateSupplierDeliveryConfigCommand
-        {
-            CutoffTime = "17:00",
-            DeliveryDays = [] // Không chọn ngày nào
-        };
-
-        var ex = await Assert.ThrowsAsync<BusinessException>(() =>
-            service.UpdateDeliveryConfigAsync(supplierId, command));
-
-        Assert.Equal("INVALID_DELIVERY_DAYS", ex.ErrorCode);
-    }
-
-    [Fact]
-    public async Task REQDEL07_UpdateDeliveryConfig_InvalidCutoffFormat_ThrowsBusinessException()
-    {
-        var repo = new FakeSupplierRepository();
-        var uow = new FakeUnitOfWork();
-        var service = new SupplierService(repo, uow, new FakeTenantContext());
-
-        var supplierId = Guid.NewGuid();
-        await repo.AddAsync(new Supplier { Id = supplierId, Name = "NCC Nông Sản", TenantId = "tenant-01" });
-
-        var command = new UpdateSupplierDeliveryConfigCommand
-        {
-            CutoffTime = "25:99", // Giờ không hợp lệ
-            DeliveryDays = ["Mon", "Tue"]
-        };
-
-        var ex = await Assert.ThrowsAsync<BusinessException>(() =>
-            service.UpdateDeliveryConfigAsync(supplierId, command));
-
-        Assert.Equal("INVALID_CUTOFF_TIME", ex.ErrorCode);
-    }
-
-    [Fact]
-    public async Task REQDEL08_UpdateDeliveryConfig_NegativeMoq_ThrowsBusinessException()
-    {
-        var repo = new FakeSupplierRepository();
-        var uow = new FakeUnitOfWork();
-        var service = new SupplierService(repo, uow, new FakeTenantContext());
-
-        var supplierId = Guid.NewGuid();
-        await repo.AddAsync(new Supplier { Id = supplierId, Name = "NCC Nông Sản", TenantId = "tenant-01" });
-
-        var command = new UpdateSupplierDeliveryConfigCommand
-        {
-            MinOrderQuantity = -10, // Âm
-            CutoffTime = "17:00",
-            DeliveryDays = ["Mon"]
-        };
-
-        var ex = await Assert.ThrowsAsync<BusinessException>(() =>
-            service.UpdateDeliveryConfigAsync(supplierId, command));
-
-        Assert.Equal("INVALID_MOQ", ex.ErrorCode);
-    }
-
-    [Fact]
-    public async Task REQDEL09_UpdateDeliveryConfig_ValidConfig_PersistsAndReturnsDto()
-    {
-        var repo = new FakeSupplierRepository();
-        var uow = new FakeUnitOfWork();
-        var service = new SupplierService(repo, uow, new FakeTenantContext());
-
-        var supplierId = Guid.NewGuid();
-        await repo.AddAsync(new Supplier { Id = supplierId, Name = "NCC Rau Củ Quả", TenantId = "tenant-01" });
-
-        var command = new UpdateSupplierDeliveryConfigCommand
-        {
-            MinOrderQuantity = 15,
-            CutoffTime = "16:30",
-            DeliveryDays = ["Mon", "Wed", "Fri"]
-        };
-
-        var result = await service.UpdateDeliveryConfigAsync(supplierId, command);
-
-        Assert.NotNull(result);
-        Assert.Equal(15, result.MinOrderQuantity);
-        Assert.Equal("16:30", result.CutoffTime);
-        Assert.Contains("Mon", result.DeliveryDays);
-        Assert.Contains("Wed", result.DeliveryDays);
-        Assert.Contains("Fri", result.DeliveryDays);
-        Assert.DoesNotContain("Tue", result.DeliveryDays);
-    }
-
-    [Fact]
-    public async Task REQ_SBA01_AssignSupplierToBranches_Success()
-    {
-        // ARRANGE
-        var repo = new FakeSupplierRepository();
-        var uow = new FakeUnitOfWork();
-        var service = new SupplierService(repo, uow, new FakeTenantContext());
-
-        var supplier = new Supplier
-        {
-            Id = Guid.NewGuid(),
-            Name = "Vinamilk",
-            Code = "SUP-001",
-            Status = SupplierStatus.Active,
-            TenantId = "tenant-test-01"
-        };
-        await repo.AddAsync(supplier);
-
-        var branch1 = Guid.NewGuid();
-        var branch2 = Guid.NewGuid();
-
-        var cmd = new AssignSupplierToBranchesCommand
-        {
-            SupplierId = supplier.Id,
-            BranchIds = new List<Guid> { branch1, branch2 }
-        };
-
-        // ACT
-        var result = await service.AssignSupplierToBranchesAsync(cmd);
-
-        // ASSERT
-        Assert.Equal(2, result.Count);
-        Assert.Equal(2, repo.BranchAssignments.Count);
-        Assert.Contains(repo.BranchAssignments, a => a.BranchId == branch1);
-        Assert.Contains(repo.BranchAssignments, a => a.BranchId == branch2);
-    }
-
-    [Fact]
-    public async Task REQ_SBA02_UnassignSupplierBranch_Success()
-    {
-        // ARRANGE
-        var repo = new FakeSupplierRepository();
-        var uow = new FakeUnitOfWork();
-        var service = new SupplierService(repo, uow, new FakeTenantContext());
-
-        var supplier = new Supplier
-        {
-            Id = Guid.NewGuid(),
-            Name = "Vinamilk",
-            Code = "SUP-001",
-            Status = SupplierStatus.Active,
-            TenantId = "tenant-test-01"
-        };
-        await repo.AddAsync(supplier);
-
-        var branchId = Guid.NewGuid();
-        await repo.AddBranchAssignmentAsync(new SupplierBranchAssignment
-        {
-            Id = Guid.NewGuid(),
-            SupplierId = supplier.Id,
-            BranchId = branchId
-        });
-
-        // ACT
-        await service.UnassignSupplierBranchAsync(supplier.Id, branchId);
-
-        // ASSERT
-        Assert.Empty(repo.BranchAssignments);
-    }
-
-    [Fact]
-    public async Task UpdateBranchAssignmentStatus_ToInactive_WithoutReason_Throws()
-    {
-        var repo = new FakeSupplierRepository();
-        var uow = new FakeUnitOfWork();
-        var service = new SupplierService(repo, uow, new FakeTenantContext());
-
-        var supplier = new Supplier
-        {
-            Id = Guid.NewGuid(),
-            Name = "Vinamilk",
-            Code = "SUP-001",
-            Status = SupplierStatus.Active,
-            TenantId = "tenant-test-01"
-        };
-        await repo.AddAsync(supplier);
-
-        var branchId = Guid.NewGuid();
-        await repo.AddBranchAssignmentAsync(new SupplierBranchAssignment
-        {
-            Id = Guid.NewGuid(),
-            SupplierId = supplier.Id,
-            BranchId = branchId,
-            Status = SupplierStatus.Active
-        });
-
-        await Assert.ThrowsAsync<BusinessException>(() =>
-            service.UpdateBranchAssignmentStatusAsync(supplier.Id, branchId, new UpdateSupplierBranchAssignmentStatusRequest
-            {
-                Status = SupplierStatus.Inactive
-            }));
-    }
-
-    [Fact]
-    public async Task UpdateBranchAssignmentStatus_ToInactive_WithReason_ThenReactivate_Succeeds()
-    {
-        var repo = new FakeSupplierRepository();
-        var uow = new FakeUnitOfWork();
-        var service = new SupplierService(repo, uow, new FakeTenantContext());
-
-        var supplier = new Supplier
-        {
-            Id = Guid.NewGuid(),
-            Name = "Vinamilk",
-            Code = "SUP-001",
-            Status = SupplierStatus.Active,
-            TenantId = "tenant-test-01"
-        };
-        await repo.AddAsync(supplier);
-
-        var branchId = Guid.NewGuid();
-        await repo.AddBranchAssignmentAsync(new SupplierBranchAssignment
-        {
-            Id = Guid.NewGuid(),
-            SupplierId = supplier.Id,
-            BranchId = branchId,
-            Status = SupplierStatus.Active
-        });
-
-        var inactive = await service.UpdateBranchAssignmentStatusAsync(supplier.Id, branchId, new UpdateSupplierBranchAssignmentStatusRequest
-        {
-            Status = SupplierStatus.Inactive,
-            Reason = "Cửa hàng tạm đóng để sửa chữa"
-        });
-
-        Assert.Equal("Inactive", inactive.Status);
-        Assert.Equal("Cửa hàng tạm đóng để sửa chữa", inactive.InactiveReason);
-
-        var active = await service.UpdateBranchAssignmentStatusAsync(supplier.Id, branchId, new UpdateSupplierBranchAssignmentStatusRequest
-        {
-            Status = SupplierStatus.Active
-        });
-
-        Assert.Equal("Active", active.Status);
-        Assert.Null(active.InactiveReason);
-    }
 
     [Fact]
     public async Task REQ_SEARCH01_GetSearchSuggestions_ReturnsMatchingSuppliers()
@@ -1083,119 +676,6 @@ public class SupplierManagementTests
     }
 
     [Fact]
-    public async Task REQ_SBA01_AssignSuppliersToBranch_Success_WithMultipleSuppliers()
-    {
-        // ARRANGE
-        var repo = new FakeSupplierRepository();
-        var uow = new FakeUnitOfWork();
-        var service = new SupplierService(repo, uow, new FakeTenantContext());
-
-        var branch = new MT_GRMS.Domain.Entities.SaaS.Branch
-        {
-            Id = Guid.NewGuid(),
-            BranchCode = "BR-HCM-01",
-            Name = "Chi Nhánh Quận 1",
-            IsActive = true
-        };
-        repo.Branches.Add(branch);
-
-        var s1 = new Supplier { Id = Guid.NewGuid(), Name = "NCC A", Code = "SUP-001", Status = SupplierStatus.Active, TenantId = "tenant-01" };
-        var s2 = new Supplier { Id = Guid.NewGuid(), Name = "NCC B", Code = "SUP-002", Status = SupplierStatus.Active, TenantId = "tenant-01" };
-        await repo.AddAsync(s1);
-        await repo.AddAsync(s2);
-
-        // ACT
-        var command = new AssignSuppliersToBranchCommand
-        {
-            BranchId = branch.Id,
-            SupplierIds = new List<Guid> { s1.Id, s2.Id }
-        };
-        var result = await service.AssignSuppliersToBranchAsync(command);
-
-        // ASSERT
-        Assert.Equal(2, result.Count);
-        Assert.Contains(result, r => r.SupplierId == s1.Id && r.BranchId == branch.Id && r.Status == "Active");
-        Assert.Contains(result, r => r.SupplierId == s2.Id && r.BranchId == branch.Id && r.Status == "Active");
-        Assert.Equal(2, repo.BranchAssignments.Count);
-    }
-
-    [Fact]
-    public async Task REQ_SBA01_AssignSuppliersToBranch_ReactivatesInactiveAssignment()
-    {
-        // ARRANGE
-        var repo = new FakeSupplierRepository();
-        var uow = new FakeUnitOfWork();
-        var service = new SupplierService(repo, uow, new FakeTenantContext());
-
-        var branch = new MT_GRMS.Domain.Entities.SaaS.Branch
-        {
-            Id = Guid.NewGuid(),
-            BranchCode = "BR-01",
-            Name = "Chi nhánh 1",
-            IsActive = true
-        };
-        repo.Branches.Add(branch);
-
-        var supplier = new Supplier { Id = Guid.NewGuid(), Name = "NCC A", Code = "SUP-A", Status = SupplierStatus.Active, TenantId = "tenant-01" };
-        await repo.AddAsync(supplier);
-
-        // Đã từng gán nhưng đang Inactive
-        var oldAssignment = new SupplierBranchAssignment
-        {
-            SupplierId = supplier.Id,
-            BranchId = branch.Id,
-            TenantId = "tenant-01",
-            Status = SupplierStatus.Inactive,
-            InactiveReason = "Tạm ngưng hợp tác"
-        };
-        await repo.AddBranchAssignmentAsync(oldAssignment);
-
-        // ACT: Gán lại NCC cho chi nhánh đó
-        var command = new AssignSuppliersToBranchCommand
-        {
-            BranchId = branch.Id,
-            SupplierIds = new List<Guid> { supplier.Id }
-        };
-        var result = await service.AssignSuppliersToBranchAsync(command);
-
-        // ASSERT: Tái kích hoạt thành Active và xóa InactiveReason
-        Assert.Single(result);
-        Assert.Equal("Active", result[0].Status);
-        Assert.Null(oldAssignment.InactiveReason);
-        Assert.Equal(SupplierStatus.Active, oldAssignment.Status);
-    }
-
-    [Fact]
-    public async Task REQ_SBA01_AssignSuppliersToBranch_Throws_WhenBranchInactive()
-    {
-        // ARRANGE
-        var repo = new FakeSupplierRepository();
-        var uow = new FakeUnitOfWork();
-        var service = new SupplierService(repo, uow, new FakeTenantContext());
-
-        var branch = new MT_GRMS.Domain.Entities.SaaS.Branch
-        {
-            Id = Guid.NewGuid(),
-            BranchCode = "BR-02",
-            Name = "Chi nhánh đóng cửa",
-            IsActive = false // Bị vô hiệu hóa
-        };
-        repo.Branches.Add(branch);
-
-        var supplier = new Supplier { Id = Guid.NewGuid(), Name = "NCC A", Code = "SUP-A", Status = SupplierStatus.Active, TenantId = "tenant-01" };
-        await repo.AddAsync(supplier);
-
-        var command = new AssignSuppliersToBranchCommand
-        {
-            BranchId = branch.Id,
-            SupplierIds = new List<Guid> { supplier.Id }
-        };
-
-        // ACT & ASSERT: Ném BusinessException
-        await Assert.ThrowsAsync<BusinessException>(() => service.AssignSuppliersToBranchAsync(command));
-    }
-
-    [Fact]
     public async Task REQ01_CreateSupplier_WithActiveStatus_PersistsActiveStatus()
     {
         // ARRANGE
@@ -1205,8 +685,10 @@ public class SupplierManagementTests
 
         var cmd = new CreateSupplierCommand
         {
+            BranchId = Guid.Parse("22222222-2222-2222-2222-222222222222"),
             Name = "NCC Active Test",
             Phone = "0912345678",
+            Email = "active@supplier.vn",
             Status = SupplierStatus.Active
         };
 
@@ -1229,8 +711,10 @@ public class SupplierManagementTests
 
         var cmd = new CreateSupplierCommand
         {
+            BranchId = Guid.Parse("22222222-2222-2222-2222-222222222222"),
             Name = "NCC Inactive Test",
             Phone = "0912345679",
+            Email = "inactive@supplier.vn",
             Status = SupplierStatus.Inactive
         };
 
@@ -1267,8 +751,7 @@ public class SupplierManagementTests
             BankName = "Vietcombank",
             BankAccount = "9876543210",
             AccountHolder = "NGUYEN VAN A",
-            CreditLimit = 100000000,
-            PaymentTermDays = 45,
+
             Note = "Ghi chú đặc biệt không được mất"
         };
         await repo.AddAsync(existing);
@@ -1278,6 +761,7 @@ public class SupplierManagementTests
             Name = "Tên Đã Thay Đổi",
             ContactPerson = "Người Mới",
             Phone = "0999888777",
+            Email = "original@supplier.vn",
             Status = SupplierStatus.Inactive
         };
 
@@ -1300,8 +784,7 @@ public class SupplierManagementTests
         Assert.Equal("Vietcombank", savedInRepo.BankName);
         Assert.Equal("9876543210", savedInRepo.BankAccount);
         Assert.Equal("NGUYEN VAN A", savedInRepo.AccountHolder);
-        Assert.Equal(100000000, savedInRepo.CreditLimit);
-        Assert.Equal(45, savedInRepo.PaymentTermDays);
+
         Assert.Equal("Ghi chú đặc biệt không được mất", savedInRepo.Note);
         Assert.Equal(1, uow.SaveChangesCallCount);
     }
@@ -1327,7 +810,7 @@ public class SupplierManagementTests
             TaxCode = "0101010101",
             BankName = "MBBank",
             BankAccount = "123456",
-            CreditLimit = 50000000
+
         };
         await repo.AddAsync(existing);
 
@@ -1335,6 +818,7 @@ public class SupplierManagementTests
         {
             Name = "NCC Moi",
             Phone = "0911111111",
+            Email = "nccmoi@supplier.vn",
             Status = SupplierStatus.Active,
             Address = "Dia Chi Kho Moi 999",
             Notes = "Ghi Chu Nhanh Moi 888"
@@ -1351,7 +835,7 @@ public class SupplierManagementTests
         Assert.Equal("0101010101", saved.TaxCode);
         Assert.Equal("MBBank", saved.BankName);
         Assert.Equal("123456", saved.BankAccount);
-        Assert.Equal(50000000, saved.CreditLimit);
+
     }
 
     [Fact]
@@ -1377,6 +861,7 @@ public class SupplierManagementTests
         {
             Name = "NCC Chuyển Trạng Thái",
             Phone = "0987654321",
+            Email = "toggle@supplier.vn",
             Status = SupplierStatus.Inactive
         });
         Assert.Equal(SupplierStatus.Inactive, res1.Status);
@@ -1386,6 +871,7 @@ public class SupplierManagementTests
         {
             Name = "NCC Chuyển Trạng Thái",
             Phone = "0987654321",
+            Email = "toggle@supplier.vn",
             Status = SupplierStatus.Active
         });
         Assert.Equal(SupplierStatus.Active, res2.Status);
@@ -1403,6 +889,7 @@ public class SupplierManagementTests
         {
             Name = "Không Tồn Tại",
             Phone = "0911223344",
+            Email = "notfound@supplier.vn",
             Status = SupplierStatus.Active
         };
 
@@ -1421,21 +908,28 @@ public class SupplierManagementTests
         var suppId = Guid.NewGuid();
         var supplier = new Supplier
         {
+            BranchId = Guid.Parse("22222222-2222-2222-2222-222222222222"),
             Id = suppId,
             Code = "SUP-TAX-01",
             Name = "Công ty TNHH Thuế Mẫu",
             Phone = "0909090909",
             TaxCode = "0100000001",
             Status = SupplierStatus.Active,
-            CurrentDebt = 10000000m
+
         };
         await repo.AddAsync(supplier);
+        await repo.AddLedgerAsync(new SupplierDebtHistory
+        {
+            SupplierId = supplier.Id, DocNo = "OPENING", DocType = APDocType.PurchaseInvoice,
+            Amount = 10000000m, Direction = 1, TransactionDate = DateTime.UtcNow.AddDays(-10)
+        });
 
         // ACT
         var updateCmd = new UpdateBasicSupplierCommand
         {
             Name = "Công ty TNHH Thuế Mẫu Đổi Tên",
             Phone = "0909090909",
+            Email = "thuemau@supplier.vn",
             Status = SupplierStatus.Active,
             TaxCode = "0399887766",
             Address = "77 Võ Văn Tần, Q3, TP.HCM",
@@ -1461,6 +955,7 @@ public class SupplierManagementTests
         var suppId = Guid.NewGuid();
         var supplier = new Supplier
         {
+            BranchId = Guid.Parse("22222222-2222-2222-2222-222222222222"),
             Id = suppId,
             Code = "SUP-BANK-01",
             Name = "Nhà Cung Cấp Long Nhật",
@@ -1512,6 +1007,7 @@ public class SupplierManagementTests
         var suppId = Guid.NewGuid();
         var supplier = new Supplier
         {
+            BranchId = Guid.Parse("22222222-2222-2222-2222-222222222222"),
             Id = suppId,
             Code = "SUP-VAT-01",
             Name = "Công ty TNHH Mẫu",
@@ -1608,13 +1104,20 @@ public class SupplierManagementTests
         var suppId = Guid.NewGuid();
         var supplier = new Supplier
         {
+            BranchId = Guid.Parse("22222222-2222-2222-2222-222222222222"),
             Id = suppId,
             Code = "SUP-DEBT-01",
             Name = "NCC Công Nợ Lớn",
             Phone = "0909090909",
-            CurrentDebt = 500000000m
+
         };
+        supplier.BranchId = tenantContext.CurrentBranchId;
         await repo.AddAsync(supplier);
+        await repo.AddLedgerAsync(new SupplierDebtHistory
+        {
+            SupplierId = supplier.Id, DocNo = "OPENING", DocType = APDocType.PurchaseInvoice,
+            Amount = 500000000m, Direction = 1, TransactionDate = DateTime.UtcNow.AddDays(-10)
+        });
 
         // ACT
         var result = await service.GetByIdAsync(suppId);
@@ -1625,68 +1128,407 @@ public class SupplierManagementTests
     }
 
     [Fact]
-    public async Task REQ_SBA_AssignSuppliersToBranch_AutoSyncsActiveProductsToBranchProducts()
+    public async Task SearchSuggestions_And_Transactions_ShouldWork()
     {
-        // ARRANGE
         var repo = new FakeSupplierRepository();
         var uow = new FakeUnitOfWork();
         var tenantContext = new FakeTenantContext();
         tenantContext.SetRole("STORE_OWNER");
         var service = new SupplierService(repo, uow, tenantContext);
 
-        var branchId = Guid.NewGuid();
-        repo.Branches.Add(new MT_GRMS.Domain.Entities.SaaS.Branch
-        {
-            Id = branchId,
-            BranchCode = "BR-HCM-01",
-            Name = "Chi nhánh Quận 1",
-            IsActive = true
-        });
+        // Search suggestions with whitespace
+        var emptySug = await service.GetSearchSuggestionsAsync("   ");
+        Assert.NotNull(emptySug);
 
-        var supplier = new Supplier
+        // Transactions not found
+        await Assert.ThrowsAsync<NotFoundException>(() =>
+            service.GetTransactionsAsync(Guid.NewGuid()));
+
+        // Transactions found
+        var suppId = Guid.NewGuid();
+        var supp = new Supplier { BranchId = Guid.NewGuid(), Id = suppId, Code = "S01", Name = "Supp One", Status = SupplierStatus.Active };
+        await repo.AddAsync(supp);
+        var txs = await service.GetTransactionsAsync(suppId);
+        Assert.NotNull(txs);
+        Assert.Empty(txs.Items);
+    }
+
+    [Fact]
+    public async Task DeleteSupplierAsync_ShouldEnforceRole_NotFound_AndHistoryRules()
+    {
+        var repo = new FakeSupplierRepository();
+        var uow = new FakeUnitOfWork();
+        var tenantContext = new FakeTenantContext();
+        var service = new SupplierService(repo, uow, tenantContext);
+
+        var suppId = Guid.NewGuid();
+        var supp = new Supplier { Id = suppId, Code = "SUP-DEL", Name = "Supplier To Delete" };
+        await repo.AddAsync(supp);
+
+        // 1. Role check: Cashier forbidden
+        tenantContext.SetRole("CASHIER");
+        var exForbidden = await Assert.ThrowsAsync<BusinessException>(() => service.DeleteSupplierAsync(suppId));
+        Assert.Equal("FORBIDDEN", exForbidden.ErrorCode);
+
+        // 2. Owner role: Not found
+        tenantContext.SetRole("STORE_OWNER");
+        await Assert.ThrowsAsync<NotFoundException>(() => service.DeleteSupplierAsync(Guid.NewGuid()));
+
+        // 3. Current debt > 0: BusinessException
+        await repo.AddLedgerAsync(new SupplierDebtHistory { SupplierId = suppId, DocNo = "OPENING", Amount = 500_000m, Direction = 1 });
+        var exDebt = await Assert.ThrowsAsync<BusinessException>(() => service.DeleteSupplierAsync(suppId));
+        Assert.Equal("SUPPLIER_HAS_HISTORY", exDebt.ErrorCode);
+
+        // 4. Ledger history > 0: BusinessException
+        repo.Ledgers.Clear();
+        await repo.AddLedgerAsync(new SupplierDebtHistory
         {
             Id = Guid.NewGuid(),
-            Code = "SUP-VNM-01",
-            Name = "Vinamilk",
-            Phone = "0901234567",
+            SupplierId = suppId,
+            TransactionDate = DateTime.UtcNow,
+            DocType = APDocType.PurchaseInvoice,
+            DocNo = "INV-001",
+            Amount = 1_000_000m
+        });
+        var exLedger = await Assert.ThrowsAsync<BusinessException>(() => service.DeleteSupplierAsync(suppId));
+        Assert.Equal("SUPPLIER_HAS_HISTORY", exLedger.ErrorCode);
+
+        // 5. Clean supplier: Successful deletion
+        var cleanId = Guid.NewGuid();
+        var cleanSupp = new Supplier { Id = cleanId, Code = "CLEAN-SUP", Name = "Clean" };
+        await repo.AddAsync(cleanSupp);
+
+        await service.DeleteSupplierAsync(cleanId);
+        Assert.True(cleanSupp.IsDeleted);
+        Assert.True(uow.SaveChangesCallCount > 0);
+    }
+
+    [Fact]
+    public async Task APLedger_Lifecycle()
+    {
+        var repo = new FakeSupplierRepository();
+        var uow = new FakeUnitOfWork();
+        var tenantContext = new FakeTenantContext();
+        tenantContext.SetRole("STORE_OWNER");
+        var service = new SupplierService(repo, uow, tenantContext);
+
+        var suppId = Guid.NewGuid();
+        var supp = new Supplier
+        {
+            Id = suppId,
+            Code = "SUP-LEDGER",
+            Name = "Ledger Supplier",
+
+        };
+        await repo.AddAsync(supp);
+        await repo.AddLedgerAsync(new SupplierDebtHistory
+        {
+            SupplierId = supp.Id, DocNo = "OPENING", DocType = APDocType.PurchaseInvoice,
+            Amount = 1_500_000m, Direction = 1, TransactionDate = DateTime.UtcNow.AddDays(-10)
+        });
+
+        // 1. GetApSummaryAsync
+        var summary = await service.GetApSummaryAsync(suppId);
+        Assert.Equal(suppId, summary.SupplierId);
+        Assert.Equal(1_500_000m, summary.CurrentDebt);
+        Assert.Equal(0m, summary.OverdueDebt);
+
+        // 2. GetAPLedgerAsync
+        await repo.AddLedgerAsync(new SupplierDebtHistory
+        {
+            Id = Guid.NewGuid(),
+            SupplierId = suppId,
+            TransactionDate = DateTime.UtcNow.AddDays(-1),
+            DocType = APDocType.PurchaseInvoice,
+            DocNo = "INV-001",
+            Amount = 1_000_000m
+        });
+        await repo.AddLedgerAsync(new SupplierDebtHistory
+        {
+            Id = Guid.NewGuid(),
+            SupplierId = suppId,
+            TransactionDate = DateTime.UtcNow,
+            DocType = APDocType.PaymentVoucher,
+            DocNo = "PAY-001",
+            Amount = 500_000m
+        });
+
+        var ledgerResult = await service.GetAPLedgerAsync(suppId, null, null, 1, 10, default, APDocType.PaymentVoucher);
+        Assert.Equal(1, ledgerResult.TotalItems);
+        Assert.Equal("PAY-001", ledgerResult.Items[0].DocNo);
+    }
+
+
+    [Fact]
+    public async Task SupplierService_NotFound_Scenarios_ThrowNotFoundException()
+    {
+        var repo = new FakeSupplierRepository();
+        var uow = new FakeUnitOfWork();
+        var tenantCtx = new FakeTenantContext();
+        var service = new SupplierService(repo, uow, tenantCtx);
+
+        var nonexistentId = Guid.NewGuid();
+
+        // 1. UpdateSupplierAsync
+        await Assert.ThrowsAsync<NotFoundException>(() =>
+            service.UpdateSupplierAsync(nonexistentId, new UpdateSupplierCommand { Name = "X", Phone = "0909123456", Email = "x@supplier.vn" }));
+
+        // 2. GetByIdAsync returns null
+        var notFound = await service.GetByIdAsync(nonexistentId);
+        Assert.Null(notFound);
+
+        // 3. RecordAPTransactionAsync
+        await Assert.ThrowsAsync<NotFoundException>(() =>
+            service.RecordAPTransactionAsync(new RecordAPTransactionCommand
+            {
+                SupplierId = nonexistentId,
+                Amount = 10000m,
+                DocType = APDocType.PurchaseInvoice,
+                DocNo = "INV-404",
+                Direction = 1
+            }));
+    }
+
+    [Fact]
+    public async Task RecordAPPayment_WhenCurrentDebtIsZero_ThrowsBusinessException_AP_NO_DEBT()
+    {
+        var repo = new FakeSupplierRepository();
+        var uow = new FakeUnitOfWork();
+        var tenantCtx = new FakeTenantContext();
+        var service = new SupplierService(repo, uow, tenantCtx);
+
+        var suppId = Guid.NewGuid();
+        var supplier = new Supplier
+        {
+            BranchId = Guid.Parse("22222222-2222-2222-2222-222222222222"),
+            Id = suppId,
+            TenantId = "tenant_test_01",
+            Code = "SUP-NODEBT",
+            Name = "NCC Zero Debt",
+            Phone = "0988111222",
+
             Status = SupplierStatus.Active
         };
         await repo.AddAsync(supplier);
 
-        var product1Id = Guid.NewGuid();
-        var product2Id = Guid.NewGuid();
-        repo.SupplierProducts.Add(new SupplierProduct
+        var cmd = new RecordAPTransactionCommand
         {
-            Id = Guid.NewGuid(),
-            SupplierId = supplier.Id,
-            ProductId = product1Id,
-            Status = SupplierProductStatus.Active
-        });
-        repo.SupplierProducts.Add(new SupplierProduct
-        {
-            Id = Guid.NewGuid(),
-            SupplierId = supplier.Id,
-            ProductId = product2Id,
-            Status = SupplierProductStatus.Active
-        });
-
-        var command = new AssignSuppliersToBranchCommand
-        {
-            BranchId = branchId,
-            SupplierIds = new List<Guid> { supplier.Id }
+            SupplierId = suppId,
+            Amount = 50000m,
+            DocType = APDocType.PaymentVoucher,
+            Direction = -1
         };
 
-        // ACT
-        var result = await service.AssignSuppliersToBranchAsync(command);
+        var ex = await Assert.ThrowsAsync<BusinessException>(() => service.RecordAPTransactionAsync(cmd));
+        Assert.Equal("AP_NO_DEBT", ex.ErrorCode);
+    }
 
-        // ASSERT
-        Assert.Single(result);
-        Assert.Equal(2, repo.BranchProducts.Count);
-        Assert.Contains(repo.BranchProducts, bp => bp.BranchId == branchId && bp.ProductId == product1Id && bp.Status == "Active");
-        Assert.Contains(repo.BranchProducts, bp => bp.BranchId == branchId && bp.ProductId == product2Id && bp.Status == "Active");
-        // Ensure no dummy BranchStocks are created
-        Assert.Empty(repo.BranchStocks);
+    [Fact]
+    public async Task GetApSummaryAsync_CalculatesAgingFromExplicitReceiptDueDates()
+    {
+        var repo = new FakeSupplierRepository();
+        var uow = new FakeUnitOfWork();
+        var service = new SupplierService(repo, uow, new FakeTenantContext());
+
+        var today = DateTime.UtcNow.Date;
+        var supplier = new Supplier
+        {
+            BranchId = Guid.Parse("22222222-2222-2222-2222-222222222222"),
+            Id = Guid.NewGuid(),
+            Code = "SUP-AGE-01",
+            Name = "NCC Tuổi Nợ",
+            Phone = "0901234567",
+
+        };
+        await repo.AddAsync(supplier);
+
+        // 5 open invoices across all 5 buckets:
+        // GRN-OVER90: due 100 days ago -> >90 (1M)
+        // GRN-61-90: due 75 days ago -> 61-90 (2M)
+        // GRN-31-60: due 45 days ago -> 31-60 (3M)
+        // GRN-1-30: explicit GRN PaymentDueDate = 15 days ago (overrides PaymentTermDays) -> 1-30 (4M)
+        // GRN-CURR: tx 2 days ago + term 10 -> due in 8 days -> Current (5M)
+        repo.ConfirmedGrnDueDates["GRN-OVER90"] = today.AddDays(-100);
+        repo.ConfirmedGrnDueDates["GRN-61-90"] = today.AddDays(-75);
+        repo.ConfirmedGrnDueDates["GRN-31-60"] = today.AddDays(-45);
+        repo.ConfirmedGrnDueDates["GRN-1-30"] = today.AddDays(-15);
+
+        await repo.AddLedgerAsync(new SupplierDebtHistory
+        {
+            Id = Guid.NewGuid(),
+            SupplierId = supplier.Id,
+            DocType = APDocType.PurchaseInvoice,
+            DocNo = "GRN-OVER90",
+            TransactionDate = today.AddDays(-110),
+            Amount = 1_000_000m,
+            Direction = 1,
+            BalanceAfter = 1_000_000m,
+            IdempotencyKey = "GRN-OVER90"
+        });
+        await repo.AddLedgerAsync(new SupplierDebtHistory
+        {
+            Id = Guid.NewGuid(),
+            SupplierId = supplier.Id,
+            DocType = APDocType.PurchaseInvoice,
+            DocNo = "GRN-61-90",
+            TransactionDate = today.AddDays(-85),
+            Amount = 2_000_000m,
+            Direction = 1,
+            BalanceAfter = 3_000_000m,
+            IdempotencyKey = "GRN-61-90"
+        });
+        await repo.AddLedgerAsync(new SupplierDebtHistory
+        {
+            Id = Guid.NewGuid(),
+            SupplierId = supplier.Id,
+            DocType = APDocType.PurchaseInvoice,
+            DocNo = "GRN-31-60",
+            TransactionDate = today.AddDays(-55),
+            Amount = 3_000_000m,
+            Direction = 1,
+            BalanceAfter = 6_000_000m,
+            IdempotencyKey = "GRN-31-60"
+        });
+        await repo.AddLedgerAsync(new SupplierDebtHistory
+        {
+            Id = Guid.NewGuid(),
+            SupplierId = supplier.Id,
+            DocType = APDocType.PurchaseInvoice,
+            DocNo = "GRN-1-30",
+            TransactionDate = today.AddDays(-2), // without explicit due date this would be Current
+            Amount = 4_000_000m,
+            Direction = 1,
+            BalanceAfter = 10_000_000m,
+            IdempotencyKey = "GRN-1-30"
+        });
+        await repo.AddLedgerAsync(new SupplierDebtHistory
+        {
+            Id = Guid.NewGuid(),
+            SupplierId = supplier.Id,
+            DocType = APDocType.PurchaseInvoice,
+            DocNo = "GRN-CURR",
+            TransactionDate = today.AddDays(-2),
+            Amount = 5_000_000m,
+            Direction = 1,
+            BalanceAfter = 15_000_000m,
+            IdempotencyKey = "GRN-CURR"
+        });
+
+        var summary = await service.GetApSummaryAsync(supplier.Id);
+
+        Assert.Equal(15_000_000m, summary.CurrentDebt);
+        Assert.Equal(10_000_000m, summary.OverdueDebt);
+        Assert.Equal(10_000_000m, (await service.GetApSummaryAsync(supplier.Id)).OverdueDebt);
+        Assert.Equal(5_000_000m, summary.Aging.Current);
+        Assert.Equal(4_000_000m, summary.Aging.Days1To30);
+        Assert.Equal(3_000_000m, summary.Aging.Days31To60);
+        Assert.Equal(2_000_000m, summary.Aging.Days61To90);
+        Assert.Equal(1_000_000m, summary.Aging.Over90Days);
+        Assert.Equal(10_000_000m, summary.Aging.TotalOverdue);
+        Assert.Equal(15_000_000m, summary.Aging.TotalDebt);
+    }
+
+    [Fact]
+    public async Task RecordAPTransactionAsync_PaymentSettlesOldestOverdueFirstViaFifo()
+    {
+        var repo = new FakeSupplierRepository();
+        var uow = new FakeUnitOfWork();
+        var service = new SupplierService(repo, uow, new FakeTenantContext(), cashbookService: new Moq.Mock<MT_GRMS.Application.Cashbook.ICashbookService>().Object);
+
+        var today = DateTime.UtcNow.Date;
+        var supplier = new Supplier
+        {
+            BranchId = Guid.Parse("22222222-2222-2222-2222-222222222222"),
+            Id = Guid.NewGuid(),
+            Code = "SUP-FIFO-01",
+            Name = "NCC FIFO",
+            Phone = "0909876543",
+
+        };
+        await repo.AddAsync(supplier);
+
+        repo.ConfirmedGrnDueDates["GRN-OLD"] = today.AddDays(-45);
+        // Oldest invoice: overdue 45 days (3M)
+        await repo.AddLedgerAsync(new SupplierDebtHistory
+        {
+            Id = Guid.NewGuid(),
+            SupplierId = supplier.Id,
+            DocType = APDocType.PurchaseInvoice,
+            DocNo = "GRN-OLD",
+            TransactionDate = today.AddDays(-55),
+            Amount = 3_000_000m,
+            Direction = 1,
+            BalanceAfter = 3_000_000m,
+            IdempotencyKey = "GRN-OLD"
+        });
+        // Newer invoice: current (2M)
+        await repo.AddLedgerAsync(new SupplierDebtHistory
+        {
+            Id = Guid.NewGuid(),
+            SupplierId = supplier.Id,
+            DocType = APDocType.PurchaseInvoice,
+            DocNo = "GRN-NEW",
+            TransactionDate = today.AddDays(-1),
+            Amount = 2_000_000m,
+            Direction = 1,
+            BalanceAfter = 5_000_000m,
+            IdempotencyKey = "GRN-NEW"
+        });
+
+        // Pay 2M -> reduces 31-60 overdue bucket from 3M down to 1M
+        await service.RecordAPTransactionAsync(new RecordAPTransactionCommand
+        {
+            SupplierId = supplier.Id,
+            DocType = APDocType.PaymentVoucher,
+            Amount = 2_000_000m,
+            Direction = -1,
+            PaymentMethod = "BANK_TRANSFER",
+            PaymentSourceAccountId = Guid.NewGuid(),
+            PaymentSourceType = FinanceAccountType.Bank,
+            ReferenceNo = "FT-FIFO-01",
+            Description = "Thanh toán đợt 1",
+            IdempotencyKey = "PAY-FIFO-01"
+        });
+
+        Assert.Equal(3_000_000m, repo.Ledgers.Where(l => l.SupplierId == supplier.Id).Sum(l => l.Amount * l.Direction));
+        Assert.Equal(1_000_000m, (await service.GetApSummaryAsync(supplier.Id)).OverdueDebt);
+
+        var summary = await service.GetApSummaryAsync(supplier.Id);
+        Assert.Equal(2_000_000m, summary.Aging.Current);
+        Assert.Equal(1_000_000m, summary.Aging.Days31To60);
+        Assert.Equal(1_000_000m, summary.Aging.TotalOverdue);
+    }
+
+    [Fact]
+    public async Task GetByIdAsync_NonOwner_MasksCurrentAndOverdueDebt()
+    {
+        var repo = new FakeSupplierRepository();
+        var uow = new FakeUnitOfWork();
+        var tenantCtx = new FakeTenantContext { CurrentRole = "STAFF", CurrentBranchId = Guid.NewGuid() };
+        var service = new SupplierService(repo, uow, tenantCtx);
+
+        var supplier = new Supplier
+        {
+            BranchId = Guid.Parse("22222222-2222-2222-2222-222222222222"),
+            Id = Guid.NewGuid(),
+            Code = "SUP-MASK-01",
+            Name = "NCC Masked",
+            Phone = "0911222333",
+
+        };
+        supplier.BranchId = tenantCtx.CurrentBranchId;
+        await repo.AddAsync(supplier);
+        await repo.AddLedgerAsync(new SupplierDebtHistory
+        {
+            SupplierId = supplier.Id, DocNo = "OPENING", DocType = APDocType.PurchaseInvoice,
+            Amount = 4_000_000m, Direction = 1, TransactionDate = DateTime.UtcNow.AddDays(-10)
+        });
+
+        var dto = await service.GetByIdAsync(supplier.Id);
+
+        Assert.NotNull(dto);
+        Assert.Equal(0m, dto.CurrentDebt);
+        Assert.Equal(0m, dto.OverdueDebt);
     }
 }
-
 

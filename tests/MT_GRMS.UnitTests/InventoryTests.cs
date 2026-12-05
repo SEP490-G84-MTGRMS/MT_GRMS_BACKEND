@@ -64,17 +64,17 @@ public class InventoryTests
             {
                 new InventoryStockItemDto(
                     Guid.NewGuid(), "SKU-01", "8930001", "Sữa tươi TH 1L", "Dairy",
-                    Guid.NewGuid(), "Chi nhánh 1", "Hộp", 50, 40, 5, 5, 0, 15, 30000, 1500000, "OK",
+                    Guid.NewGuid(), "Chi nhánh 1", "Hộp", 50, 40, 5, 5, 0, 0, 0, 40, 15, 30000, 1500000, "OK", 0,
                     new List<InventoryBatchSummaryDto>()
                 ),
                 new InventoryStockItemDto(
                     Guid.NewGuid(), "SKU-02", "8930002", "Bánh mì sandwich", "Bakery",
-                    Guid.NewGuid(), "Chi nhánh 1", "Gói", 8, 8, 0, 0, 0, 10, 15000, 120000, "LOW_STOCK",
+                    Guid.NewGuid(), "Chi nhánh 1", "Gói", 8, 8, 0, 0, 0, 0, 0, 0, 10, 15000, 120000, "LOW_STOCK", 0,
                     new List<InventoryBatchSummaryDto>()
                 )
             };
 
-            var kpis = new InventoryKpiSummaryDto(2, 1620000, 1, 0, 0);
+            var kpis = new InventoryKpiSummaryDto(2, 1620000, 1, 0, 0, 40);
 
             return Task.FromResult(new InventoryPagedResultDto(
                 Items: items,
@@ -89,16 +89,11 @@ public class InventoryTests
         {
             IReadOnlyList<InventoryBatchSummaryDto> batches = new List<InventoryBatchSummaryDto>
             {
-                new InventoryBatchSummaryDto(Guid.NewGuid(), "B01", DateTime.UtcNow.AddDays(-10), DateTime.UtcNow.AddDays(20), 20, 40, "Warning")
+                new InventoryBatchSummaryDto(Guid.NewGuid(), "B01", DateTime.UtcNow.AddDays(-10), DateTime.UtcNow.AddDays(20), 20, 50, 10, 40, "Warning")
             };
             return Task.FromResult(batches);
         }
 
-        public Task<StockOnHand?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default) => Task.FromResult<StockOnHand?>(null);
-        public Task<IReadOnlyList<StockOnHand>> GetAllAsync(CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<StockOnHand>>(new List<StockOnHand>());
-        public Task<StockOnHand> AddAsync(StockOnHand entity, CancellationToken cancellationToken = default) => Task.FromResult(entity);
-        public Task UpdateAsync(StockOnHand entity, CancellationToken cancellationToken = default) => Task.CompletedTask;
-        public Task DeleteAsync(StockOnHand entity, CancellationToken cancellationToken = default) => Task.CompletedTask;
     }
 
     private class FakeTenantContext : ITenantContext

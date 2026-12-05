@@ -129,10 +129,12 @@ public class TrialOnboardingIntegrationTests
     {
         var dbName = Guid.NewGuid().ToString();
         using var db = CreateDbContext(dbName);
-        var otpStore = new RegistrationOtpStore(db);
+        using var cache = new Microsoft.Extensions.Caching.Memory.MemoryCache(new Microsoft.Extensions.Caching.Memory.MemoryCacheOptions());
+        var otpStore = new RegistrationOtpStore(cache);
         var devConfig = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
-            ["ASPNETCORE_ENVIRONMENT"] = "Development"
+            ["ASPNETCORE_ENVIRONMENT"] = "Development",
+            ["Jwt:Key"] = "TrialTestSigningKey_Explicit_0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
         }).Build();
 
         var realRepo = new UserRepository(db);
@@ -172,12 +174,14 @@ public class TrialOnboardingIntegrationTests
     {
         var dbName = Guid.NewGuid().ToString();
         using var seedDb = CreateDbContext(dbName);
-        var seedOtpStore = new RegistrationOtpStore(seedDb);
+        using var cache = new Microsoft.Extensions.Caching.Memory.MemoryCache(new Microsoft.Extensions.Caching.Memory.MemoryCacheOptions());
+        var sharedOtpStore = new RegistrationOtpStore(cache);
         var devConfig = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
-            ["ASPNETCORE_ENVIRONMENT"] = "Development"
+            ["ASPNETCORE_ENVIRONMENT"] = "Development",
+            ["Jwt:Key"] = "TrialTestSigningKey_Explicit_0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
         }).Build();
-        var seederAuth = new AuthService(new UserRepository(seedDb), devConfig, registrationOtpStore: seedOtpStore);
+        var seederAuth = new AuthService(new UserRepository(seedDb), devConfig, registrationOtpStore: sharedOtpStore);
         var otp = await seederAuth.SendRegistrationOtpAsync(new SendRegistrationOtpRequest(
             "0982223344", "Tạp Hóa Song Song", "Chủ Song Song", "parallel@mtgrms.vn", StartTrial: false));
 
@@ -188,8 +192,8 @@ public class TrialOnboardingIntegrationTests
 
         using var db1 = CreateDbContext(dbName);
         using var db2 = CreateDbContext(dbName);
-        var auth1 = new AuthService(new UserRepository(db1), devConfig, registrationOtpStore: new RegistrationOtpStore(db1));
-        var auth2 = new AuthService(new UserRepository(db2), devConfig, registrationOtpStore: new RegistrationOtpStore(db2));
+        var auth1 = new AuthService(new UserRepository(db1), devConfig, registrationOtpStore: sharedOtpStore);
+        var auth2 = new AuthService(new UserRepository(db2), devConfig, registrationOtpStore: sharedOtpStore);
 
         var task1 = auth1.RegisterTenantAsync(req);
         var task2 = auth2.RegisterTenantAsync(req);
@@ -270,7 +274,7 @@ public class TrialOnboardingIntegrationTests
             new TenantUser { TenantId = "tenant-B", UserId = "usr-trial-1", Role = "STORE_OWNER", IsActive = true });
         await db1.SaveChangesAsync();
 
-        var controller1 = new TenantStoreController(new StubTenantService(db1), new StubPlanService(), db1)
+        var controller1 = new TenantStoreController(new StubTenantService(db1), new StubPlanService(), db1, new TenantSubscriptionService(db1))
         {
             ControllerContext = new ControllerContext
             {
@@ -279,7 +283,7 @@ public class TrialOnboardingIntegrationTests
         };
         controller1.Request.Headers["X-Tenant-Id"] = "tenant-B";
 
-        var controller2 = new TenantStoreController(new StubTenantService(db2), new StubPlanService(), db2)
+        var controller2 = new TenantStoreController(new StubTenantService(db2), new StubPlanService(), db2, new TenantSubscriptionService(db2))
         {
             ControllerContext = new ControllerContext
             {
@@ -303,7 +307,7 @@ public class TrialOnboardingIntegrationTests
         Assert.Equal(1, await verifyDb.AuditLogs.CountAsync(a => a.ActionType == "TRIAL_ACTIVATED"));
 
         // Account đã dùng Trial trên tenant A -> thử kích hoạt trên tenant B bị 409 TRIAL_ALREADY_USED
-        var controllerB = new TenantStoreController(new StubTenantService(verifyDb), new StubPlanService(), verifyDb)
+        var controllerB = new TenantStoreController(new StubTenantService(verifyDb), new StubPlanService(), verifyDb, new TenantSubscriptionService(verifyDb))
         {
             ControllerContext = new ControllerContext
             {
@@ -403,7 +407,7 @@ public class TrialOnboardingIntegrationTests
         db.TenantUsers.Add(new TenantUser { TenantId = "t-paid", UserId = "usr-paid", Role = "STORE_OWNER", IsActive = true });
         await db.SaveChangesAsync();
 
-        var controller = new TenantStoreController(new StubTenantService(db), new StubPlanService(), db)
+        var controller = new TenantStoreController(new StubTenantService(db), new StubPlanService(), db, new TenantSubscriptionService(db))
         {
             ControllerContext = new ControllerContext
             {
@@ -447,11 +451,11 @@ public class TrialOnboardingIntegrationTests
             Id = "t-sepay", Name = "Sepay Mart", Subdomain = "sepay", Code = "SP",
             SubscriptionStatus = "NO_PLAN", WalletBalance = 0m
         });
-        db.WalletTopupOrders.Add(new WalletTopupOrder
+        db.WalletTransactions.Add(new WalletTransaction
         {
             TenantId = "t-sepay", OrderCode = "778899", Amount = 300_000m,
-            TransferContent = "WAL 778899", BankCode = "MB", BankName = "MB",
-            AccountNumber = "1900", AccountName = "MT", QrUrl = "https://qr", Status = "PENDING",
+            TransactionCode = "WAL-ORDER-778899", Type = "TOPUP", RequestedAmount = 300_000m,
+            TransferContent = "WAL 778899", Status = "PENDING",
             ExpiresAt = DateTime.UtcNow.AddMinutes(10)
         });
         await db.SaveChangesAsync();
@@ -650,7 +654,7 @@ public class TrialOnboardingIntegrationTests
         await middleware.InvokeAsync(accessCtx, db);
         Assert.True(nextCalled);
 
-        var controller = new TenantStoreController(new StubTenantService(db), new StubPlanService(), db)
+        var controller = new TenantStoreController(new StubTenantService(db), new StubPlanService(), db, new TenantSubscriptionService(db))
         {
             ControllerContext = new ControllerContext { HttpContext = accessCtx }
         };

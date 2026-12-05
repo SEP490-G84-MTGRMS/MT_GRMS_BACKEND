@@ -1,6 +1,7 @@
 using System.Text.RegularExpressions;
 using MT_GRMS.Application.Catalog.Dtos;
 using MT_GRMS.Application.Common;
+using MT_GRMS.Application.Common.Interfaces;
 using MT_GRMS.Domain.Entities.Catalog;
 using MT_GRMS.Domain.Enums;
 using MT_GRMS.Domain.Exceptions;
@@ -16,13 +17,14 @@ public class CatalogService : ICatalogService
     private readonly IProductPriceHistoryRepository? _priceHistoryRepository;
     private readonly IUnitOfWork _unitOfWork;
     private readonly ITenantContext _tenantContext;
+    private readonly ICloudinaryService? _cloudinaryService;
 
     public CatalogService(
         IProductRepository productRepository,
         ICategoryRepository categoryRepository,
         IUnitOfWork unitOfWork,
         ITenantContext tenantContext)
-        : this(productRepository, categoryRepository, null, unitOfWork, tenantContext)
+        : this(productRepository, categoryRepository, null, unitOfWork, tenantContext, null)
     {
     }
 
@@ -31,51 +33,25 @@ public class CatalogService : ICatalogService
         ICategoryRepository categoryRepository,
         IProductPriceHistoryRepository? priceHistoryRepository,
         IUnitOfWork unitOfWork,
-        ITenantContext tenantContext)
+        ITenantContext tenantContext,
+        ICloudinaryService? cloudinaryService = null)
     {
         _productRepository = productRepository;
         _categoryRepository = categoryRepository;
         _priceHistoryRepository = priceHistoryRepository;
         _unitOfWork = unitOfWork;
         _tenantContext = tenantContext;
+        _cloudinaryService = cloudinaryService;
     }
 
-    private static ProductResponse MapToResponse(Product p, bool canViewCostPrice = true, bool hasOrders = false)
+    private static ProductResponse MapToResponse(
+        Product p,
+        bool canViewCostPrice = true,
+        bool hasOrders = false,
+        BranchProduct? branchOverride = null)
     {
         var imageUrls = p.ImageUrls != null && p.ImageUrls.Any() ? p.ImageUrls : new List<string>();
         var avatar = imageUrls.FirstOrDefault();
-
-        var unitPrices = new List<ProductUnitResponse>
-        {
-            new()
-            {
-                Id = Guid.Empty,
-                ProductId = p.Id,
-                UnitName = p.BaseUnit,
-                ConversionRate = 1.00m,
-                Price = p.SellingPrice,
-                Barcode = p.Barcode,
-                IsBaseUnit = true,
-                CreatedAt = p.CreatedAt,
-                UpdatedAt = p.UpdatedAt
-            }
-        };
-
-        if (p.Units != null && p.Units.Any())
-        {
-            unitPrices.AddRange(p.Units.Where(u => !u.IsDeleted).Select(u => new ProductUnitResponse
-            {
-                Id = u.Id,
-                ProductId = u.ProductId,
-                UnitName = u.UnitName,
-                ConversionRate = u.ConversionRate,
-                Price = u.Price,
-                Barcode = u.Barcode,
-                IsBaseUnit = false,
-                CreatedAt = u.CreatedAt,
-                UpdatedAt = u.UpdatedAt
-            }));
-        }
 
         var activeUnits = p.Units?.Where(u => !u.IsDeleted).ToList() ?? new List<ProductUnit>();
         var purchaseUnitEntity = activeUnits.FirstOrDefault(u => u.IsPurchaseUnit);
@@ -85,6 +61,62 @@ public class CatalogService : ICatalogService
             : (baseUnitEntity?.IsPurchaseUnit ?? !activeUnits.Any(u => !u.IsBaseUnit && u.IsPurchaseUnit));
         var purchaseUnitName = purchaseUnitEntity?.UnitName ?? p.BaseUnit;
 
+        var effectiveSellingPrice = branchOverride?.SellingPriceOverride ?? p.SellingPrice;
+        var effectiveStatus = !string.IsNullOrWhiteSpace(branchOverride?.Status) ? branchOverride!.Status : p.Status.ToString();
+
+        var unitPrices = new List<ProductUnitResponse>
+        {
+            new()
+            {
+                Id = baseUnitEntity?.Id ?? Guid.Empty,
+                ProductId = p.Id,
+                UnitName = p.BaseUnit,
+                ConversionRate = 1.00m,
+                Price = effectiveSellingPrice,
+                Barcode = p.Barcode,
+                IsBaseUnit = true,
+                IsPurchaseUnit = isBaseUnitPurchaseUnit,
+                CreatedAt = p.CreatedAt,
+                UpdatedAt = p.UpdatedAt
+            }
+        };
+
+        if (activeUnits.Count > 0)
+        {
+            unitPrices.AddRange(activeUnits
+                .Where(u => !u.IsBaseUnit)
+                .OrderBy(u => u.ConversionRate)
+                .ThenBy(u => u.UnitName)
+                .Select(u => new ProductUnitResponse
+            {
+                Id = u.Id,
+                ProductId = u.ProductId,
+                UnitName = u.UnitName,
+                ConversionRate = u.ConversionRate,
+                Price = u.Price,
+                Barcode = u.Barcode,
+                IsBaseUnit = false,
+                IsPurchaseUnit = u.IsPurchaseUnit,
+                CreatedAt = u.CreatedAt,
+                UpdatedAt = u.UpdatedAt
+            }));
+        }
+
+        var comboComponents = (p.Components ?? Enumerable.Empty<ProductComponent>())
+            .Where(c => !c.IsDeleted)
+            .OrderBy(c => c.SortOrder)
+            .ThenBy(c => c.CreatedAt)
+            .Select(c => new ComboComponentDto(
+                c.Id.ToString(),
+                c.ComponentProductId,
+                c.ComponentProduct?.ProductCode ?? string.Empty,
+                c.ComponentProduct?.Name ?? string.Empty,
+                c.ComponentProduct?.BaseUnit ?? "Cái",
+                c.Quantity,
+                c.ComponentProduct?.CostPrice ?? 0m,
+                c.ComponentProduct?.SellingPrice ?? 0m))
+            .ToList();
+
         return new ProductResponse(
             p.Id,
             p.ProductCode,
@@ -93,13 +125,13 @@ public class CatalogService : ICatalogService
             p.CategoryId,
             p.Category?.Name ?? "Chưa phân loại",
             p.BaseUnit,
-            p.SellingPrice,
+            effectiveSellingPrice,
             canViewCostPrice ? p.CostPrice : null,
             p.MinStock,
             p.MaxStock,
             p.VatRate,
             p.ProductType,
-            p.Status.ToString(),
+            effectiveStatus,
             avatar,
             p.Description,
             p.InternalNote,
@@ -113,7 +145,11 @@ public class CatalogService : ICatalogService
             p.EligibleForVatReduction,
             isBaseUnitPurchaseUnit,
             purchaseUnitName,
-            unitPrices
+            unitPrices,
+            p.SellRawByWeight,
+            p.NearExpiryThresholdDays,
+            p.IsRawMaterial,
+            comboComponents
         );
     }
 
@@ -122,9 +158,16 @@ public class CatalogService : ICatalogService
         var (items, totalCount) = await _productRepository.GetPagedListAsync(filter, cancellationToken);
         var canSeeCost = CanViewCostPrice();
         var itemIds = items.Select(x => x.Id).ToList();
-        var productIdsWithOrders = await _productRepository.GetProductIdsWithOrdersAsync(itemIds, cancellationToken);
+        var productIdsWithOrders = await _productRepository.GetProductIdsWithOrdersAsync(itemIds, cancellationToken) ?? new HashSet<Guid>();
+        var branchProductMap = filter.BranchId.HasValue && filter.BranchId.Value != Guid.Empty
+            ? (await _productRepository.GetBranchProductMapAsync(filter.BranchId.Value, itemIds, cancellationToken)) ?? new Dictionary<Guid, BranchProduct>()
+            : new Dictionary<Guid, BranchProduct>();
 
-        var dtos = items.Select(p => MapToResponse(p, canSeeCost, productIdsWithOrders.Contains(p.Id))).ToList();
+        var dtos = items.Select(p =>
+        {
+            branchProductMap.TryGetValue(p.Id, out var branchOverride);
+            return MapToResponse(p, canSeeCost, productIdsWithOrders.Contains(p.Id), branchOverride);
+        }).ToList();
 
         return new PagedResult<ProductResponse>
         {
@@ -157,15 +200,42 @@ public class CatalogService : ICatalogService
             throw new ArgumentException("Tên sản phẩm không được vượt quá 200 ký tự.");
         }
 
-        var trimmedBaseUnit = string.IsNullOrWhiteSpace(request.BaseUnit) ? "Cái" : request.BaseUnit.Trim();
+        if (string.IsNullOrWhiteSpace(request.BaseUnit))
+        {
+            throw new ArgumentException("Tên đơn vị cơ bản không được để trống.");
+        }
+
+        var trimmedBaseUnit = request.BaseUnit.Trim();
         if (trimmedBaseUnit.Length > 30)
         {
             throw new ArgumentException("Tên đơn vị cơ bản không được vượt quá 30 ký tự.");
         }
 
-        if (request.SellingPrice < 0 || request.SellingPrice > MaxAllowedPrice)
+        if (request.IsRawMaterial)
         {
-            throw new ArgumentException("Giá bán không được nhỏ hơn 0 hoặc vượt quá 1.000.000.000 đ.");
+            if (request.SellingPrice < 0 || request.SellingPrice > MaxAllowedPrice)
+            {
+                throw new ArgumentException("Giá bán không được nhỏ hơn 0 hoặc vượt quá 1.000.000.000 đ.");
+            }
+        }
+        else if (request.SellingPrice <= 0 || request.SellingPrice > MaxAllowedPrice)
+        {
+            throw new ArgumentException("Giá bán phải lớn hơn 0 và không vượt quá 1.000.000.000 đ.");
+        }
+
+        if (request.VatRate < 0 || request.VatRate > 100)
+        {
+            throw new ArgumentException("Thuế suất VAT phải nằm trong khoảng 0% đến 100%.");
+        }
+
+        if (request.NearExpiryThresholdDays.HasValue && (request.NearExpiryThresholdDays.Value < 1 || request.NearExpiryThresholdDays.Value > 3650))
+        {
+            throw new ArgumentException("Số ngày cảnh báo cận hạn phải nằm trong khoảng từ 1 đến 3650 ngày.");
+        }
+
+        if (!string.IsNullOrWhiteSpace(request.Status) && !Enum.TryParse<ProductStatus>(request.Status.Trim(), true, out _))
+        {
+            throw new ArgumentException("Trạng thái sản phẩm không hợp lệ (chỉ chấp nhận Active, Inactive, Discontinued).");
         }
 
         if (request.CostPrice.HasValue && (request.CostPrice.Value < 0 || request.CostPrice.Value > MaxAllowedPrice))
@@ -244,24 +314,33 @@ public class CatalogService : ICatalogService
             }
         }
 
-        var imageUrls = new List<string>();
-        if (request.ImageUrls != null && request.ImageUrls.Any())
-        {
-            imageUrls = request.ImageUrls.Where(u => !string.IsNullOrWhiteSpace(u)).Select(u => u.Trim()).ToList();
-        }
-        else if (!string.IsNullOrWhiteSpace(request.ImageUrl))
-        {
-            imageUrls.Add(request.ImageUrl.Trim());
-        }
+        var imageUrls = BuildOrderedImageList(request.ImageUrl, request.ImageUrls);
 
-        if (imageUrls.Any(u => u.Length > 500))
+        if (imageUrls.Any(u => !CloudinaryDataUrlHelper.IsDataImageUrl(u) && u.Length > 500))
         {
             throw new ArgumentException("Đường dẫn ảnh hàng hóa không được vượt quá 500 ký tự.");
         }
 
+        imageUrls = await CloudinaryDataUrlHelper.ResolveImageUrlsAsync(
+            _cloudinaryService,
+            imageUrls,
+            "mtgrms/products",
+            $"product-{code}",
+            cancellationToken);
+
         var productStatus = !string.IsNullOrWhiteSpace(request.Status) && Enum.TryParse<ProductStatus>(request.Status, true, out var parsedStatus)
             ? parsedStatus
             : ProductStatus.Active;
+
+        var hasComponents = request.ComboComponents != null && request.ComboComponents.Count > 0;
+        var resolvedProductType = !string.IsNullOrWhiteSpace(request.ProductType)
+            ? request.ProductType.Trim().ToUpperInvariant()
+            : (hasComponents ? "MANUFACTURED" : "STANDARD");
+
+        var (components, computedBomCost) = await BuildBomComponentsAsync(
+            Guid.NewGuid(),
+            request.ComboComponents,
+            cancellationToken);
 
         var product = new Product
         {
@@ -273,22 +352,33 @@ public class CatalogService : ICatalogService
             ProductCode = code,
             Barcode = barcode,
             BaseUnit = trimmedBaseUnit,
-            CostPrice = request.CostPrice,
+            CostPrice = hasComponents && (!request.CostPrice.HasValue || request.CostPrice.Value <= 0)
+                ? computedBomCost
+                : request.CostPrice,
             SellingPrice = request.SellingPrice,
             MinStock = request.MinStock,
             MaxStock = request.MaxStock,
             VatRate = request.VatRate,
-            ProductType = string.IsNullOrWhiteSpace(request.ProductType) ? "STANDARD" : request.ProductType,
+            ProductType = resolvedProductType,
             Status = productStatus,
             ImageUrls = imageUrls,
             Description = trimmedDescription,
             InternalNote = trimmedInternalNote,
             HasBatches = request.HasBatches,
+            NearExpiryThresholdDays = NormalizeNearExpiryDays(request.NearExpiryThresholdDays),
+            IsRawMaterial = request.IsRawMaterial,
+            SellRawByWeight = request.SellRawByWeight,
             IsFavorite = request.IsFavorite,
             IsActive = true,
-            TaxCategory = "STANDARD_1PCT",
+            TaxCategory = string.IsNullOrWhiteSpace(request.TaxCategory) ? "STANDARD_1PCT" : request.TaxCategory.Trim().ToUpperInvariant(),
             EligibleForVatReduction = request.EligibleForVatReduction
         };
+
+        foreach (var comp in components)
+        {
+            comp.ParentProductId = product.Id;
+            product.Components.Add(comp);
+        }
 
         product.Units.Add(new ProductUnit(
             product.Id,
@@ -303,9 +393,11 @@ public class CatalogService : ICatalogService
         });
 
         await _productRepository.AddAsync(product, cancellationToken);
+        await _productRepository.EnsureBranchProductsForActiveBranchesAsync(product, cancellationToken);
         await _unitOfWork.SaveChangesAsync(cancellationToken);
 
-        return MapToResponse(product, CanViewCostPrice());
+        var reloaded = await _productRepository.GetByIdWithCategoryAsync(product.Id, cancellationToken);
+        return MapToResponse(reloaded ?? product, CanViewCostPrice());
     }
 
     public async Task<ProductResponse> UpdateProductAsync(Guid id, ProductUpdateRequest request, CancellationToken cancellationToken = default)
@@ -321,14 +413,41 @@ public class CatalogService : ICatalogService
             throw new ArgumentException("Tên sản phẩm không được vượt quá 200 ký tự.");
         }
 
-        if (!string.IsNullOrWhiteSpace(request.BaseUnit) && request.BaseUnit.Trim().Length > 30)
+        if (string.IsNullOrWhiteSpace(request.BaseUnit))
+        {
+            throw new ArgumentException("Tên đơn vị cơ bản không được để trống.");
+        }
+
+        if (request.BaseUnit.Trim().Length > 30)
         {
             throw new ArgumentException("Tên đơn vị cơ bản không được vượt quá 30 ký tự.");
         }
 
-        if (request.SellingPrice < 0 || request.SellingPrice > MaxAllowedPrice)
+        if (request.IsRawMaterial)
         {
-            throw new ArgumentException("Giá bán không được nhỏ hơn 0 hoặc vượt quá 1.000.000.000 đ.");
+            if (request.SellingPrice < 0 || request.SellingPrice > MaxAllowedPrice)
+            {
+                throw new ArgumentException("Giá bán không được nhỏ hơn 0 hoặc vượt quá 1.000.000.000 đ.");
+            }
+        }
+        else if (request.SellingPrice <= 0 || request.SellingPrice > MaxAllowedPrice)
+        {
+            throw new ArgumentException("Giá bán phải lớn hơn 0 và không vượt quá 1.000.000.000 đ.");
+        }
+
+        if (request.VatRate < 0 || request.VatRate > 100)
+        {
+            throw new ArgumentException("Thuế suất VAT phải nằm trong khoảng 0% đến 100%.");
+        }
+
+        if (request.NearExpiryThresholdDays.HasValue && (request.NearExpiryThresholdDays.Value < 1 || request.NearExpiryThresholdDays.Value > 3650))
+        {
+            throw new ArgumentException("Số ngày cảnh báo cận hạn phải nằm trong khoảng từ 1 đến 3650 ngày.");
+        }
+
+        if (!string.IsNullOrWhiteSpace(request.Status) && !Enum.TryParse<ProductStatus>(request.Status.Trim(), true, out _))
+        {
+            throw new ArgumentException("Trạng thái sản phẩm không hợp lệ (chỉ chấp nhận Active, Inactive, Discontinued).");
         }
 
         if (request.CostPrice.HasValue && (request.CostPrice.Value < 0 || request.CostPrice.Value > MaxAllowedPrice))
@@ -399,6 +518,7 @@ public class CatalogService : ICatalogService
                 Id = Guid.NewGuid(),
                 TenantId = _tenantContext.CurrentTenantId,
                 ProductId = product.Id,
+                ProductUnitId = product.Units.FirstOrDefault(u => u.IsBaseUnit && !u.IsDeleted)?.Id,
                 BranchId = null,
                 PriceScope = "MASTER",
                 PriceType = "SELLING_PRICE",
@@ -406,10 +526,14 @@ public class CatalogService : ICatalogService
                 NewPrice = newPrice,
                 CostPriceSnapshot = costSnapshot,
                 IsBelowCost = isBelowCost,
-                ManagerApprovedBy = isBelowCost ? (_tenantContext.CurrentUserId != Guid.Empty ? _tenantContext.CurrentUserId.ToString() : "STORE_OWNER") : null,
-                ManagerApprovalReason = isBelowCost ? "Xác nhận bán dưới giá vốn" : null,
-                ChangedByUserId = _tenantContext.CurrentUserId != Guid.Empty ? _tenantContext.CurrentUserId.ToString() : "SYSTEM",
-                ChangedByUserName = !string.IsNullOrEmpty(_tenantContext.CurrentRole) ? _tenantContext.CurrentRole : "Quản lý",
+                ManagerApprovedBy = null,
+                ManagerApprovalReason = null,
+                ChangedByUserId = !string.IsNullOrWhiteSpace(_tenantContext.CurrentRawUserId)
+                    ? _tenantContext.CurrentRawUserId
+                    : (_tenantContext.CurrentUserId != Guid.Empty ? _tenantContext.CurrentUserId.ToString() : "SYSTEM"),
+                ChangedByUserName = !string.IsNullOrWhiteSpace(_tenantContext.CurrentUserName)
+                    ? _tenantContext.CurrentUserName
+                    : (!string.IsNullOrEmpty(_tenantContext.CurrentRole) ? _tenantContext.CurrentRole : "Quản lý"),
                 Reason = isBelowCost ? "Điều chỉnh giá bán (Dưới giá vốn)" : "Điều chỉnh giá bán",
                 CreatedAt = DateTime.UtcNow
             };
@@ -423,10 +547,17 @@ public class CatalogService : ICatalogService
         product.CategoryId = request.CategoryId;
         product.Category = category;
         product.BaseUnit = string.IsNullOrWhiteSpace(request.BaseUnit) ? product.BaseUnit : request.BaseUnit.Trim();
+        var nextMinStock = request.MinStock ?? product.MinStock;
+        var nextMaxStock = request.MaxStock ?? product.MaxStock;
+        if (nextMinStock < 0 || nextMaxStock < nextMinStock)
+        {
+            throw new ArgumentException("Định mức tồn kho không hợp lệ (Tồn tối đa phải lớn hơn hoặc bằng tồn tối thiểu).");
+        }
+
         product.CostPrice = request.CostPrice;
         product.SellingPrice = request.SellingPrice;
-        product.MinStock = request.MinStock;
-        product.MaxStock = request.MaxStock;
+        product.MinStock = nextMinStock;
+        product.MaxStock = nextMaxStock;
         product.VatRate = request.VatRate;
         if (!string.IsNullOrWhiteSpace(request.Status) && Enum.TryParse<ProductStatus>(request.Status, true, out var updatedStatus))
         {
@@ -435,10 +566,32 @@ public class CatalogService : ICatalogService
         product.Description = trimmedDescription;
         product.InternalNote = trimmedInternalNote;
         product.HasBatches = request.HasBatches;
+        product.NearExpiryThresholdDays = NormalizeNearExpiryDays(request.NearExpiryThresholdDays);
+        product.IsRawMaterial = request.IsRawMaterial;
+        product.SellRawByWeight = request.SellRawByWeight;
         product.IsFavorite = request.IsFavorite;
         product.TaxCategory = request.TaxCategory ?? product.TaxCategory ?? "STANDARD_1PCT";
         product.EligibleForVatReduction = request.EligibleForVatReduction;
         product.UpdatedAt = DateTime.UtcNow;
+
+        if (!string.IsNullOrWhiteSpace(request.ProductType))
+        {
+            product.ProductType = request.ProductType.Trim().ToUpperInvariant();
+        }
+        else if (request.ComboComponents != null && request.ComboComponents.Count > 0)
+        {
+            product.ProductType = "MANUFACTURED";
+        }
+
+        if (request.ComboComponents != null)
+        {
+            var (components, computedBomCost) = await BuildBomComponentsAsync(product.Id, request.ComboComponents, cancellationToken);
+            await _productRepository.ReplaceProductComponentsAsync(product, components, cancellationToken);
+            if (components.Count > 0 && (!request.CostPrice.HasValue || request.CostPrice.Value <= 0))
+            {
+                product.CostPrice = computedBomCost;
+            }
+        }
 
         if (product.Units != null && product.Units.Any())
         {
@@ -499,7 +652,17 @@ public class CatalogService : ICatalogService
 
         if (request.ImageUrls != null)
         {
-            product.ImageUrls = request.ImageUrls.Where(u => !string.IsNullOrWhiteSpace(u)).Select(u => u.Trim()).ToList();
+            var orderedInputs = BuildOrderedImageList(request.ImageUrl, request.ImageUrls);
+            if (orderedInputs.Any(u => !CloudinaryDataUrlHelper.IsDataImageUrl(u) && u.Length > 500))
+            {
+                throw new ArgumentException("Đường dẫn ảnh hàng hóa không được vượt quá 500 ký tự.");
+            }
+            product.ImageUrls = await CloudinaryDataUrlHelper.ResolveImageUrlsAsync(
+                _cloudinaryService,
+                orderedInputs,
+                "mtgrms/products",
+                $"product-{product.ProductCode}",
+                cancellationToken);
         }
         else if (request.ImageUrl != null)
         {
@@ -507,16 +670,61 @@ public class CatalogService : ICatalogService
             {
                 product.ImageUrls = new List<string>();
             }
-            else if (!product.ImageUrls.Contains(request.ImageUrl.Trim()))
+            else
             {
-                product.ImageUrls = new List<string> { request.ImageUrl.Trim() };
+                var trimmedPrimary = request.ImageUrl.Trim();
+                if (!CloudinaryDataUrlHelper.IsDataImageUrl(trimmedPrimary) && trimmedPrimary.Length > 500)
+                {
+                    throw new ArgumentException("Đường dẫn ảnh hàng hóa không được vượt quá 500 ký tự.");
+                }
+                var resolvedUrl = await CloudinaryDataUrlHelper.ResolveImageUrlAsync(
+                    _cloudinaryService,
+                    trimmedPrimary,
+                    "mtgrms/products",
+                    $"product-{product.ProductCode}",
+                    cancellationToken);
+                if (!string.IsNullOrWhiteSpace(resolvedUrl))
+                {
+                    product.ImageUrls = BuildOrderedImageList(resolvedUrl, product.ImageUrls);
+                }
             }
         }
 
         _productRepository.Update(product);
         await _unitOfWork.SaveChangesAsync(cancellationToken);
 
-        return MapToResponse(product, CanViewCostPrice());
+        var reloaded = await _productRepository.GetByIdWithCategoryAsync(product.Id, cancellationToken);
+        return MapToResponse(reloaded ?? product, CanViewCostPrice());
+    }
+
+    private static List<string> BuildOrderedImageList(string? primaryImageUrl, IEnumerable<string>? imageUrls)
+    {
+        var result = new List<string>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+
+        if (!string.IsNullOrWhiteSpace(primaryImageUrl))
+        {
+            var trimmedPrimary = primaryImageUrl.Trim();
+            if (seen.Add(trimmedPrimary))
+            {
+                result.Add(trimmedPrimary);
+            }
+        }
+
+        if (imageUrls != null)
+        {
+            foreach (var raw in imageUrls)
+            {
+                if (string.IsNullOrWhiteSpace(raw)) continue;
+                var trimmed = raw.Trim();
+                if (seen.Add(trimmed))
+                {
+                    result.Add(trimmed);
+                }
+            }
+        }
+
+        return result;
     }
 
     public async Task DeleteProductAsync(Guid id, CancellationToken cancellationToken = default)
@@ -556,15 +764,41 @@ public class CatalogService : ICatalogService
         return items.Select(p => MapToResponse(p, canSeeCost, productIdsWithOrders.Contains(p.Id))).ToList();
     }
 
-    public async Task<IReadOnlyList<ProductPriceHistoryDto>> GetPriceHistoryAsync(Guid productId, Guid? branchId = null, CancellationToken cancellationToken = default)
+    public async Task<PagedResult<ProductPriceHistoryDto>> GetPriceHistoryAsync(Guid productId, ProductPriceHistoryQuery query, CancellationToken cancellationToken = default)
     {
-        if (_priceHistoryRepository == null) return Array.Empty<ProductPriceHistoryDto>();
-        var list = await _priceHistoryRepository.GetByProductIdAsync(productId, branchId, cancellationToken);
-        return list.Select(h => new ProductPriceHistoryDto(
+        if (productId == Guid.Empty)
+            throw new ArgumentException("Mã sản phẩm không hợp lệ.", nameof(productId));
+        ArgumentNullException.ThrowIfNull(query);
+
+        query.Page = Math.Max(1, query.Page);
+        query.PageSize = Math.Clamp(query.PageSize, 1, 100);
+        query.SearchTerm = string.IsNullOrWhiteSpace(query.SearchTerm) ? null : query.SearchTerm.Trim();
+        if (query.SearchTerm?.Length > 100)
+            throw new ArgumentException("Từ khóa tìm kiếm không được vượt quá 100 ký tự.", nameof(query.SearchTerm));
+
+        query.PriceScope = string.IsNullOrWhiteSpace(query.PriceScope)
+            ? null
+            : query.PriceScope.Trim().ToUpperInvariant();
+        if (query.PriceScope is not null and not "MASTER" and not "BRANCH")
+            throw new ArgumentException("Phạm vi giá chỉ nhận MASTER hoặc BRANCH.", nameof(query.PriceScope));
+        if (query.BranchId == Guid.Empty)
+            query.BranchId = null;
+        if (query.ProductUnitId == Guid.Empty)
+            query.ProductUnitId = null;
+        if (query.FromDate.HasValue && query.ToDate.HasValue && query.FromDate > query.ToDate)
+            throw new ArgumentException("Ngày bắt đầu không được sau ngày kết thúc.");
+
+        if (_priceHistoryRepository == null)
+            return new PagedResult<ProductPriceHistoryDto> { Page = query.Page, PageSize = query.PageSize };
+
+        var (items, totalCount) = await _priceHistoryRepository.GetPagedByProductIdAsync(productId, query, cancellationToken);
+        var dtos = items.Select(h => new ProductPriceHistoryDto(
             h.Id,
             h.ProductId,
             h.BranchId,
             h.Branch?.Name,
+            h.ProductUnitId,
+            h.ProductUnit?.UnitName,
             h.PriceScope,
             h.PriceType,
             h.OldPrice,
@@ -576,8 +810,16 @@ public class CatalogService : ICatalogService
             h.ChangedByUserId,
             h.ChangedByUserName,
             h.Reason,
-            h.CreatedAt
+            DateTime.SpecifyKind(h.CreatedAt, DateTimeKind.Utc)
         )).ToList();
+
+        return new PagedResult<ProductPriceHistoryDto>
+        {
+            Items = dtos,
+            Page = query.Page,
+            PageSize = query.PageSize,
+            TotalItems = totalCount
+        };
     }
 
     private bool CanViewCostPrice()
@@ -585,4 +827,62 @@ public class CatalogService : ICatalogService
         var role = _tenantContext.CurrentRole;
         return role is "SUPER_ADMIN" or "STORE_OWNER" or "BRANCH_MANAGER" or "StoreOwner" or "Manager";
     }
+
+    private async Task<(List<ProductComponent> Components, decimal TotalCost)> BuildBomComponentsAsync(
+        Guid parentProductId,
+        List<ComboComponentDto>? rawComponents,
+        CancellationToken cancellationToken)
+    {
+        if (rawComponents == null || rawComponents.Count == 0)
+        {
+            return (new List<ProductComponent>(), 0m);
+        }
+
+        var merged = rawComponents
+            .Where(c => c.ProductId != Guid.Empty && c.Quantity > 0 && c.ProductId != parentProductId)
+            .GroupBy(c => c.ProductId)
+            .Select((g, idx) => new
+            {
+                ProductId = g.Key,
+                Quantity = g.Sum(x => x.Quantity),
+                FallbackCost = g.First().CostPrice ?? 0m,
+                SortOrder = idx
+            })
+            .ToList();
+
+        if (merged.Count == 0)
+        {
+            return (new List<ProductComponent>(), 0m);
+        }
+
+        var compIds = merged.Select(m => m.ProductId).ToList();
+        var compProducts = (await _productRepository.GetProductsByIdsAsync(compIds, cancellationToken))
+                           ?? new Dictionary<Guid, Product>();
+
+        var result = new List<ProductComponent>();
+        decimal totalCost = 0m;
+
+        foreach (var item in merged)
+        {
+            compProducts.TryGetValue(item.ProductId, out var compProduct);
+            var unitCost = compProduct?.CostPrice ?? item.FallbackCost;
+            totalCost += Math.Round(unitCost * item.Quantity, 2);
+
+            result.Add(new ProductComponent
+            {
+                Id = Guid.NewGuid(),
+                TenantId = _tenantContext.CurrentTenantId,
+                ParentProductId = parentProductId,
+                ComponentProductId = item.ProductId,
+                Quantity = item.Quantity,
+                SortOrder = item.SortOrder,
+                CreatedAt = DateTime.UtcNow
+            });
+        }
+
+        return (result, Math.Round(totalCost, 2));
+    }
+
+    private static int? NormalizeNearExpiryDays(int? days)
+        => days is > 0 ? days : null;
 }

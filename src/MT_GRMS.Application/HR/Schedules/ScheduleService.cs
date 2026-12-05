@@ -1,11 +1,14 @@
 using MT_GRMS.Application.Common;
 using MT_GRMS.Application.Common.Interfaces;
+using MT_GRMS.Application.Branches;
 using MT_GRMS.Application.HR.AttendancePolicies;
 using MT_GRMS.Application.HR.Employees;
 using MT_GRMS.Application.HR.Payslips;
 using MT_GRMS.Application.HR.Schedules.Dtos;
 using MT_GRMS.Application.HR.ShiftConfigs;
+using MT_GRMS.Application.Notifications;
 using MT_GRMS.Domain.Entities.HR;
+using MT_GRMS.Domain.Entities.SaaS;
 using MT_GRMS.Domain.Enums;
 using MT_GRMS.Domain.Exceptions;
 
@@ -16,11 +19,12 @@ public class ScheduleService : IScheduleService
     private readonly IScheduleRepository _scheduleRepository;
     private readonly IEmployeeRepository _employeeRepository;
     private readonly IShiftConfigRepository _shiftConfigRepository;
-    private readonly IBranchAttendancePolicyRepository? _policyRepository;
+    private readonly IBranchRepository? _branchRepository;
     private readonly ICloudinaryService? _cloudinaryService;
     private readonly IPayslipRepository? _payslipRepository;
     private readonly IUnitOfWork _unitOfWork;
     private readonly ITenantContext _tenantContext;
+    private readonly INotificationService? _notificationService;
 
     public ScheduleService(
         IScheduleRepository scheduleRepository,
@@ -28,18 +32,20 @@ public class ScheduleService : IScheduleService
         IShiftConfigRepository shiftConfigRepository,
         IUnitOfWork unitOfWork,
         ITenantContext tenantContext,
-        IBranchAttendancePolicyRepository? policyRepository = null,
+        IBranchRepository? branchRepository = null,
         ICloudinaryService? cloudinaryService = null,
-        IPayslipRepository? payslipRepository = null)
+        IPayslipRepository? payslipRepository = null,
+        INotificationService? notificationService = null)
     {
         _scheduleRepository = scheduleRepository;
         _employeeRepository = employeeRepository;
         _shiftConfigRepository = shiftConfigRepository;
         _unitOfWork = unitOfWork;
         _tenantContext = tenantContext;
-        _policyRepository = policyRepository;
+        _branchRepository = branchRepository;
         _cloudinaryService = cloudinaryService;
         _payslipRepository = payslipRepository;
+        _notificationService = notificationService;
     }
 
     public async Task<ScheduleResponse> CreateAsync(
@@ -70,6 +76,7 @@ public class ScheduleService : IScheduleService
 
         var resolved = ResolveShiftInfo(request, shiftConfig);
         var workDate = request.WorkDate.Date;
+        await EnsurePeriodNotLockedByPaidPayslipAsync(request.EmployeeId, workDate, employee.FullName, cancellationToken);
         var startDateTime = GetStartDateTime(workDate, resolved.StartTime);
         var endDateTime = GetEndDateTime(workDate, resolved.StartTime, resolved.EndTime, resolved.IsNextDay);
 
@@ -174,6 +181,7 @@ public class ScheduleService : IScheduleService
 
         var newSchedules = new List<EmployeeSchedule>();
         var batchIntervals = new List<(Guid EmployeeId, Guid? ShiftConfigId, string ShiftName, DateTime Start, DateTime End, DateTime WorkDate, decimal DurationHours)>();
+        var paidPeriodLockCache = new Dictionary<(Guid EmployeeId, string PeriodMonth), bool>();
 
         foreach (var item in schedulesToProcess)
         {
@@ -188,6 +196,7 @@ public class ScheduleService : IScheduleService
 
             var resolved = ResolveShiftInfo(item, shiftConfig);
             var workDate = item.WorkDate.Date;
+            await EnsurePeriodNotLockedByPaidPayslipAsync(item.EmployeeId, workDate, employee.FullName, cancellationToken, paidPeriodLockCache);
             var startDateTime = GetStartDateTime(workDate, resolved.StartTime);
             var endDateTime = GetEndDateTime(workDate, resolved.StartTime, resolved.EndTime, resolved.IsNextDay);
 
@@ -315,6 +324,326 @@ public class ScheduleService : IScheduleService
         return await BatchCreateAsync(batchRequest, cancellationToken);
     }
 
+    public async Task<RecurringSeriesResponse> GetRecurringSeriesAsync(
+        Guid employeeId,
+        Guid? shiftConfigId,
+        string? shiftName,
+        DateTime? fromDate,
+        DateTime? toDate,
+        CancellationToken cancellationToken = default)
+    {
+        var employee = await _employeeRepository.GetByIdAsync(employeeId, cancellationToken)
+            ?? throw new NotFoundException($"Nhân viên với ID {employeeId} không tồn tại.");
+
+        var start = (fromDate ?? DateTime.UtcNow.AddHours(7)).Date;
+        var end = (toDate ?? start.AddDays(90)).Date;
+        if (end < start)
+        {
+            (start, end) = (end, start);
+        }
+
+        var schedules = await _scheduleRepository.GetByEmployeeAndDateRangeAsync(
+            employeeId,
+            start,
+            end,
+            cancellationToken);
+
+        var trimmedShiftName = shiftName?.Trim();
+        var matching = schedules
+            .Where(s => !s.IsDeleted && s.Status != ScheduleStatus.Cancelled)
+            .Where(s =>
+            {
+                if (shiftConfigId.HasValue && shiftConfigId.Value != Guid.Empty && s.ShiftConfigId == shiftConfigId.Value)
+                {
+                    return true;
+                }
+                if (!string.IsNullOrWhiteSpace(trimmedShiftName))
+                {
+                    return string.Equals(s.ShiftName.Trim(), trimmedShiftName, StringComparison.OrdinalIgnoreCase);
+                }
+                return !shiftConfigId.HasValue || shiftConfigId.Value == Guid.Empty;
+            })
+            .OrderBy(s => s.WorkDate)
+            .ThenBy(s => s.PlannedStartTime)
+            .ToList();
+
+        var dayOrder = new[]
+        {
+            (DayOfWeek.Monday, "T2"),
+            (DayOfWeek.Tuesday, "T3"),
+            (DayOfWeek.Wednesday, "T4"),
+            (DayOfWeek.Thursday, "T5"),
+            (DayOfWeek.Friday, "T6"),
+            (DayOfWeek.Saturday, "T7"),
+            (DayOfWeek.Sunday, "CN"),
+        };
+
+        var activeDaysSet = matching.Select(m => m.WorkDate.DayOfWeek).ToHashSet();
+        var repeatDays = dayOrder
+            .Where(d => activeDaysSet.Contains(d.Item1))
+            .Select(d => d.Item2)
+            .ToList();
+
+        var first = matching.FirstOrDefault();
+        var last = matching.LastOrDefault();
+
+        return new RecurringSeriesResponse(
+            EmployeeId: employee.Id,
+            BranchId: first?.BranchId ?? employee.BranchId,
+            ShiftConfigId: first?.ShiftConfigId ?? shiftConfigId,
+            ShiftName: first?.ShiftName ?? trimmedShiftName ?? string.Empty,
+            PlannedStartTime: first?.PlannedStartTime ?? TimeSpan.Zero,
+            PlannedEndTime: first?.PlannedEndTime ?? TimeSpan.Zero,
+            IsRepeating: matching.Select(m => m.WorkDate.Date).Distinct().Count() > 1,
+            RepeatDays: repeatDays,
+            StartDate: first?.WorkDate.Date,
+            EndDate: last?.WorkDate.Date,
+            Schedules: matching.Select(MapToResponse).ToList()
+        );
+    }
+
+    public async Task<SyncRecurringScheduleResponse> SyncRecurringAsync(
+        SyncRecurringScheduleRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        var employee = await _employeeRepository.GetByIdAsync(request.EmployeeId, cancellationToken)
+            ?? throw new NotFoundException($"Nhân viên với ID {request.EmployeeId} không tồn tại.");
+        if (employee.Status != EmployeeStatus.Active)
+        {
+            throw new BusinessException("EMPLOYEE_INACTIVE", $"Không thể phân ca cho nhân viên \"{employee.FullName}\" vì đã ngừng làm việc.");
+        }
+
+        var startDate = request.StartDate.Date;
+        DateTime targetEndDate;
+        if (request.HasEndDate && request.EndDate.HasValue)
+        {
+            targetEndDate = request.EndDate.Value.Date;
+            if (targetEndDate < startDate)
+            {
+                throw new BusinessException("INVALID_DATE_RANGE", "Ngày kết thúc không được nhỏ hơn ngày bắt đầu.");
+            }
+        }
+        else
+        {
+            var currentMonth = new DateTime(startDate.Year, startDate.Month, 1);
+            var nextMonth = currentMonth.AddMonths(1);
+            targetEndDate = new DateTime(nextMonth.Year, nextMonth.Month, DateTime.DaysInMonth(nextMonth.Year, nextMonth.Month));
+        }
+
+        var repeatDays = ParseDaysOfWeek(request.RepeatDays);
+        if (repeatDays.Count == 0)
+        {
+            repeatDays.Add(startDate.DayOfWeek);
+        }
+
+        ShiftConfig? shiftConfig = null;
+        if (request.ShiftConfigId.HasValue && request.ShiftConfigId.Value != Guid.Empty)
+        {
+            shiftConfig = await _shiftConfigRepository.GetByIdAsync(request.ShiftConfigId.Value, cancellationToken)
+                ?? throw new NotFoundException($"Cấu hình ca với ID {request.ShiftConfigId.Value} không tồn tại.");
+        }
+
+        var resolved = ResolveShiftInfo(
+            new CreateScheduleItemRequest(
+                request.EmployeeId,
+                request.BranchId,
+                startDate,
+                request.ShiftConfigId,
+                request.ShiftCode,
+                request.ShiftName,
+                request.PlannedStartTime,
+                request.PlannedEndTime,
+                request.DurationHours,
+                request.IsCheckInNextDay),
+            shiftConfig);
+
+        var allActiveSchedules = (await _scheduleRepository.GetActiveSchedulesForEmployeesAsync(
+            new[] { request.EmployeeId },
+            startDate.AddDays(-1),
+            targetEndDate.AddDays(1),
+            cancellationToken)).ToList();
+
+        var matchShiftConfigId = request.OriginalShiftConfigId ?? request.ShiftConfigId;
+        var matchShiftName = (request.OriginalShiftName ?? resolved.ShiftName).Trim();
+
+        bool IsInSeries(EmployeeSchedule s) =>
+            (request.SourceScheduleId.HasValue && s.Id == request.SourceScheduleId.Value)
+            || (matchShiftConfigId.HasValue && matchShiftConfigId.Value != Guid.Empty && s.ShiftConfigId == matchShiftConfigId.Value)
+            || (!string.IsNullOrWhiteSpace(matchShiftName) && string.Equals(s.ShiftName.Trim(), matchShiftName, StringComparison.OrdinalIgnoreCase));
+
+        var seriesSchedules = allActiveSchedules
+            .Where(s => s.WorkDate.Date >= startDate && s.WorkDate.Date <= targetEndDate && IsInSeries(s))
+            .OrderBy(s => s.WorkDate)
+            .ToList();
+
+        var updatedCount = 0;
+        var createdCount = 0;
+        var deletedCount = 0;
+        var skippedCount = 0;
+        var vnNow = DateTime.UtcNow.AddHours(7);
+        var resultSchedules = new List<EmployeeSchedule>();
+        var seriesIds = seriesSchedules.Select(s => s.Id).ToHashSet();
+        var coveredDates = new HashSet<DateTime>();
+
+        foreach (var existing in seriesSchedules)
+        {
+            if (await IsScheduleProtectedAsync(existing, cancellationToken))
+            {
+                skippedCount++;
+                coveredDates.Add(existing.WorkDate.Date);
+                resultSchedules.Add(existing);
+                continue;
+            }
+
+            var tracked = await _scheduleRepository.GetByIdAsync(existing.Id, cancellationToken);
+            if (tracked == null) continue;
+
+            if (!repeatDays.Contains(existing.WorkDate.DayOfWeek))
+            {
+                tracked.IsDeleted = true;
+                tracked.Status = ScheduleStatus.Cancelled;
+                tracked.UpdatedAt = vnNow;
+                _scheduleRepository.Update(tracked);
+                allActiveSchedules.RemoveAll(a => a.Id == tracked.Id);
+                deletedCount++;
+                continue;
+            }
+
+            var workDate = tracked.WorkDate.Date;
+            var startDateTime = GetStartDateTime(workDate, resolved.StartTime);
+            var endDateTime = GetEndDateTime(workDate, resolved.StartTime, resolved.EndTime, resolved.IsNextDay);
+            var otherSchedules = allActiveSchedules.Where(s => s.Id != tracked.Id).ToList();
+
+            CheckConflict(
+                employee,
+                request.ShiftConfigId,
+                resolved.ShiftName,
+                startDateTime,
+                endDateTime,
+                resolved.DurationHours,
+                workDate,
+                otherSchedules);
+
+            if (request.BranchId != Guid.Empty)
+            {
+                tracked.BranchId = request.BranchId;
+            }
+            tracked.ShiftConfigId = request.ShiftConfigId;
+            tracked.ShiftCode = resolved.ShiftCode;
+            tracked.ShiftName = resolved.ShiftName;
+            tracked.PlannedStartTime = resolved.StartTime;
+            tracked.PlannedEndTime = resolved.EndTime;
+            tracked.DurationHours = resolved.DurationHours;
+            tracked.IsCheckInNextDay = resolved.IsNextDay;
+            tracked.UpdatedAt = vnNow;
+            tracked.Employee = employee;
+
+            _scheduleRepository.Update(tracked);
+            // Cập nhật lại snapshot trong bộ nhớ để check conflict cho các ngày tạo mới
+            var idx = allActiveSchedules.FindIndex(a => a.Id == tracked.Id);
+            if (idx >= 0) allActiveSchedules[idx] = tracked;
+
+            coveredDates.Add(workDate);
+            resultSchedules.Add(tracked);
+            updatedCount++;
+        }
+
+        var toCreate = new List<EmployeeSchedule>();
+        var syncPaidLockCache = new Dictionary<(Guid EmployeeId, string PeriodMonth), bool>();
+        for (var date = startDate; date <= targetEndDate; date = date.AddDays(1))
+        {
+            if (!repeatDays.Contains(date.DayOfWeek) || coveredDates.Contains(date))
+            {
+                continue;
+            }
+
+            if (employee.StartDate.HasValue && date < employee.StartDate.Value.Date)
+            {
+                throw new BusinessException(
+                    "WORK_DATE_BEFORE_START_DATE",
+                    $"Không thể phân ca cho nhân viên \"{employee.FullName}\" vào ngày {date:dd/MM/yyyy} trước ngày bắt đầu làm việc ({employee.StartDate.Value:dd/MM/yyyy}).");
+            }
+
+            await EnsurePeriodNotLockedByPaidPayslipAsync(request.EmployeeId, date, employee.FullName, cancellationToken, syncPaidLockCache);
+
+            var startDateTime = GetStartDateTime(date, resolved.StartTime);
+            var endDateTime = GetEndDateTime(date, resolved.StartTime, resolved.EndTime, resolved.IsNextDay);
+
+            CheckConflict(
+                employee,
+                request.ShiftConfigId,
+                resolved.ShiftName,
+                startDateTime,
+                endDateTime,
+                resolved.DurationHours,
+                date,
+                allActiveSchedules);
+
+            var newSchedule = new EmployeeSchedule
+            {
+                TenantId = _tenantContext.CurrentTenantId,
+                EmployeeId = request.EmployeeId,
+                BranchId = request.BranchId,
+                ShiftConfigId = request.ShiftConfigId,
+                WorkDate = date,
+                ShiftCode = resolved.ShiftCode,
+                ShiftName = resolved.ShiftName,
+                PlannedStartTime = resolved.StartTime,
+                PlannedEndTime = resolved.EndTime,
+                DurationHours = resolved.DurationHours,
+                IsCheckInNextDay = resolved.IsNextDay,
+                Status = ScheduleStatus.Draft,
+                Employee = employee
+            };
+
+            toCreate.Add(newSchedule);
+            allActiveSchedules.Add(newSchedule);
+            resultSchedules.Add(newSchedule);
+            createdCount++;
+        }
+
+        if (toCreate.Count > 0)
+        {
+            await _scheduleRepository.AddRangeAsync(toCreate, cancellationToken);
+        }
+
+        await _unitOfWork.SaveChangesAsync(cancellationToken);
+
+        return new SyncRecurringScheduleResponse(
+            UpdatedCount: updatedCount,
+            CreatedCount: createdCount,
+            DeletedCount: deletedCount,
+            SkippedCount: skippedCount,
+            Schedules: resultSchedules
+                .OrderBy(s => s.WorkDate)
+                .ThenBy(s => s.PlannedStartTime)
+                .Select(MapToResponse)
+                .ToList()
+        );
+    }
+
+    private async Task<bool> IsScheduleProtectedAsync(EmployeeSchedule schedule, CancellationToken cancellationToken)
+    {
+        if (schedule.Status == ScheduleStatus.Completed
+            || schedule.CheckInTime.HasValue
+            || schedule.CheckOutTime.HasValue
+            || schedule.IsLeave
+            || schedule.Status == ScheduleStatus.OnLeave)
+        {
+            return true;
+        }
+
+        try
+        {
+            await EnsureScheduleNotLockedByPaidPayslipAsync(schedule, cancellationToken);
+            return false;
+        }
+        catch (BusinessException)
+        {
+            return true;
+        }
+    }
+
     public async Task<ScheduleResponse> UpdateAsync(
         Guid id,
         UpdateScheduleRequest request,
@@ -322,6 +651,8 @@ public class ScheduleService : IScheduleService
     {
         var schedule = await _scheduleRepository.GetByIdAsync(id, cancellationToken)
             ?? throw new NotFoundException($"Lịch làm việc với ID {id} không tồn tại.");
+
+        await EnsureScheduleNotLockedByPaidPayslipAsync(schedule, cancellationToken);
 
         if (schedule.Status == ScheduleStatus.Completed)
         {
@@ -340,6 +671,10 @@ public class ScheduleService : IScheduleService
         }
 
         var workDate = (request.WorkDate ?? schedule.WorkDate).Date;
+        if (employeeId != schedule.EmployeeId || workDate != schedule.WorkDate.Date)
+        {
+            await EnsurePeriodNotLockedByPaidPayslipAsync(employeeId, workDate, employee.FullName, cancellationToken);
+        }
         if (employee.StartDate.HasValue && workDate < employee.StartDate.Value.Date)
         {
             throw new BusinessException(
@@ -396,6 +731,7 @@ public class ScheduleService : IScheduleService
             schedule.Status = request.Status.Value;
         }
 
+        schedule.UpdatedAt = DateTime.UtcNow.AddHours(7);
         _scheduleRepository.Update(schedule);
         await _unitOfWork.SaveChangesAsync(cancellationToken);
 
@@ -407,6 +743,8 @@ public class ScheduleService : IScheduleService
     {
         var schedule = await _scheduleRepository.GetByIdAsync(id, cancellationToken)
             ?? throw new NotFoundException($"Lịch làm việc với ID {id} không tồn tại.");
+
+        await EnsureScheduleNotLockedByPaidPayslipAsync(schedule, cancellationToken);
 
         var isLeaveSchedule = schedule.IsLeave
             || schedule.Status == ScheduleStatus.OnLeave
@@ -519,6 +857,37 @@ public class ScheduleService : IScheduleService
         if (count > 0)
         {
             await _unitOfWork.SaveChangesAsync(cancellationToken);
+
+            if (_notificationService != null)
+            {
+                try
+                {
+                    var tenantId = _tenantContext.CurrentTenantId;
+                    foreach (var group in schedules.GroupBy(s => s.EmployeeId))
+                    {
+                        var userId = group.FirstOrDefault()?.Employee?.UserId;
+                        if (string.IsNullOrWhiteSpace(userId))
+                        {
+                            var emp = await _employeeRepository.GetByIdAsync(group.Key, cancellationToken);
+                            userId = emp?.UserId;
+                        }
+                        if (string.IsNullOrWhiteSpace(userId)) continue;
+
+                        await _notificationService.CreateAndPushAsync(
+                            tenantId,
+                            new[] { userId },
+                            "SCHEDULE_PUBLISHED",
+                            "Lịch làm việc mới",
+                            $"Lịch làm việc mới ({group.Count()} ca) từ {fromDate:dd/MM/yyyy} đến {toDate:dd/MM/yyyy} đã được ban hành.",
+                            "/employee/attendance",
+                            cancellationToken);
+                    }
+                }
+                catch
+                {
+                    // Không làm gián đoạn luồng ban hành lịch nếu lỗi thông báo
+                }
+            }
         }
 
         return new PublishSchedulesResponse(count, $"Đã ban hành thành công {count} ca làm việc.");
@@ -529,7 +898,7 @@ public class ScheduleService : IScheduleService
     {
         if (config != null)
         {
-            var code = (config != null && !string.IsNullOrWhiteSpace(config.ShiftCode))
+            var code = !string.IsNullOrWhiteSpace(config.ShiftCode)
                 ? config.ShiftCode
                 : (!string.IsNullOrWhiteSpace(item.ShiftCode) ? item.ShiftCode : "SHIFT");
             if (code.Length > 30) code = code[..30];
@@ -725,8 +1094,24 @@ public class ScheduleService : IScheduleService
         return result;
     }
 
-    private static ScheduleResponse MapToResponse(EmployeeSchedule s)
+    private static ScheduleResponse MapToResponse(EmployeeSchedule s) => MapToResponse(s, null);
+
+    private static ScheduleResponse MapToResponse(EmployeeSchedule s, Branch? policy)
     {
+        var branchPolicy = policy ?? s.Branch;
+        decimal? workUnits = null;
+        if (s.Status == ScheduleStatus.Completed)
+        {
+            if (s.IsLeave && s.IsPaidLeave)
+            {
+                workUnits = 1.00m;
+            }
+            else if (!s.IsLeave)
+            {
+                workUnits = WorkdayConversionHelper.CalculateWorkUnits(s.ActualWorkHours, branchPolicy);
+            }
+        }
+
         return new ScheduleResponse(
             s.Id,
             s.EmployeeId,
@@ -761,7 +1146,8 @@ public class ScheduleService : IScheduleService
             s.ApprovedBy,
             s.ApprovedAt,
             s.CreatedAt,
-            s.Employee?.UserId
+            s.Employee?.UserId,
+            workUnits
         );
     }
 
@@ -773,10 +1159,12 @@ public class ScheduleService : IScheduleService
         var schedule = await _scheduleRepository.GetByIdAsync(id, cancellationToken)
             ?? throw new NotFoundException($"Lịch làm việc với ID {id} không tồn tại.");
 
-        BranchAttendancePolicy? policy = null;
-        if (_policyRepository != null)
+        await EnsureScheduleNotLockedByPaidPayslipAsync(schedule, cancellationToken);
+
+        Branch? policy = null;
+        if (_branchRepository != null)
         {
-            policy = await _policyRepository.GetByBranchIdAsync(schedule.BranchId, cancellationToken);
+            policy = await _branchRepository.GetByIdAsync(schedule.BranchId, cancellationToken);
         }
 
         switch (request.AttendanceType)
@@ -810,7 +1198,7 @@ public class ScheduleService : IScheduleService
             schedule.Employee = await _employeeRepository.GetByIdAsync(schedule.EmployeeId, cancellationToken);
         }
 
-        return MapToResponse(schedule);
+        return MapToResponse(schedule, policy);
     }
 
     public async Task<ResetAttendanceResponse> ResetManualAttendanceAsync(
@@ -819,10 +1207,9 @@ public class ScheduleService : IScheduleService
         CancellationToken cancellationToken = default)
     {
         if (!string.IsNullOrWhiteSpace(_tenantContext.CurrentRole)
-            && !string.Equals(_tenantContext.CurrentRole, "STORE_OWNER", StringComparison.OrdinalIgnoreCase)
-            && !string.Equals(_tenantContext.CurrentRole, "ADMIN", StringComparison.OrdinalIgnoreCase))
+            && !string.Equals(_tenantContext.CurrentRole, "STORE_OWNER", StringComparison.OrdinalIgnoreCase))
         {
-            throw new BusinessException("FORBIDDEN", "Chỉ Chủ cửa hàng hoặc Quản trị viên mới có quyền hủy chấm công.");
+            throw new BusinessException("FORBIDDEN", "Chỉ Chủ cửa hàng mới có quyền hủy chấm công.");
         }
 
         var schedule = await _scheduleRepository.GetByIdAsync(id, cancellationToken)
@@ -936,10 +1323,65 @@ public class ScheduleService : IScheduleService
         return new ResetAttendanceResponse(MapToResponse(schedule), hasUnpaidPayslip, message);
     }
 
+    private async Task EnsureScheduleNotLockedByPaidPayslipAsync(
+        EmployeeSchedule schedule,
+        CancellationToken cancellationToken)
+    {
+        if (schedule.PayslipId.HasValue
+            && (schedule.Payslip == null || schedule.Payslip.Status is PayslipStatus.Paid or PayslipStatus.Partial))
+        {
+            throw new BusinessException(
+                "PAYSLIP_LOCKED",
+                "Bản ghi chấm công đã bị khóa do kỳ lương của nhân viên đã được thanh toán.");
+        }
+
+        if (_payslipRepository != null)
+        {
+            await EnsurePeriodNotLockedByPaidPayslipAsync(schedule.EmployeeId, schedule.WorkDate, schedule.Employee?.FullName, cancellationToken);
+        }
+    }
+
+    private async Task EnsurePeriodNotLockedByPaidPayslipAsync(
+        Guid employeeId,
+        DateTime workDate,
+        string? employeeName,
+        CancellationToken cancellationToken,
+        Dictionary<(Guid EmployeeId, string PeriodMonth), bool>? lockCache = null)
+    {
+        if (_payslipRepository == null) return;
+
+        var periodMonth = workDate.ToString("yyyy-MM");
+        var cacheKey = (employeeId, periodMonth);
+        bool isLocked;
+
+        if (lockCache != null && lockCache.TryGetValue(cacheKey, out var cached))
+        {
+            isLocked = cached;
+        }
+        else
+        {
+            var periodPayslip = await _payslipRepository.GetByEmployeeAndPeriodAsync(
+                employeeId, periodMonth, cancellationToken);
+            isLocked = periodPayslip != null && periodPayslip.Status is PayslipStatus.Paid or PayslipStatus.Partial;
+            if (lockCache != null)
+            {
+                lockCache[cacheKey] = isLocked;
+            }
+        }
+
+        if (isLocked)
+        {
+            var empLabel = string.IsNullOrWhiteSpace(employeeName) ? string.Empty : $" cho nhân viên \"{employeeName}\"";
+            throw new BusinessException(
+                "PAYSLIP_LOCKED",
+                $"Kỳ lương tháng {workDate:MM/yyyy}{empLabel} đã được thanh toán, hệ thống đã khóa thao tác tạo/chỉnh sửa lịch làm việc và chấm công trong tháng này.");
+        }
+    }
+
     private static void ApplyWorkingAttendance(
         EmployeeSchedule schedule,
         ManualAttendanceRequest request,
-        BranchAttendancePolicy? policy)
+        Branch? policy)
     {
         var inTime = request.CheckInTime ?? schedule.PlannedStartTime;
         var outTime = request.CheckOutTime ?? schedule.PlannedEndTime;
@@ -1109,10 +1551,14 @@ public class ScheduleService : IScheduleService
 
         var scheduleDict = schedules
             .Where(s => s.Status != ScheduleStatus.Cancelled)
-            .OrderByDescending(s => s.WorkDate)
-            .ThenBy(s => s.PlannedStartTime)
             .GroupBy(s => s.EmployeeId)
-            .ToDictionary(g => g.Key, g => g.First());
+            .ToDictionary(
+                g => g.Key,
+                g => g.FirstOrDefault(s => s.Status == ScheduleStatus.InProgress || (s.CheckInTime.HasValue && !s.CheckOutTime.HasValue))
+                    ?? g.Where(s => s.WorkDate.Date == today && s.Status != ScheduleStatus.Completed && s.Status != ScheduleStatus.OnLeave && !s.IsLeave)
+                        .OrderBy(s => s.PlannedStartTime)
+                        .FirstOrDefault()
+                    ?? g.OrderByDescending(s => s.WorkDate).ThenBy(s => s.PlannedStartTime).First());
 
         var result = employees
             .Where(e => !string.IsNullOrWhiteSpace(e.FaceDescriptor))
@@ -1141,20 +1587,109 @@ public class ScheduleService : IScheduleService
         return result;
     }
 
+    private async Task<EmployeeSchedule> ResolveFaceIdScheduleAsync(
+        Guid? scheduleId,
+        Guid employeeId,
+        bool isCheckOut,
+        DateTime vnNow,
+        CancellationToken cancellationToken)
+    {
+        if (scheduleId.HasValue && scheduleId.Value != Guid.Empty)
+        {
+            var explicitSchedule = await _scheduleRepository.GetByIdAsync(scheduleId.Value, cancellationToken);
+            if (explicitSchedule == null)
+            {
+                throw new NotFoundException($"Không tìm thấy ca làm việc với ID '{scheduleId.Value}'.");
+            }
+
+            if (!string.IsNullOrWhiteSpace(explicitSchedule.TenantId)
+                && !string.IsNullOrWhiteSpace(_tenantContext.CurrentTenantId)
+                && !string.Equals(explicitSchedule.TenantId, _tenantContext.CurrentTenantId, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new BusinessException("INVALID_TENANT", "Ca làm việc không thuộc cửa hàng hiện tại.");
+            }
+
+            if (explicitSchedule.EmployeeId != employeeId)
+            {
+                throw new BusinessException("INVALID_EMPLOYEE", "Nhân viên nhận diện không trùng khớp với ca làm việc.");
+            }
+
+            if (explicitSchedule.Status == ScheduleStatus.Cancelled)
+            {
+                throw new BusinessException("SCHEDULE_CANCELLED", "Ca làm việc đã bị hủy, không thể chấm công.");
+            }
+
+            if (explicitSchedule.Status == ScheduleStatus.OnLeave || explicitSchedule.IsLeave)
+            {
+                throw new BusinessException("SCHEDULE_ON_LEAVE", "Ca làm việc đang ở trạng thái nghỉ phép, không thể chấm công.");
+            }
+
+            return explicitSchedule;
+        }
+
+        // Auto-detect khi Frontend không truyền ScheduleId
+        var today = vnNow.Date;
+        var yesterday = today.AddDays(-1);
+        var candidateSchedules = await _scheduleRepository.GetByEmployeeAndDateRangeAsync(
+            employeeId,
+            yesterday,
+            today,
+            cancellationToken);
+
+        var tenantSchedules = candidateSchedules
+            .Where(s =>
+                string.IsNullOrWhiteSpace(s.TenantId)
+                || string.IsNullOrWhiteSpace(_tenantContext.CurrentTenantId)
+                || string.Equals(s.TenantId, _tenantContext.CurrentTenantId, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+
+        if (isCheckOut)
+        {
+            var activeShift = tenantSchedules
+                .Where(s =>
+                    (s.Status == ScheduleStatus.InProgress || (s.CheckInTime.HasValue && !s.CheckOutTime.HasValue))
+                    && s.Status != ScheduleStatus.Cancelled
+                    && s.Status != ScheduleStatus.OnLeave
+                    && !s.IsLeave)
+                .OrderByDescending(s => s.CheckInTime ?? DateTime.MinValue)
+                .FirstOrDefault();
+
+            return activeShift
+                ?? throw new NotFoundException("Không tìm thấy ca làm việc đang thực hiện (chưa ra ca) để điểm danh ra.");
+        }
+
+        var checkInShift = tenantSchedules
+            .Where(s =>
+                s.WorkDate.Date == today
+                && !s.CheckInTime.HasValue
+                && s.Status != ScheduleStatus.Completed
+                && s.Status != ScheduleStatus.Cancelled
+                && s.Status != ScheduleStatus.OnLeave
+                && !s.IsLeave)
+            .OrderBy(s =>
+            {
+                var start = s.WorkDate.Date.Add(s.PlannedStartTime);
+                var isOvernight = s.IsCheckInNextDay || s.PlannedEndTime < s.PlannedStartTime;
+                var end = isOvernight ? s.WorkDate.Date.AddDays(1).Add(s.PlannedEndTime) : s.WorkDate.Date.Add(s.PlannedEndTime);
+                if (vnNow >= start && vnNow <= end) return 0; // Đang diễn ra
+                if (start > vnNow) return 1; // Sắp bắt đầu
+                return 2; // Đã qua giờ bắt đầu
+            })
+            .ThenBy(s => Math.Abs((vnNow - s.WorkDate.Date.Add(s.PlannedStartTime)).TotalMinutes))
+            .FirstOrDefault();
+
+        return checkInShift
+            ?? throw new NotFoundException("Không tìm thấy ca làm việc hợp lệ trong ngày để điểm danh vào.");
+    }
+
     public async Task<ScheduleResponse> CheckInFaceIdAsync(
         FaceIdCheckInRequest request,
         CancellationToken cancellationToken = default)
     {
-        var schedule = await _scheduleRepository.GetByIdAsync(request.ScheduleId, cancellationToken);
-        if (schedule == null)
-        {
-            throw new NotFoundException($"Không tìm thấy ca làm việc với ID '{request.ScheduleId}'.");
-        }
+        var vnNow = DateTime.UtcNow.AddHours(7);
+        var schedule = await ResolveFaceIdScheduleAsync(request.ScheduleId, request.EmployeeId, false, vnNow, cancellationToken);
 
-        if (schedule.EmployeeId != request.EmployeeId)
-        {
-            throw new BusinessException("INVALID_EMPLOYEE", "Nhân viên nhận diện không trùng khớp với ca làm việc.");
-        }
+        await EnsureScheduleNotLockedByPaidPayslipAsync(schedule, cancellationToken);
 
         if (schedule.CheckInTime.HasValue)
         {
@@ -1172,15 +1707,14 @@ public class ScheduleService : IScheduleService
             snapshotUrl = await UploadSnapshotAsync(request.SnapshotBase64, $"checkin_{schedule.EmployeeId}", cancellationToken);
         }
 
-        var vnNow = DateTime.UtcNow.AddHours(7);
         var workDate = schedule.WorkDate;
         var plannedStartDateTime = workDate.Add(schedule.PlannedStartTime);
 
         var lateMinutes = 0;
-        BranchAttendancePolicy? policy = null;
-        if (_policyRepository != null)
+        Branch? policy = null;
+        if (_branchRepository != null)
         {
-            policy = await _policyRepository.GetByBranchIdAsync(schedule.BranchId, cancellationToken);
+            policy = await _branchRepository.GetByIdAsync(schedule.BranchId, cancellationToken);
         }
 
         if (vnNow > plannedStartDateTime)
@@ -1210,32 +1744,21 @@ public class ScheduleService : IScheduleService
         _scheduleRepository.Update(schedule);
         await _unitOfWork.SaveChangesAsync(cancellationToken);
 
-        return MapToResponse(schedule);
+        return MapToResponse(schedule, policy);
     }
 
     public async Task<ScheduleResponse> CheckOutFaceIdAsync(
         FaceIdCheckOutRequest request,
         CancellationToken cancellationToken = default)
     {
-        var schedule = await _scheduleRepository.GetByIdAsync(request.ScheduleId, cancellationToken);
-        if (schedule == null)
-        {
-            throw new NotFoundException($"Không tìm thấy ca làm việc với ID '{request.ScheduleId}'.");
-        }
+        var vnNow = DateTime.UtcNow.AddHours(7);
+        var schedule = await ResolveFaceIdScheduleAsync(request.ScheduleId, request.EmployeeId, true, vnNow, cancellationToken);
 
-        if (schedule.EmployeeId != request.EmployeeId)
-        {
-            throw new BusinessException("INVALID_EMPLOYEE", "Nhân viên nhận diện không trùng khớp với ca làm việc.");
-        }
+        await EnsureScheduleNotLockedByPaidPayslipAsync(schedule, cancellationToken);
 
         if (!schedule.CheckInTime.HasValue)
         {
             throw new BusinessException("NOT_CHECKED_IN", "Ca làm việc chưa được điểm danh vào. Không thể điểm danh ra.");
-        }
-
-        if (schedule.CheckOutTime.HasValue)
-        {
-            throw new BusinessException("ALREADY_CHECKED_OUT", "Ca làm việc này đã được điểm danh ra trước đó.");
         }
 
         if (request.FaceMatchScore > 0.45m)
@@ -1249,16 +1772,15 @@ public class ScheduleService : IScheduleService
             snapshotUrl = await UploadSnapshotAsync(request.SnapshotBase64, $"checkout_{schedule.EmployeeId}", cancellationToken);
         }
 
-        var vnNow = DateTime.UtcNow.AddHours(7);
         var workDate = schedule.WorkDate;
         var plannedStartDateTime = workDate.Add(schedule.PlannedStartTime);
         var isNextDay = schedule.IsCheckInNextDay || schedule.PlannedEndTime < schedule.PlannedStartTime;
         var plannedEndDateTime = isNextDay ? workDate.AddDays(1).Add(schedule.PlannedEndTime) : workDate.Add(schedule.PlannedEndTime);
 
-        BranchAttendancePolicy? policy = null;
-        if (_policyRepository != null)
+        Branch? policy = null;
+        if (_branchRepository != null)
         {
-            policy = await _policyRepository.GetByBranchIdAsync(schedule.BranchId, cancellationToken);
+            policy = await _branchRepository.GetByIdAsync(schedule.BranchId, cancellationToken);
         }
 
         var earlyLeaveMinutes = 0;
@@ -1312,7 +1834,7 @@ public class ScheduleService : IScheduleService
 
         schedule.CheckOutTime = vnNow;
         schedule.CheckOutMethod = "FACE_ID";
-        schedule.CheckOutFaceImageUrl = snapshotUrl;
+        schedule.CheckOutFaceImageUrl = snapshotUrl ?? schedule.CheckOutFaceImageUrl;
         schedule.FaceMatchScore = request.FaceMatchScore;
         schedule.EarlyLeaveMinutes = earlyLeaveMinutes;
         schedule.OvertimeMinutes = approvedOtMinutes;
@@ -1323,7 +1845,7 @@ public class ScheduleService : IScheduleService
         _scheduleRepository.Update(schedule);
         await _unitOfWork.SaveChangesAsync(cancellationToken);
 
-        return MapToResponse(schedule);
+        return MapToResponse(schedule, policy);
     }
 
     private async Task<string?> UploadSnapshotAsync(string? base64Data, string prefix, CancellationToken cancellationToken)
@@ -1430,10 +1952,10 @@ public class ScheduleService : IScheduleService
         if (!isAllTimeShift)
         {
             var plannedStartDateTime = schedule.WorkDate.Add(schedule.PlannedStartTime);
-            BranchAttendancePolicy? policy = null;
-            if (_policyRepository != null)
+            Branch? policy = null;
+            if (_branchRepository != null)
             {
-                policy = await _policyRepository.GetByBranchIdAsync(schedule.BranchId, cancellationToken);
+                policy = await _branchRepository.GetByIdAsync(schedule.BranchId, cancellationToken);
             }
 
             var lateThreshold = policy?.LateThresholdMinutes ?? 0;

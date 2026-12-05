@@ -1,4 +1,11 @@
+using Moq;
+using MT_GRMS.Application.Cashbook;
+using MT_GRMS.Application.Cashbook.Dtos;
+using MT_GRMS.Application.Expenses;
 using MT_GRMS.Application.Common;
+using MT_GRMS.Application.Cashbook;
+using MT_GRMS.Application.Cashbook.Dtos;
+using MT_GRMS.Application.Branches;
 using MT_GRMS.Application.HR.AttendancePolicies;
 using MT_GRMS.Application.HR.Employees;
 using MT_GRMS.Application.HR.Employees.Dtos;
@@ -8,9 +15,11 @@ using MT_GRMS.Application.HR.Schedules;
 using MT_GRMS.Application.HR.Schedules.Dtos;
 using MT_GRMS.Domain.Entities.Finance;
 using MT_GRMS.Domain.Entities.HR;
+using MT_GRMS.Domain.Entities.SaaS;
 using MT_GRMS.Domain.Enums;
 using MT_GRMS.Domain.Exceptions;
 using Xunit;
+using Moq;
 
 namespace MT_GRMS.UnitTests;
 
@@ -50,7 +59,7 @@ public class PayslipServiceTests
     private class FakePayslipRepository : IPayslipRepository
     {
         public List<Payslip> Payslips { get; } = new();
-        public List<CashbookTransaction> CashbookTransactions { get; } = new();
+        public List<CashbookEntryResponse> CashbookEntries { get; } = new();
 
         public Task<Payslip?> GetByIdAsync(Guid id, CancellationToken ct = default)
         {
@@ -95,6 +104,21 @@ public class PayslipServiceTests
             return Task.FromResult(Payslips.Count(p => p.PeriodMonth == periodMonth && !p.IsDeleted));
         }
 
+        public Task<int> GetMaxSequenceByPeriodMonthAsync(string periodMonth, CancellationToken ct = default)
+        {
+            var max = Payslips
+                .Where(p => p.PeriodMonth == periodMonth)
+                .Select(p =>
+                {
+                    if (string.IsNullOrWhiteSpace(p.PayslipCode)) return 0;
+                    var idx = p.PayslipCode.LastIndexOf('-');
+                    return idx >= 0 && int.TryParse(p.PayslipCode.AsSpan(idx + 1), out var seq) ? seq : 0;
+                })
+                .DefaultIfEmpty(0)
+                .Max();
+            return Task.FromResult(max);
+        }
+
         public Task AddAsync(Payslip payslip, CancellationToken ct = default)
         {
             Payslips.Add(payslip);
@@ -104,12 +128,6 @@ public class PayslipServiceTests
         public Task AddRangeAsync(IEnumerable<Payslip> payslips, CancellationToken ct = default)
         {
             Payslips.AddRange(payslips);
-            return Task.CompletedTask;
-        }
-
-        public Task AddCashbookTransactionAsync(CashbookTransaction transaction, CancellationToken ct = default)
-        {
-            CashbookTransactions.Add(transaction);
             return Task.CompletedTask;
         }
 
@@ -269,33 +287,62 @@ public class PayslipServiceTests
         }
     }
 
-    private class FakeAttendancePolicyRepository : IBranchAttendancePolicyRepository
+    private class FakeAttendancePolicyRepository : IBranchRepository
     {
-        public List<BranchAttendancePolicy> Policies { get; } = new();
+        public List<Branch> Policies { get; } = new();
 
-        public Task<BranchAttendancePolicy?> GetByBranchIdAsync(Guid branchId, CancellationToken cancellationToken = default)
-        {
-            return Task.FromResult(Policies.FirstOrDefault(p => p.BranchId == branchId && !p.IsDeleted));
-        }
+        public Task<Branch?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default)
+            => Task.FromResult(Policies.FirstOrDefault(p => p.Id == id && !p.IsDeleted));
 
-        public Task<IReadOnlyList<BranchAttendancePolicy>> GetByBranchIdsAsync(IEnumerable<Guid> branchIds, CancellationToken cancellationToken = default)
-        {
-            var set = branchIds.ToHashSet();
-            var list = Policies.Where(p => set.Contains(p.BranchId) && !p.IsDeleted).ToList();
-            return Task.FromResult<IReadOnlyList<BranchAttendancePolicy>>(list);
-        }
+        public Task<IReadOnlyList<Branch>> GetAllAsync(CancellationToken cancellationToken = default)
+            => Task.FromResult<IReadOnlyList<Branch>>(Policies.Where(p => !p.IsDeleted).ToList());
 
-        public Task AddAsync(BranchAttendancePolicy policy, CancellationToken cancellationToken = default)
+        public Task<IReadOnlyList<Branch>> FindAsync(System.Linq.Expressions.Expression<Func<Branch, bool>> predicate, CancellationToken cancellationToken = default)
+            => Task.FromResult<IReadOnlyList<Branch>>(Policies.AsQueryable().Where(predicate).ToList());
+
+        public Task<Branch?> FirstOrDefaultAsync(System.Linq.Expressions.Expression<Func<Branch, bool>> predicate, CancellationToken cancellationToken = default)
+            => Task.FromResult(Policies.AsQueryable().FirstOrDefault(predicate));
+
+        public Task<bool> ExistsAsync(System.Linq.Expressions.Expression<Func<Branch, bool>> predicate, CancellationToken cancellationToken = default)
+            => Task.FromResult(Policies.AsQueryable().Any(predicate));
+
+        public Task<int> CountAsync(System.Linq.Expressions.Expression<Func<Branch, bool>>? predicate = null, CancellationToken cancellationToken = default)
+            => Task.FromResult(predicate == null ? Policies.Count : Policies.AsQueryable().Count(predicate));
+
+        public Task AddAsync(Branch entity, CancellationToken cancellationToken = default)
         {
-            Policies.Add(policy);
+            Policies.Add(entity);
             return Task.CompletedTask;
         }
 
-        public void Update(BranchAttendancePolicy policy)
+        public Task AddRangeAsync(IEnumerable<Branch> entities, CancellationToken cancellationToken = default)
         {
-            var idx = Policies.FindIndex(p => p.Id == policy.Id);
-            if (idx >= 0) Policies[idx] = policy;
+            Policies.AddRange(entities);
+            return Task.CompletedTask;
         }
+
+        public void Update(Branch entity)
+        {
+            var idx = Policies.FindIndex(p => p.Id == entity.Id);
+            if (idx >= 0) Policies[idx] = entity;
+        }
+
+        public void Delete(Branch entity) => entity.IsDeleted = true;
+
+        public Task<(IReadOnlyList<Branch> Items, int TotalCount)> GetPagedListAsync(string? keyword, string? branchCode, string? status, IReadOnlyList<string>? branchCodes, IReadOnlyList<string>? branchNames, IReadOnlyList<string>? addresses, IReadOnlyList<string>? phones, int pageIndex, int pageSize, CancellationToken cancellationToken = default)
+            => Task.FromResult(((IReadOnlyList<Branch>)Policies, Policies.Count));
+
+        public Task<bool> ExistsByCodeAsync(string code, CancellationToken cancellationToken = default)
+            => Task.FromResult(Policies.Any(b => b.BranchCode == code && !b.IsDeleted));
+
+        public Task<int> CountActiveAsync(CancellationToken cancellationToken = default)
+            => Task.FromResult(Policies.Count(b => !b.IsDeleted));
+
+        public Task<int> CountTotalAsync(CancellationToken cancellationToken = default)
+            => Task.FromResult(Policies.Count(b => !b.IsDeleted));
+
+        public Task<MT_GRMS.Application.Branches.Dtos.BranchDetailDto?> GetBranchDetailAsync(Guid id, CancellationToken cancellationToken = default)
+            => Task.FromResult<MT_GRMS.Application.Branches.Dtos.BranchDetailDto?>(null);
     }
 
     private (PayslipService service, FakePayslipRepository payslipRepo, FakeEmployeeRepository empRepo, FakeScheduleRepository schedRepo, FakeAttendancePolicyRepository policyRepo, FakeTenantContext tenantContext, FakeUnitOfWork uow) CreateService()
@@ -307,7 +354,25 @@ public class PayslipServiceTests
         var tenantContext = new FakeTenantContext();
         var uow = new FakeUnitOfWork();
 
-        var service = new PayslipService(payslipRepo, empRepo, schedRepo, policyRepo, tenantContext, uow);
+        var cashbook = new Mock<ICashbookService>();
+        cashbook.Setup(x => x.ResolveDisbursementAccountAsync(It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((Guid branchId, string method, Guid? _, CancellationToken _) => new FinanceAccount
+            {
+                Id = Guid.NewGuid(), BranchId = branchId,
+                AccountType = method.Contains("BANK") || method.Contains("TRANSFER") || method.Contains("VIETQR") ? FinanceAccountType.Bank : FinanceAccountType.Safe,
+                AccountName = "Test account"
+            });
+        cashbook.Setup(x => x.DisburseCashAsync(It.IsAny<Guid>(), It.IsAny<FinanceAccountType>(), It.IsAny<decimal>(), It.IsAny<string>(), It.IsAny<Guid?>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((Guid accountId, FinanceAccountType accountType, decimal amount, string sourceType, Guid? sourceId, string referenceCode, string description, CancellationToken _) =>
+            {
+                var entry = new CashbookEntryResponse(Guid.NewGuid(), $"PC-{payslipRepo.CashbookEntries.Count + 1}", accountId, accountType.ToString(), null, "Payment", amount, 0m, sourceType, sourceId, referenceCode, "", description, DateTime.UtcNow);
+                payslipRepo.CashbookEntries.Add(entry);
+                return entry;
+            });
+        cashbook.Setup(x => x.GetEntriesAsync(It.IsAny<Guid?>(), It.IsAny<Guid?>(), It.IsAny<DateTime?>(), It.IsAny<DateTime?>(), It.IsAny<int>(), It.IsAny<int>(), It.IsAny<CashbookEntryType?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((Guid? _, Guid? _, DateTime? _, DateTime? _, int _, int _, CashbookEntryType? _, string? sourceType, string? _, CancellationToken _) =>
+                payslipRepo.CashbookEntries.Where(e => e.SourceType == sourceType).ToList());
+        var service = new PayslipService(payslipRepo, empRepo, schedRepo, policyRepo, tenantContext, uow, cashbook.Object);
         return (service, payslipRepo, empRepo, schedRepo, policyRepo, tenantContext, uow);
     }
 
@@ -326,6 +391,7 @@ public class PayslipServiceTests
             FullName = "Nguyen Van A",
             SalaryType = SalaryType.Monthly,
             BaseRate = 10_400_000m,
+            HasLaborContract = true,
             Status = EmployeeStatus.Active
         };
         empRepo.Employees.Add(employee);
@@ -373,6 +439,61 @@ public class PayslipServiceTests
         Assert.Equal(9_308_000m, payslip.NetSalary);
         Assert.Equal(PayslipStatus.Unpaid, payslip.Status);
         Assert.True(uow.SaveChangesCalled);
+    }
+
+    [Fact]
+    public async Task GenerateMonthlyPayroll_MonthlySalary_UsesAssignedShiftsAsStandardDays()
+    {
+        var (service, _, empRepo, schedRepo, _, _, _) = CreateService();
+        var branchId = Guid.NewGuid();
+
+        var employee = new Employee
+        {
+            Id = Guid.NewGuid(),
+            BranchId = branchId,
+            EmployeeCode = "NV_STD",
+            FullName = "Tran Van B",
+            SalaryType = SalaryType.Monthly,
+            BaseRate = 10_000_000m,
+            HasLaborContract = false,
+            Status = EmployeeStatus.Active
+        };
+        empRepo.Employees.Add(employee);
+
+        // 20 ca được giao trong tháng: 18 ca Completed (8h), 2 ca Published (chưa làm)
+        for (int day = 1; day <= 20; day++)
+        {
+            schedRepo.Schedules.Add(new EmployeeSchedule
+            {
+                Id = Guid.NewGuid(),
+                EmployeeId = employee.Id,
+                BranchId = branchId,
+                WorkDate = new DateTime(2026, 11, day),
+                DurationHours = 8.0m,
+                Status = day <= 18 ? ScheduleStatus.Completed : ScheduleStatus.Published,
+                ActualWorkHours = day <= 18 ? 8.0m : 0m
+            });
+        }
+
+        var result = await service.GenerateMonthlyPayrollAsync(new GeneratePayrollBatchRequest("2026-11", branchId));
+
+        Assert.Single(result);
+        var payslip = result[0];
+        // Tháng 11/2026 có 30 ngày, 5 Chủ nhật => công chuẩn lịch = 25 ngày; assignedShiftCount = 20 => StandardDays = max(25, 20) = 25
+        Assert.Equal(25m, payslip.StandardDays);
+        Assert.Equal(18m, payslip.WorkedDays);
+        // 18 / 25 * 10,000,000 = 7,200,000
+        Assert.Equal(7_200_000m, payslip.BaseSalaryEarned);
+    }
+
+    [Theory]
+    [InlineData(2026, 9, 26)]  // 30 ngày - 4 Chủ nhật = 26
+    [InlineData(2026, 5, 26)]  // 31 ngày - 5 Chủ nhật = 26
+    [InlineData(2026, 2, 24)]  // Tháng 2/2026: 28 ngày - 4 Chủ nhật = 24
+    [InlineData(2026, 12, 27)] // 31 ngày - 4 Chủ nhật = 27
+    public void CalculateCalendarStandardDays_MatchesActualMonthCalendar(int year, int month, int expectedDays)
+    {
+        Assert.Equal(expectedDays, PayslipService.CalculateCalendarStandardDays(year, month));
     }
 
     [Fact]
@@ -486,10 +607,11 @@ public class PayslipServiceTests
         Assert.Single(result);
         var payslip = result[0];
         Assert.Equal(4.0m, payslip.OtHours);
-        // Weekday: 2h * 50,000 * 1.5 = 150,000
-        // Sunday: 2h * 50,000 * 2.0 = 200,000
-        // Total OT Pay = 350,000
-        Assert.Equal(350_000m, payslip.OvertimePay);
+        // 2026-11 có standardDays = 25 => hourlyRate = 10,400,000 / (25 * 8) = 52,000
+        // Weekday: 2h * 52,000 * 1.5 = 156,000
+        // Sunday: 2h * 52,000 * 2.0 = 208,000
+        // Total OT Pay = 364,000
+        Assert.Equal(364_000m, payslip.OvertimePay);
     }
 
     [Fact]
@@ -537,7 +659,7 @@ public class PayslipServiceTests
     }
 
     [Fact]
-    public async Task PayPayslip_UnpaidPayslip_MarksPaidAndGeneratesCashbookTransaction()
+    public async Task PayPayslip_UnpaidPayslip_MarksPaidAndGeneratesCashbookEntry()
     {
         // Arrange
         var (service, payslipRepo, empRepo, schedRepo, policyRepo, tenantContext, uow) = CreateService();
@@ -552,7 +674,8 @@ public class PayslipServiceTests
             PayslipCode = "PL-202611-0001",
             PeriodMonth = "2026-11",
             NetSalary = 5_000_000m,
-            Status = PayslipStatus.Unpaid
+            Status = PayslipStatus.Unpaid,
+            ApprovedAt = DateTime.UtcNow
         };
         payslipRepo.Payslips.Add(payslip);
 
@@ -571,12 +694,13 @@ public class PayslipServiceTests
         Assert.Equal(tenantContext.CurrentUserId.ToString(), result.PaidBy);
 
         // Cashbook check
-        Assert.Single(payslipRepo.CashbookTransactions);
-        var tx = payslipRepo.CashbookTransactions[0];
-        Assert.Equal(CashbookType.Payment, tx.Type);
+        Assert.Single(payslipRepo.CashbookEntries);
+        var tx = payslipRepo.CashbookEntries[0];
+        Assert.Equal("Payment", tx.EntryType);
         Assert.Equal(5_000_000m, tx.Amount);
-        Assert.Equal(branchId, tx.BranchId);
-        Assert.StartsWith("PC-", tx.TransactionCode);
+        Assert.Equal("SALARY", tx.SourceType);
+        Assert.Equal(payslip.Id, tx.SourceId);
+        Assert.StartsWith("PC-", tx.EntryCode);
         Assert.True(uow.SaveChangesCalled);
     }
 
@@ -604,6 +728,140 @@ public class PayslipServiceTests
         var ex = await Assert.ThrowsAsync<BusinessException>(() =>
             service.PayPayslipAsync(payslip.Id, payRequest));
         Assert.Contains("đã được thanh toán", ex.Message);
+    }
+
+    [Fact]
+    public async Task PayPayslip_UnpaidWithoutApproval_SucceedsAndLocksAllSchedulesInPeriod()
+    {
+        var (service, payslipRepo, _, schedRepo, _, _, _) = CreateService();
+        var branchId = Guid.NewGuid();
+        var employeeId = Guid.NewGuid();
+        var payslip = new Payslip
+        {
+            Id = Guid.NewGuid(),
+            TenantId = "tenant_test_01",
+            BranchId = branchId,
+            EmployeeId = employeeId,
+            PayslipCode = "PL-202611-0099",
+            PeriodMonth = "2026-11",
+            NetSalary = 5_000_000m,
+            Status = PayslipStatus.Unpaid,
+            ApprovedAt = null
+        };
+        payslipRepo.Payslips.Add(payslip);
+
+        var s1 = new EmployeeSchedule
+        {
+            Id = Guid.NewGuid(),
+            EmployeeId = employeeId,
+            BranchId = branchId,
+            WorkDate = new DateTime(2026, 11, 5),
+            Status = ScheduleStatus.Completed
+        };
+        var s2 = new EmployeeSchedule
+        {
+            Id = Guid.NewGuid(),
+            EmployeeId = employeeId,
+            BranchId = branchId,
+            WorkDate = new DateTime(2026, 11, 10),
+            Status = ScheduleStatus.Cancelled
+        };
+        schedRepo.Schedules.Add(s1);
+        schedRepo.Schedules.Add(s2);
+
+        var result = await service.PayPayslipAsync(payslip.Id, new PayPayslipRequest("CASH"));
+
+        Assert.Equal(PayslipStatus.Paid, result.Status);
+        Assert.Equal(payslip.Id, s1.PayslipId);
+        Assert.Equal(payslip.Id, s2.PayslipId);
+    }
+
+    [Fact]
+    public async Task AdvanceSalary_UnfinalizedPayslip_IncreasesDebtAndUpdatesDeduction()
+    {
+        var (service, payslipRepo, empRepo, _, _, _, _) = CreateService();
+        var employee = new Employee
+        {
+            Id = Guid.NewGuid(),
+            TenantId = "tenant_test_01",
+            EmployeeCode = "NV010",
+            FullName = "Nguyen Van Tam Ung",
+            DebtAmount = 0m
+        };
+        empRepo.Employees.Add(employee);
+
+        var payslip = new Payslip
+        {
+            Id = Guid.NewGuid(),
+            TenantId = "tenant_test_01",
+            BranchId = Guid.NewGuid(),
+            EmployeeId = employee.Id,
+            Employee = employee,
+            PayslipCode = "PL-202611-0110",
+            PeriodMonth = "2026-11",
+            TotalEarnings = 10_000_000m,
+            SocialInsurance = 1_050_000m,
+            TotalDeductions = 1_050_000m,
+            NetSalary = 8_950_000m,
+            Status = PayslipStatus.Unpaid,
+            ApprovedAt = null
+        };
+        payslipRepo.Payslips.Add(payslip);
+
+        var result = await service.AdvanceSalaryAsync(
+            payslip.Id,
+            new SalaryAdvanceRequest(Amount: 2_000_000m, PaymentMethod: "CASH", Note: "Tam ung giua thang"));
+
+        Assert.Equal(2_000_000m, employee.DebtAmount);
+        Assert.Equal(2_000_000m, result.AdvanceDeduction);
+        Assert.Equal(3_050_000m, result.TotalDeductions);
+        Assert.Equal(6_950_000m, result.NetSalary);
+        Assert.Single(payslipRepo.CashbookEntries);
+        Assert.Equal("SALARY_ADVANCE", payslipRepo.CashbookEntries[0].SourceType);
+    }
+
+    [Fact]
+    public async Task AdvanceSalary_ExceedsEarnedSalary_ThrowsBusinessException()
+    {
+        var (service, payslipRepo, empRepo, _, _, _, _) = CreateService();
+
+        var employee = new Employee
+        {
+            Id = Guid.NewGuid(),
+            TenantId = "tenant_test_01",
+            BranchId = Guid.NewGuid(),
+            EmployeeCode = "NV111",
+            FullName = "Tran Thi B",
+            Status = EmployeeStatus.Active,
+            DebtAmount = 0m
+        };
+        empRepo.Employees.Add(employee);
+
+        var payslip = new Payslip
+        {
+            Id = Guid.NewGuid(),
+            TenantId = "tenant_test_01",
+            BranchId = employee.BranchId,
+            EmployeeId = employee.Id,
+            Employee = employee,
+            PayslipCode = "PL-202611-0111",
+            PeriodMonth = "2026-11",
+            TotalEarnings = 5_000_000m,
+            SocialInsurance = 500_000m,
+            AdvanceDeduction = 1_000_000m,
+            TotalDeductions = 1_500_000m,
+            NetSalary = 3_500_000m,
+            Status = PayslipStatus.Unpaid,
+            ApprovedAt = null
+        };
+        payslipRepo.Payslips.Add(payslip);
+
+        var ex = await Assert.ThrowsAsync<BusinessException>(() =>
+            service.AdvanceSalaryAsync(
+                payslip.Id,
+                new SalaryAdvanceRequest(Amount: 4_000_000m, PaymentMethod: "CASH")));
+
+        Assert.Contains("không được vượt quá tiền lương đã làm được còn lại", ex.Message);
     }
 
     [Fact]
@@ -746,7 +1004,8 @@ public class PayslipServiceTests
             PayslipCode = "PL-202611-0001",
             PeriodMonth = "2026-11",
             NetSalary = 5_000_000m,
-            Status = PayslipStatus.Unpaid
+            Status = PayslipStatus.Unpaid,
+            ApprovedAt = DateTime.UtcNow
         };
         var p2 = new Payslip
         {
@@ -757,7 +1016,8 @@ public class PayslipServiceTests
             PayslipCode = "PL-202611-0002",
             PeriodMonth = "2026-11",
             NetSalary = 6_000_000m,
-            Status = PayslipStatus.Unpaid
+            Status = PayslipStatus.Unpaid,
+            ApprovedAt = DateTime.UtcNow
         };
         payslipRepo.Payslips.Add(p1);
         payslipRepo.Payslips.Add(p2);
@@ -777,7 +1037,7 @@ public class PayslipServiceTests
         Assert.Equal(0, result.FailedCount);
         Assert.Equal(PayslipStatus.Paid, p1.Status);
         Assert.Equal(PayslipStatus.Paid, p2.Status);
-        Assert.Equal(2, payslipRepo.CashbookTransactions.Count);
+        Assert.Equal(2, payslipRepo.CashbookEntries.Count);
         Assert.True(uow.SaveChangesCalled);
     }
 
@@ -913,10 +1173,9 @@ public class PayslipServiceTests
         var (service, payslipRepo, empRepo, schedRepo, policyRepo, tenantContext, uow) = CreateService();
         var branchId = Guid.NewGuid();
 
-        policyRepo.Policies.Add(new BranchAttendancePolicy
+        policyRepo.Policies.Add(new Branch
         {
-            Id = Guid.NewGuid(),
-            BranchId = branchId,
+            Id = branchId,
             StandardDayHours = 8.0m,
             IsConvertHoursToDays = true,
             ConversionRulesJson = "[{\"type\":\"range\",\"fromHours\":1,\"fromMinutes\":0,\"toHours\":4,\"toMinutes\":30,\"workUnits\":0.5},{\"type\":\"gte\",\"fromHours\":4,\"fromMinutes\":30,\"workUnits\":1.0}]"
@@ -1016,8 +1275,9 @@ public class PayslipServiceTests
         var payslip = generated[0];
         Assert.Equal(1.5m, payslip.WorkedDays); // 0.5 (ca 4h) + 1.0 (ca 8h)
         Assert.Equal(4.0m, payslip.OtHours); // Capped at 4h instead of 6h
-        // OT Sunday (200% default): 4h * 50,000 * 2.0 = 400,000
-        Assert.Equal(400_000m, payslip.OvertimePay);
+        // 2026-11 có standardDays = 25 => hourlyRate = 10,400,000 / (25 * 8) = 52,000
+        // OT Sunday (200% default): 4h * 52,000 * 2.0 = 416,000
+        Assert.Equal(416_000m, payslip.OvertimePay);
     }
 
     [Theory]
@@ -1096,5 +1356,691 @@ public class PayslipServiceTests
         // 15.5 giờ * 50,000 = 775,000 đ (chuẩn decimal, không bị sai số 705,000 đ)
         Assert.Equal(775_000m, payslip.BaseSalaryEarned);
         Assert.Equal(775_000m, payslip.NetSalary);
+    }
+
+    [Fact]
+    public async Task GenerateMonthlyPayroll_MonthlyWithCustomInsuranceBase_CalculatesInsuranceFromConfiguredBase()
+    {
+        var (service, _, empRepo, schedRepo, _, _, _) = CreateService();
+        var branchId = Guid.NewGuid();
+
+        var employee = new Employee
+        {
+            Id = Guid.NewGuid(),
+            BranchId = branchId,
+            EmployeeCode = "NV0098",
+            FullName = "Monthly Contract Custom Insurance",
+            SalaryType = SalaryType.Monthly,
+            BaseRate = 10_400_000m,
+            HasLaborContract = true,
+            InsuranceBaseSalary = 5_000_000m,
+            Status = EmployeeStatus.Active
+        };
+        empRepo.Employees.Add(employee);
+
+        for (int day = 1; day <= 26; day++)
+        {
+            schedRepo.Schedules.Add(new EmployeeSchedule
+            {
+                Id = Guid.NewGuid(),
+                EmployeeId = employee.Id,
+                BranchId = branchId,
+                WorkDate = new DateTime(2026, 11, day),
+                Status = ScheduleStatus.Completed,
+                ActualWorkHours = 8.0m
+            });
+        }
+
+        var result = await service.GenerateMonthlyPayrollAsync(new GeneratePayrollBatchRequest("2026-11", branchId));
+        var payslip = Assert.Single(result);
+
+        Assert.Equal(10_400_000m, payslip.BaseSalaryEarned);
+        Assert.Equal(5_000_000m, payslip.InsuranceBaseSalary);
+        Assert.Equal(525_000m, payslip.SocialInsurance); // 10.5% * 5,000,000
+        Assert.Equal(400_000m, payslip.BhxhAmount);
+        Assert.Equal(75_000m, payslip.BhytAmount);
+        Assert.Equal(50_000m, payslip.BhtnAmount);
+        Assert.Equal(9_875_000m, payslip.NetSalary);
+    }
+
+    [Fact]
+    public async Task GenerateMonthlyPayroll_MonthlyWithoutLaborContract_HasZeroSocialInsurance()
+    {
+        var (service, _, empRepo, schedRepo, _, _, _) = CreateService();
+        var branchId = Guid.NewGuid();
+
+        var employee = new Employee
+        {
+            Id = Guid.NewGuid(),
+            BranchId = branchId,
+            EmployeeCode = "NV0099",
+            FullName = "Monthly Without Contract",
+            SalaryType = SalaryType.Monthly,
+            BaseRate = 10_400_000m,
+            HasLaborContract = false,
+            Status = EmployeeStatus.Active
+        };
+        empRepo.Employees.Add(employee);
+
+        for (int day = 1; day <= 26; day++)
+        {
+            schedRepo.Schedules.Add(new EmployeeSchedule
+            {
+                Id = Guid.NewGuid(),
+                EmployeeId = employee.Id,
+                BranchId = branchId,
+                WorkDate = new DateTime(2026, 11, day),
+                Status = ScheduleStatus.Completed,
+                ActualWorkHours = 8.0m
+            });
+        }
+
+        var result = await service.GenerateMonthlyPayrollAsync(new GeneratePayrollBatchRequest("2026-11", branchId));
+        var payslip = Assert.Single(result);
+
+        Assert.Equal(10_400_000m, payslip.BaseSalaryEarned);
+        Assert.Equal(0m, payslip.SocialInsurance);
+        Assert.Equal(10_400_000m, payslip.NetSalary);
+    }
+
+    [Theory]
+    [InlineData(0.0, 0.0)]
+    [InlineData(1.2, 1.0)] // 1h 12m -> 1.0h
+    [InlineData(1.4, 1.5)] // 1h 24m -> 1.5h
+    [InlineData(1.8, 2.0)] // 1h 48m -> 2.0h
+    public void RoundTo30MinuteBlock_Tests(decimal raw, decimal expected)
+    {
+        var result = PayslipService.RoundTo30MinuteBlock(raw);
+        Assert.Equal(expected, result);
+    }
+
+    [Fact]
+    public async Task GetPayslipsPaged_And_GetById_ShouldWork()
+    {
+        var (service, payslipRepo, _, _, _, _, _) = CreateService();
+        var id = Guid.NewGuid();
+        var payslip = new Payslip
+        {
+            Id = id,
+            PayslipCode = "PL-001",
+            EmployeeId = Guid.NewGuid(),
+            PeriodMonth = "2026-11",
+            Status = PayslipStatus.Unpaid,
+            Employee = new Employee { FullName = "Test Emp", SalaryType = SalaryType.Monthly }
+        };
+        payslipRepo.Payslips.Add(payslip);
+
+        // Paged
+        var paged = await service.GetPayslipsPagedAsync(new PayslipQueryFilter { PeriodMonth = "2026-11" });
+        Assert.Single(paged.Items);
+
+        // Get by ID
+        var detail = await service.GetPayslipByIdAsync(id);
+        Assert.NotNull(detail);
+        Assert.Equal("PL-001", detail.PayslipCode);
+
+        // Get by ID Not found
+        await Assert.ThrowsAsync<NotFoundException>(() => service.GetPayslipByIdAsync(Guid.NewGuid()));
+    }
+
+    [Fact]
+    public async Task AdvanceSalaryAsync_Validation_And_Success()
+    {
+        var (service, payslipRepo, empRepo, _, _, _, _) = CreateService();
+        var emp = new Employee { Id = Guid.NewGuid(), FullName = "Emp Advance", SalaryType = SalaryType.Monthly, DebtAmount = 0 };
+        empRepo.Employees.Add(emp);
+
+        var payslip = new Payslip
+        {
+            Id = Guid.NewGuid(),
+            PayslipCode = "PL-ADV",
+            EmployeeId = emp.Id,
+            PeriodMonth = "2026-11",
+            Status = PayslipStatus.Unpaid,
+            TotalEarnings = 10_000_000m,
+            SocialInsurance = 1_000_000m,
+            AdvanceDeduction = 0,
+            Employee = emp
+        };
+        payslipRepo.Payslips.Add(payslip);
+
+        // Invalid amount
+        await Assert.ThrowsAsync<BusinessException>(() =>
+            service.AdvanceSalaryAsync(payslip.Id, new SalaryAdvanceRequest(0)));
+
+        // Not found
+        await Assert.ThrowsAsync<NotFoundException>(() =>
+            service.AdvanceSalaryAsync(Guid.NewGuid(), new SalaryAdvanceRequest(500_000m)));
+
+        // Exceeds max advanceable (max is 9M)
+        await Assert.ThrowsAsync<BusinessException>(() =>
+            service.AdvanceSalaryAsync(payslip.Id, new SalaryAdvanceRequest(10_000_000m)));
+
+        // Valid advance
+        var resp = await service.AdvanceSalaryAsync(payslip.Id, new SalaryAdvanceRequest(2_000_000m));
+        Assert.NotNull(resp);
+        Assert.Equal(2_000_000m, payslip.AdvanceDeduction);
+        Assert.Equal(2_000_000m, emp.DebtAmount);
+
+        // Already paid
+        payslip.Status = PayslipStatus.Paid;
+        await Assert.ThrowsAsync<BusinessException>(() =>
+            service.AdvanceSalaryAsync(payslip.Id, new SalaryAdvanceRequest(500_000m)));
+    }
+
+    [Fact]
+    public async Task PayPayslipAsync_And_BatchPay_ShouldWork()
+    {
+        var (service, payslipRepo, empRepo, _, _, _, _) = CreateService();
+        var emp = new Employee { Id = Guid.NewGuid(), FullName = "Emp Pay", SalaryType = SalaryType.Monthly, DebtAmount = 1_000_000m };
+        empRepo.Employees.Add(emp);
+
+        var payslip = new Payslip
+        {
+            Id = Guid.NewGuid(),
+            PayslipCode = "PL-PAY",
+            EmployeeId = emp.Id,
+            PeriodMonth = "2026-11",
+            Status = PayslipStatus.Unpaid,
+            NetSalary = 8_000_000m,
+            AdvanceDeduction = 1_000_000m,
+            Employee = emp
+        };
+        payslipRepo.Payslips.Add(payslip);
+
+        // Valid pay
+        var payReq = new PayPayslipRequest("CASH", "Thanh toan luong", null, DateTime.UtcNow);
+        var resp = await service.PayPayslipAsync(payslip.Id, payReq);
+        Assert.NotNull(resp);
+        Assert.Equal(PayslipStatus.Paid, payslip.Status);
+        Assert.Equal(0m, emp.DebtAmount); // Debt deducted
+
+        // Already paid
+        await Assert.ThrowsAsync<BusinessException>(() => service.PayPayslipAsync(payslip.Id, payReq));
+
+        // Batch pay with a new unpaid payslip + already paid + non-existent
+        var unpaidBatch = new Payslip { Id = Guid.NewGuid(), PayslipCode = "PL-BATCH", EmployeeId = emp.Id, Status = PayslipStatus.Unpaid, NetSalary = 5_000_000m, Employee = emp };
+        payslipRepo.Payslips.Add(unpaidBatch);
+
+        var batchResp = await service.BatchPayPayslipsAsync(new BatchPayPayslipsRequest(new List<Guid> { unpaidBatch.Id, payslip.Id, Guid.NewGuid() }, "CASH"));
+        Assert.NotNull(batchResp);
+        Assert.Equal(1, batchResp.SuccessCount);
+        Assert.Equal(2, batchResp.FailedCount);
+        Assert.Equal(2, batchResp.Errors.Count);
+    }
+
+    [Fact]
+    public async Task DeletePayslipAsync_Cases_ShouldWork()
+    {
+        var (service, payslipRepo, _, _, _, _, _) = CreateService();
+
+        // Not found
+        await Assert.ThrowsAsync<NotFoundException>(() => service.DeletePayslipAsync(Guid.NewGuid()));
+
+        var paidPayslip = new Payslip { Id = Guid.NewGuid(), Status = PayslipStatus.Paid };
+        payslipRepo.Payslips.Add(paidPayslip);
+        await Assert.ThrowsAsync<BusinessException>(() => service.DeletePayslipAsync(paidPayslip.Id));
+
+        var unpaidPayslip = new Payslip { Id = Guid.NewGuid(), Status = PayslipStatus.Unpaid };
+        payslipRepo.Payslips.Add(unpaidPayslip);
+        var deleted = await service.DeletePayslipAsync(unpaidPayslip.Id);
+        Assert.True(deleted);
+    }
+
+    private (PayslipService service, FakePayslipRepository payslipRepo, FakeEmployeeRepository empRepo, Mock<ICashbookService> cashbookMock, Mock<IExpenseRepository> expenseMock) CreateServiceWithCashbookAndExpense()
+    {
+        var payslipRepo = new FakePayslipRepository();
+        var empRepo = new FakeEmployeeRepository();
+        var schedRepo = new FakeScheduleRepository();
+        var policyRepo = new FakeAttendancePolicyRepository();
+        var tenantContext = new FakeTenantContext();
+        var uow = new FakeUnitOfWork();
+        var cashbookMock = new Mock<ICashbookService>();
+        var expenseMock = new Mock<IExpenseRepository>();
+
+        var service = new PayslipService(
+            payslipRepo,
+            empRepo,
+            schedRepo,
+            policyRepo,
+            tenantContext,
+            uow,
+            cashbookMock.Object,
+            expenseMock.Object);
+
+        return (service, payslipRepo, empRepo, cashbookMock, expenseMock);
+    }
+
+    [Fact]
+    public async Task PayPayslipAsync_WithCashbookAndExpense_DisbursesAndRecordsExpense()
+    {
+        var (service, payslipRepo, empRepo, cashbookMock, expenseMock) = CreateServiceWithCashbookAndExpense();
+        var branchId = Guid.NewGuid();
+        var emp = new Employee { Id = Guid.NewGuid(), BranchId = branchId, FullName = "Bank Emp", SalaryType = SalaryType.Monthly };
+        empRepo.Employees.Add(emp);
+
+        var bankAccount = new FinanceAccount
+        {
+            Id = Guid.NewGuid(),
+            BranchId = branchId,
+            AccountType = FinanceAccountType.Bank,
+            AccountName = "Bank Test"
+        };
+        cashbookMock
+            .Setup(c => c.ResolveDisbursementAccountAsync(branchId, "BANK", It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(bankAccount);
+
+        cashbookMock
+            .Setup(c => c.DisburseCashAsync(
+                bankAccount.Id,
+                FinanceAccountType.Bank,
+                5_000_000m,
+                "SALARY",
+                It.IsAny<Guid?>(),
+                It.IsAny<string>(),
+                It.IsAny<string>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new CashbookEntryResponse(
+                Guid.NewGuid(),
+                "PC-BANK-01",
+                bankAccount.Id,
+                "Bank",
+                branchId,
+                "Payment",
+                5_000_000m,
+                50_000_000m,
+                "SALARY",
+                null,
+                "PL-BANK-01",
+                null,
+                "Chi lương",
+                DateTime.UtcNow));
+
+        expenseMock
+            .Setup(e => e.AddAsync(It.IsAny<ExpenseVoucher>(), It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+
+        var payslip = new Payslip
+        {
+            Id = Guid.NewGuid(),
+            BranchId = branchId,
+            PayslipCode = "PL-BANK-01",
+            EmployeeId = emp.Id,
+            PeriodMonth = "2026-11",
+            Status = PayslipStatus.Unpaid,
+            NetSalary = 5_000_000m,
+            Employee = emp
+        };
+        payslipRepo.Payslips.Add(payslip);
+
+        // ACT: Pay with BANK
+        var payReq = new PayPayslipRequest("BANK", "Chi lương chuyển khoản", bankAccount.Id, DateTime.UtcNow);
+        var resp = await service.PayPayslipAsync(payslip.Id, payReq);
+
+        // ASSERT
+        Assert.NotNull(resp);
+        Assert.Equal(PayslipStatus.Paid, resp.Status);
+        cashbookMock.Verify(c => c.DisburseCashAsync(
+            bankAccount.Id,
+            FinanceAccountType.Bank,
+            5_000_000m,
+            "SALARY",
+            payslip.Id,
+            payslip.PayslipCode,
+            It.IsAny<string>(),
+            It.IsAny<CancellationToken>()), Times.Once);
+
+        expenseMock.Verify(e => e.AddAsync(It.Is<ExpenseVoucher>(v =>
+            v.Amount == 5_000_000m &&
+            v.PaymentSourceType == FinanceAccountType.Bank &&
+            v.BeneficiaryName == emp.FullName), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Theory]
+    [InlineData("VIETQR", FinanceAccountType.Bank)]
+    [InlineData("TRANSFER", FinanceAccountType.Bank)]
+    [InlineData("QR", FinanceAccountType.Bank)]
+    [InlineData("CASH", FinanceAccountType.Safe)]
+    [InlineData("TIEN_MAT", FinanceAccountType.Safe)]
+    public async Task PayPayslipAsync_InferPaymentSourceTypes_CorrectMapping(string paymentMethod, FinanceAccountType expectedAccountType)
+    {
+        var (service, payslipRepo, empRepo, cashbookMock, expenseMock) = CreateServiceWithCashbookAndExpense();
+        var branchId = Guid.NewGuid();
+        var emp = new Employee { Id = Guid.NewGuid(), BranchId = branchId, FullName = $"Emp {paymentMethod}", SalaryType = SalaryType.Monthly };
+        empRepo.Employees.Add(emp);
+
+        var account = new FinanceAccount
+        {
+            Id = Guid.NewGuid(),
+            BranchId = branchId,
+            AccountType = expectedAccountType,
+            AccountName = $"Account {paymentMethod}"
+        };
+        cashbookMock
+            .Setup(c => c.ResolveDisbursementAccountAsync(branchId, paymentMethod, It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(account);
+
+        cashbookMock
+            .Setup(c => c.DisburseCashAsync(
+                account.Id,
+                expectedAccountType,
+                3_000_000m,
+                "SALARY",
+                It.IsAny<Guid?>(),
+                It.IsAny<string>(),
+                It.IsAny<string>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new CashbookEntryResponse(
+                Guid.NewGuid(), "PC-01", account.Id, "Acc", branchId, "Payment", 3_000_000m, 10_000_000m, "SALARY", null, "REF", null, "Desc", DateTime.UtcNow));
+
+        var payslip = new Payslip
+        {
+            Id = Guid.NewGuid(),
+            BranchId = branchId,
+            PayslipCode = $"PL-{paymentMethod}",
+            EmployeeId = emp.Id,
+            PeriodMonth = "2026-11",
+            Status = PayslipStatus.Unpaid,
+            NetSalary = 3_000_000m,
+            Employee = emp
+        };
+        payslipRepo.Payslips.Add(payslip);
+
+        var resp = await service.PayPayslipAsync(payslip.Id, new PayPayslipRequest(paymentMethod, "Thanh toan"));
+        Assert.NotNull(resp);
+        Assert.Equal(PayslipStatus.Paid, resp.Status);
+    }
+
+    [Fact]
+    public async Task GenerateMonthlyPayroll_InvalidPeriodMonth_ThrowsBusinessException()
+    {
+        var (service, _, _, _, _, _, _) = CreateService();
+        await Assert.ThrowsAsync<BusinessException>(() =>
+            service.GenerateMonthlyPayrollAsync(new GeneratePayrollBatchRequest("invalid-month", Guid.NewGuid())));
+    }
+
+    [Fact]
+    public async Task GenerateMonthlyPayroll_EmptyEmployees_ReturnsEmptyList()
+    {
+        var (service, _, _, _, _, _, _) = CreateService();
+        var result = await service.GenerateMonthlyPayrollAsync(new GeneratePayrollBatchRequest("2026-11", Guid.NewGuid()));
+        Assert.Empty(result);
+    }
+
+    [Fact]
+    public async Task GenerateMonthlyPayroll_NoSchedulesInPeriod_ThrowsBusinessException()
+    {
+        var (service, _, empRepo, _, _, _, _) = CreateService();
+        var branchId = Guid.NewGuid();
+        empRepo.Employees.Add(new Employee
+        {
+            Id = Guid.NewGuid(),
+            BranchId = branchId,
+            EmployeeCode = "NV-NOSCHED",
+            FullName = "No Schedule Employee",
+            SalaryType = SalaryType.Monthly,
+            BaseRate = 5000000m,
+            Status = EmployeeStatus.Active
+        });
+
+        var ex = await Assert.ThrowsAsync<BusinessException>(() =>
+            service.GenerateMonthlyPayrollAsync(new GeneratePayrollBatchRequest("2026-11", branchId)));
+        Assert.Equal("NO_SCHEDULES_IN_PERIOD", ex.ErrorCode);
+    }
+
+    [Fact]
+    public async Task GenerateMonthlyPayroll_ExistingPayslip_UpdatesExistingPayslip()
+    {
+        var (service, payslipRepo, empRepo, schedRepo, _, _, _) = CreateService();
+        var branchId = Guid.NewGuid();
+        var emp = new Employee
+        {
+            Id = Guid.NewGuid(),
+            BranchId = branchId,
+            EmployeeCode = "NV-UPDATE",
+            FullName = "Update Payslip Employee",
+            SalaryType = SalaryType.Monthly,
+            BaseRate = 8000000m,
+            Status = EmployeeStatus.Active
+        };
+        empRepo.Employees.Add(emp);
+
+        schedRepo.Schedules.Add(new EmployeeSchedule
+        {
+            Id = Guid.NewGuid(),
+            EmployeeId = emp.Id,
+            BranchId = branchId,
+            WorkDate = new DateTime(2026, 11, 5),
+            Status = ScheduleStatus.Completed,
+            ActualWorkHours = 8.0m
+        });
+
+        // First run creates
+        var first = await service.GenerateMonthlyPayrollAsync(new GeneratePayrollBatchRequest("2026-11", branchId));
+        Assert.Single(first);
+
+        // Second run updates
+        var second = await service.GenerateMonthlyPayrollAsync(new GeneratePayrollBatchRequest("2026-11", branchId));
+        Assert.Single(second);
+    }
+
+    [Fact]
+    public async Task AdvanceSalaryAsync_ExceedsLimitOrNotFound_ThrowsExpected()
+    {
+        var (service, payslipRepo, empRepo, _, _, _, _) = CreateService();
+        var branchId = Guid.NewGuid();
+
+        // Payslip not found
+        await Assert.ThrowsAsync<NotFoundException>(() =>
+            service.AdvanceSalaryAsync(Guid.NewGuid(), new SalaryAdvanceRequest(1000000m, "Advance")));
+
+        var emp = new Employee
+        {
+            Id = Guid.NewGuid(),
+            BranchId = branchId,
+            EmployeeCode = "NV-ADV",
+            FullName = "Advance Emp",
+            SalaryType = SalaryType.Monthly,
+            BaseRate = 5000000m,
+            Status = EmployeeStatus.Active
+        };
+        empRepo.Employees.Add(emp);
+
+        var payslip = new Payslip
+        {
+            Id = Guid.NewGuid(),
+            BranchId = branchId,
+            PayslipCode = "PL-ADV",
+            EmployeeId = emp.Id,
+            PeriodMonth = "2026-11",
+            Status = PayslipStatus.Unpaid,
+            NetSalary = 0m,
+            WorkedDays = 0m,
+            Employee = emp
+        };
+        payslipRepo.Payslips.Add(payslip);
+
+        // Advance with 0 earned salary throws BusinessException
+        await Assert.ThrowsAsync<BusinessException>(() =>
+            service.AdvanceSalaryAsync(payslip.Id, new SalaryAdvanceRequest(1000000m, "Advance")));
+    }
+
+    [Fact]
+    public async Task PayPayslipAsync_NotFound_ThrowsNotFoundException()
+    {
+        var (service, _, _, _, _, _, _) = CreateService();
+        await Assert.ThrowsAsync<NotFoundException>(() =>
+            service.PayPayslipAsync(Guid.NewGuid(), new PayPayslipRequest("CASH", "Note")));
+    }
+
+    [Fact]
+    public async Task AdvanceSalaryAsync_EmployeeNotFound_ThrowsNotFoundException()
+    {
+        var (service, payslipRepo, _, _, _, _, _) = CreateService();
+        var payslip = new Payslip
+        {
+            Id = Guid.NewGuid(),
+            BranchId = Guid.NewGuid(),
+            PayslipCode = "PL-NO-EMP",
+            EmployeeId = Guid.NewGuid(), // Not in empRepo
+            PeriodMonth = "2026-11",
+            Status = PayslipStatus.Unpaid,
+            TotalEarnings = 10_000_000m,
+            NetSalary = 10_000_000m
+        };
+        payslipRepo.Payslips.Add(payslip);
+
+        await Assert.ThrowsAsync<NotFoundException>(() =>
+            service.AdvanceSalaryAsync(payslip.Id, new SalaryAdvanceRequest(1_000_000m, "Payment")));
+    }
+
+    [Fact]
+    public async Task PayPayslipBatchAsync_DisbursementFails_CollectsError()
+    {
+        var (service, payslipRepo, empRepo, cashbookMock, expenseMock) = CreateServiceWithCashbookAndExpense();
+        var branchId = Guid.NewGuid();
+        var emp = new Employee { Id = Guid.NewGuid(), BranchId = branchId, FullName = "Batch Fail Emp", SalaryType = SalaryType.Monthly };
+        empRepo.Employees.Add(emp);
+
+        var payslip = new Payslip
+        {
+            Id = Guid.NewGuid(),
+            BranchId = branchId,
+            PayslipCode = "PL-FAIL-01",
+            EmployeeId = emp.Id,
+            PeriodMonth = "2026-11",
+            Status = PayslipStatus.Unpaid,
+            NetSalary = 4_000_000m,
+            Employee = emp
+        };
+        payslipRepo.Payslips.Add(payslip);
+
+        // Make cashbook throw an exception
+        cashbookMock
+            .Setup(c => c.ResolveDisbursementAccountAsync(branchId, "VIETQR", It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("Bank connection down"));
+
+        var response = await service.BatchPayPayslipsAsync(new BatchPayPayslipsRequest(
+            PayslipIds: new List<Guid> { payslip.Id },
+            PaymentMethod: "VIETQR",
+            Note: "Batch test"
+        ));
+
+        Assert.Equal(0, response.SuccessCount);
+        Assert.Single(response.Errors);
+        Assert.Contains("Bank connection down", response.Errors[0]);
+    }
+
+    [Fact]
+    public async Task GenerateMonthlyPayrollAsync_AfterSoftDeletedPayslip_UsesNextMaxSequenceWithoutCollision()
+    {
+        var (service, payslipRepo, empRepo, schedRepo, _, _, _) = CreateService();
+        var branchId = Guid.NewGuid();
+
+        var empDeleted = new Employee { Id = Guid.NewGuid(), BranchId = branchId, FullName = "Deleted Emp", SalaryType = SalaryType.Monthly, BaseRate = 8_000_000m, Status = EmployeeStatus.Active };
+        var empExisting = new Employee { Id = Guid.NewGuid(), BranchId = branchId, FullName = "Existing Emp", SalaryType = SalaryType.Monthly, BaseRate = 8_000_000m, Status = EmployeeStatus.Active };
+        var empNew = new Employee { Id = Guid.NewGuid(), BranchId = branchId, FullName = "New Emp", SalaryType = SalaryType.Monthly, BaseRate = 8_000_000m, Status = EmployeeStatus.Active };
+        empRepo.Employees.AddRange(new[] { empExisting, empNew });
+
+        // PL-2611-0001 was soft-deleted, PL-2611-0002 is still active
+        payslipRepo.Payslips.Add(new Payslip
+        {
+            Id = Guid.NewGuid(),
+            TenantId = "tenant-01",
+            BranchId = branchId,
+            EmployeeId = empDeleted.Id,
+            PayslipCode = "PL-2611-0001",
+            PeriodMonth = "2026-11",
+            Status = PayslipStatus.Unpaid,
+            IsDeleted = true
+        });
+        payslipRepo.Payslips.Add(new Payslip
+        {
+            Id = Guid.NewGuid(),
+            TenantId = "tenant-01",
+            BranchId = branchId,
+            EmployeeId = empExisting.Id,
+            Employee = empExisting,
+            PayslipCode = "PL-2611-0002",
+            PeriodMonth = "2026-11",
+            Status = PayslipStatus.Unpaid
+        });
+
+        schedRepo.Schedules.Add(new EmployeeSchedule
+        {
+            Id = Guid.NewGuid(),
+            EmployeeId = empExisting.Id,
+            BranchId = branchId,
+            WorkDate = new DateTime(2026, 11, 5, 0, 0, 0, DateTimeKind.Utc),
+            PlannedStartTime = TimeSpan.FromHours(8),
+            PlannedEndTime = TimeSpan.FromHours(16),
+            ActualWorkHours = 8m,
+            Status = ScheduleStatus.Completed
+        });
+        schedRepo.Schedules.Add(new EmployeeSchedule
+        {
+            Id = Guid.NewGuid(),
+            EmployeeId = empNew.Id,
+            BranchId = branchId,
+            WorkDate = new DateTime(2026, 11, 6, 0, 0, 0, DateTimeKind.Utc),
+            PlannedStartTime = TimeSpan.FromHours(8),
+            PlannedEndTime = TimeSpan.FromHours(16),
+            ActualWorkHours = 8m,
+            Status = ScheduleStatus.Completed
+        });
+
+        var result = await service.GenerateMonthlyPayrollAsync(new GeneratePayrollBatchRequest("2026-11", branchId));
+
+        var newPayslip = result.Single(p => p.EmployeeId == empNew.Id);
+        Assert.Matches(@"^PL-2611-[0-9A-F]{6}-0003$", newPayslip.PayslipCode);
+        Assert.Equal(2, result.Select(p => p.PayslipCode).Distinct().Count());
+    }
+
+    [Fact]
+    public async Task GenerateMonthlyPayrollAsync_DifferentTenantsSamePeriod_GenerateDistinctPayslipCodes()
+    {
+        var (serviceA, _, empRepoA, schedRepoA, _, tenantA, _) = CreateService();
+        tenantA.CurrentTenantId = "0195c8e2-aaaa-7000-8000-000000007a3f";
+        var branchA = Guid.NewGuid();
+        var empA = new Employee { Id = Guid.NewGuid(), BranchId = branchA, FullName = "Tenant A Emp", SalaryType = SalaryType.Monthly, BaseRate = 8_000_000m, Status = EmployeeStatus.Active };
+        empRepoA.Employees.Add(empA);
+        schedRepoA.Schedules.Add(new EmployeeSchedule
+        {
+            Id = Guid.NewGuid(),
+            EmployeeId = empA.Id,
+            BranchId = branchA,
+            WorkDate = new DateTime(2026, 11, 5, 0, 0, 0, DateTimeKind.Utc),
+            PlannedStartTime = TimeSpan.FromHours(8),
+            PlannedEndTime = TimeSpan.FromHours(16),
+            ActualWorkHours = 8m,
+            Status = ScheduleStatus.Completed
+        });
+
+        var (serviceB, _, empRepoB, schedRepoB, _, tenantB, _) = CreateService();
+        tenantB.CurrentTenantId = "0195c8e2-bbbb-7000-8000-000000009b12";
+        var branchB = Guid.NewGuid();
+        var empB = new Employee { Id = Guid.NewGuid(), BranchId = branchB, FullName = "Tenant B Emp", SalaryType = SalaryType.Monthly, BaseRate = 8_000_000m, Status = EmployeeStatus.Active };
+        empRepoB.Employees.Add(empB);
+        schedRepoB.Schedules.Add(new EmployeeSchedule
+        {
+            Id = Guid.NewGuid(),
+            EmployeeId = empB.Id,
+            BranchId = branchB,
+            WorkDate = new DateTime(2026, 11, 5, 0, 0, 0, DateTimeKind.Utc),
+            PlannedStartTime = TimeSpan.FromHours(8),
+            PlannedEndTime = TimeSpan.FromHours(16),
+            ActualWorkHours = 8m,
+            Status = ScheduleStatus.Completed
+        });
+
+        var resA = await serviceA.GenerateMonthlyPayrollAsync(new GeneratePayrollBatchRequest("2026-11", branchA));
+        var resB = await serviceB.GenerateMonthlyPayrollAsync(new GeneratePayrollBatchRequest("2026-11", branchB));
+
+        var codeA = Assert.Single(resA).PayslipCode;
+        var codeB = Assert.Single(resB).PayslipCode;
+
+        Assert.Matches(@"^PL-2611-[0-9A-F]{6}-0001$", codeA);
+        Assert.Matches(@"^PL-2611-[0-9A-F]{6}-0001$", codeB);
+        Assert.NotEqual(codeA, codeB);
     }
 }

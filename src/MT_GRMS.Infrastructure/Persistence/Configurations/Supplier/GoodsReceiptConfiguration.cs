@@ -23,7 +23,6 @@ public class GoodsReceiptConfiguration : IEntityTypeConfiguration<GoodsReceipt>
         builder.Property(x => x.RejectedByUserId).HasMaxLength(50);
         builder.Property(x => x.RejectionReason).HasMaxLength(500);
         builder.Property(x => x.SubTotal).HasColumnType("decimal(18,2)").HasDefaultValue(0.00m);
-        builder.Property(x => x.FreightFee).HasColumnType("decimal(18,2)").HasDefaultValue(0.00m);
         builder.Property(x => x.DiscountAmount).HasColumnType("decimal(18,2)").HasDefaultValue(0.00m);
         builder.Property(x => x.VatPercent).HasColumnType("decimal(5,2)").HasDefaultValue(0.00m);
         builder.Property(x => x.VatAmount).HasColumnType("decimal(18,2)").HasDefaultValue(0.00m);
@@ -34,11 +33,6 @@ public class GoodsReceiptConfiguration : IEntityTypeConfiguration<GoodsReceipt>
         builder.Property(x => x.RowVersion).IsConcurrencyToken().HasDefaultValue(1);
 
         builder.HasIndex(x => new { x.TenantId, x.Code }).IsUnique();
-
-        builder.HasOne(x => x.PurchaseOrder)
-            .WithMany(p => p.GoodsReceipts)
-            .HasForeignKey(x => x.PurchaseOrderId)
-            .OnDelete(DeleteBehavior.Restrict);
 
         builder.HasOne(x => x.Supplier)
             .WithMany()
@@ -53,16 +47,19 @@ public class GoodsReceiptConfiguration : IEntityTypeConfiguration<GoodsReceipt>
         builder.HasOne(x => x.ReceiverUser)
             .WithMany()
             .HasForeignKey(x => x.ReceiverUserId)
+            .IsRequired(false)
             .OnDelete(DeleteBehavior.Restrict);
 
         builder.HasOne(x => x.ConfirmedByUser)
             .WithMany()
             .HasForeignKey(x => x.ConfirmedByUserId)
+            .IsRequired(false)
             .OnDelete(DeleteBehavior.Restrict);
 
         builder.HasOne(x => x.RejectedByUser)
             .WithMany()
             .HasForeignKey(x => x.RejectedByUserId)
+            .IsRequired(false)
             .OnDelete(DeleteBehavior.Restrict);
     }
 }

@@ -1,3 +1,4 @@
+using Microsoft.EntityFrameworkCore;
 using MT_GRMS.Application.Admin.Dtos;
 using MT_GRMS.Application.Admin.Repositories;
 using MT_GRMS.Application.Admin.Services;
@@ -166,6 +167,14 @@ public class SubscriptionPlanTests
     }
 
     [Fact]
+    public async Task CreateInactivePlan_PreservesSelectedStatus()
+    {
+        var request = new CreatePlanRequest("DRAFT", "Chờ mở bán", null, 0m, 0m, null, null, IsActive: false);
+        var result = await _service.CreatePlanAsync(request);
+        Assert.Equal("INACTIVE", result.Status);
+    }
+
+    [Fact]
     public async Task REQ_ADMIN_BE01_CreatePlan_DuplicateCode_ThrowsInvalidOperationException()
     {
         // Arrange
@@ -240,6 +249,124 @@ public class SubscriptionPlanTests
         Assert.Contains(result.Errors, e => e.PropertyName == "Name");
         Assert.Contains(result.Errors, e => e.PropertyName == "MonthlyPrice");
         Assert.Contains(result.Errors, e => e.PropertyName == "YearlyPrice");
+    }
+
+    [Fact]
+    public async Task GetKpiBannerAsync_CalculatesMetricsCorrectly()
+    {
+        var banner = await _service.GetKpisAsync();
+        Assert.NotNull(banner);
+        Assert.Equal(2, banner.TotalPlans);
+        Assert.Equal(2, banner.ActivePlans);
+        Assert.Equal(4, banner.TotalActiveTenants);
+        Assert.True(banner.EstimatedMrr > 0);
+    }
+
+    [Fact]
+    public async Task GetByIdAsync_NotFound_And_ProPlan_Quotas()
+    {
+        // Not found
+        await Assert.ThrowsAsync<KeyNotFoundException>(() => _service.GetByIdAsync("non-existent"));
+
+        // PRO plan
+        _repo.Plans.Add(new SubscriptionPlan
+        {
+            Id = "plan-pro",
+            PlanCode = "PRO",
+            PlanName = "Pro Plan",
+            PriceMonthly = 1500000,
+            PriceYearly = 15000000,
+            MaxBranches = 10,
+            MaxStaff = 30,
+            EnabledModulesJson = "{ malformed json",
+            IsActive = true
+        });
+
+        var proDetail = await _service.GetByIdAsync("plan-pro");
+        Assert.NotNull(proDetail);
+        Assert.Equal(2, proDetail.Quotas?.MaxStorageGb);
+    }
+
+    [Fact]
+    public async Task UpdatePlanAsync_NotFound_And_Success()
+    {
+        var req = new UpdatePlanRequest(
+            Name: "Gói Cơ Bản Mới",
+            Description: "Mô tả mới",
+            MonthlyPrice: 550000,
+            YearlyPrice: 5500000,
+            Quotas: new PlanQuotaDto(2, 6, 4, "Daily"),
+            Features: new PlanFeatureDto()
+        );
+
+        // Not found
+        await Assert.ThrowsAsync<KeyNotFoundException>(() => _service.UpdatePlanAsync("non-existent", req));
+
+        // Success
+        var updated = await _service.UpdatePlanAsync("plan-starter", req);
+        Assert.NotNull(updated);
+        Assert.Equal("Gói Cơ Bản Mới", updated.Name);
+        Assert.Equal(550000, updated.MonthlyPrice);
+    }
+
+    [Fact]
+    public async Task ToggleStatus_And_DeletePlan_NotFound_ThrowsKeyNotFoundException()
+    {
+        await Assert.ThrowsAsync<KeyNotFoundException>(() => _service.ToggleStatusAsync("non-existent"));
+        await Assert.ThrowsAsync<KeyNotFoundException>(() => _service.DeletePlanAsync("non-existent"));
+    }
+
+    [Fact]
+    public async Task SubscriptionPlanRepository_GetTenantsByPlanIdAsync_ReturnsMatchingTenantsWithStatus()
+    {
+        var options = new Microsoft.EntityFrameworkCore.DbContextOptionsBuilder<MT_GRMS.Infrastructure.Persistence.AppDbContext>()
+            .UseInMemoryDatabase($"PlanTenants_{Guid.NewGuid()}")
+            .Options;
+        await using var db = new MT_GRMS.Infrastructure.Persistence.AppDbContext(options);
+
+        db.SubscriptionPlans.Add(new SubscriptionPlan
+        {
+            Id = "plan-pro",
+            PlanCode = "PRO",
+            PlanName = "Gói Pro",
+            PriceMonthly = 249000m,
+            PriceYearly = 2490000m,
+            MaxBranches = 5,
+            MaxStaff = 20,
+            IsActive = true
+        });
+        db.Tenants.AddRange(
+            new Tenant
+            {
+                Id = "t-pro-active",
+                Name = "Siêu Thị An Phú",
+                Subdomain = "an-phu",
+                Code = "AP-01",
+                CurrentPlan = "PRO",
+                Status = "ACTIVE",
+                SubscriptionExpiresAt = DateTime.UtcNow.AddDays(30)
+            },
+            new Tenant
+            {
+                Id = "t-pro-locked",
+                Name = "Tạp Hóa Bị Khóa",
+                Subdomain = "locked-shop",
+                Code = "LK-01",
+                CurrentPlan = "PRO",
+                Status = "LOCKED",
+                LockType = "SOFT"
+            }
+        );
+        await db.SaveChangesAsync();
+
+        var realRepo = new MT_GRMS.Infrastructure.Repositories.SubscriptionPlanRepository(db);
+        var realService = new SubscriptionPlanService(realRepo, _uow);
+
+        var detail = await realService.GetByIdAsync("plan-pro");
+        Assert.Equal(2, detail.ActiveTenantCount);
+        Assert.Equal(2, detail.Tenants.Count);
+        Assert.Contains(detail.Tenants, t => t.Id == "t-pro-active" && t.Status == "ACTIVE");
+        Assert.Contains(detail.Tenants, t => t.Id == "t-pro-locked" && t.Status == "LOCKED");
     }
 }
 

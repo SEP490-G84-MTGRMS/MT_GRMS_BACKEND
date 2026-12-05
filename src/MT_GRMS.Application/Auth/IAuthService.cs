@@ -15,8 +15,10 @@ public interface IAuthService
     Task<bool> VerifyOtpAsync(VerifyOtpRequest request, CancellationToken cancellationToken = default);
     Task ResetPasswordAsync(ResetPasswordRequest request, CancellationToken cancellationToken = default);
     Task<UserInfo?> GetCurrentUserAsync(string userId, CancellationToken cancellationToken = default);
-    Task RevokeRefreshTokenAsync(string userId, CancellationToken cancellationToken = default);
+    Task RevokeRefreshTokenAsync(string userId, CancellationToken cancellationToken = default, string? refreshToken = null);
     Task<TwoFactorStatusResponse> GetTwoFactorStatusAsync(string userId, CancellationToken cancellationToken = default);
     Task<TwoFactorChallengeResponse> CreateTwoFactorChallengeAsync(string userId, TwoFactorChallengeRequest request, CancellationToken cancellationToken = default);
     Task<TwoFactorStatusResponse> ConfirmTwoFactorChallengeAsync(string userId, TwoFactorConfirmRequest request, CancellationToken cancellationToken = default);
+    Task<LoginResponse> ChangePasswordAsync(string userId, ChangePasswordRequest request, CancellationToken cancellationToken = default);
+    Task<UserInfo> UpdateProfileAsync(string userId, UpdateProfileRequest request, CancellationToken cancellationToken = default);
 }

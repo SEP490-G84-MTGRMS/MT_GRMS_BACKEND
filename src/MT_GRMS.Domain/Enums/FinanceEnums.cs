@@ -43,8 +43,8 @@ public enum ExpenseVoucherStatus
 public enum FinancialNature
 {
     OperatingExpense = 1, // Chi phí vận hành OPEX (Điện, nước, sửa chữa...)
-    Deposit = 2,          // Tiền cọc vỏ/bình (0% P&L, 0% Thuế)
-    RefundDeposit = 3,    // Hoàn trả cọc vỏ/bình (0% P&L, 0% Thuế)
+    Deposit = 2,          // OUT OF SCOPE: Cọc vỏ/bình - giữ giá trị số để không lệch enum đã lưu DB
+    RefundDeposit = 3,    // OUT OF SCOPE: Hoàn cọc vỏ/bình - giữ giá trị số để không lệch enum đã lưu DB
     OtherIncome = 4,      // Thu nhập khác (Ve chai, phế liệu...)
     OwnerDraw = 5,        // Rút vốn chủ sở hữu (0% P&L, 0% Thuế)
     OwnerDeposit = 6,     // Nạp vốn chủ sở hữu (0% P&L, 0% Thuế)
@@ -54,15 +54,18 @@ public enum FinancialNature
 }
 
 /// <summary>
-/// Cash in transit status for 2-phase bank deposits.
+/// Explicit tax treatment for a cashbook entry. Never infer this value from a
+/// localized category label or free-text description.
 /// </summary>
-public enum CashInTransitStatus
+public enum CashbookTaxTreatment
 {
-    PendingBankConfirmation = 1, // Đang mang đi nộp
-    Completed = 2,               // Đã vào tài khoản ngân hàng
-    Discrepancy = 3,             // Tiền thực nhận bị lệch
-    Cancelled = 4,               // Đã hủy trước khi nộp
-    LossInTransit = 5            // Thất thoát trên đường mang tiền
+    ReviewRequired = 0,
+    TaxableRevenue = 1,
+    NonTaxableReceipt = 2,
+    DeductibleExpense = 3,
+    NonDeductibleExpense = 4,
+    TaxPayment = 5,
+    InternalTransfer = 6
 }
 
 /// <summary>
@@ -106,6 +109,22 @@ public enum HandoverStatus
     PENDING = 1,    // Chờ ca sau xác nhận
     CONFIRMED = 2,  // Ca sau xác nhận khớp tiền
     DISPUTED = 3    // Ca sau khiếu nại thiếu/sai tiền
+}
+
+public enum CashbookPostingStatus
+{
+    NotPosted = 1,
+    Posted = 2,
+    Failed = 3
+}
+
+public enum BusinessDayClosingStatus
+{
+    Closing = 1,
+    Closed = 2,
+    Failed = 3,
+    Reopened = 4,
+    Superseded = 5
 }
 
 /// <summary>

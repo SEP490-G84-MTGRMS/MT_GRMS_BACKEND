@@ -6,14 +6,17 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using FluentValidation;
+using MT_GRMS.Application.Cashbook;
 using MT_GRMS.Application.Catalog;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Application.PosOrders;
 using MT_GRMS.Application.PosOrders.Dtos;
 using MT_GRMS.Application.PosOrders.Validators;
+using MT_GRMS.Application.Stocktakes;
 using MT_GRMS.Application.Promotions;
 using MT_GRMS.Domain.Entities.Catalog;
 using MT_GRMS.Application.PosShifts;
+using MT_GRMS.Application.PosShifts.Dtos;
 using MT_GRMS.Domain.Entities.Finance;
 using MT_GRMS.Domain.Entities.Inventory;
 using MT_GRMS.Domain.Entities.SaaS;
@@ -28,6 +31,24 @@ namespace MT_GRMS.UnitTests;
 
 public class PosOrderServiceTests
 {
+    private class FakeTenantContext : ITenantContext
+    {
+        public string CurrentTenantId { get; set; } = "tenant-01";
+        public Guid CurrentUserId { get; set; } = Guid.Parse("11111111-1111-1111-1111-111111111111");
+        public Guid? CurrentBranchId { get; set; } = Guid.Parse("11111111-aaaa-bbbb-cccc-111111111111");
+        public string CurrentRole { get; set; } = string.Empty;
+
+        public void SetContext(string tenantId, Guid userId, Guid? branchId)
+        {
+            CurrentTenantId = tenantId;
+            CurrentUserId = userId;
+            CurrentBranchId = branchId;
+        }
+
+        public void SetRole(string? role) => CurrentRole = role?.Trim() ?? string.Empty;
+    }
+
+    private readonly FakeTenantContext _tenantContext;
     private readonly FakeOrderRepository _orderRepo;
     private readonly FakeUnitOfWork _uow;
     private readonly ThermalPrintService _printService;
@@ -38,12 +59,23 @@ public class PosOrderServiceTests
     private readonly Guid _prodHaoHaoId = Guid.Parse("33333333-aaaa-bbbb-cccc-333333333333");
     private readonly Guid _prodCocaId = Guid.Parse("44444444-aaaa-bbbb-cccc-444444444444");
 
+    private static IStocktakeRepository CreateStocktakeRepository()
+    {
+        var repository = new Mock<IStocktakeRepository>();
+        repository.Setup(r => r.GenerateCodeAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync("KK-RETURN-TEST");
+        repository.Setup(r => r.AddAsync(It.IsAny<Stocktake>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((Stocktake stocktake, CancellationToken _) => stocktake);
+        return repository.Object;
+    }
+
     public PosOrderServiceTests()
     {
+        _tenantContext = new FakeTenantContext();
         _orderRepo = new FakeOrderRepository();
         _uow = new FakeUnitOfWork();
         _printService = new ThermalPrintService();
-        _orderService = new OrderService(_orderRepo, _uow, _printService, new OrderCreateRequestValidator());
+        _orderService = new OrderService(_orderRepo, _uow, _printService, validator: new OrderCreateRequestValidator(), tenantContext: _tenantContext, stocktakeRepository: CreateStocktakeRepository());
 
         // Seed Branch
         _orderRepo.Branches.Add(new Branch
@@ -67,10 +99,7 @@ public class PosOrderServiceTests
             Phone = "0912345678",
             RewardPoints = 50,
             TotalSpending = 1000000m,
-            TotalDebt = 200000m,
-            DebtLimit = 2000000m,
-            AllowDebt = true,
-            IsBlockedForDebt = false
+            TotalDebt = 200000m
         });
 
         // Seed Products
@@ -113,7 +142,7 @@ public class PosOrderServiceTests
                 BranchId = _branchId,
                 ProductId = _prodHaoHaoId,
                 BatchCode = "BATCH-A-2026-01",
-                ExpiryDate = new DateTime(2026, 1, 1),
+                ExpiryDate = DateTime.UtcNow.AddMonths(2),
                 QuantityOnHand = 10m,
                 LandedCostPerUnit = 3800m
             },
@@ -125,7 +154,7 @@ public class PosOrderServiceTests
                 BranchId = _branchId,
                 ProductId = _prodHaoHaoId,
                 BatchCode = "BATCH-B-2026-06",
-                ExpiryDate = new DateTime(2026, 6, 1),
+                ExpiryDate = DateTime.UtcNow.AddMonths(6),
                 QuantityOnHand = 20m,
                 LandedCostPerUnit = 4000m
             },
@@ -163,6 +192,15 @@ public class PosOrderServiceTests
                 Status = "Active"
             }
         });
+    }
+
+    private OrderService CreateOwnerOrderService()
+    {
+        var tenant = new Mock<ITenantContext>();
+        tenant.SetupGet(t => t.CurrentTenantId).Returns("tenant-01");
+        tenant.SetupGet(t => t.CurrentRole).Returns("STORE_OWNER");
+        tenant.SetupGet(t => t.CurrentBranchId).Returns(_branchId);
+        return new OrderService(_orderRepo, _uow, _printService, validator: new OrderCreateRequestValidator(), tenantContext: tenant.Object);
     }
 
     [Fact]
@@ -299,12 +337,13 @@ public class PosOrderServiceTests
 
         // Act & Assert
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => _orderService.CreateOrderAsync(request));
-        Assert.Contains("không đủ tồn kho tại chi nhánh", ex.Message);
+        Assert.Contains("không đủ tồn", ex.Message);
     }
 
     [Fact]
     public async Task REQ_POS_05_CreateOrder_Debt_Success_IncrementsCustomerDebt()
     {
+        var ownerService = CreateOwnerOrderService();
         // Arrange: Khách nợ 50.000đ (Hiện tại nợ 200.000, Hạn mức 2.000.000)
         var request = new OrderCreateRequest(
             BranchId: _branchId,
@@ -317,12 +356,12 @@ public class PosOrderServiceTests
         );
 
         // Act
-        var result = await _orderService.CreateOrderAsync(request);
+        var result = await ownerService.CreateOrderAsync(request);
 
         // Assert
         Assert.NotNull(result);
         Assert.Equal("DEBT", result.PaymentMethod);
-        Assert.Equal("UNPAID", result.PaymentStatus);
+        Assert.Equal("DEBT", result.PaymentStatus);
 
         var cust = _orderRepo.Customers.First(c => c.Id == _customerId);
         Assert.Equal(210000m, cust.TotalDebt); // 200.000 + 10.000
@@ -331,9 +370,9 @@ public class PosOrderServiceTests
     [Fact]
     public async Task REQ_POS_05_CreateOrder_DebtWithoutLimit_Succeeds()
     {
+        var ownerService = CreateOwnerOrderService();
         // Arrange: Không áp dụng hạn mức nợ, khách mua thêm 10.000đ thì nợ được cộng dồn bình thường
         var cust = _orderRepo.Customers.First(c => c.Id == _customerId);
-        cust.DebtLimit = 205000m;
 
         var request = new OrderCreateRequest(
             BranchId: _branchId,
@@ -346,20 +385,20 @@ public class PosOrderServiceTests
         );
 
         // Act
-        var result = await _orderService.CreateOrderAsync(request);
+        var result = await ownerService.CreateOrderAsync(request);
 
         // Assert
         Assert.NotNull(result);
-        Assert.Equal("UNPAID", result.PaymentStatus);
+        Assert.Equal("DEBT", result.PaymentStatus);
         Assert.Equal(210000m, cust.TotalDebt);
     }
 
     [Fact]
-    public async Task REQ_POS_05_CreateOrder_DebtBlockedCustomer_ThrowsInvalidOperationException()
+    public async Task REQ_POS_05_CreateOrder_ExistingDebtDoesNotBlockSale()
     {
-        // Arrange: Khách hàng bị khóa nợ
+        var ownerService = CreateOwnerOrderService();
+        // Khoản nợ cũ không chặn chủ cửa hàng bán nợ tiếp.
         var cust = _orderRepo.Customers.First(c => c.Id == _customerId);
-        cust.IsBlockedForDebt = true;
 
         var request = new OrderCreateRequest(
             BranchId: _branchId,
@@ -371,14 +410,19 @@ public class PosOrderServiceTests
             }
         );
 
-        // Act & Assert
-        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => _orderService.CreateOrderAsync(request));
-        Assert.Contains("đang bị khóa nợ", ex.Message);
+        var result = await ownerService.CreateOrderAsync(request);
+        Assert.Equal("DEBT", result.PaymentStatus);
+        Assert.Equal(210000m, cust.TotalDebt);
     }
 
     [Fact]
     public async Task REQ_POS_05_CreateOrder_DebtByCashier_ThrowsUnauthorizedAccessException()
     {
+        var tenant = new Mock<ITenantContext>();
+        tenant.SetupGet(t => t.CurrentTenantId).Returns("tenant-01");
+        tenant.SetupGet(t => t.CurrentRole).Returns("STAFF");
+        tenant.SetupGet(t => t.CurrentBranchId).Returns(_branchId);
+        var service = new OrderService(_orderRepo, _uow, _printService, validator: new OrderCreateRequestValidator(), tenantContext: tenant.Object);
         // Arrange: Thu ngân gửi yêu cầu thanh toán ghi nợ -> Phải bị chặn với mã lỗi 403 / UnauthorizedAccessException
         var request = new OrderCreateRequest(
             BranchId: _branchId,
@@ -388,19 +432,25 @@ public class PosOrderServiceTests
             {
                 new OrderItemCreateDto(_prodCocaId, 1m, 10000m)
             },
-            CreatorRole: "CASHIER"
+            CreatorRole: "STORE_OWNER"
         );
 
         // Act & Assert
-        var ex = await Assert.ThrowsAsync<UnauthorizedAccessException>(() => _orderService.CreateOrderAsync(request));
-        Assert.Contains("Chỉ Chủ cửa hàng hoặc Quản trị viên", ex.Message);
+        var ex = await Assert.ThrowsAsync<UnauthorizedAccessException>(() => service.CreateOrderAsync(request));
+        Assert.Contains("Chỉ Chủ cửa hàng", ex.Message);
     }
 
     [Fact]
     public async Task REQ_POS_05_CreateOrder_DebtByStoreOwner_Success()
     {
+        var tenant = new Mock<ITenantContext>();
+        tenant.SetupGet(t => t.CurrentTenantId).Returns("tenant-01");
+        tenant.SetupGet(t => t.CurrentRole).Returns("STORE_OWNER");
+        tenant.SetupGet(t => t.CurrentBranchId).Returns(_branchId);
+        var service = new OrderService(_orderRepo, _uow, _printService, validator: new OrderCreateRequestValidator(), tenantContext: tenant.Object);
         // Arrange: Chủ cửa hàng duyệt đơn ghi nợ -> Thành công
-        var initialDebt = _orderRepo.Customers.First(c => c.Id == _customerId).TotalDebt;
+        var ownerApprovedCustomer = _orderRepo.Customers.First(c => c.Id == _customerId);
+        var initialDebt = ownerApprovedCustomer.TotalDebt;
         var request = new OrderCreateRequest(
             BranchId: _branchId,
             CustomerId: _customerId,
@@ -413,7 +463,7 @@ public class PosOrderServiceTests
         );
 
         // Act
-        var result = await _orderService.CreateOrderAsync(request);
+        var result = await service.CreateOrderAsync(request);
 
         // Assert
         Assert.NotNull(result);
@@ -500,7 +550,6 @@ public class PosOrderServiceTests
             _orderRepo,
             _uow,
             _printService,
-            debtService: null,
             cashbookService: null,
             validator: new OrderCreateRequestValidator(),
             shiftRepository: null,
@@ -626,9 +675,10 @@ public class PosOrderServiceTests
         Assert.Equal("PARTIALLY_PAID", result.PaymentStatus);
         Assert.Equal(22500m, result.FinalAmount);
 
-        // Kiểm tra tồn kho đã được trừ/giữ đúng 5 gói
-        var updatedStock = _orderRepo.BranchStocks.First(s => s.ProductId == _prodHaoHaoId).QuantityOnHand;
-        Assert.Equal(initialStock - 5m, updatedStock);
+        // Kiểm tra tồn kho đã được giữ đúng 5 gói (QuantityReserved += 5, khả dụng giảm 5)
+        var updatedStockEntity = _orderRepo.BranchStocks.First(s => s.ProductId == _prodHaoHaoId);
+        Assert.Equal(5m, updatedStockEntity.QuantityReserved);
+        Assert.Equal(initialStock - 5m, updatedStockEntity.QuantityOnHand - updatedStockEntity.QuantityReserved);
     }
 
     [Fact]
@@ -683,22 +733,23 @@ public class PosOrderServiceTests
             ExpectedPickupDate: DateTime.UtcNow.AddDays(1)
         ));
 
-        // Tồn kho đã giảm 3
-        Assert.Equal(initialStock - 3m, _orderRepo.BranchStocks.First(s => s.ProductId == _prodCocaId).QuantityOnHand);
+        // Tồn khả dụng đã giữ 3 (QuantityReserved = 3)
+        var cocaStock = _orderRepo.BranchStocks.First(s => s.ProductId == _prodCocaId);
+        Assert.Equal(3m, cocaStock.QuantityReserved);
+        Assert.Equal(initialStock - 3m, cocaStock.QuantityOnHand - cocaStock.QuantityReserved);
 
-        // Act: Hủy đơn đặt trước
-        var cancelResult = await _orderService.CancelOrderAsync(preOrder.Id, new CancelOrderRequest(
+        // Act: Chủ cửa hàng hủy đơn đặt trước
+        _tenantContext.SetRole("STORE_OWNER");
+        var cancelled = await _orderService.CancelOrderAsync(preOrder.Id, new CancelOrderRequest(
             Reason: "Khách hủy lịch hẹn lấy",
-            Note: "Đã hoàn lại tiền cọc"
+            Note: "Đã hoàn lại tiền cọc",
+            UserRole: "STORE_OWNER"
         ));
 
-        // Assert
-        Assert.Equal("Cancelled", cancelResult.Status);
-        Assert.Equal("REFUNDED", cancelResult.PaymentStatus);
-
-        // Tồn kho được phục hồi về ban đầu
-        var restoredStock = _orderRepo.BranchStocks.First(s => s.ProductId == _prodCocaId).QuantityOnHand;
-        Assert.Equal(initialStock, restoredStock);
+        // Assert: Đơn đặt trước bị hủy và giải phóng toàn bộ 3 lon đã giữ
+        Assert.Equal("Cancelled", cancelled.Status);
+        Assert.Equal(0m, cocaStock.QuantityReserved);
+        Assert.Equal(initialStock, cocaStock.QuantityOnHand - cocaStock.QuantityReserved);
     }
 
     [Fact]
@@ -736,6 +787,7 @@ public class PosOrderServiceTests
     [Fact]
     public async Task REQ_POS_RET_01_ProcessReturnExchange_HigherValue_CustomerPaysDifference()
     {
+        _tenantContext.SetRole("STORE_OWNER");
         // Arrange: Tạo đơn gốc 5 gói Hảo Hảo (5 * 5.000 = 25.000)
         var originalOrder = await _orderService.CreateOrderAsync(new OrderCreateRequest(
             _branchId, _customerId, "CASH",
@@ -776,6 +828,7 @@ public class PosOrderServiceTests
     [Fact]
     public async Task REQ_POS_RET_02_Damaged_Condition_Does_Not_Restock()
     {
+        _tenantContext.SetRole("STORE_OWNER");
         // Arrange: Đơn gốc mua 2 gói Hảo Hảo
         var originalOrder = await _orderService.CreateOrderAsync(new OrderCreateRequest(
             _branchId, _customerId, "CASH",
@@ -800,12 +853,14 @@ public class PosOrderServiceTests
         // Assert
         Assert.NotNull(result);
         var currentStock = _orderRepo.BranchStocks.First(s => s.ProductId == _prodHaoHaoId).QuantityOnHand;
-        Assert.Equal(initialHaoHaoStock, currentStock); // Tồn kho bán lẻ KHÔNG tăng
+        Assert.Equal(initialHaoHaoStock + 1m, currentStock);
+        Assert.Equal(initialHaoHaoStock, currentStock - _orderRepo.BranchStocks.First(s => s.ProductId == _prodHaoHaoId).QuantityQuarantined);
     }
 
     [Fact]
     public async Task REQ_POS_RET_01_ProcessReturnExchange_ReduceDebt_Succeeds()
     {
+        _tenantContext.SetRole("STORE_OWNER");
         // Arrange: Khách nợ 200.000đ. Đơn gốc mua 4 gói Hảo Hảo (20.000đ)
         var customer = _orderRepo.Customers.First(c => c.Id == _customerId);
         customer.TotalDebt = 200000m;
@@ -830,6 +885,25 @@ public class PosOrderServiceTests
         // Assert
         Assert.NotNull(result);
         Assert.Equal(190000m, customer.TotalDebt); // Giảm từ 200k xuống 190k
+    }
+
+    [Fact]
+    public async Task ProcessReturnExchange_CreditOrder_ReducesDebtWithoutCashRefund()
+    {
+        _tenantContext.SetRole("STORE_OWNER");
+        var customer = _orderRepo.Customers.First(c => c.Id == _customerId);
+        var originalDebt = customer.TotalDebt;
+        var order = await _orderService.CreateOrderAsync(new OrderCreateRequest(
+            _branchId, _customerId, "CREDIT", new List<OrderItemCreateDto> { new(_prodHaoHaoId, 2m, 5000m) }));
+        Assert.Equal(originalDebt + 10000m, customer.TotalDebt);
+
+        var result = await _orderService.ProcessReturnExchangeAsync(order.Id, new ReturnExchangeRequest(
+            new List<ReturnItemDto> { new(_prodHaoHaoId, 1m, 5000m) },
+            new List<OrderItemCreateDto>(), "REDUCE_DEBT"));
+
+        Assert.Equal(originalDebt + 5000m, customer.TotalDebt);
+        Assert.Equal(0m, result.ChangeAmount);
+        Assert.Equal("REDUCE_DEBT", result.PaymentMethod);
     }
 
     [Fact]
@@ -959,11 +1033,13 @@ public class PosOrderServiceTests
         Assert.Equal("PendingPickup", result.Status);
         Assert.Equal(150000m, result.FinalAmount);
 
-        // Theo nguyên tắc FEFO: Lô 1 (cận date hơn) phải bị trừ sạch 3 hộp -> còn 0
-        Assert.Equal(0m, batchNearExpiry.QuantityOnHand);
+        // Theo nguyên tắc FEFO: Lô 1 (cận date hơn) giữ sạch 3 hộp -> khả dụng còn 0
+        Assert.Equal(3m, batchNearExpiry.QuantityReserved);
+        Assert.Equal(0m, batchNearExpiry.QuantityOnHand - batchNearExpiry.QuantityReserved);
 
-        // Lô 2 (date xa hơn) bị trừ 2 hộp còn lại -> còn 5 hộp
-        Assert.Equal(5m, batchFarExpiry.QuantityOnHand);
+        // Lô 2 (date xa hơn) giữ 2 hộp còn lại -> khả dụng còn 5 hộp
+        Assert.Equal(2m, batchFarExpiry.QuantityReserved);
+        Assert.Equal(5m, batchFarExpiry.QuantityOnHand - batchFarExpiry.QuantityReserved);
 
         // OrderDetails độc lập theo dòng đặt: đúng 1 dòng 5 hộp (không phân mảnh nhân sai thành tiền)
         Assert.Single(result.Items);
@@ -1052,9 +1128,11 @@ public class PosOrderServiceTests
         Assert.Equal("PendingPickup", result.Status);
         Assert.Equal(560000m, result.FinalAmount);
 
-        // FEFO: Lô 1 (10 chai) bị trừ hết -> 0; Lô 2 (20 chai) bị trừ 14 chai -> còn 6 chai (tổng trừ 24 chai)
-        Assert.Equal(0m, batch1.QuantityOnHand);
-        Assert.Equal(6m, batch2.QuantityOnHand);
+        // FEFO: Lô 1 (10 chai) giữ hết -> khả dụng 0; Lô 2 (20 chai) giữ 14 chai -> khả dụng còn 6 chai (tổng giữ 24 chai)
+        Assert.Equal(10m, batch1.QuantityReserved);
+        Assert.Equal(0m, batch1.QuantityOnHand - batch1.QuantityReserved);
+        Assert.Equal(14m, batch2.QuantityReserved);
+        Assert.Equal(6m, batch2.QuantityOnHand - batch2.QuantityReserved);
 
         // OrderDetails: Đúng 1 dòng theo đơn đặt (2 Thùng)
         Assert.Single(result.Items);
@@ -1111,19 +1189,22 @@ public class PosOrderServiceTests
             PaymentMethod: "CASH"
         ));
 
-        // Tồn kho sau khi đặt trước 2 Thùng (24 lon): 30 - 24 = 6 lon
-        Assert.Equal(6m, batch.QuantityOnHand);
+        // Tồn khả dụng sau khi đặt trước 2 Thùng (24 lon): 30 - 24 = 6 lon
+        Assert.Equal(24m, batch.QuantityReserved);
+        Assert.Equal(6m, batch.QuantityOnHand - batch.QuantityReserved);
 
-        // Act: Hủy đơn đặt trước
-        var cancelResult = await _orderService.CancelOrderAsync(preOrder.Id, new CancelOrderRequest(
+        // Act: Chủ cửa hàng hủy đơn đặt trước
+        _tenantContext.SetRole("STORE_OWNER");
+        var cancelled = await _orderService.CancelOrderAsync(preOrder.Id, new CancelOrderRequest(
             Reason: "Khách bận không nhận hàng",
             Note: "Hoàn cọc và hoàn kho",
             UserRole: "STORE_OWNER"
         ));
 
-        // Assert: Tồn kho được hoàn đủ 24 lon: 6 + 24 = 30 lon
-        Assert.Equal("Cancelled", cancelResult.Status);
-        Assert.Equal(30m, batch.QuantityOnHand);
+        // Assert: Đơn bị hủy và giải phóng đủ 24 lon đã giữ -> tồn khả dụng về lại 30 lon
+        Assert.Equal("Cancelled", cancelled.Status);
+        Assert.Equal(0m, batch.QuantityReserved);
+        Assert.Equal(30m, batch.QuantityOnHand - batch.QuantityReserved);
     }
 
     [Fact]
@@ -1176,7 +1257,7 @@ public class PosOrderServiceTests
 
         // Act & Assert
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => _orderService.CreatePreOrderAsync(request));
-        Assert.Contains("không đủ tồn kho", ex.Message);
+        Assert.Contains("không đủ tồn", ex.Message);
     }
 
     [Fact]
@@ -1500,7 +1581,7 @@ public class PosOrderServiceTests
 
         // Act & Assert
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => _orderService.CreateOrderAsync(request));
-        Assert.Contains("không đủ tồn kho tại chi nhánh", ex.Message);
+        Assert.Contains("không đủ tồn", ex.Message);
         Assert.Contains("30", ex.Message);
         Assert.Contains("48", ex.Message);
     }
@@ -1557,11 +1638,24 @@ public class PosOrderServiceTests
             Reason: "Khách đổi ý không mua nữa",
             UserRole: "STORE_OWNER"
         );
-        var cancelRes = await _orderService.CancelOrderAsync(orderRes.Id, cancelReq);
+        await Assert.ThrowsAsync<BusinessException>(() => _orderService.CancelOrderAsync(orderRes.Id, cancelReq));
+        Assert.Equal(15m, stock.QuantityOnHand);
+    }
 
-        // Assert
-        Assert.Equal("Cancelled", cancelRes.Status);
-        Assert.Equal(20m, stock.QuantityOnHand); // Hoàn lại 15 + 5 = 20
+    [Fact]
+    public async Task CancelCreditOrder_RestoresCustomerDebt()
+    {
+        var ownerService = CreateOwnerOrderService();
+        var customer = _orderRepo.Customers.First(c => c.Id == _customerId);
+        var debtBefore = customer.TotalDebt;
+        var order = await ownerService.CreateOrderAsync(new OrderCreateRequest(
+            _branchId, _customerId, "CREDIT",
+            new List<OrderItemCreateDto> { new(_prodCocaId, 1m, 10000m) }));
+
+        Assert.Equal(debtBefore + order.FinalAmount, customer.TotalDebt);
+        await Assert.ThrowsAsync<BusinessException>(() => ownerService.CancelOrderAsync(order.Id,
+            new CancelOrderRequest("Khách hủy", UserRole: "STORE_OWNER")));
+        Assert.Equal(debtBefore + order.FinalAmount, customer.TotalDebt);
     }
 
     [Fact]
@@ -1577,13 +1671,12 @@ public class PosOrderServiceTests
             Name = "Khach Hang Than Thiet",
             Phone = "0988112233",
             RewardPoints = 100, // Đang có sẵn 100 điểm
-            TotalSpending = 500000m,
-            AllowDebt = false
+            TotalSpending = 500000m
         };
         _orderRepo.Customers.Add(customer);
 
-        // Đơn hàng: Mua 2 lon Coca (2 x 10.000 = 20.000đ), tiêu 50 điểm tích lũy, thanh toán tiền mặt
-        // Tiêu 50 điểm = giảm 5.000đ, FinalAmount = 15.000đ -> tích thêm 15.000 / 10.000 = 1 điểm
+        // Đơn hàng: Mua 10 gói Mì Hảo Hảo (10 x 5.000 = 50.000đ), tiêu 20 điểm tích lũy (tối thiểu 20 điểm, 20 x 1.000 = 20.000đ <= trần 50% là 25.000đ)
+        // FinalAmount = 30.000đ -> tích thêm 30.000 / 10.000 = 3 điểm
         var request = new OrderCreateRequest(
             BranchId: _branchId,
             CustomerId: custId,
@@ -1591,14 +1684,15 @@ public class PosOrderServiceTests
             Items: new List<OrderItemCreateDto>
             {
                 new OrderItemCreateDto(
-                    ProductId: _prodCocaId,
-                    Quantity: 2,
-                    UnitPrice: 10000m
+                    ProductId: _prodHaoHaoId,
+                    Quantity: 10,
+                    UnitPrice: 5000m
                 )
             },
-            CashTendered: 15000m,
-            DiscountAmount: 5000m,
-            PointsRedeemed: 50
+            CashTendered: 30000m,
+            DiscountAmount: 20000m,
+            PointsRedeemed: 20,
+            PointsDiscountAmount: 20000m
         );
 
         // Act
@@ -1607,10 +1701,10 @@ public class PosOrderServiceTests
         // Assert
         Assert.NotNull(res);
         Assert.Equal("Completed", res.Status);
-        Assert.Equal(15000m, res.FinalAmount);
-        // Điểm còn lại: 100 (ban đầu) - 50 (tiêu) + 1 (tích từ 15k) = 51 điểm
-        Assert.Equal(51, customer.RewardPoints);
-        Assert.Equal(515000m, customer.TotalSpending);
+        Assert.Equal(30000m, res.FinalAmount);
+        // Điểm còn lại: 100 (ban đầu) - 20 (tiêu) + 3 (tích từ 30k) = 83 điểm
+        Assert.Equal(83, customer.RewardPoints);
+        Assert.Equal(530000m, customer.TotalSpending);
     }
 
     [Fact]
@@ -1630,7 +1724,6 @@ public class PosOrderServiceTests
             _orderRepo,
             _uow,
             _printService,
-            null,
             null,
             new OrderCreateRequestValidator(),
             mockShiftRepo.Object,
@@ -1659,7 +1752,7 @@ public class PosOrderServiceTests
         var shiftId = Guid.NewGuid();
         var cashierUserId = Guid.NewGuid();
         var mockShiftRepo = new Moq.Mock<IShiftRepository>();
-        ShiftParticipant? recordedParticipant = null;
+        var shiftServiceMock = new Moq.Mock<IShiftService>();
 
         mockShiftRepo.Setup(r => r.GetActiveShiftAsync(_branchId, Moq.It.IsAny<Guid?>(), Moq.It.IsAny<CancellationToken>()))
             .ReturnsAsync(new ShiftZReport
@@ -1669,28 +1762,27 @@ public class PosOrderServiceTests
                 Status = ShiftState.Open
             });
 
-        mockShiftRepo.Setup(r => r.GetParticipantAsync(shiftId, cashierUserId, Moq.It.IsAny<CancellationToken>()))
-            .ReturnsAsync((ShiftParticipant?)null);
-
-        mockShiftRepo.Setup(r => r.AddParticipantAsync(Moq.It.IsAny<ShiftParticipant>(), Moq.It.IsAny<CancellationToken>()))
-            .Callback<ShiftParticipant, CancellationToken>((p, ct) => recordedParticipant = p)
+        shiftServiceMock.Setup(s => s.CheckCashierShiftEligibilityAsync(_branchId, cashierUserId, "CASHIER", Moq.It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new CashierShiftEligibilityDto(true, false, "CASHIER", "Thu Ngân Test", null, null));
+        shiftServiceMock.Setup(s => s.RecordParticipantAsync(shiftId, cashierUserId, "Thu Ngân Test", "Thu Ngân Test", Moq.It.IsAny<CancellationToken>()))
             .Returns(Task.CompletedTask);
 
         var mockTenantContext = new Moq.Mock<ITenantContext>();
         mockTenantContext.Setup(c => c.CurrentTenantId).Returns("tenant-01");
         mockTenantContext.Setup(c => c.CurrentUserId).Returns(cashierUserId);
         mockTenantContext.Setup(c => c.CurrentRole).Returns("CASHIER");
+        mockTenantContext.Setup(c => c.CurrentBranchId).Returns(_branchId);
 
         var orderService = new OrderService(
             _orderRepo,
             _uow,
             _printService,
             null,
-            null,
             new OrderCreateRequestValidator(),
             mockShiftRepo.Object,
             null,
-            mockTenantContext.Object);
+            mockTenantContext.Object,
+            shiftServiceMock.Object);
 
         var request = new OrderCreateRequest(
             BranchId: _branchId,
@@ -1709,10 +1801,8 @@ public class PosOrderServiceTests
         // Assert
         Assert.NotNull(result);
         Assert.Equal(shiftId, result.ShiftId);
-        Assert.NotNull(recordedParticipant);
-        Assert.Equal(shiftId, recordedParticipant.ShiftId);
-        Assert.Equal(cashierUserId, recordedParticipant.UserId);
-        Assert.Equal("Thu Ngân Test", recordedParticipant.UserName);
+        shiftServiceMock.Verify(s => s.RecordParticipantAsync(shiftId, cashierUserId,
+            "Thu Ngân Test", "Thu Ngân Test", Moq.It.IsAny<CancellationToken>()), Moq.Times.Once);
     }
 
     [Fact]
@@ -1914,7 +2004,6 @@ public class PosOrderServiceTests
             _orderRepo,
             _uow,
             _printService,
-            debtService: null,
             cashbookService: null,
             validator: new OrderCreateRequestValidator(),
             shiftRepository: null,
@@ -1964,7 +2053,6 @@ public class PosOrderServiceTests
             _orderRepo,
             _uow,
             _printService,
-            debtService: null,
             cashbookService: null,
             validator: new OrderCreateRequestValidator(),
             shiftRepository: null,
@@ -2198,7 +2286,6 @@ public class PosOrderServiceTests
             _orderRepo,
             _uow,
             _printService,
-            debtService: null,
             cashbookService: null,
             validator: new OrderCreateRequestValidator(),
             shiftRepository: null,
@@ -2228,7 +2315,7 @@ public class PosOrderServiceTests
         ));
 
         Assert.Equal(38000m, createRes.FinalAmount);
-        Assert.Equal("Ghi chú kiểm tra KM", createRes.Note);
+        Assert.StartsWith("Ghi chú kiểm tra KM", createRes.Note);
         Assert.Equal(autoPromo.Id, createRes.AppliedPromotionId);
         Assert.Equal("Giảm 5k + Tặng 1 Coca", createRes.AppliedPromotionSummary);
         Assert.Equal(5000m, createRes.PromotionDiscountAmount);
@@ -2245,23 +2332,23 @@ public class PosOrderServiceTests
         Assert.Equal(5000m, voucherBatch.TotalDiscountGiven);
 
         // Hủy đơn hàng với quyền STORE_OWNER -> Hoàn tồn kho quà tặng, trả Voucher về UNUSED và giảm UsedCount/TotalDiscountGiven về 0
-        var cancelRes = await orderService.CancelOrderAsync(createRes.Id, new CancelOrderRequest("Khách đổi ý", "Hoàn đơn test", "STORE_OWNER"));
-        Assert.Equal("Cancelled", cancelRes.Status);
-        Assert.Equal(0, autoPromo.UsedCount);
-        Assert.Equal(0m, autoPromo.TotalDiscountGiven);
-        Assert.Equal("UNUSED", voucherEntity.Status);
-        Assert.Equal(0, voucherBatch.UsedCount);
-        Assert.Equal(0m, voucherBatch.TotalDiscountGiven);
+        await Assert.ThrowsAsync<BusinessException>(() => orderService.CancelOrderAsync(createRes.Id, new CancelOrderRequest("Khách đổi ý", "Hoàn đơn test", "STORE_OWNER")));
+        Assert.Equal(1, autoPromo.UsedCount);
+        Assert.Equal(15000m, autoPromo.TotalDiscountGiven);
+        Assert.Equal("USED", voucherEntity.Status);
+        Assert.Equal(1, voucherBatch.UsedCount);
+        Assert.Equal(5000m, voucherBatch.TotalDiscountGiven);
 
         var restoredCocaStock = _orderRepo.BranchStocks
             .Where(s => s.BranchId == _branchId && s.ProductId == _prodCocaId)
             .Sum(s => s.QuantityOnHand);
-        Assert.Equal(3m, restoredCocaStock);
+        Assert.Equal(2m, restoredCocaStock);
     }
 
     [Fact]
     public async Task REQ_ORD_BOGO_03_ProcessReturnExchange_ReturningGiftItemSameProduct_ForcesZeroRefundAndRestocks()
     {
+        _tenantContext.SetRole("STORE_OWNER");
         // Arrange: Đơn hàng có 2 lon Coca trả tiền (20.000đ) + 1 lon Coca quà tặng (0đ) -> Tồn kho Coca về 0
         var orderRes = await _orderService.CreateOrderAsync(new OrderCreateRequest(
             BranchId: _branchId,
@@ -2328,7 +2415,6 @@ public class PosOrderServiceTests
             _orderRepo,
             _uow,
             _printService,
-            debtService: null,
             cashbookService: null,
             validator: new OrderCreateRequestValidator(),
             shiftRepository: null,
@@ -2358,8 +2444,9 @@ public class PosOrderServiceTests
         Assert.Equal(promoId, preOrderRes.AppliedPromotionId);
         Assert.Equal(20000m, preOrderRes.PromotionDiscountAmount);
         Assert.Contains(preOrderRes.Items, i => i.IsGift && i.ProductId == _prodCocaId && i.ActualPrice == 0m);
-        // Kho Coca giữ 1 lon cho đơn đặt trước (3 -> 2), ngân sách KM ghi nhận 20.000 + 10.000 = 30.000đ
-        Assert.Equal(2m, _orderRepo.BranchStocks.Where(s => s.ProductId == _prodCocaId).Sum(s => s.QuantityOnHand));
+        // Kho Coca giữ 1 lon cho đơn đặt trước (khả dụng 3 -> 2), ngân sách KM ghi nhận 20.000 + 10.000 = 30.000đ
+        Assert.Equal(1m, _orderRepo.BranchStocks.Where(s => s.ProductId == _prodCocaId).Sum(s => s.QuantityReserved));
+        Assert.Equal(2m, _orderRepo.BranchStocks.Where(s => s.ProductId == _prodCocaId).Sum(s => s.QuantityOnHand - s.QuantityReserved));
         Assert.Equal(30000m, recordedBudget);
     }
 
@@ -2628,6 +2715,1611 @@ public class PosOrderServiceTests
         var giftStock = _orderRepo.BranchStocks.Where(s => s.BranchId == _branchId && s.ProductId == prodGiftId).Sum(s => s.QuantityOnHand);
         Assert.Equal(5m, giftStock);
     }
+
+    private async Task<OrderResponse> CreateSampleCompletedOrderAsync(Guid? customerId = null, decimal haoHaoQty = 2m)
+    {
+        return await _orderService.CreateOrderAsync(new OrderCreateRequest(
+            BranchId: _branchId,
+            CustomerId: customerId ?? _customerId,
+            PaymentMethod: "CASH",
+            CashTendered: haoHaoQty * 5000m,
+            Items: new List<OrderItemCreateDto>
+            {
+                new(_prodHaoHaoId, haoHaoQty, 5000m)
+            }
+        ));
+    }
+
+    [Fact]
+    public async Task ProcessReturnExchange_OrderNotFound_ThrowsInvalidOperationException()
+    {
+        var req = new ReturnExchangeRequest(
+            ReturnedItems: new List<ReturnItemDto> { new(_prodHaoHaoId, 1m, 5000m) },
+            NewItems: new List<OrderItemCreateDto>(),
+            SettlementMethod: "CASH"
+        );
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            _orderService.ProcessReturnExchangeAsync(Guid.NewGuid(), req));
+    }
+
+    [Fact]
+    public async Task ProcessReturnExchange_OrderNotCompleted_ThrowsInvalidOperationException()
+    {
+        var originalOrder = await CreateSampleCompletedOrderAsync();
+        var domainOrder = _orderRepo.Orders.First(o => o.Id == originalOrder.Id);
+        domainOrder.Status = "PendingPickup";
+
+        var req = new ReturnExchangeRequest(
+            ReturnedItems: new List<ReturnItemDto> { new(_prodHaoHaoId, 1m, 5000m) },
+            NewItems: new List<OrderItemCreateDto>(),
+            SettlementMethod: "CASH"
+        );
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            _orderService.ProcessReturnExchangeAsync(originalOrder.Id, req));
+    }
+
+    [Fact]
+    public async Task ProcessReturnExchange_EmptyReturnedAndNewItems_ThrowsInvalidOperationException()
+    {
+        var originalOrder = await CreateSampleCompletedOrderAsync();
+        var req = new ReturnExchangeRequest(
+            ReturnedItems: new List<ReturnItemDto>(),
+            NewItems: new List<OrderItemCreateDto>(),
+            SettlementMethod: "CASH"
+        );
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            _orderService.ProcessReturnExchangeAsync(originalOrder.Id, req));
+    }
+
+    [Fact]
+    public async Task ProcessReturnExchange_ReturnedQtyNonPositive_ThrowsInvalidOperationException()
+    {
+        var originalOrder = await CreateSampleCompletedOrderAsync();
+        var req = new ReturnExchangeRequest(
+            ReturnedItems: new List<ReturnItemDto> { new(_prodHaoHaoId, 0m, 5000m) },
+            NewItems: new List<OrderItemCreateDto>(),
+            SettlementMethod: "CASH"
+        );
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            _orderService.ProcessReturnExchangeAsync(originalOrder.Id, req));
+    }
+
+    [Fact]
+    public async Task ProcessReturnExchange_DuplicateReturnedRowsExceedPurchasedQty_ThrowsInvalidOperationException()
+    {
+        var originalOrder = await CreateSampleCompletedOrderAsync(haoHaoQty: 2m);
+        var detailId = originalOrder.Items.First().Id;
+        var stockBefore = _orderRepo.BranchStocks.Where(s => s.BranchId == _branchId && s.ProductId == _prodHaoHaoId).Sum(s => s.QuantityOnHand);
+
+        var req = new ReturnExchangeRequest(
+            ReturnedItems: new List<ReturnItemDto>
+            {
+                new(_prodHaoHaoId, 2m, 5000m, OrderDetailId: detailId),
+                new(_prodHaoHaoId, 1m, 5000m, OrderDetailId: detailId)
+            },
+            NewItems: new List<OrderItemCreateDto>(),
+            SettlementMethod: "CASH"
+        );
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            _orderService.ProcessReturnExchangeAsync(originalOrder.Id, req));
+
+        var stockAfter = _orderRepo.BranchStocks.Where(s => s.BranchId == _branchId && s.ProductId == _prodHaoHaoId).Sum(s => s.QuantityOnHand);
+        Assert.Equal(stockBefore, stockAfter);
+    }
+
+    [Fact]
+    public async Task ProcessReturnExchange_MultipleSoldLots_RestocksEachSelectedLot()
+    {
+        _tenantContext.SetRole("STORE_OWNER");
+        var soldStocks = _orderRepo.BranchStocks.Where(s => s.BranchId == _branchId && s.ProductId == _prodHaoHaoId).OrderBy(s => s.ExpiryDate).ToList();
+        soldStocks[0].QuantityOnHand = 1m;
+        var order = await _orderService.CreateOrderAsync(new OrderCreateRequest(
+            _branchId, _customerId, "CASH", new List<OrderItemCreateDto> { new(_prodHaoHaoId, 3m, 5000m) }, CashTendered: 15000m));
+        Assert.Equal(0m, soldStocks[0].QuantityOnHand);
+        var secondStockAfterSale = soldStocks[1].QuantityOnHand;
+
+        await _orderService.ProcessReturnExchangeAsync(order.Id, new ReturnExchangeRequest(
+            new List<ReturnItemDto> {
+                new(_prodHaoHaoId, 1m, 5000m, OrderDetailId: order.Items[0].Id, BatchId: soldStocks[0].Id),
+                new(_prodHaoHaoId, 2m, 5000m, OrderDetailId: order.Items[0].Id, BatchId: soldStocks[1].Id)
+            }, new List<OrderItemCreateDto>(), "CASH"));
+
+        Assert.Equal(1m, soldStocks[0].QuantityOnHand);
+        Assert.Equal(secondStockAfterSale + 2m, soldStocks[1].QuantityOnHand);
+    }
+
+    [Fact]
+    public async Task ProcessReturnExchange_RejectsQuantityAboveSelectedSoldLot()
+    {
+        _tenantContext.SetRole("STORE_OWNER");
+        var soldStocks = _orderRepo.BranchStocks.Where(s => s.BranchId == _branchId && s.ProductId == _prodHaoHaoId).OrderBy(s => s.ExpiryDate).ToList();
+        soldStocks[0].QuantityOnHand = 1m;
+        var order = await _orderService.CreateOrderAsync(new OrderCreateRequest(
+            _branchId, _customerId, "CASH", new List<OrderItemCreateDto> { new(_prodHaoHaoId, 3m, 5000m) }, CashTendered: 15000m));
+
+        var error = await Assert.ThrowsAsync<BusinessException>(() => _orderService.ProcessReturnExchangeAsync(order.Id,
+            new ReturnExchangeRequest(new List<ReturnItemDto> {
+                new(_prodHaoHaoId, 2m, 5000m, OrderDetailId: order.Items[0].Id, BatchId: soldStocks[0].Id)
+            }, new List<OrderItemCreateDto>(), "CASH")));
+        Assert.Equal("RETURN_BATCH_QUANTITY", error.ErrorCode);
+        Assert.Equal(0m, soldStocks[0].QuantityOnHand);
+    }
+
+    [Fact]
+    public async Task ProcessReturnExchange_RejectsBranchLotNotSoldOnOrder()
+    {
+        _tenantContext.SetRole("STORE_OWNER");
+        var soldStocks = _orderRepo.BranchStocks.Where(s => s.BranchId == _branchId && s.ProductId == _prodHaoHaoId).OrderBy(s => s.ExpiryDate).ToList();
+        var order = await CreateSampleCompletedOrderAsync(haoHaoQty: 1m);
+        var unrelatedStockBefore = soldStocks[1].QuantityOnHand;
+
+        var error = await Assert.ThrowsAsync<BusinessException>(() => _orderService.ProcessReturnExchangeAsync(order.Id,
+            new ReturnExchangeRequest(new List<ReturnItemDto> {
+                new(_prodHaoHaoId, 1m, 5000m, OrderDetailId: order.Items[0].Id, BatchId: soldStocks[1].Id)
+            }, new List<OrderItemCreateDto>(), "CASH")));
+        Assert.Equal("RETURN_BATCH_QUANTITY", error.ErrorCode);
+        Assert.Equal(unrelatedStockBefore, soldStocks[1].QuantityOnHand);
+    }
+
+    [Fact]
+    public async Task ProcessReturnExchange_ReturnedProductNotInOrder_ThrowsInvalidOperationException()
+    {
+        var originalOrder = await CreateSampleCompletedOrderAsync();
+        var req = new ReturnExchangeRequest(
+            ReturnedItems: new List<ReturnItemDto> { new(_prodCocaId, 1m, 10000m) },
+            NewItems: new List<OrderItemCreateDto>(),
+            SettlementMethod: "CASH"
+        );
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            _orderService.ProcessReturnExchangeAsync(originalOrder.Id, req));
+    }
+
+    [Theory]
+    [InlineData("Broken", "CASH")]
+    [InlineData("Restock", "")]
+    [InlineData("Restock", "CRYPTO")]
+    public async Task ProcessReturnExchange_InvalidConditionOrSettlementMethod_ThrowsInvalidOperationException(string condition, string settlementMethod)
+    {
+        var originalOrder = await CreateSampleCompletedOrderAsync();
+        var req = new ReturnExchangeRequest(
+            ReturnedItems: new List<ReturnItemDto> { new(_prodHaoHaoId, 1m, 5000m, Condition: condition) },
+            NewItems: new List<OrderItemCreateDto>(),
+            SettlementMethod: settlementMethod
+        );
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            _orderService.ProcessReturnExchangeAsync(originalOrder.Id, req));
+    }
+
+    [Fact]
+    public async Task ProcessReturnExchange_NoteOver500OrOtherReasonWithoutNote_ThrowsInvalidOperationException()
+    {
+        var originalOrder = await CreateSampleCompletedOrderAsync();
+
+        var tooLongNoteReq = new ReturnExchangeRequest(
+            ReturnedItems: new List<ReturnItemDto> { new(_prodHaoHaoId, 1m, 5000m) },
+            NewItems: new List<OrderItemCreateDto>(),
+            SettlementMethod: "CASH",
+            Reason: "DEFECTIVE",
+            Note: new string('a', 501)
+        );
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            _orderService.ProcessReturnExchangeAsync(originalOrder.Id, tooLongNoteReq));
+
+        var otherWithoutNoteReq = new ReturnExchangeRequest(
+            ReturnedItems: new List<ReturnItemDto> { new(_prodHaoHaoId, 1m, 5000m) },
+            NewItems: new List<OrderItemCreateDto>(),
+            SettlementMethod: "CASH",
+            Reason: "OTHER",
+            Note: "   "
+        );
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            _orderService.ProcessReturnExchangeAsync(originalOrder.Id, otherWithoutNoteReq));
+    }
+
+    [Fact]
+    public async Task ProcessReturnExchange_NewItemInvalidQtyOrNegativePrice_ThrowsInvalidOperationException()
+    {
+        var originalOrder = await CreateSampleCompletedOrderAsync();
+
+        var zeroQtyReq = new ReturnExchangeRequest(
+            ReturnedItems: new List<ReturnItemDto> { new(_prodHaoHaoId, 1m, 5000m) },
+            NewItems: new List<OrderItemCreateDto> { new(_prodCocaId, 0m, 10000m) },
+            SettlementMethod: "CASH"
+        );
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            _orderService.ProcessReturnExchangeAsync(originalOrder.Id, zeroQtyReq));
+
+        var negativePriceReq = new ReturnExchangeRequest(
+            ReturnedItems: new List<ReturnItemDto> { new(_prodHaoHaoId, 1m, 5000m) },
+            NewItems: new List<OrderItemCreateDto> { new(_prodCocaId, 1m, -1000m) },
+            SettlementMethod: "CASH"
+        );
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            _orderService.ProcessReturnExchangeAsync(originalOrder.Id, negativePriceReq));
+    }
+
+    [Fact]
+    public async Task ProcessReturnExchange_DebtOrReduceDebtWithoutCustomer_ThrowsInvalidOperationException()
+    {
+        var originalOrder = await _orderService.CreateOrderAsync(new OrderCreateRequest(
+            BranchId: _branchId,
+            CustomerId: null,
+            PaymentMethod: "CASH",
+            CashTendered: 10000m,
+            Items: new List<OrderItemCreateDto> { new(_prodHaoHaoId, 2m, 5000m) }
+        ));
+
+        var debtBuyReq = new ReturnExchangeRequest(
+            ReturnedItems: new List<ReturnItemDto> { new(_prodHaoHaoId, 1m, 5000m) },
+            NewItems: new List<OrderItemCreateDto> { new(_prodCocaId, 1m, 10000m) },
+            SettlementMethod: "DEBT"
+        );
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            _orderService.ProcessReturnExchangeAsync(originalOrder.Id, debtBuyReq));
+
+        var reduceDebtReq = new ReturnExchangeRequest(
+            ReturnedItems: new List<ReturnItemDto> { new(_prodHaoHaoId, 1m, 5000m) },
+            NewItems: new List<OrderItemCreateDto>(),
+            SettlementMethod: "REDUCE_DEBT"
+        );
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            _orderService.ProcessReturnExchangeAsync(originalOrder.Id, reduceDebtReq));
+    }
+
+    [Fact]
+    public async Task ProcessReturnExchange_InsufficientDrawerCash_ThrowsInvalidOperationExceptionWithoutMutatingStock()
+    {
+        var originalOrder = await CreateSampleCompletedOrderAsync(haoHaoQty: 2m);
+        var stockBefore = _orderRepo.BranchStocks.Where(s => s.BranchId == _branchId && s.ProductId == _prodHaoHaoId).Sum(s => s.QuantityOnHand);
+
+        var shiftId = Guid.NewGuid();
+        var mockShiftRepo = new Moq.Mock<IShiftRepository>();
+        mockShiftRepo.Setup(r => r.GetActiveShiftAsync(_branchId, Moq.It.IsAny<Guid?>(), Moq.It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ShiftZReport
+            {
+                Id = shiftId,
+                BranchId = _branchId,
+                Status = ShiftState.Open,
+                ExpectedCash = 2000m
+            });
+
+        var mockTenant = new Moq.Mock<ITenantContext>();
+        mockTenant.Setup(t => t.CurrentTenantId).Returns("tenant-01");
+        mockTenant.Setup(t => t.CurrentRole).Returns("STAFF");
+        mockTenant.Setup(t => t.CurrentBranchId).Returns(_branchId);
+
+        var cashierOrderService = new OrderService(
+            _orderRepo,
+            _uow,
+            _printService,
+            null,
+            new OrderCreateRequestValidator(),
+            mockShiftRepo.Object,
+            null,
+            mockTenant.Object);
+
+        var refundReq = new ReturnExchangeRequest(
+            ReturnedItems: new List<ReturnItemDto> { new(_prodHaoHaoId, 1m, 5000m) },
+            NewItems: new List<OrderItemCreateDto>(),
+            SettlementMethod: "CASH",
+            Reason: "DEFECTIVE"
+        );
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            cashierOrderService.ProcessReturnExchangeAsync(originalOrder.Id, refundReq));
+
+        var stockAfter = _orderRepo.BranchStocks.Where(s => s.BranchId == _branchId && s.ProductId == _prodHaoHaoId).Sum(s => s.QuantityOnHand);
+        Assert.Equal(stockBefore, stockAfter);
+    }
+
+    [Fact]
+    public async Task ProcessReturnExchange_PreOrderCompleted_BlocksRefundUnlessDefectiveReason()
+    {
+        _tenantContext.SetRole("STORE_OWNER");
+        var originalOrder = await CreateSampleCompletedOrderAsync(haoHaoQty: 2m);
+        var domainOrder = _orderRepo.Orders.First(o => o.Id == originalOrder.Id);
+        domainOrder.OrderCode = "PO2611120001";
+
+        var changeMindRefundReq = new ReturnExchangeRequest(
+            ReturnedItems: new List<ReturnItemDto> { new(_prodHaoHaoId, 1m, 5000m) },
+            NewItems: new List<OrderItemCreateDto>(),
+            SettlementMethod: "CASH",
+            Reason: "CHANGE_MIND"
+        );
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            _orderService.ProcessReturnExchangeAsync(originalOrder.Id, changeMindRefundReq));
+
+        // Ngoại lệ DEFECTIVE được phép hoàn tiền
+        var defectiveRefundRes = await _orderService.ProcessReturnExchangeAsync(originalOrder.Id, new ReturnExchangeRequest(
+            ReturnedItems: new List<ReturnItemDto> { new(_prodHaoHaoId, 1m, 5000m) },
+            NewItems: new List<OrderItemCreateDto>(),
+            SettlementMethod: "CASH",
+            Reason: "DEFECTIVE"
+        ));
+        Assert.Equal(5000m, defectiveRefundRes.ChangeAmount);
+    }
+
+    [Fact]
+    public async Task CreatePreOrder_EmptyOrGiftOnlyItems_ThrowsValidationException()
+    {
+        var emptyReq = new PreOrderCreateRequest(
+            BranchId: _branchId,
+            CustomerId: _customerId,
+            Items: new List<OrderItemCreateDto>(),
+            DepositAmount: 0m,
+            ExpectedPickupDate: DateTime.UtcNow.AddDays(1)
+        );
+        await Assert.ThrowsAsync<ValidationException>(() => _orderService.CreatePreOrderAsync(emptyReq));
+
+        var giftOnlyReq = new PreOrderCreateRequest(
+            BranchId: _branchId,
+            CustomerId: _customerId,
+            Items: new List<OrderItemCreateDto> { new(_prodCocaId, 1m, 0m, IsGift: true) },
+            DepositAmount: 0m,
+            ExpectedPickupDate: DateTime.UtcNow.AddDays(1)
+        );
+        await Assert.ThrowsAsync<ValidationException>(() => _orderService.CreatePreOrderAsync(giftOnlyReq));
+    }
+
+    [Fact]
+    public async Task CreatePreOrder_EmptyOrUnknownOrWalkInCustomer_ThrowsInvalidOperationException()
+    {
+        var baseItems = new List<OrderItemCreateDto> { new(_prodHaoHaoId, 2m, 5000m) };
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => _orderService.CreatePreOrderAsync(
+            new PreOrderCreateRequest(_branchId, Guid.Empty, baseItems, 1000m, DateTime.UtcNow.AddDays(1))));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => _orderService.CreatePreOrderAsync(
+            new PreOrderCreateRequest(_branchId, Guid.NewGuid(), baseItems, 1000m, DateTime.UtcNow.AddDays(1))));
+
+        var walkInId = Guid.NewGuid();
+        _orderRepo.Customers.Add(new Customer
+        {
+            Id = walkInId,
+            TenantId = "tenant-01",
+            CustomerCode = "KHACHLE",
+            Name = "Khách lẻ"
+        });
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => _orderService.CreatePreOrderAsync(
+            new PreOrderCreateRequest(_branchId, walkInId, baseItems, 1000m, DateTime.UtcNow.AddDays(1))));
+    }
+
+    [Fact]
+    public async Task CreatePreOrder_BranchOrProductNotFound_ThrowsInvalidOperationException()
+    {
+        var baseItems = new List<OrderItemCreateDto> { new(_prodHaoHaoId, 2m, 5000m) };
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => _orderService.CreatePreOrderAsync(
+            new PreOrderCreateRequest(Guid.Empty, _customerId, baseItems, 1000m, DateTime.UtcNow.AddDays(1))));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => _orderService.CreatePreOrderAsync(
+            new PreOrderCreateRequest(Guid.NewGuid(), _customerId, baseItems, 1000m, DateTime.UtcNow.AddDays(1))));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => _orderService.CreatePreOrderAsync(
+            new PreOrderCreateRequest(_branchId, _customerId, new List<OrderItemCreateDto> { new(Guid.NewGuid(), 1m, 5000m) }, 1000m, DateTime.UtcNow.AddDays(1))));
+    }
+
+    [Fact]
+    public async Task CreatePreOrder_PastOrDefaultPickupDate_ThrowsInvalidOperationException()
+    {
+        var baseItems = new List<OrderItemCreateDto> { new(_prodHaoHaoId, 2m, 5000m) };
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => _orderService.CreatePreOrderAsync(
+            new PreOrderCreateRequest(_branchId, _customerId, baseItems, 1000m, default)));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => _orderService.CreatePreOrderAsync(
+            new PreOrderCreateRequest(_branchId, _customerId, baseItems, 1000m, DateTime.UtcNow.AddHours(-2))));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("DEBT")]
+    [InlineData("CRYPTO")]
+    public async Task CreatePreOrder_InvalidPaymentMethod_ThrowsInvalidOperationException(string paymentMethod)
+    {
+        var req = new PreOrderCreateRequest(
+            BranchId: _branchId,
+            CustomerId: _customerId,
+            Items: new List<OrderItemCreateDto> { new(_prodHaoHaoId, 2m, 5000m) },
+            DepositAmount: 2000m,
+            ExpectedPickupDate: DateTime.UtcNow.AddDays(1),
+            PaymentMethod: paymentMethod
+        );
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => _orderService.CreatePreOrderAsync(req));
+    }
+
+    [Fact]
+    public async Task CreatePreOrder_NoteOver500OrNegativeDiscount_ThrowsInvalidOperationException()
+    {
+        var baseItems = new List<OrderItemCreateDto> { new(_prodHaoHaoId, 2m, 5000m) };
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => _orderService.CreatePreOrderAsync(
+            new PreOrderCreateRequest(_branchId, _customerId, baseItems, 1000m, DateTime.UtcNow.AddDays(1), Note: new string('x', 501))));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => _orderService.CreatePreOrderAsync(
+            new PreOrderCreateRequest(_branchId, _customerId, baseItems, 1000m, DateTime.UtcNow.AddDays(1), DiscountAmount: -500m)));
+    }
+
+    [Fact]
+    public async Task CreatePreOrder_InvalidItemQtyOrNegativePriceOrConversionRate_ThrowsInvalidOperationException()
+    {
+        await Assert.ThrowsAsync<InvalidOperationException>(() => _orderService.CreatePreOrderAsync(
+            new PreOrderCreateRequest(_branchId, _customerId, new List<OrderItemCreateDto> { new(_prodHaoHaoId, 0m, 5000m) }, 0m, DateTime.UtcNow.AddDays(1))));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => _orderService.CreatePreOrderAsync(
+            new PreOrderCreateRequest(_branchId, _customerId, new List<OrderItemCreateDto> { new(_prodHaoHaoId, -2m, 5000m) }, 0m, DateTime.UtcNow.AddDays(1))));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => _orderService.CreatePreOrderAsync(
+            new PreOrderCreateRequest(_branchId, _customerId, new List<OrderItemCreateDto> { new(_prodHaoHaoId, 2m, -5000m) }, 0m, DateTime.UtcNow.AddDays(1))));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => _orderService.CreatePreOrderAsync(
+            new PreOrderCreateRequest(_branchId, _customerId, new List<OrderItemCreateDto> { new(_prodHaoHaoId, 2m, 5000m, ConversionRate: -1m) }, 1000m, DateTime.UtcNow.AddDays(1))));
+    }
+
+    [Fact]
+    public async Task CreatePreOrder_DepositNegativeOrExceedsFinalAmount_ThrowsInvalidOperationException()
+    {
+        var baseItems = new List<OrderItemCreateDto> { new(_prodHaoHaoId, 4m, 5000m) };
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => _orderService.CreatePreOrderAsync(
+            new PreOrderCreateRequest(_branchId, _customerId, baseItems, -1000m, DateTime.UtcNow.AddDays(1))));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => _orderService.CreatePreOrderAsync(
+            new PreOrderCreateRequest(_branchId, _customerId, baseItems, 25000m, DateTime.UtcNow.AddDays(1))));
+    }
+
+    [Fact]
+    public async Task CreatePreOrder_Full100PercentDeposit_SetsPaymentStatusPaid()
+    {
+        var req = new PreOrderCreateRequest(
+            BranchId: _branchId,
+            CustomerId: _customerId,
+            Items: new List<OrderItemCreateDto> { new(_prodHaoHaoId, 4m, 5000m) },
+            DepositAmount: 20000m,
+            ExpectedPickupDate: DateTime.UtcNow.AddDays(1),
+            PaymentMethod: "VIETQR"
+        );
+
+        var res = await _orderService.CreatePreOrderAsync(req);
+
+        Assert.Equal("PendingPickup", res.Status);
+        Assert.Equal("PAID", res.PaymentStatus);
+        Assert.Equal(20000m, res.DepositAmount);
+    }
+
+    [Fact]
+    public async Task FulfillPreOrder_NotFoundOrInvalidStatus_ThrowsInvalidOperationException()
+    {
+        await Assert.ThrowsAsync<InvalidOperationException>(() => _orderService.FulfillPreOrderAsync(
+            Guid.NewGuid(),
+            new PreOrderFulfillRequest("CASH", 10000m)));
+
+        var preOrder = await _orderService.CreatePreOrderAsync(new PreOrderCreateRequest(
+            BranchId: _branchId,
+            CustomerId: _customerId,
+            Items: new List<OrderItemCreateDto> { new(_prodHaoHaoId, 2m, 5000m) },
+            DepositAmount: 2000m,
+            ExpectedPickupDate: DateTime.UtcNow.AddDays(1)
+        ));
+
+        await _orderService.FulfillPreOrderAsync(preOrder.Id, new PreOrderFulfillRequest("CASH", 8000m));
+
+        // Bàn giao lại đơn đã Completed -> phải chặn
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            _orderService.FulfillPreOrderAsync(preOrder.Id, new PreOrderFulfillRequest("CASH", 0m)));
+    }
+
+    [Fact]
+    public async Task FulfillPreOrder_InsufficientPaymentOrInvalidMethodOrNoteOver500_ThrowsInvalidOperationException()
+    {
+        var preOrder = await _orderService.CreatePreOrderAsync(new PreOrderCreateRequest(
+            BranchId: _branchId,
+            CustomerId: _customerId,
+            Items: new List<OrderItemCreateDto> { new(_prodHaoHaoId, 4m, 5000m) },
+            DepositAmount: 5000m,
+            ExpectedPickupDate: DateTime.UtcNow.AddDays(1)
+        ));
+
+        // Thiếu tiền (cần 15.000, chỉ đưa 10.000)
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            _orderService.FulfillPreOrderAsync(preOrder.Id, new PreOrderFulfillRequest("CASH", 10000m)));
+
+        // Phương thức không hợp lệ
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            _orderService.FulfillPreOrderAsync(preOrder.Id, new PreOrderFulfillRequest("DEBT", 15000m)));
+
+        // Note vượt 500 ký tự
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            _orderService.FulfillPreOrderAsync(preOrder.Id, new PreOrderFulfillRequest("CASH", 15000m, Note: new string('n', 501))));
+    }
+
+    [Fact]
+    public async Task FulfillPreOrder_WalkInCustomerOrder_DoesNotAwardLoyaltyPoints()
+    {
+        var walkInId = Guid.NewGuid();
+        var walkIn = new Customer
+        {
+            Id = walkInId,
+            TenantId = "tenant-01",
+            CustomerCode = "KHACHLE",
+            Name = "Khách lẻ",
+            RewardPoints = 0
+        };
+        _orderRepo.Customers.Add(walkIn);
+
+        var legacyPreOrder = new Order
+        {
+            Id = Guid.NewGuid(),
+            TenantId = "tenant-01",
+            BranchId = _branchId,
+            CustomerId = walkInId,
+            OrderCode = "PO2611129999",
+            TotalAmount = 50000m,
+            FinalAmount = 50000m,
+            DepositAmount = 10000m,
+            PaymentMethod = "CASH",
+            PaymentStatus = "PARTIALLY_PAID",
+            Status = "PendingPickup",
+            OrderDate = DateTime.UtcNow
+        };
+        _orderRepo.Orders.Add(legacyPreOrder);
+
+        var res = await _orderService.FulfillPreOrderAsync(legacyPreOrder.Id, new PreOrderFulfillRequest("CASH", 40000m));
+
+        Assert.Equal("Completed", res.Status);
+        Assert.Equal(0, walkIn.RewardPoints);
+    }
+
+    [Fact]
+    public async Task PrintOrderInvoice_And_GetOrderReceiptEscPosBytes_ShouldWork()
+    {
+        // 1. Not found
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            _orderService.PrintOrderInvoiceAsync(Guid.NewGuid()));
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            _orderService.GetOrderReceiptEscPosBytesAsync(Guid.NewGuid()));
+
+        // 2. Found
+        var order = new Order
+        {
+            Id = Guid.NewGuid(),
+            TenantId = "tenant-01",
+            BranchId = _branchId,
+            OrderCode = "HDPRINT01",
+            FinalAmount = 100000m,
+            PaymentMethod = "CASH",
+            DepositAmount = 100000m,
+            Status = "Completed",
+            OrderDate = DateTime.UtcNow
+        };
+        _orderRepo.Orders.Add(order);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => _orderService.PrintOrderInvoiceAsync(Guid.NewGuid()));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => _orderService.GetOrderReceiptEscPosBytesAsync(Guid.NewGuid()));
+
+        var printResult = await _orderService.PrintOrderInvoiceAsync(order.Id, new PrintOrderRequest(PrinterName: "__NON_EXISTENT_TEST_PRINTER__"));
+        // PrintOrderInvoice returns false when the target printer does not exist
+        Assert.False(printResult);
+
+        var bytes = await _orderService.GetOrderReceiptEscPosBytesAsync(order.Id);
+        Assert.NotNull(bytes);
+        Assert.NotEmpty(bytes);
+    }
+
+    [Fact]
+    public async Task GetOrdersAsync_PagedAndFiltered_ShouldReturnOrders()
+    {
+        var order = new Order
+        {
+            Id = Guid.NewGuid(),
+            TenantId = "tenant-01",
+            BranchId = _branchId,
+            OrderCode = "HDGET01",
+            FinalAmount = 50000m,
+            Status = "Completed",
+            OrderDate = DateTime.UtcNow
+        };
+        _orderRepo.Orders.Add(order);
+
+        // Filter request
+        var (items, total) = await _orderService.GetOrdersAsync(new OrderFilterRequest { BranchId = _branchId });
+        Assert.True(total >= 1);
+        Assert.NotEmpty(items);
+
+        // Overload with parameters
+        var list = await _orderService.GetOrdersAsync(_branchId, null, null, null);
+        Assert.NotEmpty(list);
+    }
+
+    [Fact]
+    public async Task ConfirmOrderPaymentAsync_AllBranches()
+    {
+        // 1. Not found
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            _orderService.ConfirmOrderPaymentAsync(Guid.NewGuid()));
+
+        // 2. Cancelled order
+        var cancelledOrder = new Order
+        {
+            Id = Guid.NewGuid(),
+            TenantId = "tenant-01",
+            BranchId = _branchId,
+            OrderCode = "HDCANCEL01",
+            Status = "Cancelled"
+        };
+        _orderRepo.Orders.Add(cancelledOrder);
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            _orderService.ConfirmOrderPaymentAsync(cancelledOrder.Id));
+
+        // 3. Already completed & paid
+        var alreadyPaid = new Order
+        {
+            Id = Guid.NewGuid(),
+            TenantId = "tenant-01",
+            BranchId = _branchId,
+            OrderCode = "HDALREADYPAID",
+            Status = "Completed",
+            PaymentStatus = "PAID",
+            FinalAmount = 20000m
+        };
+        _orderRepo.Orders.Add(alreadyPaid);
+        var resAlready = await _orderService.ConfirmOrderPaymentAsync(alreadyPaid.Id);
+        Assert.Equal("Completed", resAlready.Status);
+
+        // 4. PendingPayment with Customer -> awards loyalty points
+        var customer = new Customer
+        {
+            Id = Guid.NewGuid(),
+            TenantId = "tenant-01",
+            CustomerCode = "KH-CONFIRM",
+            Name = "VIP Customer",
+            RewardPoints = 10,
+            TotalSpending = 100000m
+        };
+        _orderRepo.Customers.Add(customer);
+
+        var pendingOrder = new Order
+        {
+            Id = Guid.NewGuid(),
+            TenantId = "tenant-01",
+            BranchId = _branchId,
+            CustomerId = customer.Id,
+            OrderCode = "HDPENDINGPAY",
+            Status = "PendingPayment",
+            PaymentStatus = "UNPAID",
+            FinalAmount = 50000m,
+            OrderDate = DateTime.UtcNow
+        };
+        _orderRepo.Orders.Add(pendingOrder);
+
+        var confirmedRes = await _orderService.ConfirmOrderPaymentAsync(pendingOrder.Id);
+        Assert.Equal("Completed", confirmedRes.Status);
+        Assert.Equal("PAID", pendingOrder.PaymentStatus);
+        Assert.True(customer.RewardPoints > 10);
+    }
+
+    [Fact]
+    public async Task OwnerUnsettledSummary_And_DailySettlement_ShouldWork()
+    {
+        // 1. Caller not owner -> UnauthorizedAccessException
+        _tenantContext.SetRole("STAFF");
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+            _orderService.SettleOwnerDailyOrdersAsync(new SettleOwnerDailyRequest(_branchId)));
+
+        // 2. Caller is owner, but no unsettled orders -> InvalidOperationException
+        _tenantContext.SetRole("STORE_OWNER");
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            _orderService.SettleOwnerDailyOrdersAsync(new SettleOwnerDailyRequest(_branchId)));
+
+        // 3. Add unsettled cash & bank orders
+        var cashOrder = new Order
+        {
+            Id = Guid.NewGuid(),
+            TenantId = "tenant-01",
+            BranchId = _branchId,
+            OrderCode = "HDCASHUNSETTLED",
+            PaymentMethod = "CASH",
+            FinalAmount = 250000m,
+            Status = "Completed",
+            OrderDate = DateTime.UtcNow
+        };
+        var bankOrder = new Order
+        {
+            Id = Guid.NewGuid(),
+            TenantId = "tenant-01",
+            BranchId = _branchId,
+            OrderCode = "HDBANKUNSETTLED",
+            PaymentMethod = "VIETQR",
+            FinalAmount = 150000m,
+            Status = "Completed",
+            OrderDate = DateTime.UtcNow
+        };
+        _orderRepo.Orders.Add(cashOrder);
+        _orderRepo.Orders.Add(bankOrder);
+
+        // Get summary
+        var summary = await _orderService.GetOwnerUnsettledSummaryAsync(_branchId);
+        Assert.Equal(2, summary.UnsettledOrdersCount);
+        Assert.Equal(250000m, summary.CashRevenue);
+        Assert.Equal(150000m, summary.BankRevenue);
+        Assert.Equal(400000m, summary.TotalRevenue);
+
+        // Settle
+        var settleRes = await _orderService.SettleOwnerDailyOrdersAsync(new SettleOwnerDailyRequest(_branchId, "Chốt ca tối"));
+        Assert.NotNull(settleRes);
+        Assert.Equal(2, settleRes.SettledOrdersCount);
+        Assert.Contains("[CHỐT CUỐI NGÀY:", cashOrder.Note);
+        Assert.Contains("[CHỐT CUỐI NGÀY:", bankOrder.Note);
+    }
+
+    [Fact]
+    public async Task GetOrderByIdAsync_And_GetOrdersAsync_FilterOverloads_ShouldWork()
+    {
+        // 1. GetOrderByIdAsync null
+        var notFound = await _orderService.GetOrderByIdAsync(Guid.NewGuid());
+        Assert.Null(notFound);
+
+        // 2. GetOrderByIdAsync found with Cash payment
+        var ordId = Guid.NewGuid();
+        var order = new Order
+        {
+            Id = ordId,
+            TenantId = "tenant-01",
+            BranchId = _branchId,
+            OrderCode = "HDGETBYID01",
+            PaymentMethod = "CASH",
+            FinalAmount = 80_000m,
+            DepositAmount = 100_000m,
+            Status = "Completed",
+            OrderDate = DateTime.UtcNow,
+            Details = [
+                new OrderDetail
+                {
+                    Id = Guid.NewGuid(),
+                    OrderId = ordId,
+                    ProductId = Guid.NewGuid(),
+                    ProductName = "Coca Cola",
+                    Quantity = 2,
+                    UnitPrice = 40_000m,
+                    ActualPrice = 40_000m
+                }
+            ]
+        };
+        _orderRepo.Orders.Add(order);
+
+        var response = await _orderService.GetOrderByIdAsync(ordId);
+        Assert.NotNull(response);
+        Assert.Equal("HDGETBYID01", response.OrderCode);
+        Assert.Equal(100_000m, response.CashTendered);
+        Assert.Equal(20_000m, response.ChangeAmount);
+
+        // 3. GetOrdersAsync with OrderFilterRequest
+        var (items, count) = await _orderService.GetOrdersAsync(new OrderFilterRequest
+        {
+            BranchId = _branchId,
+            PageNumber = 1,
+            PageSize = 10
+        });
+        Assert.True(count >= 1);
+        Assert.Contains(items, i => i.Id == ordId);
+
+        // 4. GetOrdersAsync with simple parameter overload
+        var list = await _orderService.GetOrdersAsync(branchId: _branchId);
+        Assert.NotNull(list);
+        Assert.Contains(list, i => i.Id == ordId);
+    }
+
+    [Fact]
+    public async Task FulfillPreOrderAsync_Validation_And_EdgeCases()
+    {
+        var ordId = Guid.NewGuid();
+        var preOrder = new Order
+        {
+            Id = ordId,
+            TenantId = "tenant-01",
+            BranchId = _branchId,
+            OrderCode = "HDFULFILL01",
+            PaymentMethod = "CASH",
+            FinalAmount = 200_000m,
+            DepositAmount = 50_000m,
+            Status = "PendingPickup",
+            OrderDate = DateTime.UtcNow
+        };
+        _orderRepo.Orders.Add(preOrder);
+
+        // 1. Null request
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            _orderService.FulfillPreOrderAsync(ordId, null!));
+
+        // 2. Empty payment method
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            _orderService.FulfillPreOrderAsync(ordId, new PreOrderFulfillRequest("   ", 150_000m)));
+
+        // 3. Unsupported payment method
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            _orderService.FulfillPreOrderAsync(ordId, new PreOrderFulfillRequest("BITCOIN", 150_000m)));
+
+        // 4. Note > 500 chars
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            _orderService.FulfillPreOrderAsync(ordId, new PreOrderFulfillRequest("CASH", 150_000m, new string('A', 501))));
+
+        // 5. AmountPaid < 0
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            _orderService.FulfillPreOrderAsync(ordId, new PreOrderFulfillRequest("CASH", -10_000m)));
+
+        // 6. Order not found
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            _orderService.FulfillPreOrderAsync(Guid.NewGuid(), new PreOrderFulfillRequest("CASH", 200_000m)));
+
+        // 7. Order status not PendingPickup
+        preOrder.Status = "Completed";
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            _orderService.FulfillPreOrderAsync(ordId, new PreOrderFulfillRequest("CASH", 200_000m)));
+
+        // 8. AmountPaid < remaining (remaining is 150_000)
+        preOrder.Status = "PendingPickup";
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            _orderService.FulfillPreOrderAsync(ordId, new PreOrderFulfillRequest("CASH", 100_000m)));
+
+        // 9. Success fulfillment by Store Owner without shift
+        _tenantContext.SetRole("STORE_OWNER");
+        var fulfilled = await _orderService.FulfillPreOrderAsync(ordId, new PreOrderFulfillRequest(
+            PaymentMethod: "CASH",
+            AmountPaid: 150_000m,
+            Note: "Giao cho anh Nam"
+        ));
+
+        Assert.NotNull(fulfilled);
+        Assert.Equal("Completed", fulfilled.Status);
+        Assert.Equal("PAID", preOrder.PaymentStatus);
+        Assert.Equal(200_000m, preOrder.DepositAmount);
+        Assert.Contains("Giao cho anh Nam", preOrder.Note);
+    }
+
+    [Fact]
+    public async Task ConfirmOrderPaymentAsync_EdgeCases()
+    {
+        // 1. Not found -> InvalidOperationException
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            _orderService.ConfirmOrderPaymentAsync(Guid.NewGuid()));
+
+        // 2. Cancelled order -> InvalidOperationException
+        var cancelledId = Guid.NewGuid();
+        _orderRepo.Orders.Add(new Order
+        {
+            Id = cancelledId,
+            TenantId = "tenant-01",
+            BranchId = _branchId,
+            OrderCode = "HDCANCELLED01",
+            Status = "Cancelled",
+            FinalAmount = 50_000m
+        });
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            _orderService.ConfirmOrderPaymentAsync(cancelledId));
+
+        // 3. Already Completed & PAID -> idempotent return
+        var paidId = Guid.NewGuid();
+        _orderRepo.Orders.Add(new Order
+        {
+            Id = paidId,
+            TenantId = "tenant-01",
+            BranchId = _branchId,
+            OrderCode = "HDALREADYPAID01",
+            Status = "Completed",
+            PaymentStatus = "PAID",
+            FinalAmount = 120_000m
+        });
+        var idempotentRes = await _orderService.ConfirmOrderPaymentAsync(paidId);
+        Assert.Equal("Completed", idempotentRes.Status);
+    }
+
+    [Fact]
+    public async Task FulfillPreOrderAsync_CashAndShift_AndLoyaltyPoints_ShouldWork()
+    {
+        var mockCashbook = new Mock<ICashbookService>();
+        var mockShiftRepo = new Mock<IShiftRepository>();
+        var mockShiftService = new Mock<IShiftService>();
+        var mockPromotionRepo = new Mock<IPromotionRepository>();
+
+        var safeAccount = new FinanceAccount { Id = Guid.NewGuid(), AccountName = "Ket Sat", AccountType = FinanceAccountType.Safe };
+        mockCashbook.Setup(c => c.GetOrCreateSafeAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(safeAccount);
+
+        var activeShift = new ShiftZReport
+        {
+            Id = Guid.NewGuid(),
+            TenantId = "tenant-01",
+            BranchId = _branchId,
+            Status = ShiftState.Open,
+            ExpectedCash = 100_000m,
+            TotalCashIn = 0m,
+            TotalBankRevenue = 0m
+        };
+        mockShiftRepo.Setup(r => r.GetActiveShiftAsync(_branchId, null, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(activeShift);
+
+        mockPromotionRepo.Setup(p => p.GetLoyaltySettingAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new LoyaltySetting
+            {
+                IsEnabled = true,
+                EarningRateAmount = 10_000m,
+                EarningPoints = 2
+            });
+
+        // 1. Owner fulfills pre-order with CASH
+        var ownerContext = new FakeTenantContext();
+        ownerContext.SetRole("STORE_OWNER");
+        var serviceOwner = new OrderService(
+            _orderRepo, _uow, _printService,
+            cashbookService: mockCashbook.Object,
+            shiftRepository: mockShiftRepo.Object,
+            promotionRepository: mockPromotionRepo.Object,
+            tenantContext: ownerContext,
+            stocktakeRepository: CreateStocktakeRepository()
+        );
+
+        var preOrderId1 = Guid.NewGuid();
+        var preOrder1 = new Order
+        {
+            Id = preOrderId1,
+            TenantId = "tenant-01",
+            BranchId = _branchId,
+            CustomerId = _customerId,
+            OrderCode = "DH_PRE_01",
+            Status = "PendingPickup",
+            TotalAmount = 200_000m,
+            DepositAmount = 50_000m,
+            FinalAmount = 200_000m,
+            Details = new List<OrderDetail>
+            {
+                new OrderDetail { ProductId = _prodHaoHaoId, Qty = 10, UnitPrice = 20_000m }
+            }
+        };
+        _orderRepo.Orders.Add(preOrder1);
+
+        var fulfillReqOwner = new PreOrderFulfillRequest(
+            PaymentMethod: "CASH",
+            AmountPaid: 150_000m,
+            Note: "Giao tại quầy"
+        );
+
+        var resOwner = await serviceOwner.FulfillPreOrderAsync(preOrderId1, fulfillReqOwner);
+        Assert.NotNull(resOwner);
+        Assert.Equal("Completed", resOwner.Status);
+        mockCashbook.Verify(c => c.ReceiveCashAsync(
+            safeAccount.Id,
+            FinanceAccountType.Safe,
+            150_000m,
+            "PREORDER_PICKUP",
+            preOrderId1,
+            "DH_PRE_01",
+            It.IsAny<string>(),
+            It.IsAny<CancellationToken>()
+        ), Times.Once);
+
+        // 2. Staff fulfills pre-order with CASH (records shift movement)
+        var staffContext = new FakeTenantContext();
+        staffContext.SetRole("STAFF");
+        var serviceStaff = new OrderService(
+            _orderRepo, _uow, _printService,
+            cashbookService: mockCashbook.Object,
+            shiftRepository: mockShiftRepo.Object,
+            promotionRepository: mockPromotionRepo.Object,
+            tenantContext: staffContext,
+            stocktakeRepository: CreateStocktakeRepository()
+        );
+
+        var preOrderId2 = Guid.NewGuid();
+        var preOrder2 = new Order
+        {
+            Id = preOrderId2,
+            TenantId = "tenant-01",
+            BranchId = _branchId,
+            CustomerId = _customerId,
+            OrderCode = "DH_PRE_02",
+            Status = "PendingPickup",
+            TotalAmount = 100_000m,
+            DepositAmount = 20_000m,
+            FinalAmount = 100_000m,
+            Details = new List<OrderDetail>
+            {
+                new OrderDetail { ProductId = _prodHaoHaoId, Qty = 5, UnitPrice = 20_000m }
+            }
+        };
+        _orderRepo.Orders.Add(preOrder2);
+
+        var fulfillReqStaff = new PreOrderFulfillRequest(
+            PaymentMethod: "CASH",
+            AmountPaid: 80_000m,
+            Note: "Giao tận tay"
+        );
+
+        var resStaff = await serviceStaff.FulfillPreOrderAsync(preOrderId2, fulfillReqStaff);
+        Assert.NotNull(resStaff);
+        Assert.Equal(80_000m, activeShift.TotalCashIn);
+        Assert.Equal(180_000m, activeShift.ExpectedCash);
+        mockShiftRepo.Verify(r => r.AddCashMovementAsync(It.IsAny<ShiftCashMovement>(), It.IsAny<CancellationToken>()), Times.Once);
+
+        // 3. Staff fulfills with BANK -> updates TotalBankRevenue
+        var preOrderId3 = Guid.NewGuid();
+        var preOrder3 = new Order
+        {
+            Id = preOrderId3,
+            TenantId = "tenant-01",
+            BranchId = _branchId,
+            CustomerId = _customerId,
+            OrderCode = "DH_PRE_03",
+            Status = "PendingPickup",
+            TotalAmount = 100_000m,
+            DepositAmount = 20_000m,
+            FinalAmount = 100_000m,
+            Details = new List<OrderDetail>
+            {
+                new OrderDetail { ProductId = _prodHaoHaoId, Qty = 5, UnitPrice = 20_000m }
+            }
+        };
+        _orderRepo.Orders.Add(preOrder3);
+
+        var fulfillReqBank = new PreOrderFulfillRequest(
+            PaymentMethod: "BANK",
+            AmountPaid: 80_000m,
+            Note: "Chuyển khoản VietQR"
+        );
+
+        var resBank = await serviceStaff.FulfillPreOrderAsync(preOrderId3, fulfillReqBank);
+        Assert.NotNull(resBank);
+        Assert.Equal(80_000m, activeShift.TotalBankRevenue);
+    }
+
+    [Fact]
+    public async Task ProcessReturnExchangeAsync_Refund_OwnerSafeAndStaffShift_ShouldWork()
+    {
+        var mockCashbook = new Mock<ICashbookService>();
+        var mockShiftRepo = new Mock<IShiftRepository>();
+
+        var safeAccount = new FinanceAccount { Id = Guid.NewGuid(), AccountName = "Ket Sat", AccountType = FinanceAccountType.Safe };
+        mockCashbook.Setup(c => c.GetOrCreateSafeAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(safeAccount);
+
+        var openShift = new ShiftZReport
+        {
+            Id = Guid.NewGuid(),
+            TenantId = "tenant-01",
+            BranchId = _branchId,
+            Status = ShiftState.Open,
+            ExpectedCash = 500_000m,
+            TotalCashOut = 0m
+        };
+        mockShiftRepo.Setup(r => r.GetActiveShiftAsync(_branchId, null, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(openShift);
+
+        // 1. Owner refund
+        var ownerContext = new FakeTenantContext();
+        ownerContext.SetRole("STORE_OWNER");
+        var serviceOwner = new OrderService(
+            _orderRepo, _uow, _printService,
+            cashbookService: mockCashbook.Object,
+            shiftRepository: mockShiftRepo.Object,
+            tenantContext: ownerContext,
+            stocktakeRepository: CreateStocktakeRepository()
+        );
+
+        var haoHaoStock = _orderRepo.BranchStocks.First(s => s.BranchId == _branchId && s.ProductId == _prodHaoHaoId);
+        var origOrderId1 = Guid.NewGuid();
+        var origOrder1 = new Order
+        {
+            Id = origOrderId1,
+            TenantId = "tenant-01",
+            BranchId = _branchId,
+            CustomerId = _customerId,
+            OrderCode = "HD_ORIG_01",
+            Status = "Completed",
+            TotalAmount = 100_000m,
+            FinalAmount = 100_000m,
+            Details = new List<OrderDetail>
+            {
+                new OrderDetail
+                {
+                    ProductId = _prodHaoHaoId,
+                    Qty = 5,
+                    UnitPrice = 20_000m,
+                    ActualPrice = 20_000m,
+                    StockAllocationsJson = System.Text.Json.JsonSerializer.Serialize(new[] { new OrderStockAllocationDto(haoHaoStock.Id, haoHaoStock.BatchCode, 5m) })
+                }
+            }
+        };
+        _orderRepo.Orders.Add(origOrder1);
+
+        var returnReq1 = new ReturnExchangeRequest(
+            ReturnedItems: new List<ReturnItemDto>
+            {
+                new ReturnItemDto(_prodHaoHaoId, 2, 20_000m, "Damaged")
+            },
+            NewItems: new List<OrderItemCreateDto>(),
+            SettlementMethod: "CASH",
+            Reason: "Khách đổi ý"
+        );
+
+        var resReturnOwner = await serviceOwner.ProcessReturnExchangeAsync(origOrderId1, returnReq1);
+        Assert.NotNull(resReturnOwner);
+        mockCashbook.Verify(c => c.DisburseCashAsync(
+            safeAccount.Id,
+            FinanceAccountType.Safe,
+            40_000m,
+            "RETURN_REFUND",
+            origOrderId1,
+            "HD_ORIG_01",
+            It.IsAny<string>(),
+            It.IsAny<CancellationToken>()
+        ), Times.Once);
+
+        // 2. Staff refund (records ShiftCashMovement)
+        var staffContext = new FakeTenantContext();
+        staffContext.SetRole("STAFF");
+        var serviceStaff = new OrderService(
+            _orderRepo, _uow, _printService,
+            cashbookService: mockCashbook.Object,
+            shiftRepository: mockShiftRepo.Object,
+            tenantContext: staffContext,
+            stocktakeRepository: CreateStocktakeRepository()
+        );
+
+        var origOrderId2 = Guid.NewGuid();
+        var origOrder2 = new Order
+        {
+            Id = origOrderId2,
+            TenantId = "tenant-01",
+            BranchId = _branchId,
+            CustomerId = _customerId,
+            OrderCode = "HD_ORIG_02",
+            Status = "Completed",
+            TotalAmount = 60_000m,
+            FinalAmount = 60_000m,
+            Details = new List<OrderDetail>
+            {
+                new OrderDetail
+                {
+                    ProductId = _prodHaoHaoId,
+                    Qty = 3,
+                    UnitPrice = 20_000m,
+                    ActualPrice = 20_000m,
+                    StockAllocationsJson = System.Text.Json.JsonSerializer.Serialize(new[] { new OrderStockAllocationDto(haoHaoStock.Id, haoHaoStock.BatchCode, 3m) })
+                }
+            }
+        };
+        _orderRepo.Orders.Add(origOrder2);
+
+        var returnReq2 = new ReturnExchangeRequest(
+            ReturnedItems: new List<ReturnItemDto>
+            {
+                new ReturnItemDto(_prodHaoHaoId, 1, 20_000m, "Damaged")
+            },
+            NewItems: new List<OrderItemCreateDto>(),
+            SettlementMethod: "CASH",
+            Reason: "Khách trả 1 gói"
+        );
+
+        var resReturnStaff = await serviceStaff.ProcessReturnExchangeAsync(origOrderId2, returnReq2);
+        Assert.NotNull(resReturnStaff);
+        Assert.Equal(20_000m, openShift.TotalCashOut);
+        Assert.Equal(480_000m, openShift.ExpectedCash);
+    }
+
+    [Fact]
+    public async Task SettleOwnerDailyOrdersAsync_ValidOrders_SettlesCashAndBankCorrectly()
+    {
+        var mockCashbook = new Mock<ICashbookService>();
+        var safeAcc = new FinanceAccount { Id = Guid.NewGuid(), AccountName = "Ket Sat", AccountType = FinanceAccountType.Safe };
+        var bankAcc = new FinanceAccount { Id = Guid.NewGuid(), AccountName = "Tai Khoan Bank", AccountType = FinanceAccountType.Bank };
+
+        mockCashbook.Setup(c => c.GetOrCreateSafeAsync(_branchId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(safeAcc);
+        mockCashbook.Setup(c => c.GetOrCreateBankAccountAsync(_branchId, null, null, null, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(bankAcc);
+
+        // 1. Non-owner caller -> throws UnauthorizedAccessException
+        var staffContext = new FakeTenantContext();
+        staffContext.SetRole("STAFF");
+        var serviceStaff = new OrderService(_orderRepo, _uow, _printService, cashbookService: mockCashbook.Object, tenantContext: staffContext);
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+            serviceStaff.SettleOwnerDailyOrdersAsync(new SettleOwnerDailyRequest(_branchId)));
+
+        // 2. Owner caller with no unsettled orders -> throws InvalidOperationException
+        var ownerContext = new FakeTenantContext();
+        ownerContext.SetRole("STORE_OWNER");
+        var serviceOwner = new OrderService(_orderRepo, _uow, _printService, cashbookService: mockCashbook.Object, tenantContext: ownerContext);
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            serviceOwner.SettleOwnerDailyOrdersAsync(new SettleOwnerDailyRequest(Guid.NewGuid())));
+
+        // 3. Unsettled cash + bank orders -> processes settlement
+        var cashOrder = new Order
+        {
+            Id = Guid.NewGuid(),
+            TenantId = "tenant-01",
+            BranchId = _branchId,
+            OrderCode = "HD_CASH_01",
+            Status = "Completed",
+            PaymentMethod = "CASH",
+            FinalAmount = 150_000m,
+            ShiftId = null
+        };
+        var bankOrder = new Order
+        {
+            Id = Guid.NewGuid(),
+            TenantId = "tenant-01",
+            BranchId = _branchId,
+            OrderCode = "HD_BANK_01",
+            Status = "Completed",
+            PaymentMethod = "VIETQR",
+            FinalAmount = 250_000m,
+            ShiftId = null
+        };
+        _orderRepo.Orders.Add(cashOrder);
+        _orderRepo.Orders.Add(bankOrder);
+
+        var settlementRes = await serviceOwner.SettleOwnerDailyOrdersAsync(new SettleOwnerDailyRequest(_branchId, "Chốt ca tối"));
+        Assert.NotNull(settlementRes);
+        Assert.Equal(150_000m, settlementRes.CashSettledAmount);
+        Assert.Equal(250_000m, settlementRes.BankSettledAmount);
+        Assert.Equal(400_000m, settlementRes.TotalSettledAmount);
+        Assert.Contains("[CHỐT CUỐI NGÀY:", cashOrder.Note);
+        Assert.Contains("[CHỐT CUỐI NGÀY:", bankOrder.Note);
+    }
+
+    [Fact]
+    public async Task ConfirmOrderPaymentAsync_ManualBankConfirm_CreditsBankCashbookOnce()
+    {
+        var mockCashbook = new Mock<ICashbookService>();
+        var bankAccountId = Guid.NewGuid();
+        var service = new OrderService(_orderRepo, _uow, _printService, cashbookService: mockCashbook.Object, tenantContext: _tenantContext);
+
+        var pendingBankOrder = new Order
+        {
+            Id = Guid.NewGuid(),
+            TenantId = "tenant-01",
+            BranchId = _branchId,
+            FinanceAccountId = bankAccountId,
+            OrderCode = "HD_MANUAL_QR_01",
+            PaymentMethod = "BANK",
+            Status = "PendingPayment",
+            PaymentStatus = "PENDING_PAYMENT",
+            FinalAmount = 150_000m,
+            DepositAmount = 50_000m
+        };
+        _orderRepo.Orders.Add(pendingBankOrder);
+
+        var confirmed = await service.ConfirmOrderPaymentAsync(pendingBankOrder.Id);
+        Assert.Equal("Completed", confirmed.Status);
+        Assert.Contains("[ĐÃ VÀO NGÂN HÀNG]", pendingBankOrder.Note);
+
+        // Chỉ cộng phần còn thiếu (150k - 50k = 100k) vào đúng tài khoản Bank gắn trên đơn
+        mockCashbook.Verify(c => c.ReceiveCashAsync(
+            bankAccountId,
+            FinanceAccountType.Bank,
+            100_000m,
+            "POS_SALE",
+            pendingBankOrder.Id,
+            "HD_MANUAL_QR_01",
+            It.IsAny<string>(),
+            It.IsAny<CancellationToken>()), Times.Once);
+
+        // Gọi lại lần 2 (idempotent) không được cộng trùng sổ quỹ
+        await service.ConfirmOrderPaymentAsync(pendingBankOrder.Id);
+        mockCashbook.Verify(c => c.ReceiveCashAsync(
+            It.IsAny<Guid>(),
+            FinanceAccountType.Bank,
+            It.IsAny<decimal>(),
+            It.IsAny<string>(),
+            It.IsAny<Guid?>(),
+            It.IsAny<string>(),
+            It.IsAny<string>(),
+            It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task SettleOwnerDailyOrdersAsync_SkipsBankOrdersAlreadyCreditedBySepayOrManualConfirm()
+    {
+        var mockCashbook = new Mock<ICashbookService>();
+        var bankAcc = new FinanceAccount { Id = Guid.NewGuid(), AccountName = "TK Bank", AccountType = FinanceAccountType.Bank };
+        mockCashbook.Setup(c => c.GetOrCreateBankAccountAsync(_branchId, null, null, null, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(bankAcc);
+        mockCashbook.Setup(c => c.GetEntriesAsync(
+                null, _branchId, null, null, 1, 500, CashbookEntryType.Receipt, "POS_SALE", null, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<MT_GRMS.Application.Cashbook.Dtos.CashbookEntryResponse>
+            {
+                new(Guid.NewGuid(), "CB-SEPAY-103274277", bankAcc.Id, "Bank", _branchId, "Receipt", 2450m, 4450m, "POS_SALE", null, "HD_SEPAY_OLD", "SePay", "SePay", DateTime.UtcNow)
+            });
+
+        var ownerContext = new FakeTenantContext();
+        ownerContext.SetRole("STORE_OWNER");
+        var serviceOwner = new OrderService(_orderRepo, _uow, _printService, cashbookService: mockCashbook.Object, tenantContext: ownerContext);
+
+        // 1) Đơn SePay cũ (chưa có tag nhưng đã có bút toán CB-SEPAY)
+        _orderRepo.Orders.Add(new Order
+        {
+            Id = Guid.NewGuid(),
+            TenantId = "tenant-01",
+            BranchId = _branchId,
+            OrderCode = "HD_SEPAY_OLD",
+            Status = "Completed",
+            PaymentMethod = "VIETQR",
+            FinalAmount = 2450m,
+            ShiftId = null
+        });
+        // 2) Đơn đã có tag [ĐÃ VÀO NGÂN HÀNG]
+        _orderRepo.Orders.Add(new Order
+        {
+            Id = Guid.NewGuid(),
+            TenantId = "tenant-01",
+            BranchId = _branchId,
+            OrderCode = "HD_TAGGED_BANK",
+            Status = "Completed",
+            PaymentMethod = "BANK",
+            FinalAmount = 50_000m,
+            Note = "[ĐÃ VÀO NGÂN HÀNG]",
+            ShiftId = null
+        });
+
+        await serviceOwner.SettleOwnerDailyOrdersAsync(new SettleOwnerDailyRequest(_branchId, "Chốt ngày"));
+
+        // Không được cộng trùng bất kỳ khoản Bank nào vào Cashbook
+        mockCashbook.Verify(c => c.ReceiveCashAsync(
+            It.IsAny<Guid>(),
+            FinanceAccountType.Bank,
+            It.IsAny<decimal>(),
+            It.IsAny<string>(),
+            It.IsAny<Guid?>(),
+            It.IsAny<string>(),
+            It.IsAny<string>(),
+            It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task CreateOrderAsync_ShiftClosing_ThrowsBusinessException()
+    {
+        var mockShiftRepo = new Mock<IShiftRepository>();
+        var closingShift = new ShiftZReport
+        {
+            Id = Guid.NewGuid(),
+            TenantId = "tenant-01",
+            BranchId = _branchId,
+            Status = ShiftState.Closing
+        };
+        mockShiftRepo.Setup(r => r.GetByIdAsync(closingShift.Id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(closingShift);
+        mockShiftRepo.Setup(r => r.GetActiveShiftAsync(_branchId, null, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(closingShift);
+
+        var staffContext = new FakeTenantContext();
+        staffContext.SetRole("STAFF");
+
+        var service = new OrderService(
+            _orderRepo, _uow, _printService,
+            shiftRepository: mockShiftRepo.Object,
+            tenantContext: staffContext
+        );
+
+        var req = new OrderCreateRequest(
+            BranchId: _branchId,
+            CustomerId: null,
+            PaymentMethod: "CASH",
+            Items: new List<OrderItemCreateDto>
+            {
+                new OrderItemCreateDto(_prodHaoHaoId, 1, 20_000m)
+            },
+            ShiftId: closingShift.Id
+        );
+
+        var ex = await Assert.ThrowsAsync<BusinessException>(() => service.CreateOrderAsync(req));
+        Assert.Equal("SHIFT_CLOSING_LOCKDOWN", ex.ErrorCode);
+    }
+
+    [Fact]
+    public async Task CreateOrderAsync_EmptyCart_ThrowsValidationException()
+    {
+        var req = new OrderCreateRequest(
+            BranchId: _branchId,
+            CustomerId: null,
+            PaymentMethod: "CASH",
+            Items: new List<OrderItemCreateDto>()
+        );
+
+        await Assert.ThrowsAsync<ValidationException>(() => _orderService.CreateOrderAsync(req));
+    }
+
+    [Fact]
+    public async Task CreateOrderAsync_BranchNotFound_ThrowsInvalidOperation()
+    {
+        var req = new OrderCreateRequest(
+            BranchId: Guid.NewGuid(),
+            CustomerId: null,
+            PaymentMethod: "CASH",
+            Items: new List<OrderItemCreateDto> { new OrderItemCreateDto(_prodHaoHaoId, 1, 10000m) }
+        );
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => _orderService.CreateOrderAsync(req));
+    }
+
+    [Fact]
+    public async Task CreateOrderAsync_CustomerNotFound_ThrowsInvalidOperation()
+    {
+        var req = new OrderCreateRequest(
+            BranchId: _branchId,
+            CustomerId: Guid.NewGuid(),
+            PaymentMethod: "CASH",
+            Items: new List<OrderItemCreateDto> { new OrderItemCreateDto(_prodHaoHaoId, 1, 10000m) }
+        );
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => _orderService.CreateOrderAsync(req));
+    }
+
+    [Fact]
+    public async Task CreateOrderAsync_ProductNotFound_ThrowsInvalidOperation()
+    {
+        var req = new OrderCreateRequest(
+            BranchId: _branchId,
+            CustomerId: null,
+            PaymentMethod: "CASH",
+            Items: new List<OrderItemCreateDto> { new OrderItemCreateDto(Guid.NewGuid(), 1, 10000m) }
+        );
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => _orderService.CreateOrderAsync(req));
+    }
+
+    [Fact]
+    public async Task CreateOrderAsync_OnlyGifts_ThrowsValidationException()
+    {
+        var req = new OrderCreateRequest(
+            BranchId: _branchId,
+            CustomerId: null,
+            PaymentMethod: "CASH",
+            Items: new List<OrderItemCreateDto> { new OrderItemCreateDto(_prodHaoHaoId, 1, 10000m, IsGift: true) }
+        );
+
+        await Assert.ThrowsAsync<ValidationException>(() => _orderService.CreateOrderAsync(req));
+    }
+
+    [Fact]
+    public async Task CreateOrderAsync_BatchNotFound_ThrowsBusinessException()
+    {
+        var req = new OrderCreateRequest(
+            BranchId: _branchId,
+            CustomerId: null,
+            PaymentMethod: "CASH",
+            Items: new List<OrderItemCreateDto> { new OrderItemCreateDto(_prodHaoHaoId, 1, 10000m, BatchId: Guid.NewGuid()) }
+        );
+
+        var ex = await Assert.ThrowsAsync<BusinessException>(() => _orderService.CreateOrderAsync(req));
+        Assert.Equal("BATCH_NOT_FOUND", ex.ErrorCode);
+    }
+
+    [Fact]
+    public async Task CreateOrderAsync_BatchExpired_ThrowsBusinessException()
+    {
+        var batchId = Guid.NewGuid();
+        _orderRepo.BranchStocks.Add(new BranchStock
+        {
+            Id = batchId,
+            BranchId = _branchId,
+            ProductId = _prodHaoHaoId,
+            BatchCode = "EXPIRED-01",
+            QuantityOnHand = 100,
+            ExpiryDate = DateTime.UtcNow.AddDays(-1)
+        });
+
+        var req = new OrderCreateRequest(
+            BranchId: _branchId,
+            CustomerId: null,
+            PaymentMethod: "CASH",
+            Items: new List<OrderItemCreateDto> { new OrderItemCreateDto(_prodHaoHaoId, 1, 10000m, BatchId: batchId) }
+        );
+
+        var ex = await Assert.ThrowsAsync<BusinessException>(() => _orderService.CreateOrderAsync(req));
+        Assert.Equal("BATCH_EXPIRED", ex.ErrorCode);
+    }
+
+    [Fact]
+    public async Task CreateOrderAsync_BatchInsufficientStock_ThrowsBusinessException()
+    {
+        var batchId = Guid.NewGuid();
+        _orderRepo.BranchStocks.Add(new BranchStock
+        {
+            Id = batchId,
+            BranchId = _branchId,
+            ProductId = _prodHaoHaoId,
+            BatchCode = "LOW-STOCK",
+            QuantityOnHand = 2,
+            ExpiryDate = DateTime.UtcNow.AddDays(10)
+        });
+
+        var req = new OrderCreateRequest(
+            BranchId: _branchId,
+            CustomerId: null,
+            PaymentMethod: "CASH",
+            Items: new List<OrderItemCreateDto> { new OrderItemCreateDto(_prodHaoHaoId, 10, 10000m, BatchId: batchId) }
+        );
+
+        var ex = await Assert.ThrowsAsync<BusinessException>(() => _orderService.CreateOrderAsync(req));
+        Assert.Equal("BATCH_INSUFFICIENT_STOCK", ex.ErrorCode);
+    }
+
+    [Fact]
+    public async Task CancelOrderAsync_NotFound_ThrowsInvalidOperation()
+    {
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            _orderService.CancelOrderAsync(Guid.NewGuid(), new CancelOrderRequest("Reason")));
+    }
+
+    [Fact]
+    public async Task CancelOrderAsync_AlreadyCancelled_ThrowsInvalidOperation()
+    {
+        var orderId = Guid.NewGuid();
+        _orderRepo.Orders.Add(new Order
+        {
+            Id = orderId,
+            BranchId = _branchId,
+            Status = "Cancelled",
+            OrderCode = "ORD-CANCELLED"
+        });
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            _orderService.CancelOrderAsync(orderId, new CancelOrderRequest("Reason")));
+    }
+
+    [Fact]
+    public async Task ProcessReturnExchangeAsync_InvalidPayloads_ThrowInvalidOperation()
+    {
+        var dummyOrderId = Guid.NewGuid();
+
+        // Null payload
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            _orderService.ProcessReturnExchangeAsync(dummyOrderId, null!));
+
+        // Negative discount on new item
+        var reqNegativeDiscount = new ReturnExchangeRequest(
+            ReturnedItems: new List<ReturnItemDto>(),
+            NewItems: new List<OrderItemCreateDto> { new OrderItemCreateDto(_prodHaoHaoId, 1, 10000m, DiscountAmount: -5000m) },
+            SettlementMethod: "CASH",
+            Reason: "Test"
+        );
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            _orderService.ProcessReturnExchangeAsync(dummyOrderId, reqNegativeDiscount));
+
+        // Negative unit price on return item
+        var reqNegativeReturnPrice = new ReturnExchangeRequest(
+            ReturnedItems: new List<ReturnItemDto> { new ReturnItemDto(_prodHaoHaoId, 1, -1000m) },
+            NewItems: new List<OrderItemCreateDto>(),
+            SettlementMethod: "CASH",
+            Reason: "Test"
+        );
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            _orderService.ProcessReturnExchangeAsync(dummyOrderId, reqNegativeReturnPrice));
+    }
+
+    [Fact]
+    public async Task CreatePreOrderAsync_NegativeDeposit_ThrowsInvalidOperation()
+    {
+        var req = new PreOrderCreateRequest(
+            BranchId: _branchId,
+            CustomerId: _customerId,
+            ExpectedPickupDate: DateTime.UtcNow.AddDays(2),
+            DepositAmount: -10000m,
+            PaymentMethod: "CASH",
+            Items: new List<OrderItemCreateDto> { new OrderItemCreateDto(_prodHaoHaoId, 1, 10000m) }
+        );
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => _orderService.CreatePreOrderAsync(req));
+    }
 }
 
 // ----------------- FAKE IMPLEMENTATIONS DÀNH CHO UNIT TEST -----------------
@@ -2685,6 +4377,9 @@ public class FakeOrderRepository : IOrderRepository
 
         return Task.FromResult<IReadOnlyList<BranchStock>>(list);
     }
+
+    public Task<BranchStock?> GetBranchStockByIdAsync(Guid branchId, Guid productId, Guid batchId, CancellationToken cancellationToken = default)
+        => Task.FromResult(BranchStocks.FirstOrDefault(s => s.Id == batchId && s.BranchId == branchId && s.ProductId == productId));
 
     public Task<Order?> GetOrderWithDetailsAsync(Guid id, CancellationToken cancellationToken = default)
     {

@@ -30,7 +30,11 @@ public record ProductResponse(
     bool EligibleForVatReduction = false,
     bool IsBaseUnitPurchaseUnit = true,
     string? PurchaseUnit = null,
-    List<ProductUnitResponse>? UnitPrices = null
+    List<ProductUnitResponse>? UnitPrices = null,
+    bool SellRawByWeight = true,
+    int? NearExpiryThresholdDays = null,
+    bool IsRawMaterial = false,
+    List<ComboComponentDto>? ComboComponents = null
 )
 {
     // Backward compatibility aliases
@@ -64,7 +68,11 @@ public record ProductCreateRequest(
     List<string>? ImageUrls = null,
     bool EligibleForVatReduction = false,
     string TaxCategory = "STANDARD_1PCT",
-    bool IsBaseUnitPurchaseUnit = true
+    bool IsBaseUnitPurchaseUnit = true,
+    bool SellRawByWeight = true,
+    int? NearExpiryThresholdDays = null,
+    bool IsRawMaterial = false,
+    List<ComboComponentDto>? ComboComponents = null
 )
 {
     // Backward compatibility constructor
@@ -98,8 +106,8 @@ public record ProductUpdateRequest(
     string? Barcode = null,
     string BaseUnit = "Cái",
     decimal? CostPrice = null,
-    decimal MinStock = 0,
-    decimal MaxStock = 1000,
+    decimal? MinStock = null,
+    decimal? MaxStock = null,
     decimal VatRate = 0,
     string Status = "Active",
     string? ImageUrl = null,
@@ -110,12 +118,32 @@ public record ProductUpdateRequest(
     List<string>? ImageUrls = null,
     bool EligibleForVatReduction = false,
     string TaxCategory = "STANDARD_1PCT",
-    bool? IsBaseUnitPurchaseUnit = null
+    bool? IsBaseUnitPurchaseUnit = null,
+    bool SellRawByWeight = true,
+    int? NearExpiryThresholdDays = null,
+    bool IsRawMaterial = false,
+    List<ComboComponentDto>? ComboComponents = null,
+    string? ProductType = null
+);
+
+public record ComboComponentDto(
+    string? Id,
+    Guid ProductId,
+    string? ProductCode,
+    string? ProductName,
+    string? BaseUnit,
+    decimal Quantity,
+    decimal? CostPrice = null,
+    decimal? SellingPrice = null
 );
 
 public class ProductQueryFilter
 {
+    public Guid? BranchId { get; set; }
     public string? SearchTerm { get; set; }
+    public List<string>? Skus { get; set; }
+    public List<string>? Names { get; set; }
+    public List<string>? Barcodes { get; set; }
     public Guid? CategoryId { get; set; }
     public List<Guid>? CategoryIds { get; set; }
     public string? Status { get; set; }
@@ -128,6 +156,8 @@ public record ProductPriceHistoryDto(
     Guid ProductId,
     Guid? BranchId,
     string? BranchName,
+    Guid? ProductUnitId,
+    string? ProductUnitName,
     string PriceScope,
     string PriceType,
     decimal OldPrice,
@@ -141,3 +171,15 @@ public record ProductPriceHistoryDto(
     string Reason,
     DateTime CreatedAt
 );
+
+public class ProductPriceHistoryQuery
+{
+    public Guid? BranchId { get; set; }
+    public Guid? ProductUnitId { get; set; }
+    public string? SearchTerm { get; set; }
+    public string? PriceScope { get; set; }
+    public DateTime? FromDate { get; set; }
+    public DateTime? ToDate { get; set; }
+    public int Page { get; set; } = 1;
+    public int PageSize { get; set; } = 15;
+}

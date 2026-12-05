@@ -11,25 +11,16 @@ public record StockAdjustmentRequest(
     string Reason
 );
 
-public record StockOnHandResponse(
-    Guid Id,
-    Guid BranchId,
-    Guid ProductId,
-    string ProductName,
-    string SKU,
-    Guid? BatchId,
-    string? BatchCode,
-    decimal Quantity,
-    decimal ReservedQuantity,
-    decimal AvailableQuantity,
-    bool IsBelowThreshold
-);
-
 public record InventoryFilterQuery
 {
     public string? Keyword { get; init; }
+    public List<string>? Skus { get; init; }
+    public List<string>? Names { get; init; }
+    public List<string>? BranchCodes { get; init; }
+    public List<string>? BranchNames { get; init; }
     public Guid? BranchId { get; init; }
     public string? Category { get; init; }
+    public string? LocationShelf { get; init; }
     public string? Status { get; init; } // ALL, OK, LOW_STOCK, OUT_OF_STOCK, NEAR_EXPIRY
     public int PageIndex { get; init; } = 1;
     public int PageSize { get; init; } = 10;
@@ -38,11 +29,15 @@ public record InventoryFilterQuery
 public record InventoryBatchSummaryDto(
     Guid BatchId,
     string BatchCode,
-    DateTime MfgDate,
-    DateTime ExpiryDate,
-    int DaysLeft,
+    DateTime? MfgDate,
+    DateTime? ExpiryDate,
+    int? DaysLeft,
+    decimal QuantityOnHand,
+    decimal ReservedQty,
     decimal AvailableQty,
-    string Status
+    string Status,
+    decimal FefoDiscountPercent = 0m,
+    bool IsFefoDiscountActive = false
 );
 
 public record InventoryStockItemDto(
@@ -59,11 +54,17 @@ public record InventoryStockItemDto(
     decimal PendingReturnQty,
     decimal ExpiredQty,
     decimal DamagedQty,
+    decimal QuarantinedQty,
+    decimal ReservedQty,
+    decimal OnOrderQty,
     decimal MinStock,
     decimal AvgCost,
     decimal TotalValue,
     string Status, // OK, LOW_STOCK, OUT_OF_STOCK, NEAR_EXPIRY
-    IReadOnlyList<InventoryBatchSummaryDto> Batches
+    int BatchCount,
+    IReadOnlyList<InventoryBatchSummaryDto> Batches,
+    string BranchCode = "",
+    string LocationShelf = ""
 );
 
 public record InventoryKpiSummaryDto(
@@ -71,7 +72,8 @@ public record InventoryKpiSummaryDto(
     decimal TotalValue,
     int LowStockCount,
     int OutOfStockCount,
-    int ExpiryWarningCount
+    int ExpiryWarningCount,
+    decimal TotalOnOrder
 );
 
 public record InventoryPagedResultDto(

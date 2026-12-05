@@ -13,7 +13,8 @@ public record LoginResponse(
     string AccessToken,
     string RefreshToken,
     DateTime ExpiresAt,
-    UserInfo User
+    UserInfo User,
+    DateTime? RefreshExpiresAt = null
 );
 
 public record SendLoginOtpResponse(
@@ -47,7 +48,9 @@ public record UserInfo(
     string RoleName,
     Guid? BranchId,
     string TenantId,
-    bool IsAdmin = false
+    bool IsAdmin = false,
+    bool IsTwoFactorEnabled = false,
+    string? Phone = null
 )
 {
     public string Role => RoleName;
@@ -107,4 +110,14 @@ public record ResetPasswordRequest(
     string Email,
     string OtpCode,
     string NewPassword
+);
+
+public record ChangePasswordRequest(
+    string CurrentPassword,
+    string NewPassword
+);
+
+public record UpdateProfileRequest(
+    string FullName,
+    string? Phone
 );

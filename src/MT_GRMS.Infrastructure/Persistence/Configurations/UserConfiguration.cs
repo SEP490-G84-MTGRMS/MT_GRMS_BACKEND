@@ -27,12 +27,9 @@ public class UserConfiguration : IEntityTypeConfiguration<User>
         builder.Property(x => x.IsActive).HasDefaultValue(true);
         builder.Property(x => x.IsAdmin).HasDefaultValue(false);
         builder.Property(x => x.IsEmailVerified).HasDefaultValue(false);
-        builder.Property(x => x.MustChangePassword).HasDefaultValue(false);
-        builder.Property(x => x.LastLoginIp).HasMaxLength(45);
-        builder.Property(x => x.SecurityStamp).HasMaxLength(100);
+        builder.Property(x => x.SecurityStamp).HasMaxLength(100).IsConcurrencyToken();
         builder.Property(x => x.PasswordResetOtp).HasMaxLength(20);
-        builder.Property(x => x.RefreshToken).HasMaxLength(255);
-        builder.Property(x => x.AccessFailedCount).HasDefaultValue(0);
+        builder.Property(x => x.RefreshToken).HasMaxLength(255).IsConcurrencyToken();
 
         builder.HasIndex(x => x.UserName).IsUnique();
         builder.HasIndex(x => x.Email).IsUnique();
@@ -41,21 +38,5 @@ public class UserConfiguration : IEntityTypeConfiguration<User>
         builder.HasIndex(x => x.NormalizedPhone)
             .IsUnique()
             .HasFilter("\"NormalizedPhone\" IS NOT NULL");
-
-        // Cấu hình các cột Security PIN phục vụ ký số và bảo mật chốt kỳ
-        builder.Property(x => x.SecurityPinHash)
-            .HasMaxLength(255)
-            .IsRequired(false);
-
-        builder.Property(x => x.SecurityPinSalt)
-            .HasMaxLength(255)
-            .IsRequired(false);
-
-        builder.Property(x => x.FailedPinAttempts)
-            .HasDefaultValue(0)
-            .IsRequired();
-
-        builder.Property(x => x.PinLockedUntilUtc)
-            .IsRequired(false);
     }
 }

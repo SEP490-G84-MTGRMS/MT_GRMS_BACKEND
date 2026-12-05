@@ -301,26 +301,31 @@ public class AccountingBooksTT152Tests
         Category = "Bao bì đóng gói siêu thị",
         Amount = 500_000m,
         Status = ExpenseVoucherStatus.Paid,
+        IsTaxDeductible = true,
         ExpenseDate = new DateTime(2026, 1, 25, 0, 0, 0, DateTimeKind.Utc)
       },
-      // 2.b: Lương, tiền công nhân viên
+      // 2.b: Lương, tiền công nhân viên (>= 5 triệu thanh toán qua ngân hàng theo Đ6 NĐ 68/2026)
       new ExpenseVoucher
       {
         VoucherCode = "PC-2B",
         BranchId = branchId,
         Category = "Tiền lương nhân viên ca trực",
         Amount = 15_000_000m,
+        PaymentSourceType = FinanceAccountType.Bank,
         Status = ExpenseVoucherStatus.Paid,
+        IsTaxDeductible = true,
         ExpenseDate = new DateTime(2026, 1, 31, 0, 0, 0, DateTimeKind.Utc)
       },
-      // 2.c: Thuê mặt bằng, kho bãi
+      // 2.c: Thuê mặt bằng, kho bãi (>= 5 triệu thanh toán qua ngân hàng theo Đ6 NĐ 68/2026)
       new ExpenseVoucher
       {
         VoucherCode = "PC-2C",
         BranchId = branchId,
         Category = "Tiền thuê mặt bằng kinh doanh",
         Amount = 20_000_000m,
+        PaymentSourceType = FinanceAccountType.Bank,
         Status = ExpenseVoucherStatus.Paid,
+        IsTaxDeductible = true,
         ExpenseDate = new DateTime(2026, 2, 1, 0, 0, 0, DateTimeKind.Utc)
       },
       // 2.d: Dịch vụ mua ngoài (điện, nước, internet)
@@ -331,6 +336,7 @@ public class AccountingBooksTT152Tests
         Category = "Tiền điện nước và internet",
         Amount = 4_500_000m,
         Status = ExpenseVoucherStatus.Paid,
+        IsTaxDeductible = true,
         ExpenseDate = new DateTime(2026, 2, 15, 0, 0, 0, DateTimeKind.Utc)
       },
       // 2.e: Thuế, phí, lệ phí được trừ (lệ phí môn bài)
@@ -341,6 +347,7 @@ public class AccountingBooksTT152Tests
         Category = "Lệ phí môn bài và phí công chứng",
         Amount = 300_000m,
         Status = ExpenseVoucherStatus.Paid,
+        IsTaxDeductible = true,
         ExpenseDate = new DateTime(2026, 2, 20, 0, 0, 0, DateTimeKind.Utc)
       },
       // 2.đ: Chi phí khác phục vụ SXKD
@@ -351,6 +358,7 @@ public class AccountingBooksTT152Tests
         Category = "Văn phòng phẩm và tiếp khách",
         Amount = 800_000m,
         Status = ExpenseVoucherStatus.Paid,
+        IsTaxDeductible = true,
         ExpenseDate = new DateTime(2026, 3, 1, 0, 0, 0, DateTimeKind.Utc)
       },
       // EXCLUDED: Equity / Capital withdrawal (Rút vốn chủ sở hữu)
@@ -438,7 +446,7 @@ public class AccountingBooksTT152Tests
       ReceivedAtUtc = new DateTime(2026, 1, 5, 8, 0, 0, DateTimeKind.Utc),
       InvoiceNo = "HD-NCC-888"
     };
-    grn.Lines.Add(new GoodsReceiptLine
+    grn.Lines.Add(new GoodsReceiptDetail
     {
       Id = Guid.NewGuid(),
       GoodsReceiptId = grn.Id,
@@ -777,5 +785,112 @@ public class AccountingBooksTT152Tests
     var vatPaid = Assert.Single(entries, e => e.VoucherNumber == "PC-TAX-VAT");
     Assert.Equal("1. Thuế Giá trị gia tăng (GTGT)", vatPaid.SectionGroup);
     Assert.Equal(4_000_000m, vatPaid.Amount);
+  }
+
+  [Fact]
+  public async Task Test_S3a_WhenSnapshotSuperseded_ShouldNotDoubleCountSupersededSnapshot()
+  {
+    var dbName = $"TT152_S3a_Supersede_{Guid.NewGuid()}";
+    using var context = CreateInMemoryDbContext(dbName);
+    var repo = new HouseholdTaxRepository(context);
+
+    var branchId = Guid.NewGuid();
+    var fromDate = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+    var toDate = new DateTime(2026, 3, 31, 23, 59, 59, DateTimeKind.Utc);
+
+    var oldSnapshotId = Guid.NewGuid();
+    // 1. Snapshot cũ (bị supersede): VAT = 4,000,000 VND
+    context.HouseholdTaxSnapshots.Add(new HouseholdTaxSnapshot
+    {
+      Id = oldSnapshotId,
+      TenantId = "tenant-test-tt152",
+      BranchId = null, // Tenant-wide
+      Year = 2026,
+      PeriodType = TaxPeriodType.Quarter,
+      PeriodNumber = 1,
+      HouseholdGroup = HouseholdTaxGroup.Group2_1BTo3B,
+      TaxableRevenueInPeriod = 400_000_000m,
+      VatAmount = 4_000_000m,
+      PitAmount = 2_000_000m,
+      TotalTaxAmount = 6_000_000m,
+      Status = TaxSnapshotStatus.Superseded,
+      RevisionNumber = 0,
+      CreatedAt = new DateTime(2026, 3, 20, 0, 0, 0, DateTimeKind.Utc)
+    });
+
+    // 2. Snapshot mới (điều chỉnh thay thế): VAT = 5,000,000 VND
+    context.HouseholdTaxSnapshots.Add(new HouseholdTaxSnapshot
+    {
+      Id = Guid.NewGuid(),
+      TenantId = "tenant-test-tt152",
+      BranchId = null, // Tenant-wide
+      Year = 2026,
+      PeriodType = TaxPeriodType.Quarter,
+      PeriodNumber = 1,
+      HouseholdGroup = HouseholdTaxGroup.Group2_1BTo3B,
+      TaxableRevenueInPeriod = 500_000_000m,
+      VatAmount = 5_000_000m,
+      PitAmount = 2_500_000m,
+      TotalTaxAmount = 7_500_000m,
+      Status = TaxSnapshotStatus.Finalized,
+      RevisionNumber = 1,
+      SupersededSnapshotId = oldSnapshotId,
+      RectificationReason = "Biên bản điều chỉnh số 01/2026",
+      CreatedAt = new DateTime(2026, 3, 25, 0, 0, 0, DateTimeKind.Utc)
+    });
+
+    await context.SaveChangesAsync();
+
+    // Act: Query S3a entries cho branchId cụ thể (phải tìm được tenant-wide snapshot và chỉ lấy Finalized)
+    var entries = await repo.GetBookEntriesAsync(
+      fromDate,
+      toDate,
+      branchId,
+      HouseholdTaxGroup.Group2_1BTo3B,
+      TaxCalculationMethod.RevenuePercentage,
+      AccountingBookType.S3a_TaxObligation
+    );
+
+    // Assert: S3a chỉ chứa 1 dòng VAT của snapshot Finalized (5tr), KHÔNG bị nhân đôi với snapshot Superseded (4tr)
+    var vatEntries = entries.Where(e => e.SectionGroup == "1. Thuế Giá trị gia tăng (GTGT)").ToList();
+    Assert.Single(vatEntries);
+    Assert.Equal(5_000_000m, vatEntries[0].Amount);
+
+    var pitEntries = entries.Where(e => e.SectionGroup == "2. Thuế Thu nhập cá nhân (TNCN)").ToList();
+    Assert.Single(pitEntries);
+    Assert.Equal(2_500_000m, pitEntries[0].Amount);
+  }
+
+  [Fact]
+  public async Task GetSnapshotAsync_WhenTenantWideSnapshotExists_ShouldMatchSpecificBranchQuery()
+  {
+    var dbName = $"TT152_BranchFallback_{Guid.NewGuid()}";
+    using var context = CreateInMemoryDbContext(dbName);
+    var repo = new HouseholdTaxRepository(context);
+
+    // Tenant-wide snapshot (BranchId = null)
+    context.HouseholdTaxSnapshots.Add(new HouseholdTaxSnapshot
+    {
+      Id = Guid.NewGuid(),
+      TenantId = "tenant-test-branch",
+      BranchId = null,
+      Year = 2026,
+      PeriodType = TaxPeriodType.Quarter,
+      PeriodNumber = 1,
+      TotalTaxAmount = 5_000_000m,
+      Status = TaxSnapshotStatus.Finalized
+    });
+    await context.SaveChangesAsync();
+
+    var branchId = Guid.NewGuid();
+
+    // Query với branchId cụ thể
+    var snapshot = await repo.GetSnapshotAsync(2026, TaxPeriodType.Quarter, 1, branchId);
+    Assert.NotNull(snapshot);
+    Assert.Equal(5_000_000m, snapshot.TotalTaxAmount);
+
+    // GetSnapshotsAsync với branchId cụ thể
+    var list = await repo.GetSnapshotsAsync(2026, branchId);
+    Assert.Single(list);
   }
 }
