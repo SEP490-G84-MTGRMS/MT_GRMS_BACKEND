@@ -230,15 +230,6 @@ public class DeepBranchCoverageSuite6Tests
 
         var service = new EmployeeService(empRepoMock.Object, userRepoMock.Object, uow, tenantContext);
 
-        // 1. RegisterFaceDescriptorAsync: not found throws NotFoundException
-        var missingEmpId = Guid.NewGuid();
-        empRepoMock.Setup(r => r.GetByIdAsync(missingEmpId, It.IsAny<CancellationToken>()))
-            .ReturnsAsync((Employee?)null);
-
-        await Assert.ThrowsAsync<NotFoundException>(() =>
-            service.RegisterFaceDescriptorAsync(missingEmpId, "descriptor-123", "https://img.face.jpg"));
-
-        // 2. RegisterFaceDescriptorAsync: saves successfully
         var employee = new Employee
         {
             Id = Guid.NewGuid(),
@@ -250,12 +241,7 @@ public class DeepBranchCoverageSuite6Tests
         empRepoMock.Setup(r => r.GetByIdAsync(employee.Id, It.IsAny<CancellationToken>()))
             .ReturnsAsync(employee);
 
-        var faceOk = await service.RegisterFaceDescriptorAsync(employee.Id, "descriptor-xyz", "https://image.url");
-        Assert.True(faceOk);
-        Assert.Equal("descriptor-xyz", employee.FaceDescriptor);
-        Assert.NotNull(employee.FaceRegisteredAt);
-
-        // 3. CreateIdentityAccountAsync: empty username or password throws ArgumentException
+        // 1. CreateIdentityAccountAsync: empty username or password throws ArgumentException
         await Assert.ThrowsAsync<ArgumentException>(() =>
             service.CreateIdentityAccountAsync(employee.Id, new CreateIdentityAccountRequest("", "Pass123!")));
         await Assert.ThrowsAsync<ArgumentException>(() =>

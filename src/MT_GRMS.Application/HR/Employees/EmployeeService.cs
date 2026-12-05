@@ -1,4 +1,3 @@
-using System.Text.Json;
 using System.Text.RegularExpressions;
 using MT_GRMS.Application.Auth;
 using MT_GRMS.Application.Common;
@@ -73,8 +72,7 @@ public class EmployeeService : IEmployeeService
             e.DebtAmount,
             e.UserId,
             e.User?.UserName,
-            e.CreatedAt,
-            !string.IsNullOrWhiteSpace(e.FaceDescriptor)
+            e.CreatedAt
         )).ToList();
 
         return new PagedResult<EmployeeSummaryDto>
@@ -155,21 +153,13 @@ public class EmployeeService : IEmployeeService
         await ReleaseDeletedEmployeeUniqueFieldsAsync(currentTenantId, normalizedCitizenId, normalizedPhone, employeeCode, null, cancellationToken);
         ValidateOtRates(request.OtWeekday, request.OtSunday);
 
-        // 4. Upload/chuẩn hóa ảnh đại diện và ảnh mẫu FaceID
+        // 4. Upload/chuẩn hóa ảnh đại diện
         Dictionary<string, string> uploadedCache = new Dictionary<string, string>(StringComparer.Ordinal);
         string? resolvedAvatarUrl = await ResolveAvatarUrlAsync(
             request.AvatarUrl, employeeCode, uploadedCache, cancellationToken);
-        string? resolvedFaceImageUrls = await ResolveFaceImageUrlsJsonAsync(
-            request.FaceImageUrls, employeeCode, uploadedCache, cancellationToken);
 
         SalaryType salaryType = ParseSalaryType(request.SalaryType);
         bool isMonthlyContract = salaryType == SalaryType.Monthly && request.HasLaborContract;
-
-        DateTime? faceRegisteredAt = null;
-        if (!string.IsNullOrWhiteSpace(request.FaceDescriptor))
-        {
-            faceRegisteredAt = VnNow;
-        }
 
         decimal? insuranceBaseSalary = null;
         if (isMonthlyContract)
@@ -189,9 +179,6 @@ public class EmployeeService : IEmployeeService
             Phone = normalizedPhone,
             Email = TrimOrNull(request.Email),
             AvatarUrl = resolvedAvatarUrl,
-            FaceDescriptor = TrimOrNull(request.FaceDescriptor),
-            FaceImageUrls = resolvedFaceImageUrls,
-            FaceRegisteredAt = faceRegisteredAt,
             Address = TrimOrNull(request.Address),
             StartDate = request.StartDate ?? VnNow.Date,
             Note = TrimOrNull(request.Note),
@@ -306,34 +293,11 @@ public class EmployeeService : IEmployeeService
             _employeeRepository.SyncAllowances(employee, request.Allowances, employee.TenantId);
         }
 
-        if (request.AvatarUrl != null || request.FaceImageUrls != null)
+        if (request.AvatarUrl != null)
         {
             Dictionary<string, string> uploadedCache = new Dictionary<string, string>(StringComparer.Ordinal);
-
-            if (request.AvatarUrl != null)
-            {
-                employee.AvatarUrl = await ResolveAvatarUrlAsync(
-                    request.AvatarUrl, employee.EmployeeCode, uploadedCache, cancellationToken);
-            }
-
-            if (request.FaceImageUrls != null)
-            {
-                employee.FaceImageUrls = await ResolveFaceImageUrlsJsonAsync(
-                    request.FaceImageUrls, employee.EmployeeCode, uploadedCache, cancellationToken);
-            }
-        }
-
-        if (request.FaceDescriptor != null)
-        {
-            employee.FaceDescriptor = TrimOrNull(request.FaceDescriptor);
-            if (!string.IsNullOrWhiteSpace(request.FaceDescriptor))
-            {
-                employee.FaceRegisteredAt = VnNow;
-            }
-            else
-            {
-                employee.FaceRegisteredAt = null;
-            }
+            employee.AvatarUrl = await ResolveAvatarUrlAsync(
+                request.AvatarUrl, employee.EmployeeCode, uploadedCache, cancellationToken);
         }
 
         employee.UpdatedAt = VnNow;
@@ -380,7 +344,7 @@ public class EmployeeService : IEmployeeService
         return MapToResponse(updated ?? employee);
     }
 
-    // ─── 3. Đổi trạng thái, xóa bảo toàn lịch sử & đăng ký FaceID ───
+    // ─── 3. Đổi trạng thái & xóa bảo toàn lịch sử ───
 
     public async Task<bool> UpdateStatusAsync(
         Guid id,
@@ -456,40 +420,6 @@ public class EmployeeService : IEmployeeService
 
         employee.IsDeleted = true;
         employee.Status = EmployeeStatus.Inactive;
-        employee.UpdatedAt = VnNow;
-
-        _employeeRepository.Update(employee);
-        await _unitOfWork.SaveChangesAsync(cancellationToken);
-        return true;
-    }
-
-    public async Task<bool> RegisterFaceDescriptorAsync(
-        Guid employeeId,
-        string faceDescriptor,
-        string? faceImageUrls = null,
-        CancellationToken cancellationToken = default)
-    {
-        Employee? employee = await _employeeRepository.GetByIdAsync(employeeId, cancellationToken);
-        if (employee == null)
-        {
-            throw new NotFoundException($"Không tìm thấy nhân viên với ID '{employeeId}'.");
-        }
-
-        employee.FaceDescriptor = TrimOrNull(faceDescriptor);
-        if (faceImageUrls != null)
-        {
-            employee.FaceImageUrls = TrimOrNull(faceImageUrls);
-        }
-
-        if (!string.IsNullOrWhiteSpace(faceDescriptor))
-        {
-            employee.FaceRegisteredAt = VnNow;
-        }
-        else
-        {
-            employee.FaceRegisteredAt = null;
-        }
-
         employee.UpdatedAt = VnNow;
 
         _employeeRepository.Update(employee);
@@ -818,52 +748,6 @@ public class EmployeeService : IEmployeeService
             _cloudinaryService, rawAvatarUrl, EmployeeMediaFolder, employeeCode, cancellationToken, uploadedCache);
     }
 
-    /// <summary>Upload các ảnh mẫu FaceID dạng DataURL lên Cloudinary và trả về chuỗi JSON/URL chuẩn.</summary>
-    private async Task<string?> ResolveFaceImageUrlsJsonAsync(
-        string? rawFaceImageUrlsJson,
-        string employeeCode,
-        Dictionary<string, string> uploadedCache,
-        CancellationToken cancellationToken)
-    {
-        string? resolvedFaceUrlsJson = TrimOrNull(rawFaceImageUrlsJson);
-        if (resolvedFaceUrlsJson == null)
-        {
-            return null;
-        }
-
-        if (resolvedFaceUrlsJson.StartsWith('['))
-        {
-            try
-            {
-                List<string>? items = JsonSerializer.Deserialize<List<string>>(resolvedFaceUrlsJson);
-                if (items != null)
-                {
-                    List<string> resolvedItems = await CloudinaryDataUrlHelper.ResolveImageUrlsAsync(
-                        _cloudinaryService, items, EmployeeMediaFolder, employeeCode, cancellationToken, uploadedCache);
-                    if (resolvedItems.Count > 0)
-                    {
-                        resolvedFaceUrlsJson = JsonSerializer.Serialize(resolvedItems);
-                    }
-                    else
-                    {
-                        resolvedFaceUrlsJson = null;
-                    }
-                }
-            }
-            catch (JsonException)
-            {
-                // Giữ nguyên nếu chuỗi không phải JSON array hợp lệ
-            }
-        }
-        else if (CloudinaryDataUrlHelper.IsDataImageUrl(resolvedFaceUrlsJson))
-        {
-            resolvedFaceUrlsJson = await CloudinaryDataUrlHelper.ResolveImageUrlAsync(
-                _cloudinaryService, resolvedFaceUrlsJson, EmployeeMediaFolder, employeeCode, cancellationToken, uploadedCache);
-        }
-
-        return resolvedFaceUrlsJson;
-    }
-
     private static EmployeeResponse MapToResponse(Employee e)
     {
         string? role = e.User?.TenantUsers?.FirstOrDefault()?.Role;
@@ -901,9 +785,6 @@ public class EmployeeService : IEmployeeService
             e.BankAccountHolder,
             e.CreatedAt,
             e.UpdatedAt,
-            e.FaceDescriptor,
-            e.FaceImageUrls,
-            e.FaceRegisteredAt,
             e.HasLaborContract,
             e.InsuranceBaseSalary
         );

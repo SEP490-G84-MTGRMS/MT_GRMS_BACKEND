@@ -74,9 +74,6 @@ public class EmployeesControllerTests
             BankAccountHolder: "Test Employee",
             CreatedAt: DateTime.UtcNow,
             UpdatedAt: null,
-            FaceDescriptor: null,
-            FaceImageUrls: null,
-            FaceRegisteredAt: null,
             HasLaborContract: true,
             InsuranceBaseSalary: 5000000m
         );
@@ -247,29 +244,6 @@ public class EmployeesControllerTests
         var result = await _controller.Delete(id, CancellationToken.None);
         var ok = Assert.IsType<OkObjectResult>(result);
         Assert.NotNull(ok.Value);
-    }
-
-    [Fact]
-    public async Task RegisterFaceDescriptor_ShouldReturnOk()
-    {
-        var id = Guid.NewGuid();
-        var request = new RegisterFaceDescriptorRequest("[0.1, 0.2, 0.3]");
-        _mockService.Setup(s => s.RegisterFaceDescriptorAsync(id, "[0.1, 0.2, 0.3]", null, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(true);
-
-        var result = await _controller.RegisterFaceDescriptor(id, request, CancellationToken.None);
-        var ok = Assert.IsType<OkObjectResult>(result);
-        Assert.NotNull(ok.Value);
-    }
-
-    [Fact]
-    public async Task RegisterFaceDescriptor_EmptyDescriptor_ShouldReturnBadRequest()
-    {
-        var id = Guid.NewGuid();
-        var request = new RegisterFaceDescriptorRequest("");
-
-        var result = await _controller.RegisterFaceDescriptor(id, request, CancellationToken.None);
-        Assert.IsType<BadRequestObjectResult>(result);
     }
 
     [Fact]
@@ -493,16 +467,7 @@ public class EmployeesControllerTests
     }
 
     [Fact]
-    public async Task RegisterFaceDescriptor_Empty_ShouldReturnBadRequest()
-    {
-        var id = Guid.NewGuid();
-        var reqEmpty = new RegisterFaceDescriptorRequest("");
-        var resEmpty = await _controller.RegisterFaceDescriptor(id, reqEmpty, CancellationToken.None);
-        Assert.IsType<BadRequestObjectResult>(resEmpty);
-    }
-
-    [Fact]
-    public async Task Delete_And_RegisterFace_Exceptions_ShouldReturnAppropriateStatuses()
+    public async Task Delete_Exceptions_ShouldReturnAppropriateStatuses()
     {
         var id = Guid.NewGuid();
 
@@ -515,15 +480,5 @@ public class EmployeesControllerTests
         _mockService.Setup(s => s.DeleteEmployeeAsync(id, It.IsAny<CancellationToken>()))
             .ThrowsAsync(new BusinessException("GENERIC_ERROR", "Biz error"));
         Assert.IsType<BadRequestObjectResult>(await _controller.Delete(id, CancellationToken.None));
-
-        // RegisterFace exceptions
-        var faceReq = new RegisterFaceDescriptorRequest("[0.1, 0.2]");
-        _mockService.Setup(s => s.RegisterFaceDescriptorAsync(id, "[0.1, 0.2]", null, It.IsAny<CancellationToken>()))
-            .ThrowsAsync(new NotFoundException("Not found"));
-        Assert.IsType<NotFoundObjectResult>(await _controller.RegisterFaceDescriptor(id, faceReq, CancellationToken.None));
-
-        _mockService.Setup(s => s.RegisterFaceDescriptorAsync(id, "[0.1, 0.2]", null, It.IsAny<CancellationToken>()))
-            .ThrowsAsync(new Exception("Face recognition failed"));
-        Assert.IsType<BadRequestObjectResult>(await _controller.RegisterFaceDescriptor(id, faceReq, CancellationToken.None));
     }
 }

@@ -248,8 +248,6 @@ public class EmployeeQueryAndFilteringTests
         var activeBranchA = await service.GetEmployeesPagedAsync(
             new EmployeeQueryFilter(BranchId: branchA, Status: "active"));
         Assert.Equal(2, activeBranchA.TotalItems);
-        Assert.True(activeBranchA.Items.First(e => e.EmployeeCode == "NV0001").HasFaceId);
-        Assert.False(activeBranchA.Items.First(e => e.EmployeeCode == "NV0002").HasFaceId);
 
         var inactiveShift = await service.GetEmployeesPagedAsync(
             new EmployeeQueryFilter(BranchIds: new List<Guid> { branchB }, Status: "inactive", SalaryType: "shift"));

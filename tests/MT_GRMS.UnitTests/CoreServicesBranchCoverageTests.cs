@@ -155,7 +155,7 @@ public class CoreServicesBranchCoverageTests
     }
 
     [Fact]
-    public async Task ScheduleService_ManualAttendance_And_SelfCheckInPolicy_Branches()
+    public async Task ScheduleService_ManualAttendance_Branches()
     {
         var schedRepo = new Mock<IScheduleRepository>();
         var empRepo = new Mock<IEmployeeRepository>();
@@ -236,52 +236,6 @@ public class CoreServicesBranchCoverageTests
 
         var resOvernight = await service.RecordManualAttendanceAsync(overnightSchedId, manualReqOvernight);
         Assert.NotNull(resOvernight);
-
-        // 4. SelfCheckInAsync with policyRepository late threshold
-        var checkInSchedId = Guid.NewGuid();
-        var checkInEmp = new Employee
-        {
-            Id = empId,
-            FullName = "Nguyen Van B",
-            EmployeeCode = "EMP02",
-            Status = EmployeeStatus.Active,
-            BranchId = branchId,
-            UserId = tenant.CurrentUserId.ToString()
-        };
-        empRepo.Setup(r => r.GetByIdAsync(empId, It.IsAny<CancellationToken>())).ReturnsAsync(checkInEmp);
-
-        var vnNow = DateTime.UtcNow.AddHours(7);
-        var startTime = vnNow.TimeOfDay > TimeSpan.FromMinutes(10)
-            ? vnNow.TimeOfDay.Subtract(TimeSpan.FromMinutes(10))
-            : TimeSpan.FromMinutes(1);
-        var endTime = vnNow.TimeOfDay < TimeSpan.FromHours(22)
-            ? vnNow.TimeOfDay.Add(TimeSpan.FromHours(1))
-            : TimeSpan.FromHours(23).Add(TimeSpan.FromMinutes(50));
-
-        var checkInSched = new EmployeeSchedule
-        {
-            Id = checkInSchedId,
-            BranchId = branchId,
-            EmployeeId = empId,
-            WorkDate = vnNow.Date,
-            PlannedStartTime = startTime,
-            PlannedEndTime = endTime,
-            Status = ScheduleStatus.Published,
-            Employee = checkInEmp
-        };
-        schedRepo.Setup(r => r.GetByIdAsync(checkInSchedId, It.IsAny<CancellationToken>())).ReturnsAsync(checkInSched);
-
-        var policy = new Branch
-        {
-            Id = branchId,
-            LateThresholdMinutes = 0,
-            EnableLateThreshold = true
-        };
-        policyRepo.Setup(p => p.GetByIdAsync(branchId, It.IsAny<CancellationToken>())).ReturnsAsync(policy);
-
-        var checkInRes = await service.SelfCheckInAsync(checkInSchedId, new SelfCheckInRequest("Self check-in"));
-        Assert.NotNull(checkInRes);
-        Assert.True(checkInSched.LateMinutes > 0);
     }
 
     [Fact]

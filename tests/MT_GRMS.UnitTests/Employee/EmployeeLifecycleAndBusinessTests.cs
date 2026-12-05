@@ -337,9 +337,7 @@ public class EmployeeLifecycleAndBusinessTests
             Allowances: new List<EmployeeAllowanceDto>
             {
                 new("Phụ cấp trách nhiệm", 500000m)
-            },
-            FaceDescriptor: "[0.12, -0.34, 0.56]",
-            FaceImageUrls: "[\"https://cdn.mtmart.vn/face1.jpg\"]"
+            }
         );
 
         var updated = await service.UpdateEmployeeAsync(empId, updateRequest);
@@ -350,7 +348,6 @@ public class EmployeeLifecycleAndBusinessTests
         Assert.Equal(250000m, updated.BaseRate);
         Assert.Single(updated.Allowances);
         Assert.Equal("Phụ cấp trách nhiệm", updated.Allowances[0].Name);
-        Assert.NotNull(updated.FaceRegisteredAt);
         Assert.True(uow.SaveChangesCalled);
     }
 
