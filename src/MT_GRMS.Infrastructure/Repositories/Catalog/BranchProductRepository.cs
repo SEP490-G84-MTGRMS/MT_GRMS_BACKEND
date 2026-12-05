@@ -308,9 +308,8 @@ public partial class BranchProductRepository : IBranchProductRepository
                         && l.GoodsReceipt != null
                         && !l.GoodsReceipt.IsDeleted
                         && l.GoodsReceipt.Status == "COMPLETED"
-                        && l.GoodsReceipt.CompletedAtUtc.HasValue
                         && l.GoodsReceipt.BranchId == branchId)
-            .OrderByDescending(l => l.GoodsReceipt!.CompletedAtUtc!.Value)
+            .OrderByDescending(l => l.GoodsReceipt!.CreatedAt)
             .ThenByDescending(l => l.CreatedAt)
             .Select(l => new { l.PurchaseUnitCost })
             .FirstOrDefaultAsync(cancellationToken);

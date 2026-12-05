@@ -194,7 +194,6 @@ public class EndToEndBusinessFlowIntegrationTests
             SupplierId = supplierId,
             BranchId = branchId,
             Status = "COMPLETED",
-            CompletedAtUtc = testTxDate,
             SubTotal = 1_000_000m,      // 100 * 10.000 đ
             DiscountAmount = 0m,
             GrandTotal = 1_000_000m,

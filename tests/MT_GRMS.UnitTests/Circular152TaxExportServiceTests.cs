@@ -148,7 +148,7 @@ public class Circular152TaxExportServiceTests
             SupplierId = supplier.Id,
             Code = "PN-20260110-001",
             Status = "COMPLETED",
-            CompletedAtUtc = new DateTime(2026, 1, 10, 9, 0, 0, DateTimeKind.Utc),
+            CreatedAt = new DateTime(2026, 1, 10, 9, 0, 0, DateTimeKind.Utc),
             GrandTotal = 800000m
         };
         receipt1.Lines.Add(new GoodsReceiptDetail
@@ -167,7 +167,7 @@ public class Circular152TaxExportServiceTests
             SupplierId = supplier.Id,
             Code = "PN-20260412-002",
             Status = "COMPLETED",
-            CompletedAtUtc = new DateTime(2026, 4, 12, 9, 0, 0, DateTimeKind.Utc),
+            CreatedAt = new DateTime(2026, 4, 12, 9, 0, 0, DateTimeKind.Utc),
             GrandTotal = 1600000m
         };
         receipt2.Lines.Add(new GoodsReceiptDetail
@@ -811,7 +811,7 @@ public class Circular152TaxExportServiceTests
             SupplierId = supplier.Id,
             Code = "PN-Q1-001",
             Status = "COMPLETED",
-            CompletedAtUtc = new DateTime(2026, 1, 10, 9, 0, 0, DateTimeKind.Utc),
+            CreatedAt = new DateTime(2026, 1, 10, 9, 0, 0, DateTimeKind.Utc),
             GrandTotal = 800000m
         };
         receiptQ1.Lines.Add(new GoodsReceiptDetail { Id = Guid.NewGuid(), GoodsReceiptId = receiptQ1.Id, ProductId = product.Id, ReceivedQty = 100m });

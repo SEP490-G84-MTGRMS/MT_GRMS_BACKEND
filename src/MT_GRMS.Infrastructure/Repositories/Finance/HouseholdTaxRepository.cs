@@ -291,21 +291,20 @@ public partial class HouseholdTaxRepository : IHouseholdTaxRepository
             .AsNoTracking()
             .Where(g => !g.IsDeleted &&
                         g.Status == "COMPLETED" &&
-                        g.CompletedAtUtc.HasValue &&
-                        g.CompletedAtUtc.Value >= fromDateUtc &&
-                        g.CompletedAtUtc.Value < toDateUtc);
+                        g.CreatedAt >= fromDateUtc &&
+                        g.CreatedAt < toDateUtc);
         if (branchId.HasValue)
         {
             receiptQuery = receiptQuery.Where(g => g.BranchId == branchId.Value);
         }
 
         var receipts = await receiptQuery
-            .OrderByDescending(g => g.CompletedAtUtc!.Value)
+            .OrderByDescending(g => g.CreatedAt)
             .Select(g => new
             {
                 g.Id,
                 g.Code,
-                CompletedAtUtc = g.CompletedAtUtc!.Value,
+                CompletedAtUtc = g.CreatedAt,
                 SupplierName = g.Supplier != null ? g.Supplier.Name : null,
                 g.GrandTotal,
                 g.PaidAmount,

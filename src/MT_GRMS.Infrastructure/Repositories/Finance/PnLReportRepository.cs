@@ -640,8 +640,7 @@ public class PnLReportRepository : IPnLReportRepository
                         l.GoodsReceipt != null &&
                         !l.GoodsReceipt.IsDeleted &&
                         l.GoodsReceipt.Status == "COMPLETED" &&
-                        l.GoodsReceipt.CompletedAtUtc.HasValue &&
-                        l.GoodsReceipt.CompletedAtUtc.Value <= toDate);
+                        l.GoodsReceipt.CreatedAt <= toDate);
 
         if (branchId.HasValue)
             grnQuery = grnQuery.Where(l => l.GoodsReceipt!.BranchId == branchId.Value);

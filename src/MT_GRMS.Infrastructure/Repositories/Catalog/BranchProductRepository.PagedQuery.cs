@@ -232,10 +232,9 @@ public partial class BranchProductRepository
                         && l.GoodsReceipt != null
                         && !l.GoodsReceipt.IsDeleted
                         && l.GoodsReceipt.Status == "COMPLETED"
-                        && l.GoodsReceipt.CompletedAtUtc.HasValue
                         && pagedBranchIds.Contains(l.GoodsReceipt.BranchId)
                         && pagedProductIds.Contains(l.ProductId))
-            .OrderByDescending(l => l.GoodsReceipt!.CompletedAtUtc!.Value)
+            .OrderByDescending(l => l.GoodsReceipt!.CreatedAt)
             .ThenByDescending(l => l.CreatedAt)
             .Select(l => new
             {

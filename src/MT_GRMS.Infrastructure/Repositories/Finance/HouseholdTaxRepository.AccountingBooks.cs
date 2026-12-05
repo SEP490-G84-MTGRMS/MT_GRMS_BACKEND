@@ -346,11 +346,10 @@ public partial class HouseholdTaxRepository
         }
         receiptQuery = receiptQuery.Where(g => !g.IsDeleted
             && g.Status == "COMPLETED"
-            && g.CompletedAtUtc.HasValue
-            && g.CompletedAtUtc.Value >= fromDateUtc
-            && g.CompletedAtUtc.Value < toDateUtc);
+            && g.CreatedAt >= fromDateUtc
+            && g.CreatedAt < toDateUtc);
         var receipts = await receiptQuery
-            .OrderBy(g => g.CompletedAtUtc!.Value)
+            .OrderBy(g => g.CreatedAt)
             .ToListAsync(cancellationToken);
 
         result.AddRange(receipts.Select(g =>
@@ -362,7 +361,7 @@ public partial class HouseholdTaxRepository
             return new AccountingBookEntryDto
             {
                 VoucherNumber = g.Code,
-                VoucherDate = g.CompletedAtUtc!.Value,
+                VoucherDate = g.CreatedAt,
                 Description = $"[Nhập kho] Nhập hàng từ NCC {(!string.IsNullOrWhiteSpace(g.Supplier?.Name) ? g.Supplier!.Name : "Nhà cung cấp")}",
                 Amount = inAmount,
                 InQuantity = inQuantity,

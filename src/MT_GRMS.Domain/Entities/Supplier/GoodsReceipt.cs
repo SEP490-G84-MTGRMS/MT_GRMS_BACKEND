@@ -37,13 +37,6 @@ public class GoodsReceipt : ITenantEntity
     [MaxLength(100)]
     public string? InvoiceNo { get; set; }
 
-    /// <summary>ID người dùng thực hiện hoàn thành phiếu nhập kho.</summary>
-    [MaxLength(50)]
-    public string? CompletedByUserId { get; set; }
-
-    /// <summary>Thời điểm hoàn thành phiếu nhập kho (UTC) — dùng làm mốc thời gian ghi nhận tồn kho, giá vốn, công nợ và báo cáo.</summary>
-    public DateTime? CompletedAtUtc { get; set; }
-
     /// <summary>Tổng tiền hàng sau khi đã trừ giảm giá từng dòng hàng.</summary>
     public decimal SubTotal { get; set; } = 0.00m;
 
@@ -81,10 +74,10 @@ public class GoodsReceipt : ITenantEntity
     /// <summary>Số phiên bản bản ghi để kiểm soát cập nhật đồng thời (Optimistic Concurrency).</summary>
     public int RowVersion { get; set; } = 1;
 
-    /// <summary>ID người dùng tạo bản ghi.</summary>
+    /// <summary>ID người dùng thực hiện nhập hàng / tạo phiếu nhập.</summary>
     public Guid? CreatedBy { get; set; }
 
-    /// <summary>Thời điểm tạo bản ghi (UTC).</summary>
+    /// <summary>Thời điểm hoàn thành nhập hàng / tạo phiếu nhập chính thức (UTC) — dùng làm mốc thời gian ghi nhận tồn kho, giá vốn, công nợ và báo cáo.</summary>
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
 
     /// <summary>Thời điểm cập nhật bản ghi gần nhất (UTC).</summary>
@@ -101,10 +94,6 @@ public class GoodsReceipt : ITenantEntity
     /// <summary>Thông tin Chi nhánh nhận hàng.</summary>
     [ForeignKey(nameof(BranchId))]
     public Branch? Branch { get; set; }
-
-    /// <summary>Thông tin tài khoản người dùng đã hoàn thành phiếu.</summary>
-    [ForeignKey(nameof(CompletedByUserId))]
-    public User? CompletedByUser { get; set; }
 
     /// <summary>Thông tin tài khoản người dùng đã hủy phiếu.</summary>
     [ForeignKey(nameof(CancelledByUserId))]

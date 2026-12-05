@@ -2234,8 +2234,6 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
                     SupplierId = i == 0 ? supplierA.Id : supplierB.Id,
                     Status = status,
                     CreatedAt = receiptTime,
-                    CompletedAtUtc = isCompleted ? receiptTime : null,
-                    CompletedByUserId = isCompleted ? receiverIds[i] : null,
                     SubTotal = lineAmount,
                     GrandTotal = lineAmount,
                     PaidAmount = paidAmount,

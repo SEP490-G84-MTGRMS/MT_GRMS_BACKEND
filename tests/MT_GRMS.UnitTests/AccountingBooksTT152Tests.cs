@@ -442,7 +442,7 @@ public class AccountingBooksTT152Tests
       Supplier = supplier,
       GrandTotal = 5_000_000m,
       Status = "COMPLETED",
-      CompletedAtUtc = new DateTime(2026, 1, 5, 8, 0, 0, DateTimeKind.Utc),
+      CreatedAt = new DateTime(2026, 1, 5, 8, 0, 0, DateTimeKind.Utc),
       InvoiceNo = "HD-NCC-888"
     };
     grn.Lines.Add(new GoodsReceiptDetail
