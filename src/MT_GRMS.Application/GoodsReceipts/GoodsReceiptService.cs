@@ -88,6 +88,9 @@ public class GoodsReceiptService : IGoodsReceiptService
         var receiptId = await _unitOfWork.ExecuteInTransactionAsync(async token =>
         {
             var products = await ValidateAndLoadMasterDataAsync(branchId, request.SupplierId, request.Lines, token);
+            if (!request.IsDraft)
+                ValidateBatchRequirements(request.Lines, products);
+
             var calculation = GoodsReceiptCostCalculator.CalculateLinesAndTotals(request.Lines, request.DiscountAmount, products);
             var (paidAmount, paymentMethod) = NormalizeAndValidatePayment(request.PaidAmount, request.PaymentMethod, calculation.GrandTotal);
 
@@ -145,6 +148,9 @@ public class GoodsReceiptService : IGoodsReceiptService
             EnsureStatus(receipt, StatusDraft, "GRN_NOT_EDITABLE", "Chỉ được phép chỉnh sửa phiếu nhập ở trạng thái DRAFT.");
 
             var products = await ValidateAndLoadMasterDataAsync(branchId, request.SupplierId, request.Lines, token);
+            if (!request.IsDraft)
+                ValidateBatchRequirements(request.Lines, products);
+
             var calculation = GoodsReceiptCostCalculator.CalculateLinesAndTotals(request.Lines, request.DiscountAmount, products);
             var (paidAmount, paymentMethod) = NormalizeAndValidatePayment(request.PaidAmount, request.PaymentMethod, calculation.GrandTotal);
 
@@ -195,6 +201,7 @@ public class GoodsReceiptService : IGoodsReceiptService
 
             var lineRequests = activeLines.Select(ToLineRequest).ToList();
             var products = await ValidateAndLoadMasterDataAsync(receipt.BranchId, receipt.SupplierId, lineRequests, token);
+            ValidateBatchRequirements(lineRequests, products);
             var calculation = GoodsReceiptCostCalculator.CalculateLinesAndTotals(lineRequests, receipt.DiscountAmount, products);
 
             var nowUtc = DateTime.UtcNow;
@@ -486,6 +493,25 @@ public class GoodsReceiptService : IGoodsReceiptService
         return products;
     }
 
+    /// <summary>Bắt buộc nhập mã lô và hạn sử dụng đối với các sản phẩm bật quản lý theo lô (HasBatches = true) khi hoàn thành phiếu.</summary>
+    private static void ValidateBatchRequirements(
+        IReadOnlyList<CreateGoodsReceiptLineRequest> lines,
+        IReadOnlyDictionary<Guid, Product> products)
+    {
+        foreach (var line in lines)
+        {
+            if (!products.TryGetValue(line.ProductId, out var product) || !product.HasBatches)
+                continue;
+
+            if (string.IsNullOrWhiteSpace(line.BatchCode) || !line.ExpiryDate.HasValue)
+            {
+                throw new BusinessException(
+                    "BATCH_REQUIRED",
+                    $"Sản phẩm {product.ProductCode} ({product.Name}) đang quản lý theo lô — bắt buộc nhập mã lô và hạn sử dụng.");
+            }
+        }
+    }
+
     private async Task<GoodsReceipt> LoadReceiptForMutationAsync(Guid id, int? expectedRowVersion, CancellationToken ct)
     {
         var receipt = await _receiptRepo.GetByIdWithDetailsAsync(id, ct)
@@ -609,6 +635,7 @@ public class GoodsReceiptService : IGoodsReceiptService
             ProductId = l.ProductId,
             ProductCode = l.Product?.ProductCode ?? string.Empty,
             ProductName = l.Product?.Name ?? string.Empty,
+            HasBatches = l.Product?.HasBatches ?? false,
             UnitId = l.UnitId,
             UnitName = l.UnitName,
             ConversionRate = l.ConversionRate,
