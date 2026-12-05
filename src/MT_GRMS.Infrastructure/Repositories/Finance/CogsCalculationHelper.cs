@@ -73,7 +73,7 @@ internal static class CogsCalculationHelper
     /// </summary>
     public static decimal GetReceiptLineQuantity(GoodsReceiptDetail line)
     {
-        return line.AcceptedQty;
+        return line.ReceivedQty;
     }
 
     /// <summary>
@@ -100,22 +100,25 @@ internal static class CogsCalculationHelper
     }
 
     /// <summary>
-    /// Calculates the actual landed purchase cost of a goods receipt line for a direct-tax
-    /// household business, preferring PurchaseUnitCost (net of receipt discount/VAT) when set.
+    /// Calculates the actual landed purchase cost of a goods receipt line in base units:
+    /// prefers PurchaseUnitCost (base-unit cost) * base quantity when populated.
     /// </summary>
     public static decimal CalculateNetReceiptLineCost(GoodsReceiptDetail line)
     {
-        var qty = GetReceiptLineQuantity(line);
-        if (line.PurchaseUnitCost > 0m && qty > 0m)
+        var baseQty = CalculateReceiptBaseQuantity(line);
+        if (line.PurchaseUnitCost > 0m && baseQty > 0m)
         {
-            return Math.Max(0m, line.PurchaseUnitCost * qty);
+            return Math.Max(0m, line.PurchaseUnitCost * baseQty);
         }
 
-        var grossLineAmt = line.LineAmount > 0m ? line.LineAmount : (line.UnitPrice * qty);
-        if (line.GoodsReceipt is { SubTotal: > 0m } gr && (gr.DiscountAmount != 0m || gr.VatAmount != 0m))
+        var qty = GetReceiptLineQuantity(line);
+        var grossLineAmt = line.LineAmount > 0m
+            ? line.LineAmount
+            : Math.Max(0m, (line.UnitPrice * qty) - line.DiscountAmount);
+        if (line.GoodsReceipt is { SubTotal: > 0m } gr && (gr.DiscountAmount != 0m || gr.SupplierExpenseAmount != 0m))
         {
             var ratio = grossLineAmt / gr.SubTotal;
-            return Math.Max(0m, grossLineAmt - (gr.DiscountAmount * ratio) + (gr.VatAmount * ratio));
+            return Math.Max(0m, grossLineAmt - (gr.DiscountAmount * ratio) + (gr.SupplierExpenseAmount * ratio));
         }
 
         return Math.Max(0m, grossLineAmt);

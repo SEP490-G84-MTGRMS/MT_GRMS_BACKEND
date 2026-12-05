@@ -98,15 +98,12 @@ public class SupplierAndPurchaseRepositoriesIntegrationTests
                 new SupplierDebtHistory { TenantId = TenantId, SupplierId = first.Id, BranchId = b.Id, DocNo = "WRONG-B", Amount = 9000, Direction = 1 },
                 new SupplierDebtHistory { TenantId = TenantId, SupplierId = second.Id, BranchId = b.Id, DocNo = "B", Amount = 2000, Direction = 1 });
             await db.SaveChangesAsync();
-            // Hồ sơ có lịch sử giao dịch vẫn sửa được, công nợ không thay đổi khi bỏ phân loại NCC.
+            // Hồ sơ có lịch sử giao dịch vẫn sửa được.
             var updated = await service.UpdateSupplierAsync(first.Id, new UpdateSupplierCommand {
                 Name = "Updated supplier", Phone = first.Phone, Email = "a@example.com" });
             Assert.Equal("Updated supplier", updated.Name);
-            Assert.Equal(1000m, (await service.GetApSummaryAsync(first.Id)).CurrentDebt);
-            Assert.Equal(2000m, (await service.GetApSummaryAsync(second.Id)).CurrentDebt);
-            Assert.Single((await service.GetAPLedgerAsync(first.Id, null, null)).Items);
             var page = await service.GetSuppliersAsync(new SupplierQueryFilter { BranchId = a.Id });
-            Assert.Equal(1000m, Assert.Single(page.Items).CurrentDebt);
+            Assert.Single(page.Items);
         }
     }
 
@@ -225,7 +222,7 @@ public class SupplierAndPurchaseRepositoriesIntegrationTests
     }
 
     [Fact]
-    public async Task Supplier_List_UsesLedgerAndReceiptDueDates_WithTenantIsolation()
+    public async Task Supplier_List_RespectsTenantAndRoleIsolation()
     {
         var (db, tenant) = CreateDbContext();
         using (db)
@@ -234,23 +231,14 @@ public class SupplierAndPurchaseRepositoriesIntegrationTests
             var supplier = new Supplier { BranchId = branchId, TenantId = TenantId, Code = "NCC-LEDGER", Name = "Ledger", Phone = "0901234567" };
             var other = new Supplier { TenantId = "other-tenant", Code = "OTHER", Name = "Other", Phone = "0901234567" };
             db.Suppliers.AddRange(supplier, other);
-            var receipt = new GoodsReceipt { BranchId = branchId, TenantId = TenantId, SupplierId = supplier.Id, Code = "GRN-LIST", Status = "COMPLETED", PaymentDueDate = DateTime.UtcNow.Date.AddDays(-5) };
-            db.GoodsReceipts.Add(receipt);
-            db.SupplierDebtHistories.AddRange(
-                new SupplierDebtHistory { BranchId = branchId, TenantId = TenantId, SupplierId = supplier.Id, DocNo = receipt.Code, DocType = APDocType.PurchaseInvoice, Amount = 1000m, Direction = 1, TransactionDate = DateTime.UtcNow.AddDays(-10) },
-                new SupplierDebtHistory { BranchId = branchId, TenantId = TenantId, SupplierId = supplier.Id, DocNo = "PAY", DocType = APDocType.PaymentVoucher, Amount = 300m, Direction = -1 },
-                new SupplierDebtHistory { BranchId = branchId, TenantId = TenantId, SupplierId = supplier.Id, DocNo = "DELETED", Amount = 9000m, Direction = 1, IsDeleted = true });
             await db.SaveChangesAsync();
             var service = new SupplierService(new SupplierRepository(db, tenant), new UnitOfWork(db), tenant);
             var listed = await service.GetSuppliersAsync(new SupplierQueryFilter());
             var item = Assert.Single(listed.Items);
-            Assert.Equal(700m, item.CurrentDebt);
-            Assert.Equal(700m, item.OverdueDebt);
-            var summary = await service.GetApSummaryAsync(supplier.Id);
-            Assert.Equal(summary.CurrentDebt, item.CurrentDebt);
-            Assert.Equal(summary.OverdueDebt, item.OverdueDebt);
+            Assert.Equal("NCC-LEDGER", item.Code);
+            Assert.Equal(0m, item.CurrentDebt);
+            Assert.Equal(0m, item.OverdueDebt);
             tenant.CurrentBranchId = supplier.BranchId;
-            await db.SaveChangesAsync();
             tenant.SetRole("EMPLOYEE");
             var masked = Assert.Single((await service.GetSuppliersAsync(new SupplierQueryFilter())).Items);
             Assert.Equal(0m, masked.CurrentDebt);
@@ -368,37 +356,7 @@ public class SupplierAndPurchaseRepositoriesIntegrationTests
             var contactSuggestions = await repo.GetSearchSuggestionsAsync("Nguyen");
             Assert.NotEmpty(contactSuggestions.ContactPersons);
 
-            // 6. Ledger methods
-            var ledger = new SupplierDebtHistory
-            {
-                Id = Guid.NewGuid(),
-                TenantId = TenantId,
-                SupplierId = supplier1.Id,
-                BranchId = supplier1.BranchId,
-                DocNo = "DOC-001",
-                DocType = APDocType.PurchaseInvoice,
-                IdempotencyKey = "key-001",
-                Amount = 100000,
-                Direction = 1,
-                BalanceAfter = 100000,
-                TransactionDate = DateTime.UtcNow
-            };
-            await repo.AddLedgerAsync(ledger);
-            await context.SaveChangesAsync();
-
-            Assert.True(await repo.HasLedgerTransactionsAsync(supplier1.Id, APDocType.PurchaseInvoice));
-            Assert.False(await repo.HasLedgerTransactionsAsync(supplier1.Id, APDocType.PaymentVoucher));
-            Assert.NotNull(await repo.GetLedgerByIdempotencyKeyAsync("key-001"));
-            Assert.Null(await repo.GetLedgerByIdempotencyKeyAsync("key-unknown"));
-
-            var (ledgers, ledgerCount) = await repo.GetPagedLedgerAsync(supplier1.Id, DateTime.UtcNow.AddDays(-1), DateTime.UtcNow.AddDays(1), 1, 10, default, APDocType.PurchaseInvoice);
-            Assert.Equal(1, ledgerCount);
-            Assert.Single(ledgers);
-
-            var docCount = await repo.CountLedgersByDocNoPrefixAsync("DOC");
-            Assert.Equal(1, docCount);
-
-            // 7. Products
+            // 6. Products
             var cat = new Category
             {
                 Id = Guid.NewGuid(),

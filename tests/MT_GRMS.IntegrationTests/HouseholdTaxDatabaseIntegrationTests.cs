@@ -462,14 +462,14 @@ public class HouseholdTaxDatabaseIntegrationTests
             BranchId = branchId,
             Supplier = supplier,
             SupplierId = supplier.Id,
-            Status = "CONFIRMED",
+            Status = "COMPLETED",
             GrandTotal = 50_000_000m,
-            ReceivedAtUtc = new DateTime(2026, 1, 15, 8, 0, 0, DateTimeKind.Utc),
+            CompletedAtUtc = new DateTime(2026, 1, 15, 8, 0, 0, DateTimeKind.Utc),
             Lines = new List<MT_GRMS.Domain.Entities.Supplier.GoodsReceiptDetail>
             {
                 new MT_GRMS.Domain.Entities.Supplier.GoodsReceiptDetail
                 {
-                    AcceptedQty = 100,
+                    ReceivedQty = 100,
                     UnitPrice = 500_000m,
                     LineAmount = 50_000_000m
                 }

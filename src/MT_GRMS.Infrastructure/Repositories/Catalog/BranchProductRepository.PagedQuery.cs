@@ -113,6 +113,7 @@ public partial class BranchProductRepository
                 var fromReceipts = await _context.GoodsReceiptDetails
                     .AsNoTracking()
                     .Where(l => !l.IsDeleted && l.GoodsReceipt != null && !l.GoodsReceipt.IsDeleted
+                                && l.GoodsReceipt.Status == "COMPLETED"
                                 && matchedSupIdSet.Contains(l.GoodsReceipt.SupplierId)
                                 && branchIds.Contains(l.GoodsReceipt.BranchId) && ids.Contains(l.ProductId))
                     .Select(l => new { l.GoodsReceipt!.BranchId, l.ProductId })
@@ -231,9 +232,10 @@ public partial class BranchProductRepository
                         && l.GoodsReceipt != null
                         && !l.GoodsReceipt.IsDeleted
                         && l.GoodsReceipt.Status == "COMPLETED"
+                        && l.GoodsReceipt.CompletedAtUtc.HasValue
                         && pagedBranchIds.Contains(l.GoodsReceipt.BranchId)
                         && pagedProductIds.Contains(l.ProductId))
-            .OrderByDescending(l => l.GoodsReceipt!.ConfirmedAtUtc ?? l.GoodsReceipt.ReceivedAtUtc)
+            .OrderByDescending(l => l.GoodsReceipt!.CompletedAtUtc!.Value)
             .ThenByDescending(l => l.CreatedAt)
             .Select(l => new
             {
@@ -242,9 +244,7 @@ public partial class BranchProductRepository
                 l.GoodsReceipt.SupplierId,
                 SupplierCode = l.GoodsReceipt.Supplier != null ? l.GoodsReceipt.Supplier.Code : string.Empty,
                 SupplierName = l.GoodsReceipt.Supplier != null ? l.GoodsReceipt.Supplier.Name : string.Empty,
-                BaseImportCost = l.ConversionRate > 0m
-                    ? Math.Round(l.PurchaseUnitCost / l.ConversionRate, 2)
-                    : l.PurchaseUnitCost
+                BaseImportCost = Math.Round(l.PurchaseUnitCost, 2)
             })
             .ToListAsync(cancellationToken);
 

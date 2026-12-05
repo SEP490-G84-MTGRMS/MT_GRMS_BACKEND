@@ -440,10 +440,9 @@ public class AccountingBooksTT152Tests
       BranchId = branchId,
       SupplierId = supplierId,
       Supplier = supplier,
-      ReceiverUserId = "user-test",
       GrandTotal = 5_000_000m,
-      Status = "CONFIRMED",
-      ReceivedAtUtc = new DateTime(2026, 1, 5, 8, 0, 0, DateTimeKind.Utc),
+      Status = "COMPLETED",
+      CompletedAtUtc = new DateTime(2026, 1, 5, 8, 0, 0, DateTimeKind.Utc),
       InvoiceNo = "HD-NCC-888"
     };
     grn.Lines.Add(new GoodsReceiptDetail
@@ -451,7 +450,7 @@ public class AccountingBooksTT152Tests
       Id = Guid.NewGuid(),
       GoodsReceiptId = grn.Id,
       ProductId = Guid.NewGuid(),
-      AcceptedQty = 100m, // 100 units
+      ReceivedQty = 100m, // 100 units
       UnitPrice = 50_000m,
       LineAmount = 5_000_000m
     });

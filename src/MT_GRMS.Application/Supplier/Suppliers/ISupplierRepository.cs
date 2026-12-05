@@ -18,16 +18,6 @@ public interface ISupplierRepository : IRepository<Supplier>
     /// <summary>Kiểm tra chi nhánh hoạt động thuộc tenant hiện tại trước khi tạo NCC.</summary>
     Task<bool> IsActiveBranchAsync(Guid branchId, CancellationToken cancellationToken = default);
 
-    /// <summary>Lấy lịch sử công nợ cho các NCC trên trang; repository thực tế nạp kèm phiếu nhập để tính tuổi nợ.</summary>
-    async Task<IReadOnlyList<SupplierDebtHistory>> GetLedgersForSuppliersAsync(
-        IReadOnlyCollection<Guid> supplierIds, CancellationToken cancellationToken = default)
-    {
-        var result = new List<SupplierDebtHistory>();
-        foreach (var id in supplierIds)
-            result.AddRange(await GetAllLedgersForSupplierAsync(id, cancellationToken));
-        return result;
-    }
-
     /// <summary>Tìm nhà cung cấp theo ID; query filter của DbContext giới hạn tenant và bỏ bản ghi đã xóa mềm.</summary>
     Task<Supplier?> GetByIdWithDetailsAsync(Guid id, CancellationToken cancellationToken = default);
     /// <summary>Kiểm tra mã nhà cung cấp đã tồn tại trong phạm vi dữ liệu tenant hiện tại.</summary>
@@ -65,45 +55,4 @@ public interface ISupplierRepository : IRepository<Supplier>
         string query,
         int limit = 10,
         CancellationToken cancellationToken = default);
-
-    /// <summary>Kiểm tra NCC có lịch sử thuộc một loại chứng từ để bảo vệ việc đổi loại NCC.</summary>
-    Task<bool> HasLedgerTransactionsAsync(Guid supplierId, APDocType docType, CancellationToken cancellationToken = default);
-    /// <summary>Tìm giao dịch đã ghi theo khóa idempotency để tránh cộng hoặc trừ công nợ lần nữa.</summary>
-    Task<SupplierDebtHistory?> GetLedgerByIdempotencyKeyAsync(string idempotencyKey, CancellationToken cancellationToken = default);
-    /// <summary>Đưa dòng công nợ mới vào DbContext; unit of work sẽ lưu thay đổi xuống database.</summary>
-    Task AddLedgerAsync(SupplierDebtHistory ledger, CancellationToken cancellationToken = default);
-    /// <summary>Lọc lịch sử theo NCC, khoảng thời gian và loại chứng từ rồi đếm tổng và phân trang.</summary>
-    Task<(IReadOnlyList<SupplierDebtHistory> Items, int TotalCount)> GetPagedLedgerAsync(
-        Guid supplierId,
-        DateTime? fromDate,
-        DateTime? toDate,
-        int pageIndex,
-        int pageSize,
-        CancellationToken cancellationToken = default,
-        APDocType? docType = null);
-
-    /// <summary>Đếm chứng từ theo tiền tố để hỗ trợ sinh mã phiếu thanh toán.</summary>
-    Task<int> CountLedgersByDocNoPrefixAsync(string docNoPrefix, CancellationToken cancellationToken = default);
-
-    /// <summary>Đọc toàn bộ lịch sử của một NCC theo thứ tự thời gian để tính dư nợ và phân bổ thanh toán.</summary>
-    Task<IReadOnlyList<SupplierDebtHistory>> GetAllLedgersForSupplierAsync(
-        Guid supplierId,
-        CancellationToken cancellationToken = default)
-        => Task.FromResult<IReadOnlyList<SupplierDebtHistory>>(Array.Empty<SupplierDebtHistory>());
-
-    /// <summary>Lấy ngày đến hạn của các phiếu nhập COMPLETED theo mã chứng từ và nhà cung cấp.</summary>
-    Task<IReadOnlyDictionary<string, DateTime?>> GetConfirmedGrnDueDatesByCodesAsync(
-        Guid supplierId,
-        IEnumerable<string> grnCodes,
-        CancellationToken cancellationToken = default)
-        => Task.FromResult<IReadOnlyDictionary<string, DateTime?>>(new Dictionary<string, DateTime?>());
-
-    /// <summary>Lấy lịch sử phiếu nhập không còn DRAFT của NCC, có thể giới hạn chi nhánh và phân trang.</summary>
-    Task<(IReadOnlyList<SupplierTransactionDto> Items, int TotalCount)> GetPagedTransactionsAsync(
-        Guid supplierId,
-        Guid? branchId,
-        int pageIndex,
-        int pageSize,
-        CancellationToken cancellationToken = default)
-        => Task.FromResult<(IReadOnlyList<SupplierTransactionDto>, int)>((Array.Empty<SupplierTransactionDto>(), 0));
 }

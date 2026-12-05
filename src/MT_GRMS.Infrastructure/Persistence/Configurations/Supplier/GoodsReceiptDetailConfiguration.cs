@@ -17,12 +17,13 @@ public class GoodsReceiptDetailConfiguration : IEntityTypeConfiguration<GoodsRec
         builder.Property(x => x.ProductId).IsRequired();
         builder.Property(x => x.UnitName).HasMaxLength(50).HasDefaultValue("");
         builder.Property(x => x.ConversionRate).HasColumnType("decimal(18,4)").HasDefaultValue(1.0000m);
-        builder.Property(x => x.AcceptedQty).HasColumnType("decimal(18,3)").HasDefaultValue(0.000m);
+        builder.Property(x => x.ReceivedQty).HasColumnType("decimal(18,3)").HasDefaultValue(0.000m);
         builder.Property(x => x.UnitPrice).HasColumnType("decimal(18,2)").HasDefaultValue(0.00m);
+        builder.Property(x => x.DiscountAmount).HasColumnType("decimal(18,2)").HasDefaultValue(0.00m);
         builder.Property(x => x.LineAmount).HasColumnType("decimal(18,2)").HasDefaultValue(0.00m);
+        builder.Property(x => x.PurchaseUnitCost).HasColumnType("decimal(18,4)").HasDefaultValue(0.0000m);
         builder.Property(x => x.BatchCode).HasMaxLength(100);
-        builder.Property(x => x.PurchaseUnitCost).HasColumnType("decimal(18,2)").HasDefaultValue(0.00m);
-        builder.Property(x => x.Note).HasMaxLength(300);
+        builder.Property(x => x.Note).HasMaxLength(500);
 
         builder.HasOne(x => x.GoodsReceipt)
             .WithMany(g => g.Lines)

@@ -636,9 +636,12 @@ public class PnLReportRepository : IPnLReportRepository
             .Include(l => l.Product)
                 .ThenInclude(p => p!.Units)
             .Where(l => productIds.Contains(l.ProductId) &&
+                        !l.IsDeleted &&
                         l.GoodsReceipt != null &&
-                        l.GoodsReceipt.ReceivedAtUtc <= toDate &&
-                        (l.GoodsReceipt.Status == "CONFIRMED" || l.GoodsReceipt.Status == "COMPLETED"));
+                        !l.GoodsReceipt.IsDeleted &&
+                        l.GoodsReceipt.Status == "COMPLETED" &&
+                        l.GoodsReceipt.CompletedAtUtc.HasValue &&
+                        l.GoodsReceipt.CompletedAtUtc.Value <= toDate);
 
         if (branchId.HasValue)
             grnQuery = grnQuery.Where(l => l.GoodsReceipt!.BranchId == branchId.Value);

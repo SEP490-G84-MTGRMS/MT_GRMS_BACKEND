@@ -257,15 +257,15 @@ public class TaxExportService : ITaxExportService
             {
                 baseReceiptQuery = baseReceiptQuery.Where(g => g.BranchId == filter.BranchId.Value);
             }
-            baseReceiptQuery = baseReceiptQuery.Where(g => g.Status == "CONFIRMED" || g.Status == "COMPLETED");
+            baseReceiptQuery = baseReceiptQuery.Where(g => !g.IsDeleted && g.Status == "COMPLETED" && g.CompletedAtUtc.HasValue);
 
             receipts = await baseReceiptQuery
-                .Where(g => g.ReceivedAtUtc >= fromDateUtc && g.ReceivedAtUtc < toDateUtc)
-                .OrderBy(g => g.ReceivedAtUtc)
+                .Where(g => g.CompletedAtUtc!.Value >= fromDateUtc && g.CompletedAtUtc.Value < toDateUtc)
+                .OrderBy(g => g.CompletedAtUtc!.Value)
                 .ToListAsync(cancellationToken);
 
             var priorReceipts = await baseReceiptQuery
-                .Where(g => g.ReceivedAtUtc < fromDateUtc)
+                .Where(g => g.CompletedAtUtc!.Value < fromDateUtc)
                 .ToListAsync(cancellationToken);
             var priorOrders = await baseOrderQuery
                 .Where(o => o.CreatedAt < fromDateUtc)
@@ -1447,7 +1447,7 @@ public class TaxExportService : ITaxExportService
         // 1. Nhập kho từ phiếu nhập GRN (quy đổi đồng nhất về ĐVT gốc)
         foreach (var r in receipts)
         {
-            var localDate = ToVietnamTime(r.ReceivedAtUtc);
+            var localDate = ToVietnamTime(r.CompletedAtUtc ?? r.CreatedAt);
             var rawInQty = r.Lines?.Sum(CogsCalculationHelper.CalculateReceiptBaseQuantity) ?? 0m;
             var inQty = rawInQty > 0m ? rawInQty : 1m;
             var unitPrice = inQty > 0m ? Math.Round(r.GrandTotal / inQty, 0, MidpointRounding.AwayFromZero) : r.GrandTotal;

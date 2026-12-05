@@ -112,7 +112,11 @@ public partial class BranchProductRepository : IBranchProductRepository
 
         var fromReceipts = await _context.GoodsReceiptDetails
             .AsNoTracking()
-            .Where(l => !l.IsDeleted && l.GoodsReceipt != null && !l.GoodsReceipt.IsDeleted && supplierIds.Contains(l.GoodsReceipt.SupplierId))
+            .Where(l => !l.IsDeleted
+                        && l.GoodsReceipt != null
+                        && !l.GoodsReceipt.IsDeleted
+                        && l.GoodsReceipt.Status == "COMPLETED"
+                        && supplierIds.Contains(l.GoodsReceipt.SupplierId))
             .Select(l => l.ProductId)
             .ToListAsync(cancellationToken);
 
@@ -304,16 +308,15 @@ public partial class BranchProductRepository : IBranchProductRepository
                         && l.GoodsReceipt != null
                         && !l.GoodsReceipt.IsDeleted
                         && l.GoodsReceipt.Status == "COMPLETED"
+                        && l.GoodsReceipt.CompletedAtUtc.HasValue
                         && l.GoodsReceipt.BranchId == branchId)
-            .OrderByDescending(l => l.GoodsReceipt!.ConfirmedAtUtc ?? l.GoodsReceipt.ReceivedAtUtc)
+            .OrderByDescending(l => l.GoodsReceipt!.CompletedAtUtc!.Value)
             .ThenByDescending(l => l.CreatedAt)
-            .Select(l => new { l.PurchaseUnitCost, l.ConversionRate })
+            .Select(l => new { l.PurchaseUnitCost })
             .FirstOrDefaultAsync(cancellationToken);
 
         if (line == null) return null;
-        return line.ConversionRate > 0m
-            ? Math.Round(line.PurchaseUnitCost / line.ConversionRate, 2)
-            : line.PurchaseUnitCost;
+        return Math.Round(line.PurchaseUnitCost, 2);
     }
 
     public async Task<IReadOnlyList<AssignableBranchProductDto>> GetAssignableProductsForBranchAsync(

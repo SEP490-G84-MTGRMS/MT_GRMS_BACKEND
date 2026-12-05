@@ -194,12 +194,12 @@ public class EndToEndBusinessFlowIntegrationTests
             SupplierId = supplierId,
             BranchId = branchId,
             Status = "COMPLETED",
-            ReceivedAtUtc = testTxDate,
+            CompletedAtUtc = testTxDate,
             SubTotal = 1_000_000m,      // 100 * 10.000 đ
             DiscountAmount = 0m,
-            VatAmount = 0m,
             GrandTotal = 1_000_000m,
-            PaymentMethod = "AP",
+            PaidAmount = 0m,
+            PaymentMethod = null,
             CreatedAt = testTxDate,
             Lines = new List<GoodsReceiptDetail>
             {
@@ -209,7 +209,7 @@ public class EndToEndBusinessFlowIntegrationTests
                     ProductId = prodAId,
                     UnitName = "Chai",
                     ConversionRate = 1m,
-                    AcceptedQty = 100,
+                    ReceivedQty = 100,
                     UnitPrice = 10_000m,
                     LineAmount = 1_000_000m,
                     PurchaseUnitCost = 10_000m,

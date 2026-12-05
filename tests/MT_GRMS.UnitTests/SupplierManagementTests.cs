@@ -166,70 +166,6 @@ public class SupplierManagementTests
                 Suppliers = matched
             });
         }
-
-        public Task<bool> HasLedgerTransactionsAsync(Guid supplierId, APDocType docType, CancellationToken cancellationToken = default)
-        {
-            return Task.FromResult(Ledgers.Any(l => l.SupplierId == supplierId && l.DocType == docType));
-        }
-
-        public Task<SupplierDebtHistory?> GetLedgerByIdempotencyKeyAsync(string idempotencyKey, CancellationToken cancellationToken = default)
-        {
-            return Task.FromResult(Ledgers.FirstOrDefault(l => l.IdempotencyKey == idempotencyKey));
-        }
-
-        public Task AddLedgerAsync(SupplierDebtHistory ledger, CancellationToken cancellationToken = default)
-        {
-            Ledgers.Add(ledger);
-            return Task.CompletedTask;
-        }
-
-        public Task<(IReadOnlyList<SupplierDebtHistory> Items, int TotalCount)> GetPagedLedgerAsync(
-            Guid supplierId,
-            DateTime? fromDate,
-            DateTime? toDate,
-            int pageIndex,
-            int pageSize,
-            CancellationToken cancellationToken = default,
-            APDocType? docType = null)
-        {
-            var query = Ledgers.Where(l => l.SupplierId == supplierId).AsEnumerable();
-            if (fromDate.HasValue) query = query.Where(l => l.TransactionDate >= fromDate.Value);
-            if (toDate.HasValue) query = query.Where(l => l.TransactionDate <= toDate.Value);
-            if (docType.HasValue) query = query.Where(l => l.DocType == docType.Value);
-
-            var list = query.OrderByDescending(l => l.TransactionDate).ToList();
-            var paged = list.Skip((pageIndex - 1) * pageSize).Take(pageSize).ToList();
-            return Task.FromResult(((IReadOnlyList<SupplierDebtHistory>)paged, list.Count));
-        }
-
-        public Task<int> CountLedgersByDocNoPrefixAsync(string docNoPrefix, CancellationToken cancellationToken = default)
-        {
-            return Task.FromResult(Ledgers.Count(l => l.DocNo.StartsWith(docNoPrefix, StringComparison.Ordinal)));
-        }
-
-        public Dictionary<string, DateTime?> ConfirmedGrnDueDates { get; } = new(StringComparer.OrdinalIgnoreCase);
-
-        public Task<IReadOnlyList<SupplierDebtHistory>> GetAllLedgersForSupplierAsync(Guid supplierId, CancellationToken cancellationToken = default)
-        {
-            IReadOnlyList<SupplierDebtHistory> list = Ledgers
-                .Where(l => l.SupplierId == supplierId)
-                .OrderBy(l => l.TransactionDate)
-                .ThenBy(l => l.CreatedAt)
-                .ToList();
-            return Task.FromResult(list);
-        }
-
-        public Task<IReadOnlyDictionary<string, DateTime?>> GetConfirmedGrnDueDatesByCodesAsync(
-            Guid supplierId,
-            IEnumerable<string> grnCodes,
-            CancellationToken cancellationToken = default)
-        {
-            var codeSet = new HashSet<string>(grnCodes, StringComparer.OrdinalIgnoreCase);
-            IReadOnlyDictionary<string, DateTime?> result = ConfirmedGrnDueDates
-                .Where(kv => codeSet.Contains(kv.Key))
-                .ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.OrdinalIgnoreCase);
-            return Task.FromResult(result);
-        }
     }
 
     [Fact]
@@ -422,7 +358,7 @@ public class SupplierManagementTests
             Phone = "0905555555"
         };
         await repo.AddAsync(supplier);
-        await repo.AddLedgerAsync(new SupplierDebtHistory
+        repo.Ledgers.Add(new SupplierDebtHistory
         {
             SupplierId = supplier.Id, DocNo = "OPENING", DocType = APDocType.PurchaseInvoice,
             Amount = 15000000, Direction = 1, TransactionDate = DateTime.UtcNow.AddDays(-10)
@@ -435,192 +371,6 @@ public class SupplierManagementTests
 
         Assert.Equal(SupplierStatus.Inactive, result.Status);
     }
-
-    [Fact]
-    public async Task REQ04_RecordAPTransaction_IncreasesDebtAndUpdatesBalanceAfter()
-    {
-        // ARRANGE
-        var repo = new FakeSupplierRepository();
-        var uow = new FakeUnitOfWork();
-        var service = new SupplierService(repo, uow, new FakeTenantContext());
-
-        var supplier = new Supplier
-        {
-            BranchId = Guid.Parse("22222222-2222-2222-2222-222222222222"),
-            Id = Guid.NewGuid(),
-            Code = "SUP-006",
-            Name = "Nhà cung cấp A",
-
-            Phone = "0906666666"
-        };
-        await repo.AddAsync(supplier);
-        await repo.AddLedgerAsync(new SupplierDebtHistory
-        {
-            SupplierId = supplier.Id, DocNo = "OPENING", DocType = APDocType.PurchaseInvoice,
-            Amount = 10000000, Direction = 1, TransactionDate = DateTime.UtcNow.AddDays(-10)
-        });
-
-        var cmd = new RecordAPTransactionCommand
-        {
-            SupplierId = supplier.Id,
-            Amount = 5000000,
-            Direction = 1, // Tăng nợ
-            DocType = APDocType.PurchaseInvoice,
-            DocNo = "GRN-20261010-001",
-            IdempotencyKey = "GRN-20261010-001"
-        };
-
-        // ACT
-        var result = await service.RecordAPTransactionAsync(cmd);
-
-        // ASSERT
-        Assert.Equal(15000000, result.BalanceAfter);
-        Assert.Equal(15000000, repo.Ledgers.Where(l => l.SupplierId == supplier.Id).Sum(l => l.Amount * l.Direction));
-        Assert.Single(repo.Ledgers.Where(l => l.DocNo != "OPENING"));
-    }
-
-    [Fact]
-    public async Task REQ04_RecordAPTransaction_PaymentVoucher_Overpay_Throws()
-    {
-        var repo = new FakeSupplierRepository();
-        var uow = new FakeUnitOfWork();
-        var service = new SupplierService(repo, uow, new FakeTenantContext());
-
-        var supplier = new Supplier
-        {
-            BranchId = Guid.Parse("22222222-2222-2222-2222-222222222222"),
-            Id = Guid.NewGuid(),
-            Code = "SUP-PAY-01",
-            Name = "NCC Overpay",
-
-            Phone = "0901111222"
-        };
-        await repo.AddAsync(supplier);
-        await repo.AddLedgerAsync(new SupplierDebtHistory
-        {
-            SupplierId = supplier.Id, DocNo = "OPENING", DocType = APDocType.PurchaseInvoice,
-            Amount = 1_000_000, Direction = 1, TransactionDate = DateTime.UtcNow.AddDays(-10)
-        });
-
-        var cmd = new RecordAPTransactionCommand
-        {
-            SupplierId = supplier.Id,
-            Amount = 1_500_000,
-            Direction = -1,
-            DocType = APDocType.PaymentVoucher,
-            Description = "Trả vượt",
-            PaymentMethod = "CASH",
-            PaymentSourceAccountId = Guid.NewGuid(),
-            PaymentSourceType = FinanceAccountType.Till,
-            IdempotencyKey = "PAY-OVER-1"
-        };
-
-        await Assert.ThrowsAsync<BusinessException>(() => service.RecordAPTransactionAsync(cmd));
-        Assert.Equal(1_000_000, repo.Ledgers.Where(l => l.SupplierId == supplier.Id).Sum(l => l.Amount * l.Direction));
-        Assert.Single(repo.Ledgers);
-    }
-
-    [Fact]
-    public async Task REQ04_RecordAPTransaction_PaymentVoucher_GeneratesDocNoAndDecreasesDebt()
-    {
-        var repo = new FakeSupplierRepository();
-        var uow = new FakeUnitOfWork();
-        var service = new SupplierService(repo, uow, new FakeTenantContext(), cashbookService: new Moq.Mock<MT_GRMS.Application.Cashbook.ICashbookService>().Object);
-
-        var supplier = new Supplier
-        {
-            BranchId = Guid.Parse("22222222-2222-2222-2222-222222222222"),
-            Id = Guid.NewGuid(),
-            Code = "SUP-PAY-02",
-            Name = "NCC Pay",
-
-            Phone = "0903333444"
-        };
-        await repo.AddAsync(supplier);
-        await repo.AddLedgerAsync(new SupplierDebtHistory
-        {
-            SupplierId = supplier.Id, DocNo = "OPENING", DocType = APDocType.PurchaseInvoice,
-            Amount = 2_000_000, Direction = 1, TransactionDate = DateTime.UtcNow.AddDays(-10)
-        });
-
-        var cmd = new RecordAPTransactionCommand
-        {
-            SupplierId = supplier.Id,
-            Amount = 500_000,
-            Direction = -1,
-            DocType = APDocType.PaymentVoucher,
-            Description = "Thanh toán một phần",
-            PaymentMethod = "BANK_TRANSFER",
-            PaymentSourceAccountId = Guid.NewGuid(),
-            PaymentSourceType = FinanceAccountType.Bank,
-            ReferenceNo = "FT001",
-            IdempotencyKey = "PAY-OK-1"
-        };
-
-        var result = await service.RecordAPTransactionAsync(cmd);
-
-        Assert.StartsWith($"PAY-{DateTime.UtcNow:yyyyMMdd}-", result.DocNo);
-        Assert.Equal(1_500_000, result.BalanceAfter);
-        Assert.Equal(1_500_000, repo.Ledgers.Where(l => l.SupplierId == supplier.Id).Sum(l => l.Amount * l.Direction));
-        Assert.Equal("BANK_TRANSFER", result.PaymentMethod);
-        Assert.Equal("FT001", result.ReferenceNo);
-        Assert.Single(repo.Ledgers.Where(l => l.DocNo != "OPENING"));
-    }
-
-    [Fact]
-    public async Task REQ04_RecordAPTransaction_DuplicateIdempotencyKey_ReturnsExistingWithoutDoubleCount()
-    {
-        // ARRANGE
-        var repo = new FakeSupplierRepository();
-        var uow = new FakeUnitOfWork();
-        var service = new SupplierService(repo, uow, new FakeTenantContext());
-
-        var supplier = new Supplier
-        {
-            BranchId = Guid.Parse("22222222-2222-2222-2222-222222222222"),
-            Id = Guid.NewGuid(),
-            Code = "SUP-007",
-            Name = "Nhà cung cấp B",
-
-            Phone = "0907777777"
-        };
-        await repo.AddAsync(supplier);
-        await repo.AddLedgerAsync(new SupplierDebtHistory
-        {
-            SupplierId = supplier.Id, DocNo = "OPENING", DocType = APDocType.PurchaseInvoice,
-            Amount = 10000000, Direction = 1, TransactionDate = DateTime.UtcNow.AddDays(-10)
-        });
-
-        // Đã có transaction trước đó
-        await repo.AddLedgerAsync(new SupplierDebtHistory
-        {
-            Id = Guid.NewGuid(),
-            SupplierId = supplier.Id,
-            Amount = 5000000,
-            Direction = 1,
-            BalanceAfter = 15000000,
-            DocNo = "GRN-20261010-001",
-            IdempotencyKey = "GRN-20261010-001"
-        });
-
-        var cmd = new RecordAPTransactionCommand
-        {
-            SupplierId = supplier.Id,
-            Amount = 5000000,
-            Direction = 1,
-            DocNo = "GRN-20261010-001",
-            IdempotencyKey = "GRN-20261010-001"
-        };
-
-        // ACT (Retry lại request)
-        var result = await service.RecordAPTransactionAsync(cmd);
-
-        // ASSERT (BR-S08: Không cộng dồn thêm tiền, giữ nguyên nợ 15,000,000)
-        Assert.Equal(15000000, result.BalanceAfter);
-        Assert.Equal(15000000, repo.Ledgers.Where(l => l.SupplierId == supplier.Id).Sum(l => l.Amount * l.Direction));
-        Assert.Single(repo.Ledgers.Where(l => l.DocNo != "OPENING")); // Vẫn chỉ có 1 bản ghi
-    }
-
 
     [Fact]
     public async Task REQ_SEARCH01_GetSearchSuggestions_ReturnsMatchingSuppliers()
@@ -918,11 +668,6 @@ public class SupplierManagementTests
 
         };
         await repo.AddAsync(supplier);
-        await repo.AddLedgerAsync(new SupplierDebtHistory
-        {
-            SupplierId = supplier.Id, DocNo = "OPENING", DocType = APDocType.PurchaseInvoice,
-            Amount = 10000000m, Direction = 1, TransactionDate = DateTime.UtcNow.AddDays(-10)
-        });
 
         // ACT
         var updateCmd = new UpdateBasicSupplierCommand
@@ -941,7 +686,7 @@ public class SupplierManagementTests
         Assert.Equal("0399887766", result.TaxCode);
         Assert.Equal("77 Võ Văn Tần, Q3, TP.HCM", result.Address);
         Assert.Equal("Cập nhật MST mới", result.Notes);
-        Assert.Equal(10000000m, result.CurrentDebt);
+        Assert.Equal(0m, result.CurrentDebt);
     }
 
     [Fact]
@@ -1113,7 +858,7 @@ public class SupplierManagementTests
         };
         supplier.BranchId = tenantContext.CurrentBranchId;
         await repo.AddAsync(supplier);
-        await repo.AddLedgerAsync(new SupplierDebtHistory
+        repo.Ledgers.Add(new SupplierDebtHistory
         {
             SupplierId = supplier.Id, DocNo = "OPENING", DocType = APDocType.PurchaseInvoice,
             Amount = 500000000m, Direction = 1, TransactionDate = DateTime.UtcNow.AddDays(-10)
@@ -1128,7 +873,7 @@ public class SupplierManagementTests
     }
 
     [Fact]
-    public async Task SearchSuggestions_And_Transactions_ShouldWork()
+    public async Task SearchSuggestions_Whitespace_ShouldReturnEmpty()
     {
         var repo = new FakeSupplierRepository();
         var uow = new FakeUnitOfWork();
@@ -1139,18 +884,6 @@ public class SupplierManagementTests
         // Search suggestions with whitespace
         var emptySug = await service.GetSearchSuggestionsAsync("   ");
         Assert.NotNull(emptySug);
-
-        // Transactions not found
-        await Assert.ThrowsAsync<NotFoundException>(() =>
-            service.GetTransactionsAsync(Guid.NewGuid()));
-
-        // Transactions found
-        var suppId = Guid.NewGuid();
-        var supp = new Supplier { BranchId = Guid.NewGuid(), Id = suppId, Code = "S01", Name = "Supp One", Status = SupplierStatus.Active };
-        await repo.AddAsync(supp);
-        var txs = await service.GetTransactionsAsync(suppId);
-        Assert.NotNull(txs);
-        Assert.Empty(txs.Items);
     }
 
     [Fact]
@@ -1174,26 +907,12 @@ public class SupplierManagementTests
         tenantContext.SetRole("STORE_OWNER");
         await Assert.ThrowsAsync<NotFoundException>(() => service.DeleteSupplierAsync(Guid.NewGuid()));
 
-        // 3. Current debt > 0: BusinessException
-        await repo.AddLedgerAsync(new SupplierDebtHistory { SupplierId = suppId, DocNo = "OPENING", Amount = 500_000m, Direction = 1 });
+        // 3. History exists: BusinessException
+        repo.Ledgers.Add(new SupplierDebtHistory { SupplierId = suppId, DocNo = "OPENING", Amount = 500_000m, Direction = 1 });
         var exDebt = await Assert.ThrowsAsync<BusinessException>(() => service.DeleteSupplierAsync(suppId));
         Assert.Equal("SUPPLIER_HAS_HISTORY", exDebt.ErrorCode);
 
-        // 4. Ledger history > 0: BusinessException
-        repo.Ledgers.Clear();
-        await repo.AddLedgerAsync(new SupplierDebtHistory
-        {
-            Id = Guid.NewGuid(),
-            SupplierId = suppId,
-            TransactionDate = DateTime.UtcNow,
-            DocType = APDocType.PurchaseInvoice,
-            DocNo = "INV-001",
-            Amount = 1_000_000m
-        });
-        var exLedger = await Assert.ThrowsAsync<BusinessException>(() => service.DeleteSupplierAsync(suppId));
-        Assert.Equal("SUPPLIER_HAS_HISTORY", exLedger.ErrorCode);
-
-        // 5. Clean supplier: Successful deletion
+        // 4. Clean supplier: Successful deletion
         var cleanId = Guid.NewGuid();
         var cleanSupp = new Supplier { Id = cleanId, Code = "CLEAN-SUP", Name = "Clean" };
         await repo.AddAsync(cleanSupp);
@@ -1202,62 +921,6 @@ public class SupplierManagementTests
         Assert.True(cleanSupp.IsDeleted);
         Assert.True(uow.SaveChangesCallCount > 0);
     }
-
-    [Fact]
-    public async Task APLedger_Lifecycle()
-    {
-        var repo = new FakeSupplierRepository();
-        var uow = new FakeUnitOfWork();
-        var tenantContext = new FakeTenantContext();
-        tenantContext.SetRole("STORE_OWNER");
-        var service = new SupplierService(repo, uow, tenantContext);
-
-        var suppId = Guid.NewGuid();
-        var supp = new Supplier
-        {
-            Id = suppId,
-            Code = "SUP-LEDGER",
-            Name = "Ledger Supplier",
-
-        };
-        await repo.AddAsync(supp);
-        await repo.AddLedgerAsync(new SupplierDebtHistory
-        {
-            SupplierId = supp.Id, DocNo = "OPENING", DocType = APDocType.PurchaseInvoice,
-            Amount = 1_500_000m, Direction = 1, TransactionDate = DateTime.UtcNow.AddDays(-10)
-        });
-
-        // 1. GetApSummaryAsync
-        var summary = await service.GetApSummaryAsync(suppId);
-        Assert.Equal(suppId, summary.SupplierId);
-        Assert.Equal(1_500_000m, summary.CurrentDebt);
-        Assert.Equal(0m, summary.OverdueDebt);
-
-        // 2. GetAPLedgerAsync
-        await repo.AddLedgerAsync(new SupplierDebtHistory
-        {
-            Id = Guid.NewGuid(),
-            SupplierId = suppId,
-            TransactionDate = DateTime.UtcNow.AddDays(-1),
-            DocType = APDocType.PurchaseInvoice,
-            DocNo = "INV-001",
-            Amount = 1_000_000m
-        });
-        await repo.AddLedgerAsync(new SupplierDebtHistory
-        {
-            Id = Guid.NewGuid(),
-            SupplierId = suppId,
-            TransactionDate = DateTime.UtcNow,
-            DocType = APDocType.PaymentVoucher,
-            DocNo = "PAY-001",
-            Amount = 500_000m
-        });
-
-        var ledgerResult = await service.GetAPLedgerAsync(suppId, null, null, 1, 10, default, APDocType.PaymentVoucher);
-        Assert.Equal(1, ledgerResult.TotalItems);
-        Assert.Equal("PAY-001", ledgerResult.Items[0].DocNo);
-    }
-
 
     [Fact]
     public async Task SupplierService_NotFound_Scenarios_ThrowNotFoundException()
@@ -1276,227 +939,6 @@ public class SupplierManagementTests
         // 2. GetByIdAsync returns null
         var notFound = await service.GetByIdAsync(nonexistentId);
         Assert.Null(notFound);
-
-        // 3. RecordAPTransactionAsync
-        await Assert.ThrowsAsync<NotFoundException>(() =>
-            service.RecordAPTransactionAsync(new RecordAPTransactionCommand
-            {
-                SupplierId = nonexistentId,
-                Amount = 10000m,
-                DocType = APDocType.PurchaseInvoice,
-                DocNo = "INV-404",
-                Direction = 1
-            }));
-    }
-
-    [Fact]
-    public async Task RecordAPPayment_WhenCurrentDebtIsZero_ThrowsBusinessException_AP_NO_DEBT()
-    {
-        var repo = new FakeSupplierRepository();
-        var uow = new FakeUnitOfWork();
-        var tenantCtx = new FakeTenantContext();
-        var service = new SupplierService(repo, uow, tenantCtx);
-
-        var suppId = Guid.NewGuid();
-        var supplier = new Supplier
-        {
-            BranchId = Guid.Parse("22222222-2222-2222-2222-222222222222"),
-            Id = suppId,
-            TenantId = "tenant_test_01",
-            Code = "SUP-NODEBT",
-            Name = "NCC Zero Debt",
-            Phone = "0988111222",
-
-            Status = SupplierStatus.Active
-        };
-        await repo.AddAsync(supplier);
-
-        var cmd = new RecordAPTransactionCommand
-        {
-            SupplierId = suppId,
-            Amount = 50000m,
-            DocType = APDocType.PaymentVoucher,
-            Direction = -1
-        };
-
-        var ex = await Assert.ThrowsAsync<BusinessException>(() => service.RecordAPTransactionAsync(cmd));
-        Assert.Equal("AP_NO_DEBT", ex.ErrorCode);
-    }
-
-    [Fact]
-    public async Task GetApSummaryAsync_CalculatesAgingFromExplicitReceiptDueDates()
-    {
-        var repo = new FakeSupplierRepository();
-        var uow = new FakeUnitOfWork();
-        var service = new SupplierService(repo, uow, new FakeTenantContext());
-
-        var today = DateTime.UtcNow.Date;
-        var supplier = new Supplier
-        {
-            BranchId = Guid.Parse("22222222-2222-2222-2222-222222222222"),
-            Id = Guid.NewGuid(),
-            Code = "SUP-AGE-01",
-            Name = "NCC Tuổi Nợ",
-            Phone = "0901234567",
-
-        };
-        await repo.AddAsync(supplier);
-
-        // 5 open invoices across all 5 buckets:
-        // GRN-OVER90: due 100 days ago -> >90 (1M)
-        // GRN-61-90: due 75 days ago -> 61-90 (2M)
-        // GRN-31-60: due 45 days ago -> 31-60 (3M)
-        // GRN-1-30: explicit GRN PaymentDueDate = 15 days ago (overrides PaymentTermDays) -> 1-30 (4M)
-        // GRN-CURR: tx 2 days ago + term 10 -> due in 8 days -> Current (5M)
-        repo.ConfirmedGrnDueDates["GRN-OVER90"] = today.AddDays(-100);
-        repo.ConfirmedGrnDueDates["GRN-61-90"] = today.AddDays(-75);
-        repo.ConfirmedGrnDueDates["GRN-31-60"] = today.AddDays(-45);
-        repo.ConfirmedGrnDueDates["GRN-1-30"] = today.AddDays(-15);
-
-        await repo.AddLedgerAsync(new SupplierDebtHistory
-        {
-            Id = Guid.NewGuid(),
-            SupplierId = supplier.Id,
-            DocType = APDocType.PurchaseInvoice,
-            DocNo = "GRN-OVER90",
-            TransactionDate = today.AddDays(-110),
-            Amount = 1_000_000m,
-            Direction = 1,
-            BalanceAfter = 1_000_000m,
-            IdempotencyKey = "GRN-OVER90"
-        });
-        await repo.AddLedgerAsync(new SupplierDebtHistory
-        {
-            Id = Guid.NewGuid(),
-            SupplierId = supplier.Id,
-            DocType = APDocType.PurchaseInvoice,
-            DocNo = "GRN-61-90",
-            TransactionDate = today.AddDays(-85),
-            Amount = 2_000_000m,
-            Direction = 1,
-            BalanceAfter = 3_000_000m,
-            IdempotencyKey = "GRN-61-90"
-        });
-        await repo.AddLedgerAsync(new SupplierDebtHistory
-        {
-            Id = Guid.NewGuid(),
-            SupplierId = supplier.Id,
-            DocType = APDocType.PurchaseInvoice,
-            DocNo = "GRN-31-60",
-            TransactionDate = today.AddDays(-55),
-            Amount = 3_000_000m,
-            Direction = 1,
-            BalanceAfter = 6_000_000m,
-            IdempotencyKey = "GRN-31-60"
-        });
-        await repo.AddLedgerAsync(new SupplierDebtHistory
-        {
-            Id = Guid.NewGuid(),
-            SupplierId = supplier.Id,
-            DocType = APDocType.PurchaseInvoice,
-            DocNo = "GRN-1-30",
-            TransactionDate = today.AddDays(-2), // without explicit due date this would be Current
-            Amount = 4_000_000m,
-            Direction = 1,
-            BalanceAfter = 10_000_000m,
-            IdempotencyKey = "GRN-1-30"
-        });
-        await repo.AddLedgerAsync(new SupplierDebtHistory
-        {
-            Id = Guid.NewGuid(),
-            SupplierId = supplier.Id,
-            DocType = APDocType.PurchaseInvoice,
-            DocNo = "GRN-CURR",
-            TransactionDate = today.AddDays(-2),
-            Amount = 5_000_000m,
-            Direction = 1,
-            BalanceAfter = 15_000_000m,
-            IdempotencyKey = "GRN-CURR"
-        });
-
-        var summary = await service.GetApSummaryAsync(supplier.Id);
-
-        Assert.Equal(15_000_000m, summary.CurrentDebt);
-        Assert.Equal(10_000_000m, summary.OverdueDebt);
-        Assert.Equal(10_000_000m, (await service.GetApSummaryAsync(supplier.Id)).OverdueDebt);
-        Assert.Equal(5_000_000m, summary.Aging.Current);
-        Assert.Equal(4_000_000m, summary.Aging.Days1To30);
-        Assert.Equal(3_000_000m, summary.Aging.Days31To60);
-        Assert.Equal(2_000_000m, summary.Aging.Days61To90);
-        Assert.Equal(1_000_000m, summary.Aging.Over90Days);
-        Assert.Equal(10_000_000m, summary.Aging.TotalOverdue);
-        Assert.Equal(15_000_000m, summary.Aging.TotalDebt);
-    }
-
-    [Fact]
-    public async Task RecordAPTransactionAsync_PaymentSettlesOldestOverdueFirstViaFifo()
-    {
-        var repo = new FakeSupplierRepository();
-        var uow = new FakeUnitOfWork();
-        var service = new SupplierService(repo, uow, new FakeTenantContext(), cashbookService: new Moq.Mock<MT_GRMS.Application.Cashbook.ICashbookService>().Object);
-
-        var today = DateTime.UtcNow.Date;
-        var supplier = new Supplier
-        {
-            BranchId = Guid.Parse("22222222-2222-2222-2222-222222222222"),
-            Id = Guid.NewGuid(),
-            Code = "SUP-FIFO-01",
-            Name = "NCC FIFO",
-            Phone = "0909876543",
-
-        };
-        await repo.AddAsync(supplier);
-
-        repo.ConfirmedGrnDueDates["GRN-OLD"] = today.AddDays(-45);
-        // Oldest invoice: overdue 45 days (3M)
-        await repo.AddLedgerAsync(new SupplierDebtHistory
-        {
-            Id = Guid.NewGuid(),
-            SupplierId = supplier.Id,
-            DocType = APDocType.PurchaseInvoice,
-            DocNo = "GRN-OLD",
-            TransactionDate = today.AddDays(-55),
-            Amount = 3_000_000m,
-            Direction = 1,
-            BalanceAfter = 3_000_000m,
-            IdempotencyKey = "GRN-OLD"
-        });
-        // Newer invoice: current (2M)
-        await repo.AddLedgerAsync(new SupplierDebtHistory
-        {
-            Id = Guid.NewGuid(),
-            SupplierId = supplier.Id,
-            DocType = APDocType.PurchaseInvoice,
-            DocNo = "GRN-NEW",
-            TransactionDate = today.AddDays(-1),
-            Amount = 2_000_000m,
-            Direction = 1,
-            BalanceAfter = 5_000_000m,
-            IdempotencyKey = "GRN-NEW"
-        });
-
-        // Pay 2M -> reduces 31-60 overdue bucket from 3M down to 1M
-        await service.RecordAPTransactionAsync(new RecordAPTransactionCommand
-        {
-            SupplierId = supplier.Id,
-            DocType = APDocType.PaymentVoucher,
-            Amount = 2_000_000m,
-            Direction = -1,
-            PaymentMethod = "BANK_TRANSFER",
-            PaymentSourceAccountId = Guid.NewGuid(),
-            PaymentSourceType = FinanceAccountType.Bank,
-            ReferenceNo = "FT-FIFO-01",
-            Description = "Thanh toán đợt 1",
-            IdempotencyKey = "PAY-FIFO-01"
-        });
-
-        Assert.Equal(3_000_000m, repo.Ledgers.Where(l => l.SupplierId == supplier.Id).Sum(l => l.Amount * l.Direction));
-        Assert.Equal(1_000_000m, (await service.GetApSummaryAsync(supplier.Id)).OverdueDebt);
-
-        var summary = await service.GetApSummaryAsync(supplier.Id);
-        Assert.Equal(2_000_000m, summary.Aging.Current);
-        Assert.Equal(1_000_000m, summary.Aging.Days31To60);
-        Assert.Equal(1_000_000m, summary.Aging.TotalOverdue);
     }
 
     [Fact]
@@ -1518,7 +960,7 @@ public class SupplierManagementTests
         };
         supplier.BranchId = tenantCtx.CurrentBranchId;
         await repo.AddAsync(supplier);
-        await repo.AddLedgerAsync(new SupplierDebtHistory
+        repo.Ledgers.Add(new SupplierDebtHistory
         {
             SupplierId = supplier.Id, DocNo = "OPENING", DocType = APDocType.PurchaseInvoice,
             Amount = 4_000_000m, Direction = 1, TransactionDate = DateTime.UtcNow.AddDays(-10)

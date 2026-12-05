@@ -72,14 +72,8 @@ BEGIN
         ALTER TABLE ""ProductionOrderComponents"" RENAME TO ""ProductionOrderDetails"";
     END IF;
 END $$;
-ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""GoodsReceiptId"" uuid NULL;
-ALTER TABLE IF EXISTS ""GoodsReceipts"" DROP COLUMN IF EXISTS ""RejectedByUserId"";
-ALTER TABLE IF EXISTS ""GoodsReceipts"" DROP COLUMN IF EXISTS ""RejectedAtUtc"";
-ALTER TABLE IF EXISTS ""GoodsReceipts"" DROP COLUMN IF EXISTS ""RejectionReason"";
-ALTER TABLE IF EXISTS ""GoodsReceiptDetails"" DROP COLUMN IF EXISTS ""DeliveredQty"";
-ALTER TABLE IF EXISTS ""GoodsReceiptDetails"" DROP COLUMN IF EXISTS ""DiscountAllocated"";
-ALTER TABLE IF EXISTS ""GoodsReceiptDetails"" DROP COLUMN IF EXISTS ""VatAllocated"";
-ALTER TABLE IF EXISTS ""GoodsReceiptDetails"" DROP COLUMN IF EXISTS ""QualityStatus"";");
+ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""GoodsReceiptId"" uuid NULL;");
+        await context.Database.ExecuteSqlRawAsync(Migrations.RefactorGoodsReceiptAndDetail.UpSql);
 
         await EnsureMissingModelSchemaAsync(context, logger);
         await SyncMissingColumnsAsync(context, logger);
@@ -837,14 +831,7 @@ ON ""HouseholdTaxSnapshots"" (
         await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""OrderDetails"" ADD COLUMN IF NOT EXISTS ""UnitName"" character varying(50);", logger);
 
         await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""OrderDetails"" DROP COLUMN IF EXISTS ""VatDiscountAmount"";", logger);
-        await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""GoodsReceipts"" DROP COLUMN IF EXISTS ""AttachmentUrlsJson"";", logger);
-        await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""GoodsReceipts"" DROP COLUMN IF EXISTS ""RejectedByUserId"";", logger);
-        await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""GoodsReceipts"" DROP COLUMN IF EXISTS ""RejectedAtUtc"";", logger);
-        await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""GoodsReceipts"" DROP COLUMN IF EXISTS ""RejectionReason"";", logger);
-        await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""GoodsReceiptDetails"" DROP COLUMN IF EXISTS ""DeliveredQty"";", logger);
-        await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""GoodsReceiptDetails"" DROP COLUMN IF EXISTS ""DiscountAllocated"";", logger);
-        await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""GoodsReceiptDetails"" DROP COLUMN IF EXISTS ""VatAllocated"";", logger);
-        await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""GoodsReceiptDetails"" DROP COLUMN IF EXISTS ""QualityStatus"";", logger);
+        await ExecuteSqlSafeAsync(context, Migrations.RefactorGoodsReceiptAndDetail.UpSql, logger);
         await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""FinanceAccounts"" DROP COLUMN IF EXISTS ""ManagerUserId"";", logger);
         await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""WalletTransactions"" DROP COLUMN IF EXISTS ""TopupDetails"";", logger);
         await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""OutboxMessages"" DROP COLUMN IF EXISTS ""LockedUntilUtc"";", logger);
@@ -1473,6 +1460,7 @@ BEGIN
     END IF;
 END $$;
 ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""GoodsReceiptId"" uuid NULL;");
+                    await context.Database.ExecuteSqlRawAsync(Migrations.RefactorGoodsReceiptAndDetail.UpSql);
                 }
                 catch (Exception ex)
                 {
@@ -2235,6 +2223,8 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
                 var isCompleted = status == "COMPLETED";
                 var receiptTime = now.AddDays(dayOffset);
                 var lineAmount = qty * cartonCost;
+                var baseUnitCost = Math.Round(cartonCost / carton.ConversionRate, 4);
+                var paidAmount = isCompleted && i == 0 ? lineAmount : 0m;
                 var code = $"GRN-DEMO-{i + 1}-{status}";
                 var receipt = new GoodsReceipt
                 {
@@ -2242,16 +2232,14 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
                     Code = code,
                     BranchId = branch.Id,
                     SupplierId = i == 0 ? supplierA.Id : supplierB.Id,
-                    ReceiverUserId = receiverIds[i],
                     Status = status,
-                    ReceivedAtUtc = receiptTime,
                     CreatedAt = receiptTime,
-                    ConfirmedAtUtc = isCompleted ? receiptTime : null,
-                    ConfirmedByUserId = isCompleted ? receiverIds[i] : null,
+                    CompletedAtUtc = isCompleted ? receiptTime : null,
+                    CompletedByUserId = isCompleted ? receiverIds[i] : null,
                     SubTotal = lineAmount,
                     GrandTotal = lineAmount,
-                    PaymentMethod = i == 0 ? "CASH" : "AP",
-                    CreateApOnConfirm = true,
+                    PaidAmount = paidAmount,
+                    PaymentMethod = paidAmount > 0m ? "CASH" : null,
                     Note = isCompleted ? "Nhập trực tiếp đầu kỳ từ NCC" : "Phiếu nháp kiểm hàng buổi chiều"
                 };
                 var line = new GoodsReceiptDetail
@@ -2262,10 +2250,10 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
                     UnitId = carton.Id,
                     UnitName = carton.UnitName,
                     ConversionRate = carton.ConversionRate,
-                    AcceptedQty = qty,
+                    ReceivedQty = qty,
                     UnitPrice = cartonCost,
                     LineAmount = lineAmount,
-                    PurchaseUnitCost = cartonCost,
+                    PurchaseUnitCost = baseUnitCost,
                     BatchCode = $"LOT-{code}",
                     ManufactureDate = receiptTime.Date.AddDays(-5),
                     ExpiryDate = receiptTime.Date.AddDays(isCompleted ? 45 : 60),
@@ -2283,15 +2271,15 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
                         ManufactureDate = line.ManufactureDate,
                         ExpiryDate = line.ExpiryDate,
                         QuantityOnHand = qty * carton.ConversionRate,
-                        LandedCostPerUnit = Math.Round(cartonCost / carton.ConversionRate, 4),
+                        LandedCostPerUnit = baseUnitCost,
                         CreatedAt = receiptTime
                     };
                     db.BranchStocks.Add(stock);
                     line.BranchStockId = stock.Id;
 
-                    if (receipt.PaymentMethod == "AP")
+                    if (receipt.GrandTotal > receipt.PaidAmount)
                     {
-                        supplierBDebt += lineAmount;
+                        supplierBDebt += receipt.GrandTotal - receipt.PaidAmount;
                         db.SupplierDebtHistories.Add(new SupplierDebtHistory
                         {
                             TenantId = tenantId,

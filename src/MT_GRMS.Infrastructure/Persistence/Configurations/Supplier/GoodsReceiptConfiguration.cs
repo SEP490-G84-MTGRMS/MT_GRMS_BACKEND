@@ -18,16 +18,16 @@ public class GoodsReceiptConfiguration : IEntityTypeConfiguration<GoodsReceipt>
         builder.Property(x => x.BranchId).IsRequired();
         builder.Property(x => x.Status).HasMaxLength(30).HasDefaultValue("DRAFT");
         builder.Property(x => x.InvoiceNo).HasMaxLength(100);
-        builder.Property(x => x.ReceiverUserId).HasMaxLength(50).IsRequired();
-        builder.Property(x => x.ConfirmedByUserId).HasMaxLength(50);
+        builder.Property(x => x.CompletedByUserId).HasMaxLength(50);
         builder.Property(x => x.SubTotal).HasColumnType("decimal(18,2)").HasDefaultValue(0.00m);
         builder.Property(x => x.DiscountAmount).HasColumnType("decimal(18,2)").HasDefaultValue(0.00m);
-        builder.Property(x => x.VatPercent).HasColumnType("decimal(5,2)").HasDefaultValue(0.00m);
-        builder.Property(x => x.VatAmount).HasColumnType("decimal(18,2)").HasDefaultValue(0.00m);
+        builder.Property(x => x.SupplierExpenseAmount).HasColumnType("decimal(18,2)").HasDefaultValue(0.00m);
         builder.Property(x => x.GrandTotal).HasColumnType("decimal(18,2)").HasDefaultValue(0.00m);
-        builder.Property(x => x.PaymentMethod).HasMaxLength(20).HasDefaultValue("AP");
-        builder.Property(x => x.CreateApOnConfirm).HasDefaultValue(true);
-        builder.Property(x => x.Note).HasMaxLength(500);
+        builder.Property(x => x.PaidAmount).HasColumnType("decimal(18,2)").HasDefaultValue(0.00m);
+        builder.Property(x => x.PaymentMethod).HasMaxLength(30);
+        builder.Property(x => x.Note).HasMaxLength(1000);
+        builder.Property(x => x.CancelledByUserId).HasMaxLength(50);
+        builder.Property(x => x.CancellationReason).HasMaxLength(500);
         builder.Property(x => x.RowVersion).IsConcurrencyToken().HasDefaultValue(1);
 
         builder.HasIndex(x => new { x.TenantId, x.Code }).IsUnique();
@@ -42,15 +42,15 @@ public class GoodsReceiptConfiguration : IEntityTypeConfiguration<GoodsReceipt>
             .HasForeignKey(x => x.BranchId)
             .OnDelete(DeleteBehavior.Restrict);
 
-        builder.HasOne(x => x.ReceiverUser)
+        builder.HasOne(x => x.CompletedByUser)
             .WithMany()
-            .HasForeignKey(x => x.ReceiverUserId)
+            .HasForeignKey(x => x.CompletedByUserId)
             .IsRequired(false)
             .OnDelete(DeleteBehavior.Restrict);
 
-        builder.HasOne(x => x.ConfirmedByUser)
+        builder.HasOne(x => x.CancelledByUser)
             .WithMany()
-            .HasForeignKey(x => x.ConfirmedByUserId)
+            .HasForeignKey(x => x.CancelledByUserId)
             .IsRequired(false)
             .OnDelete(DeleteBehavior.Restrict);
     }
