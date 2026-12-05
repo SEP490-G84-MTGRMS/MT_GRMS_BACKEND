@@ -4,6 +4,8 @@ using MT_GRMS.Application.HR.Employees;
 using MT_GRMS.Application.HR.Payslips;
 using MT_GRMS.Application.HR.Schedules.Dtos;
 using MT_GRMS.Application.Notifications;
+using MT_GRMS.Application.PosShifts;
+using MT_GRMS.Domain.Entities.Finance;
 using MT_GRMS.Domain.Entities.HR;
 using MT_GRMS.Domain.Enums;
 using MT_GRMS.Domain.Exceptions;
@@ -24,6 +26,7 @@ public class ScheduleApprovalService : IScheduleApprovalService
     private readonly ITenantContext _tenantContext;
     private readonly ICloudinaryService? _cloudinaryService;
     private readonly INotificationService? _notificationService;
+    private readonly IShiftRepository? _shiftRepository;
 
     public ScheduleApprovalService(
         IScheduleApprovalRequestRepository approvalRepository,
@@ -33,7 +36,8 @@ public class ScheduleApprovalService : IScheduleApprovalService
         ITenantContext tenantContext,
         ICloudinaryService? cloudinaryService = null,
         IPayslipRepository? payslipRepository = null,
-        INotificationService? notificationService = null)
+        INotificationService? notificationService = null,
+        IShiftRepository? shiftRepository = null)
     {
         _approvalRepository = approvalRepository;
         _scheduleRepository = scheduleRepository;
@@ -43,6 +47,7 @@ public class ScheduleApprovalService : IScheduleApprovalService
         _cloudinaryService = cloudinaryService;
         _payslipRepository = payslipRepository;
         _notificationService = notificationService;
+        _shiftRepository = shiftRepository;
     }
 
     // ─── 1. Tạo & truy vấn phiếu yêu cầu ─────────────────────────────────────
@@ -89,6 +94,8 @@ public class ScheduleApprovalService : IScheduleApprovalService
         }
         else if (dto.RequestType == ScheduleRequestType.CheckOutIncident)
         {
+            await EnsureNoOpenPosShiftBeforeCheckOutAsync(schedule, currentEmployee, cancellationToken);
+
             if (dto.RequestedCheckOutTime.HasValue && !schedule.CheckOutTime.HasValue)
             {
                 schedule.CheckOutTime = dto.RequestedCheckOutTime.Value;
@@ -256,6 +263,7 @@ public class ScheduleApprovalService : IScheduleApprovalService
                 DateTime? checkOutFromIncident = dto.ApprovedCheckOutTime ?? request.RequestedCheckOutTime;
                 if (checkOutFromIncident.HasValue && !schedule.CheckOutTime.HasValue)
                 {
+                    await EnsureNoOpenPosShiftBeforeCheckOutAsync(schedule, request.Employee, cancellationToken);
                     schedule.CheckOutTime = checkOutFromIncident.Value;
                     schedule.CheckOutMethod = "INCIDENT_EXPLAINED";
                     request.ApprovedCheckOutTime = checkOutFromIncident.Value;
@@ -270,6 +278,7 @@ public class ScheduleApprovalService : IScheduleApprovalService
                 break;
 
             case ScheduleRequestType.CheckOutIncident:
+                await EnsureNoOpenPosShiftBeforeCheckOutAsync(schedule, request.Employee, cancellationToken);
                 DateTime checkOut = dto.ApprovedCheckOutTime ?? request.RequestedCheckOutTime ?? VnNow;
                 schedule.CheckOutTime = checkOut;
                 schedule.CheckOutMethod = "INCIDENT_EXPLAINED";
@@ -608,6 +617,53 @@ public class ScheduleApprovalService : IScheduleApprovalService
             throw new BusinessException(
                 "PAYSLIP_LOCKED",
                 $"Ca làm việc tháng {schedule.WorkDate:MM/yyyy} đã bị khóa vì phiếu lương của nhân viên đã được thanh toán, không thể gửi hoặc xử lý yêu cầu.");
+        }
+    }
+
+    private async Task EnsureNoOpenPosShiftBeforeCheckOutAsync(
+        EmployeeSchedule schedule,
+        Employee? employee,
+        CancellationToken cancellationToken)
+    {
+        if (_shiftRepository == null)
+        {
+            return;
+        }
+
+        ShiftZReport? activeShift = await _shiftRepository.GetActiveShiftAsync(schedule.BranchId, null, cancellationToken);
+        if (activeShift == null)
+        {
+            return;
+        }
+
+        bool isShiftActive = activeShift.Status == ShiftState.Open || activeShift.Status == ShiftState.Closing;
+        if (!isShiftActive)
+        {
+            return;
+        }
+
+        bool isSameSchedule = activeShift.OpenedScheduleId.HasValue
+            && activeShift.OpenedScheduleId.Value == schedule.Id;
+
+        bool isSameCashier = false;
+        Employee? resolvedEmployee = employee ?? schedule.Employee;
+        if (resolvedEmployee == null)
+        {
+            resolvedEmployee = await _employeeRepository.GetByIdAsync(schedule.EmployeeId, cancellationToken);
+        }
+
+        if (resolvedEmployee != null
+            && !string.IsNullOrWhiteSpace(resolvedEmployee.UserId)
+            && Guid.TryParse(resolvedEmployee.UserId, out Guid employeeUserGuid))
+        {
+            isSameCashier = activeShift.CashierUserId == employeeUserGuid;
+        }
+
+        if (isSameSchedule || isSameCashier)
+        {
+            throw new BusinessException(
+                "POS_SHIFT_STILL_OPEN",
+                $"Bạn đang có ca POS #{activeShift.ShiftCode} chưa chốt. Vui lòng hoàn tất chốt ca và bàn giao két tiền trước khi chấm công ra ca.");
         }
     }
 

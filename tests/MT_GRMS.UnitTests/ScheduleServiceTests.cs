@@ -1997,6 +1997,59 @@ public class ScheduleServiceTests
     }
 
     [Fact]
+    public async Task RecordManualAttendanceAsync_WorkingWhenPosShiftStillOpen_ThrowsBusinessException()
+    {
+        var scheduleRepo = new FakeScheduleRepository();
+        var employeeRepo = new FakeEmployeeRepository();
+        var shiftConfigRepo = new FakeShiftConfigRepository();
+        var uow = new FakeUnitOfWork();
+        var tenantContext = new FakeTenantContext();
+
+        var branchId = Guid.NewGuid();
+        var sched = new EmployeeSchedule
+        {
+            Id = Guid.NewGuid(),
+            TenantId = "tenant_test_01",
+            EmployeeId = Guid.NewGuid(),
+            BranchId = branchId,
+            WorkDate = DateTime.Today,
+            Status = ScheduleStatus.InProgress,
+            PlannedStartTime = new TimeSpan(8, 0, 0),
+            PlannedEndTime = new TimeSpan(17, 0, 0)
+        };
+        scheduleRepo.Schedules.Add(sched);
+
+        var shiftRepoMock = new Moq.Mock<MT_GRMS.Application.PosShifts.IShiftRepository>();
+        shiftRepoMock
+            .Setup(r => r.GetActiveShiftAsync(branchId, null, Moq.It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new MT_GRMS.Domain.Entities.Finance.ShiftZReport
+            {
+                Id = Guid.NewGuid(),
+                BranchId = branchId,
+                ShiftCode = "CA-POS-002",
+                Status = ShiftState.Open,
+                OpenedScheduleId = sched.Id
+            });
+
+        var service = new ScheduleService(
+            scheduleRepo,
+            employeeRepo,
+            shiftConfigRepo,
+            uow,
+            tenantContext,
+            shiftRepository: shiftRepoMock.Object);
+
+        var request = new ManualAttendanceRequest(
+            AttendanceType: ManualAttendanceType.Working,
+            CheckInTime: new TimeSpan(8, 0, 0),
+            CheckOutTime: new TimeSpan(17, 0, 0)
+        );
+
+        var ex = await Assert.ThrowsAsync<BusinessException>(() => service.RecordManualAttendanceAsync(sched.Id, request));
+        Assert.Equal("POS_SHIFT_STILL_OPEN", ex.ErrorCode);
+    }
+
+    [Fact]
     public async Task ResetManualAttendanceAsync_ReasonTooLong_ThrowsBusinessException()
     {
         var scheduleRepo = new FakeScheduleRepository();

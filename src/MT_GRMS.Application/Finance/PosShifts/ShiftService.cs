@@ -390,8 +390,21 @@ public class ShiftService : IShiftService
         decimal expectedCash = shift.OpeningFloat + cashSales + shift.TotalCashIn - shift.TotalCashOut;
         decimal discrepancy = request.ActualCashCounted - expectedCash;
 
+        if (Math.Abs(discrepancy) >= DiscrepancyReasonThreshold && string.IsNullOrWhiteSpace(request.DiscrepancyReason))
+        {
+            throw new BusinessException(
+                "DISCREPANCY_REASON_REQUIRED",
+                "Vui lòng nhập lý do chênh lệch tiền trong két (từ 1.000đ trở lên).");
+        }
+
+        Guid closingUserId = actorUserId ?? _tenantContext.CurrentUserId;
         shift.ClosedAtUtc = DateTime.UtcNow;
-        shift.ClosedByUserId = actorUserId ?? _tenantContext.CurrentUserId;
+        shift.ClosedByUserId = closingUserId;
+
+        CashierShiftEligibilityDto closingEligibility = await CheckCashierShiftEligibilityAsync(
+            shift.BranchId, closingUserId, _tenantContext.CurrentRole, cancellationToken);
+        shift.ClosedScheduleId = closingEligibility.ActiveSchedule?.ScheduleId;
+
         shift.ActualCashCounted = request.ActualCashCounted;
         shift.ExpectedCash = expectedCash;
         shift.Discrepancy = discrepancy;

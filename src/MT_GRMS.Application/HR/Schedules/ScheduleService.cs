@@ -1128,6 +1128,7 @@ public class ScheduleService : IScheduleService
         switch (request.AttendanceType)
         {
             case ManualAttendanceType.Working:
+                await EnsureNoOpenPosShiftBeforeCheckOutAsync(schedule, cancellationToken);
                 ApplyWorkingAttendance(schedule, request, policy);
                 break;
 
@@ -1155,6 +1156,52 @@ public class ScheduleService : IScheduleService
         }
 
         return MapToResponse(schedule, policy);
+    }
+
+    private async Task EnsureNoOpenPosShiftBeforeCheckOutAsync(
+        EmployeeSchedule schedule,
+        CancellationToken cancellationToken)
+    {
+        if (_shiftRepository == null)
+        {
+            return;
+        }
+
+        ShiftZReport? activeShift = await _shiftRepository.GetActiveShiftAsync(schedule.BranchId, null, cancellationToken);
+        if (activeShift == null)
+        {
+            return;
+        }
+
+        bool isShiftActive = activeShift.Status == ShiftState.Open || activeShift.Status == ShiftState.Closing;
+        if (!isShiftActive)
+        {
+            return;
+        }
+
+        bool isSameSchedule = activeShift.OpenedScheduleId.HasValue
+            && activeShift.OpenedScheduleId.Value == schedule.Id;
+
+        bool isSameCashier = false;
+        Employee? resolvedEmployee = schedule.Employee;
+        if (resolvedEmployee == null)
+        {
+            resolvedEmployee = await _employeeRepository.GetByIdAsync(schedule.EmployeeId, cancellationToken);
+        }
+
+        if (resolvedEmployee != null
+            && !string.IsNullOrWhiteSpace(resolvedEmployee.UserId)
+            && Guid.TryParse(resolvedEmployee.UserId, out Guid employeeUserGuid))
+        {
+            isSameCashier = activeShift.CashierUserId == employeeUserGuid;
+        }
+
+        if (isSameSchedule || isSameCashier)
+        {
+            throw new BusinessException(
+                "POS_SHIFT_STILL_OPEN",
+                $"Nhân viên đang có ca POS #{activeShift.ShiftCode} chưa chốt. Vui lòng hoàn tất chốt ca và bàn giao két tiền trước khi chấm công ra ca.");
+        }
     }
 
     public async Task<ResetAttendanceResponse> ResetManualAttendanceAsync(

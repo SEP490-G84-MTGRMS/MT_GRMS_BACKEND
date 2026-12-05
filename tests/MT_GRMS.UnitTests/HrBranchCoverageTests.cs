@@ -673,7 +673,7 @@ public class HrBranchCoverageTests
         cashbookService.Setup(c => c.GetOrCreateSafeAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new FinanceAccount { Id = Guid.NewGuid(), AccountType = FinanceAccountType.Safe });
 
-        var closeReq = new PosShiftDtos.CloseShiftRequest(1000000m, 0m, 1000000m, null, "Chot ca mau", null);
+        var closeReq = new PosShiftDtos.CloseShiftRequest(1000000m, 0m, 1000000m, null, "Chot ca mau", null, "Lech ket mau de test");
         var res = await service.CloseShiftAsync(shiftId, closeReq);
         Assert.NotNull(res);
         Assert.Equal(ShiftState.Closed, shift.Status);

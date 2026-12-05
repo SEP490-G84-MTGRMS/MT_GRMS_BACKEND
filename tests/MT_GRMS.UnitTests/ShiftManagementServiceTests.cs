@@ -569,7 +569,8 @@ public class ShiftManagementServiceTests
             RetainedFloatAmount: 1_000_000m,
             DroppedToSafeAmount: 2_650_000m,
             ReceiverUserId: "usr_next_cashier",
-            Notes: "Kiểm két kỹ càng, thừa 50k tiền lẻ"
+            Notes: "Kiểm két kỹ càng, thừa 50k tiền lẻ",
+            DiscrepancyReason: "Khách để lại tiền lẻ thừa 50k"
         );
 
         // Act

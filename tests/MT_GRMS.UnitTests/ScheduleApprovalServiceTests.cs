@@ -1161,6 +1161,67 @@ public class ScheduleApprovalServiceTests
     }
 
     [Fact]
+    public async Task CreateRequestAsync_CheckOutIncident_WhenPosShiftStillOpen_ThrowsPosShiftStillOpen()
+    {
+        var userId = Guid.NewGuid();
+        var branchId = _tenantContext.CurrentBranchId ?? Guid.NewGuid();
+        var emp = new Employee
+        {
+            Id = Guid.NewGuid(),
+            UserId = userId.ToString(),
+            FullName = "NV Cashier Open POS",
+            TenantId = _tenantContext.CurrentTenantId
+        };
+        _employees.Add(emp);
+
+        var schedule = new EmployeeSchedule
+        {
+            Id = Guid.NewGuid(),
+            TenantId = _tenantContext.CurrentTenantId,
+            EmployeeId = emp.Id,
+            Employee = emp,
+            BranchId = branchId,
+            WorkDate = DateTime.UtcNow.Date,
+            PlannedStartTime = TimeSpan.FromHours(8),
+            PlannedEndTime = TimeSpan.FromHours(17),
+            CheckInTime = DateTime.UtcNow.Date.AddHours(8),
+            Status = ScheduleStatus.InProgress
+        };
+        _scheduleRepo.Schedules.Add(schedule);
+
+        var shiftRepoMock = new Moq.Mock<MT_GRMS.Application.PosShifts.IShiftRepository>();
+        shiftRepoMock
+            .Setup(r => r.GetActiveShiftAsync(branchId, null, Moq.It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new MT_GRMS.Domain.Entities.Finance.ShiftZReport
+            {
+                Id = Guid.NewGuid(),
+                BranchId = branchId,
+                ShiftCode = "CA-POS-009",
+                Status = ShiftState.Open,
+                OpenedScheduleId = schedule.Id,
+                CashierUserId = userId
+            });
+
+        var service = new ScheduleApprovalService(
+            _requestRepo,
+            _scheduleRepo,
+            _employeeRepoMock.Object,
+            _uow,
+            _tenantContext,
+            shiftRepository: shiftRepoMock.Object);
+
+        var dto = new CreateScheduleApprovalRequestDto(
+            ScheduleRequestType.CheckOutIncident,
+            "Xin ra ca",
+            RequestedCheckOutTime: DateTime.UtcNow.Date.AddHours(17)
+        );
+
+        var ex = await Assert.ThrowsAsync<MT_GRMS.Domain.Exceptions.BusinessException>(() =>
+            service.CreateRequestAsync(schedule.Id, userId.ToString(), dto));
+        Assert.Equal("POS_SHIFT_STILL_OPEN", ex.ErrorCode);
+    }
+
+    [Fact]
     public async Task ReviewRequestAsync_CheckOutIncident_ApprovesAndCompletesSchedule()
     {
         var service = CreateService();
