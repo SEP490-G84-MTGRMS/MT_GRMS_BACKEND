@@ -61,9 +61,9 @@ public partial class CashbookService
         RequireOwner();
         var (fromUtc, toUtc) = ResolveDateRangeUtc(fromDate, toDate);
 
-        // Nạp map AccountType chuẩn 3NF từ FinanceAccounts theo AccountId
+        // Nạp map toàn bộ FinanceAccounts theo AccountId (dùng cả AccountType để lọc lẫn AccountName để trả về DTO)
         var allAccounts = await _accountRepo.GetAllAsync(ct);
-        var accountTypeMap = allAccounts.ToDictionary(a => a.Id, a => a.AccountType);
+        var accountMap = allAccounts.ToDictionary(a => a.Id);
         var unallocatedBankIds = allAccounts
             .Where(a => a.AccountType == FinanceAccountType.Bank && !a.BranchId.HasValue)
             .Select(a => a.Id)
@@ -100,19 +100,35 @@ public partial class CashbookService
         var normalizedStatus = status?.Trim().ToUpperInvariant();
 
         var filtered = entries
-            .Where(e => MatchesFundScope(accountTypeMap.GetValueOrDefault(e.AccountId, FinanceAccountType.Safe), normalizedFund))
+            .Where(e => MatchesFundScope(
+                accountMap.TryGetValue(e.AccountId, out var acc) ? acc.AccountType : FinanceAccountType.Safe,
+                normalizedFund))
             .Where(e => MatchesAccountingMode(e.TaxTreatment, normalizedTaxMode))
             .Where(e => MatchesEntryStatus(e, normalizedStatus, voidedIds))
             .ToList();
 
+        // Cắt phân trang trước, sau đó chỉ tra bảng Users cho đúng danh sách CreatedBy của trang hiện tại
+        var pageEntities = filtered
+            .OrderByDescending(e => e.OccurredAtUtc)
+            .ThenByDescending(e => e.Id)
+            .Skip((page - 1) * pageSize)
+            .Take(pageSize)
+            .ToList();
+
+        var creatorIds = pageEntities
+            .Where(e => e.CreatedBy.HasValue && e.CreatedBy.Value != Guid.Empty)
+            .Select(e => e.CreatedBy!.Value);
+        var userNameMap = await _cashbookRepo.GetUserNamesByIdsAsync(creatorIds, ct);
+
         return new PagedResult<CashbookEntryResponse>
         {
-            Items = filtered
-                .OrderByDescending(e => e.OccurredAtUtc)
-                .ThenByDescending(e => e.Id)
-                .Skip((page - 1) * pageSize)
-                .Take(pageSize)
-                .Select(e => MapEntryResponse(e, accountTypeMap.GetValueOrDefault(e.AccountId, FinanceAccountType.Safe)) with { IsVoided = voidedIds.Contains(e.Id) })
+            Items = pageEntities
+                .Select(e =>
+                {
+                    accountMap.TryGetValue(e.AccountId, out var acc);
+                    var creatorName = ResolveCreatorDisplayName(e, userNameMap);
+                    return MapEntryResponse(e, acc, creatorName) with { IsVoided = voidedIds.Contains(e.Id) };
+                })
                 .ToList(),
             Page = page,
             PageSize = pageSize,

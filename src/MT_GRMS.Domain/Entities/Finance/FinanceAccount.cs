@@ -21,9 +21,6 @@ public class FinanceAccount : ITenantEntity
     /// <summary>Mã chi nhánh. Bắt buộc có giá trị với két vật lý (Till/Safe); có thể null với tài khoản ngân hàng dùng chung.</summary>
     public Guid? BranchId { get; set; }
 
-    /// <summary>Tài khoản ngân hàng vật lý mà sổ chi nhánh này đại diện (giữ cho luồng BANK lịch sử).</summary>
-    public Guid? PaymentAccountId { get; set; }
-
     /// <summary>Loại quỹ: 1 = Till (Két quầy ca nhân viên), 2 = Safe (Két sắt chủ), 3 = Bank (Ngân hàng).</summary>
     public FinanceAccountType AccountType { get; set; }
 

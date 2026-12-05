@@ -42,7 +42,8 @@ public partial class CashbookService
                 request.CounterpartyType, request.CounterpartyName,
                 customEntryCode, occurredAtUtc, token);
             await _unitOfWork.SaveChangesAsync(token);
-            return MapEntryResponse(entry, account.AccountType);
+            var creatorName = await ResolveCreatorDisplayNameAsync(entry, token);
+            return MapEntryResponse(entry, account, creatorName);
         }, ct);
     }
 
@@ -92,7 +93,8 @@ public partial class CashbookService
                 request.CounterpartyType, request.CounterpartyName,
                 customEntryCode, occurredAtUtc, token);
             await _unitOfWork.SaveChangesAsync(token);
-            return MapEntryResponse(entry, account.AccountType);
+            var creatorName = await ResolveCreatorDisplayNameAsync(entry, token);
+            return MapEntryResponse(entry, account, creatorName);
         }, ct);
     }
 
@@ -167,7 +169,8 @@ public partial class CashbookService
             await QueueEntryNotificationAsync(entry, BusinessNotificationTypes.TaxPaymentRecorded, "Đã ghi nhận tiền nộp thuế", token);
             await _unitOfWork.SaveChangesAsync(token);
 
-            return new TaxPaymentResponse(voucher.Id, voucher.HouseholdTaxSnapshotId, MapEntryResponse(entry, account.AccountType));
+            var creatorName = await ResolveCreatorDisplayNameAsync(entry, token);
+            return new TaxPaymentResponse(voucher.Id, voucher.HouseholdTaxSnapshotId, MapEntryResponse(entry, account, creatorName));
         }, ct);
     }
 
@@ -229,7 +232,8 @@ public partial class CashbookService
                 customEntryCode: null, occurredAtUtc: null, token);
 
             await _unitOfWork.SaveChangesAsync(token);
-            return MapEntryResponse(compEntry, lockedAccount.AccountType);
+            var creatorName = await ResolveCreatorDisplayNameAsync(compEntry, token);
+            return MapEntryResponse(compEntry, lockedAccount, creatorName);
         }, ct);
     }
 

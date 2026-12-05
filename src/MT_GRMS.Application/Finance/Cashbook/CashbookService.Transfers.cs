@@ -54,9 +54,10 @@ public partial class CashbookService
                 operationId, shiftId: null, "INTERNAL", source.AccountName, null, null, token);
 
             await _unitOfWork.SaveChangesAsync(token);
+            var creatorName = await ResolveCreatorDisplayNameAsync(payment, token);
             return new TransferFundResponse(
-                MapEntryResponse(payment, source.AccountType),
-                MapEntryResponse(receipt, destination.AccountType));
+                MapEntryResponse(payment, source, creatorName),
+                MapEntryResponse(receipt, destination, creatorName));
         }, ct);
     }
 
@@ -182,10 +183,11 @@ public partial class CashbookService
             }
 
             await _unitOfWork.SaveChangesAsync(token);
+            var creatorName = await ResolveCreatorDisplayNameAsync(payment, token);
             return new DrawerTransferResponse(
                 operationId, purpose, request.BranchId, activeShift?.Id,
-                MapEntryResponse(payment, source.AccountType),
-                MapEntryResponse(receipt, destination.AccountType));
+                MapEntryResponse(payment, source, creatorName),
+                MapEntryResponse(receipt, destination, creatorName));
         }, ct);
     }
 

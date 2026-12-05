@@ -28,4 +28,11 @@ public interface ICashbookRepository : IRepository<CashbookEntry>
     /// <summary>Thêm phiếu biến động tiền mặt trong ca (dùng khi chủ bù két quầy TILL_TOP_UP).</summary>
     Task AddShiftCashMovementAsync(ShiftCashMovement movement, CancellationToken ct = default) =>
         Task.CompletedTask;
+
+    /// <summary>
+    /// Tra cứu tên hiển thị (FullName / UserName) theo danh sách UserId của các phiếu Sổ quỹ.
+    /// Giúp Backend trả về CreatedByName thật từ bảng Users trong 1 câu truy vấn duy nhất (tránh N+1 query).
+    /// </summary>
+    Task<Dictionary<Guid, string>> GetUserNamesByIdsAsync(IEnumerable<Guid> userIds, CancellationToken ct = default) =>
+        Task.FromResult(new Dictionary<Guid, string>());
 }

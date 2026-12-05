@@ -104,4 +104,37 @@ public class CashbookRepository : GenericRepository<CashbookEntry>, ICashbookRep
     {
         await _context.ShiftCashMovements.AddAsync(movement, ct);
     }
+
+    /// <summary>
+    /// Tra cứu hàng loạt tên người dùng từ bảng Users theo danh sách CreatedBy (Guid) để hiển thị người lập phiếu.
+    /// Dùng AsNoTracking và 1 truy vấn IN (...) để tránh N+1 query khi phân trang Sổ quỹ.
+    /// </summary>
+    public async Task<Dictionary<Guid, string>> GetUserNamesByIdsAsync(IEnumerable<Guid> userIds, CancellationToken ct = default)
+    {
+        var distinctIds = userIds.Where(id => id != Guid.Empty).Distinct().ToList();
+        if (distinctIds.Count == 0)
+        {
+            return new Dictionary<Guid, string>();
+        }
+
+        // Bảng Users lưu khóa chính Id ở dạng string (UUID), nên đổi sang danh sách chuỗi để khớp cột Id
+        var idStrings = distinctIds.Select(id => id.ToString()).ToList();
+        var users = await _context.Users.AsNoTracking()
+            .Where(u => idStrings.Contains(u.Id))
+            .Select(u => new { u.Id, u.FullName, u.UserName })
+            .ToListAsync(ct);
+
+        var result = new Dictionary<Guid, string>();
+        foreach (var user in users)
+        {
+            if (!Guid.TryParse(user.Id, out var parsedId)) continue;
+            var displayName = !string.IsNullOrWhiteSpace(user.FullName) ? user.FullName.Trim() : user.UserName.Trim();
+            if (!string.IsNullOrEmpty(displayName))
+            {
+                result[parsedId] = displayName;
+            }
+        }
+
+        return result;
+    }
 }

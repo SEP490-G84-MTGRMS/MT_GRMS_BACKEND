@@ -40,7 +40,9 @@ public record ShiftResponse(
 );
 
 /// <summary>
-/// DTO trả về cho một dòng Sổ quỹ (CashbookEntries) kèm loại quỹ AccountType lấy chuẩn 3NF từ FinanceAccounts.
+/// DTO trả về cho một dòng Sổ quỹ (CashbookEntries).
+/// Backend chủ động ghép sẵn AccountType, AccountName (từ FinanceAccounts) và CreatedByName (từ Users)
+/// để Frontend hiển thị trực tiếp, không phải gọi thêm API hay tự "JOIN" bằng Map trên trình duyệt.
 /// </summary>
 public record CashbookEntryResponse(
     Guid Id,
@@ -63,7 +65,9 @@ public record CashbookEntryResponse(
     Guid? ShiftId = null,
     string? Category = null,
     string? CounterpartyType = null,
-    string? CounterpartyName = null
+    string? CounterpartyName = null,
+    string? AccountName = null,
+    string? CreatedByName = null
 );
 
 public record CashbookCreateRequest(

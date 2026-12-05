@@ -51,7 +51,7 @@ public class CashbookEntry : ITenantEntity
     [Required, MaxLength(50)]
     public string CategoryCode { get; set; } = "REVIEW_REQUIRED";
 
-    /// <summary>Tên loại thu/chi hiển thị theo giao diện KiotViet (VD: "Chi phí điện", "Chi phí thuê mặt bằng").</summary>
+    /// <summary>Tên loại thu/chi hiển thị  (VD: "Chi phí điện", "Chi phí thuê mặt bằng").</summary>
     [MaxLength(120)]
     public string? CategoryName { get; set; }
 

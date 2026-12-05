@@ -73,6 +73,7 @@ public class TwoDrawerCashbookTests
         public List<ShiftZReport> Shifts { get; } = [];
         public List<ShiftCashMovement> ShiftMovements { get; } = [];
         public HashSet<Guid> EmployeeShiftIds { get; } = [];
+        public Dictionary<Guid, string> UserNames { get; } = [];
 
         public Task<FinanceAccount?> GetAccountWithLockAsync(Guid accountId, CancellationToken ct = default) =>
             Task.FromResult(Accounts.FirstOrDefault(a => a.Id == accountId));
@@ -97,6 +98,15 @@ public class TwoDrawerCashbookTests
             var parentShift = Shifts.FirstOrDefault(s => s.Id == movement.ShiftId);
             parentShift?.CashMovements.Add(movement);
             return Task.CompletedTask;
+        }
+
+        public Task<Dictionary<Guid, string>> GetUserNamesByIdsAsync(IEnumerable<Guid> userIds, CancellationToken ct = default)
+        {
+            var matched = userIds
+                .Distinct()
+                .Where(id => UserNames.ContainsKey(id))
+                .ToDictionary(id => id, id => UserNames[id]);
+            return Task.FromResult(matched);
         }
     }
 
@@ -407,5 +417,60 @@ public class TwoDrawerCashbookTests
         Assert.Equal(2, financeAccountRepo.Items.Count);
         Assert.Contains(financeAccountRepo.Items, a => a.BranchId == dto.Id && a.AccountType == FinanceAccountType.Till && a.CurrentBalance == 0m);
         Assert.Contains(financeAccountRepo.Items, a => a.BranchId == dto.Id && a.AccountType == FinanceAccountType.Safe && a.CurrentBalance == 0m);
+    }
+
+    [Fact]
+    public async Task GetEntriesPage_ReturnsAccountNameAndCreatedByNameFromBackend()
+    {
+        var branchId = Guid.NewGuid();
+        var creatorId = Guid.NewGuid();
+        var tenant = new FakeTenantContext { CurrentBranchId = branchId, CurrentUserId = creatorId };
+        var cashbookRepo = new FakeCashbookRepo();
+        var accountRepo = new FakeGenericRepo<FinanceAccount>();
+        var shiftRepo = new FakeGenericRepo<ShiftZReport>();
+
+        var bank = new FinanceAccount
+        {
+            Id = Guid.NewGuid(),
+            TenantId = tenant.CurrentTenantId,
+            BranchId = branchId,
+            AccountType = FinanceAccountType.Bank,
+            AccountName = "VCB chính",
+            BankName = "Vietcombank",
+            AccountNumber = "0123456789",
+            CurrentBalance = 15_000_000m,
+            IsActive = true
+        };
+        accountRepo.Items.Add(bank);
+        cashbookRepo.Accounts.Add(bank);
+        cashbookRepo.UserNames[creatorId] = "Nguyễn Văn Chủ";
+
+        cashbookRepo.Items.Add(new CashbookEntry
+        {
+            Id = Guid.NewGuid(),
+            TenantId = tenant.CurrentTenantId,
+            BranchId = branchId,
+            AccountId = bank.Id,
+            EntryCode = "PT-BE-001",
+            EntryType = CashbookEntryType.Receipt,
+            Amount = 2_000_000m,
+            BalanceAfter = 15_000_000m,
+            SourceType = "MANUAL",
+            CategoryCode = "OWNER_DEPOSIT",
+            CategoryName = "Chủ nạp thêm vốn",
+            TaxTreatment = CashbookTaxTreatment.NonTaxableReceipt,
+            Description = "Nạp vốn ngân hàng",
+            OccurredAtUtc = DateTime.UtcNow,
+            CreatedBy = creatorId
+        });
+
+        var service = CreateService(cashbookRepo, accountRepo, shiftRepo, tenant);
+        var page = await service.GetEntriesPageAsync(
+            null, branchId, null, null, 1, 10, null, null, null, null, null, null, null, CancellationToken.None);
+
+        var item = Assert.Single(page.Items);
+        Assert.Equal("Vietcombank - TK 0123456789", item.AccountName);
+        Assert.Equal("Nguyễn Văn Chủ", item.CreatedByName);
+        Assert.Equal("Chủ nạp thêm vốn", item.Category);
     }
 }

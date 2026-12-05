@@ -1104,9 +1104,6 @@ namespace MT_GRMS.Infrastructure.Persistence.Migrations
                     b.Property<Guid?>("ManagerUserId")
                         .HasColumnType("uuid");
 
-                    b.Property<Guid?>("PaymentAccountId")
-                        .HasColumnType("uuid");
-
                     b.Property<byte[]>("RowVersion")
                         .IsConcurrencyToken()
                         .ValueGeneratedOnAddOrUpdate()
