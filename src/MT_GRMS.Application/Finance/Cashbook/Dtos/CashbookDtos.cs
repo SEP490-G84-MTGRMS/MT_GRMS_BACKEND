@@ -58,8 +58,8 @@ public record CashbookEntryResponse(
     string ReferenceCode,
     string Description,
     DateTime OccurredAtUtc,
-    string CategoryCode = "REVIEW_REQUIRED",
-    CashbookTaxTreatment TaxTreatment = CashbookTaxTreatment.ReviewRequired,
+    string CategoryCode = "OTHER",
+    bool IsTaxApplicable = false,
     bool IsVoided = false,
     Guid? OperationId = null,
     Guid? ShiftId = null,
@@ -67,16 +67,8 @@ public record CashbookEntryResponse(
     string? CounterpartyType = null,
     string? CounterpartyName = null,
     string? AccountName = null,
-    string? CreatedByName = null
-);
-
-public record CashbookCreateRequest(
-    Guid BranchId,
-    CashbookEntryType Type,
-    string Category,
-    decimal Amount,
-    string ReferenceCode,
-    string Description
+    string? CreatedByName = null,
+    Guid? ReversedEntryId = null
 );
 
 public record CashAccountResponse(
@@ -88,9 +80,7 @@ public record CashAccountResponse(
     string? BankName,
     string? AccountNumber,
     decimal CurrentBalance,
-    decimal InitialBalance,
     bool IsActive,
-    string Currency,
     bool IsSafeDeposit,
     string? BankCode = null,
     string? AccountHolderName = null,
@@ -113,7 +103,6 @@ public record CashbookSummaryResponse(
 /// <summary>
 /// Request lập Phiếu thu thủ công (chỉ cho phép vào Két sắt Safe hoặc Ngân hàng Bank).
 /// </summary>
-/// <param name="TaxTreatmentReason">Ghi chú lý do thuế (nếu có); không lưu cột riêng mà ghép vào Description theo chuẩn 3NF.</param>
 public record CreateReceiptRequest(
     Guid AccountId,
     decimal Amount,
@@ -121,20 +110,16 @@ public record CreateReceiptRequest(
     string? Description,
     string? ReferenceCode,
     string CategoryCode = "OTHER_INCOME",
-    CashbookTaxTreatment? TaxTreatment = null,
-    string? TaxTreatmentReason = null,
+    bool IsTaxApplicable = false,
     string? EntryCode = null,
     DateTime? OccurredAtUtc = null,
     string? CounterpartyType = null,
     string? CounterpartyName = null
 );
 
-public record OwnerSafeDepositRequest(Guid BranchId, decimal Amount, string? Note);
-
 /// <summary>
-/// Request lập Phiếu chi thủ công (chi dịch vụ cố định/khác từ Két sắt Safe hoặc Ngân hàng Bank).
+/// Request lập Phiếu chi thủ công (chi dịch vụ cố định, nộp thuế, chi khác từ Két sắt Safe hoặc Ngân hàng Bank).
 /// </summary>
-/// <param name="TaxTreatmentReason">Ghi chú lý do thuế (nếu có); không lưu cột riêng mà ghép vào Description theo chuẩn 3NF.</param>
 public record CreatePaymentRequest(
     Guid AccountId,
     decimal Amount,
@@ -142,31 +127,11 @@ public record CreatePaymentRequest(
     string? Description,
     string? ReferenceCode,
     string CategoryCode = "OTHER_PAYMENT",
-    CashbookTaxTreatment? TaxTreatment = null,
-    string? TaxTreatmentReason = null,
+    bool IsTaxApplicable = false,
     string? EntryCode = null,
     DateTime? OccurredAtUtc = null,
     string? CounterpartyType = null,
     string? CounterpartyName = null
-);
-
-/// <summary>
-/// Chứng từ nộp thuế hộ kinh doanh ghi nhận vào Sổ quỹ (không đồng nghĩa xác nhận quyết toán ngoài hệ thống).
-/// </summary>
-public record RecordTaxPaymentRequest(
-    Guid SourceAccountId,
-    decimal Amount,
-    string BeneficiaryName,
-    string PaymentReference,
-    string? EvidenceAttachmentUrl,
-    Guid? HouseholdTaxSnapshotId,
-    string? Note
-);
-
-public record TaxPaymentResponse(
-    Guid VoucherId,
-    Guid? HouseholdTaxSnapshotId,
-    CashbookEntryResponse Entry
 );
 
 public record TransferFundRequest(

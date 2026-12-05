@@ -1,8 +1,8 @@
 using MT_GRMS.Application.Cashbook.Dtos;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Application.Notifications;
-using MT_GRMS.Application.Tax;
 using MT_GRMS.Domain.Common;
+using MT_GRMS.Domain.Constants;
 using MT_GRMS.Domain.Entities.Finance;
 using MT_GRMS.Domain.Entities.SaaS;
 using MT_GRMS.Domain.Enums;
@@ -11,28 +11,46 @@ using MT_GRMS.Domain.Exceptions;
 namespace MT_GRMS.Application.Cashbook;
 
 /// <summary>
-/// Dịch vụ Sổ quỹ hai két (CashbookService - phần lõi):
-/// - Quản lý 2 két vật lý mỗi chi nhánh: Két quầy (Till) cho ca nhân viên và Két sắt (Safe) cho Chủ cửa hàng, cùng Tài khoản Ngân hàng (Bank).
-/// - Đảm bảo mọi biến động số dư trên FinanceAccounts đều đi kèm một bút toán nối tiếp trong CashbookEntries.
+/// Dịch vụ Sổ quỹ hai két (CashbookService) được tách thành 4 file partial theo đúng vai trò:
+/// 1. CashbookService.cs          : Hàm lõi cập nhật số dư + quản lý danh mục quỹ + mapper DTO.
+/// 2. CashbookService.Vouchers.cs : Lập phiếu thu/chi thủ công, nộp thuế, hủy phiếu (đảo bút toán).
+/// 3. CashbookService.Transfers.cs: Chuyển quỹ nội bộ (Safe &lt;-&gt; Bank) và chuyển 2 két (Safe &lt;-&gt; Till).
+/// 4. CashbookService.Queries.cs  : Tra cứu bảng phân trang và tính 4 thẻ KPI có đối trừ nội bộ.
 /// </summary>
 public partial class CashbookService : ICashbookService
 {
-    /// <summary>
-    /// Kết quả phân loại thuế &amp; nghiệp vụ cho một bút toán Sổ quỹ.
-    /// </summary>
+    /// <summary>Kết quả phân loại danh mục &amp; cờ thuế HKD cho một bút toán Sổ quỹ.</summary>
     private sealed record EntryClassification(
         string CategoryCode,
         string CategoryName,
-        CashbookTaxTreatment TaxTreatment);
+        bool IsTaxApplicable);
+
+    /// <summary>
+    /// Gói tham số ghi 1 bút toán biến động tiền vào bảng CashbookEntries.
+    /// Gom nhóm thành record để người gọi truyền theo tên field rõ ràng (thay cho 15 tham số rời rạc trước đây).
+    /// </summary>
+    private sealed record CashMovementInput(
+        CashbookEntryType EntryType,
+        decimal Amount,
+        string SourceType,
+        string ReferenceCode,
+        string Description,
+        Guid? SourceId = null,
+        EntryClassification? Classification = null,
+        Guid? OperationId = null,
+        Guid? ShiftId = null,
+        CounterpartyType? CounterpartyType = null,
+        string? CounterpartyName = null,
+        string? CustomEntryCode = null,
+        DateTime? OccurredAtUtc = null,
+        string? InsufficientFundsErrorCode = null);
 
     private readonly ICashbookRepository _cashbookRepo;
     private readonly IRepository<FinanceAccount> _accountRepo;
     private readonly IRepository<ShiftZReport> _shiftRepo;
     private readonly ITenantContext _tenantContext;
     private readonly IUnitOfWork _unitOfWork;
-    private readonly IRepository<ExpenseVoucher>? _expenseVoucherRepo;
     private readonly IRepository<Branch>? _branchRepo;
-    private readonly IHouseholdTaxRepository? _taxRepository;
     private readonly NotificationOutbox? _notificationOutbox;
 
     public CashbookService(
@@ -41,8 +59,6 @@ public partial class CashbookService : ICashbookService
         IRepository<ShiftZReport> shiftRepo,
         ITenantContext tenantContext,
         IUnitOfWork unitOfWork,
-        IRepository<ExpenseVoucher>? expenseVoucherRepo = null,
-        IHouseholdTaxRepository? taxRepository = null,
         IRepository<Branch>? branchRepo = null,
         NotificationOutbox? notificationOutbox = null)
     {
@@ -51,8 +67,6 @@ public partial class CashbookService : ICashbookService
         _shiftRepo = shiftRepo;
         _tenantContext = tenantContext;
         _unitOfWork = unitOfWork;
-        _expenseVoucherRepo = expenseVoucherRepo;
-        _taxRepository = taxRepository;
         _branchRepo = branchRepo;
         _notificationOutbox = notificationOutbox;
     }
@@ -116,10 +130,15 @@ public partial class CashbookService : ICashbookService
         {
             var account = await _cashbookRepo.GetAccountWithLockAsync(accountId, token)
                 ?? throw new NotFoundException("Không tìm thấy tài khoản quỹ.");
-            var entry = await RecordCashMovementAsync(
-                account, entryType, amount, sourceType, sourceId, referenceCode, description, classification,
-                operationId: null, shiftId: null, counterpartyType: null, counterpartyName: null,
-                customEntryCode: null, occurredAtUtc: null, token);
+            var movement = new CashMovementInput(
+                EntryType: entryType,
+                Amount: amount,
+                SourceType: sourceType,
+                ReferenceCode: referenceCode,
+                Description: description,
+                SourceId: sourceId,
+                Classification: classification);
+            var entry = await RecordCashMovementAsync(account, movement, token);
             await _unitOfWork.SaveChangesAsync(token);
             var creatorName = await ResolveCreatorDisplayNameAsync(entry, token);
             return MapEntryResponse(entry, account, creatorName);
@@ -127,24 +146,14 @@ public partial class CashbookService : ICashbookService
     }
 
     /// <summary>
-    /// Hàm lõi duy nhất được phép thay đổi FinanceAccount.CurrentBalance và thêm bản ghi CashbookEntry.
-    /// Quy tắc Poka-yoke: mọi tài khoản quỹ đang chi không được phép vượt quá số dư hiện có.
+    /// HÀM LÕI DUY NHẤT được phép thay đổi FinanceAccount.CurrentBalance và thêm bản ghi CashbookEntry:
+    /// Bước 1: Kiểm tra tài khoản quỹ đang hoạt động.
+    /// Bước 2: Nếu là chiều Chi (Payment), chặn vượt số dư hiện có (chống âm quỹ).
+    /// Bước 3: Cộng/trừ số dư tài khoản và ghi nhận BalanceAfter vào dòng bút toán nối tiếp.
     /// </summary>
     private async Task<CashbookEntry> RecordCashMovementAsync(
         FinanceAccount account,
-        CashbookEntryType entryType,
-        decimal amount,
-        string sourceType,
-        Guid? sourceId,
-        string referenceCode,
-        string description,
-        EntryClassification? classification,
-        Guid? operationId,
-        Guid? shiftId,
-        string? counterpartyType,
-        string? counterpartyName,
-        string? customEntryCode,
-        DateTime? occurredAtUtc,
+        CashMovementInput input,
         CancellationToken ct)
     {
         if (!account.IsActive || account.IsDeleted)
@@ -152,73 +161,63 @@ public partial class CashbookService : ICashbookService
             throw new BusinessException("ACCOUNT_INACTIVE", "Tài khoản quỹ đã ngừng hoạt động, không thể ghi sổ.");
         }
 
-        var isPayment = entryType == CashbookEntryType.Payment;
-        if (isPayment && account.CurrentBalance < amount)
+        var isPayment = input.EntryType == CashbookEntryType.Payment;
+        // Điểm kiểm tra số dư duy nhất cho mọi luồng Chi / Chuyển quỹ / Hủy phiếu (không check lặp ở ngoài)
+        if (isPayment && account.CurrentBalance < input.Amount)
         {
-            throw new InsufficientStockException(
-                $"Tài khoản không đủ số dư để chi (Còn {account.CurrentBalance:N0}đ, Yêu cầu {amount:N0}đ).");
+            var message = $"Tài khoản '{account.AccountName}' không đủ số dư để chi (Hiện có: {account.CurrentBalance:N0}đ, Yêu cầu: {input.Amount:N0}đ).";
+            throw !string.IsNullOrEmpty(input.InsufficientFundsErrorCode)
+                ? new BusinessException(input.InsufficientFundsErrorCode, message)
+                : new InsufficientStockException(message);
         }
 
-        account.CurrentBalance += isPayment ? -amount : amount;
+        account.CurrentBalance += isPayment ? -input.Amount : input.Amount;
         account.UpdatedAt = DateTime.UtcNow;
 
-        return await BuildAndAddEntryAsync(
-            account, account.BranchId, entryType, amount, sourceType, sourceId,
-            referenceCode, description, classification, operationId, shiftId,
-            counterpartyType, counterpartyName, customEntryCode, occurredAtUtc, ct);
+        return await BuildAndAddEntryAsync(account, account.BranchId, input, ct);
     }
 
+    /// <summary>
+    /// Dựng thực thể CashbookEntry đầy đủ metadata và đưa vào DbContext (chưa SaveChanges để dùng chung transaction).
+    /// </summary>
     private async Task<CashbookEntry> BuildAndAddEntryAsync(
         FinanceAccount account,
         Guid? branchId,
-        CashbookEntryType entryType,
-        decimal amount,
-        string sourceType,
-        Guid? sourceId,
-        string referenceCode,
-        string description,
-        EntryClassification? classification,
-        Guid? operationId,
-        Guid? shiftId,
-        string? counterpartyType,
-        string? counterpartyName,
-        string? customEntryCode,
-        DateTime? occurredAtUtc,
+        CashMovementInput input,
         CancellationToken ct)
     {
-        classification ??= await ResolveAutomaticClassificationAsync(sourceType, entryType, sourceId, ct);
+        var classification = input.Classification
+            ?? InferAutomaticClassification(input.SourceType, input.EntryType);
 
-        var entryCode = !string.IsNullOrWhiteSpace(customEntryCode)
-            ? customEntryCode.Trim()
+        var entryCode = !string.IsNullOrWhiteSpace(input.CustomEntryCode)
+            ? input.CustomEntryCode.Trim()
             : $"CB-{DateTime.UtcNow:yyyyMMddHHmmssfff}-{Random.Shared.Next(1000, 9999)}";
-        if (entryCode.Length > 50)
-        {
-            entryCode = entryCode[..50];
-        }
 
         var entry = new CashbookEntry
         {
             Id = Uuid7.NewGuid(),
             TenantId = _tenantContext.CurrentTenantId,
-            EntryCode = entryCode,
+            EntryCode = entryCode.Length > 50 ? entryCode[..50] : entryCode,
             AccountId = account.Id,
             BranchId = branchId,
-            OperationId = operationId,
-            ShiftId = shiftId,
-            EntryType = entryType,
-            Amount = amount,
+            OperationId = input.OperationId,
+            ShiftId = input.ShiftId,
+            EntryType = input.EntryType,
+            Amount = input.Amount,
             BalanceAfter = account.CurrentBalance,
-            SourceType = sourceType,
+            SourceType = input.SourceType,
             CategoryCode = classification.CategoryCode,
             CategoryName = classification.CategoryName,
-            CounterpartyType = string.IsNullOrWhiteSpace(counterpartyType) ? null : counterpartyType.Trim(),
-            CounterpartyName = string.IsNullOrWhiteSpace(counterpartyName) ? null : counterpartyName.Trim(),
-            TaxTreatment = classification.TaxTreatment,
-            SourceId = sourceId,
-            ReversedEntryId = sourceType is "COMPENSATING" or "REVERSAL" ? sourceId : null,
-            ReferenceCode = referenceCode,
-            Description = description,
-            OccurredAtUtc = occurredAtUtc ?? DateTime.UtcNow,
+            CounterpartyType = input.CounterpartyType,
+            CounterpartyName = string.IsNullOrWhiteSpace(input.CounterpartyName) ? null : input.CounterpartyName.Trim(),
+            IsTaxApplicable = classification.IsTaxApplicable,
+            SourceId = input.SourceId,
+            ReversedEntryId = input.SourceType is CashbookSourceTypes.Compensating or CashbookSourceTypes.Reversal
+                ? input.SourceId
+                : null,
+            ReferenceCode = input.ReferenceCode,
+            Description = input.Description,
+            OccurredAtUtc = input.OccurredAtUtc ?? DateTime.UtcNow,
             CreatedBy = _tenantContext.CurrentUserId != Guid.Empty ? _tenantContext.CurrentUserId : null
         };
 
@@ -468,15 +467,27 @@ public partial class CashbookService : ICashbookService
             till.CurrentBalance = request.ActualCashCounted;
             if (discrepancy > 2000m)
             {
-                await BuildAndAddEntryAsync(till, till.BranchId, CashbookEntryType.Receipt, discrepancy, "CASH_OVER_SUSPENSE",
-                    shift.Id, "SHF-" + shift.Id.ToString()[..8], "Thừa tiền chốt ca chờ chủ xử lý",
-                    null, null, shift.Id, "EMPLOYEE", null, null, null, token);
+                await BuildAndAddEntryAsync(till, till.BranchId, new CashMovementInput(
+                    EntryType: CashbookEntryType.Receipt,
+                    Amount: discrepancy,
+                    SourceType: CashbookSourceTypes.CashOverSuspense,
+                    ReferenceCode: "SHF-" + shift.Id.ToString()[..8],
+                    Description: "Thừa tiền chốt ca chờ chủ xử lý",
+                    SourceId: shift.Id,
+                    ShiftId: shift.Id,
+                    CounterpartyType: CounterpartyType.EMPLOYEE), token);
             }
             else if (discrepancy < -2000m)
             {
-                await BuildAndAddEntryAsync(till, till.BranchId, CashbookEntryType.Payment, Math.Abs(discrepancy), "CASH_SHORTAGE_PENDING",
-                    shift.Id, "SHF-" + shift.Id.ToString()[..8], "Thiếu tiền chốt ca chờ xử lý bồi hoàn",
-                    null, null, shift.Id, "EMPLOYEE", null, null, null, token);
+                await BuildAndAddEntryAsync(till, till.BranchId, new CashMovementInput(
+                    EntryType: CashbookEntryType.Payment,
+                    Amount: Math.Abs(discrepancy),
+                    SourceType: CashbookSourceTypes.CashShortagePending,
+                    ReferenceCode: "SHF-" + shift.Id.ToString()[..8],
+                    Description: "Thiếu tiền chốt ca chờ xử lý bồi hoàn",
+                    SourceId: shift.Id,
+                    ShiftId: shift.Id,
+                    CounterpartyType: CounterpartyType.EMPLOYEE), token);
             }
 
             if (shift.DroppedToSafeAmount > 0m && till.BranchId.HasValue)
@@ -489,12 +500,28 @@ public partial class CashbookService : ICashbookService
                 // Cặp bút toán bàn giao cuối ca (TILL -> SAFE) dùng chung OperationId và ShiftId
                 var handoverOpId = Uuid7.NewGuid();
                 var dropRef = "SHF-DROP-" + shift.Id.ToString()[..8];
-                await BuildAndAddEntryAsync(till, till.BranchId, CashbookEntryType.Payment, shift.DroppedToSafeAmount,
-                    "CASH_DROP", shift.Id, dropRef, "Bàn giao tiền chốt ca sang két sắt",
-                    null, handoverOpId, shift.Id, "INTERNAL", lockedSafe.AccountName, null, null, token);
-                await BuildAndAddEntryAsync(lockedSafe, till.BranchId, CashbookEntryType.Receipt, shift.DroppedToSafeAmount,
-                    "CASH_DROP", shift.Id, dropRef, "Nhận tiền bàn giao chốt ca từ két quầy",
-                    null, handoverOpId, shift.Id, "INTERNAL", till.AccountName, null, null, token);
+                await BuildAndAddEntryAsync(till, till.BranchId, new CashMovementInput(
+                    EntryType: CashbookEntryType.Payment,
+                    Amount: shift.DroppedToSafeAmount,
+                    SourceType: CashbookSourceTypes.CashDrop,
+                    ReferenceCode: dropRef,
+                    Description: "Bàn giao tiền chốt ca sang két sắt",
+                    SourceId: shift.Id,
+                    OperationId: handoverOpId,
+                    ShiftId: shift.Id,
+                    CounterpartyType: CounterpartyType.INTERNAL,
+                    CounterpartyName: lockedSafe.AccountName), token);
+                await BuildAndAddEntryAsync(lockedSafe, till.BranchId, new CashMovementInput(
+                    EntryType: CashbookEntryType.Receipt,
+                    Amount: shift.DroppedToSafeAmount,
+                    SourceType: CashbookSourceTypes.CashDrop,
+                    ReferenceCode: dropRef,
+                    Description: "Nhận tiền bàn giao chốt ca từ két quầy",
+                    SourceId: shift.Id,
+                    OperationId: handoverOpId,
+                    ShiftId: shift.Id,
+                    CounterpartyType: CounterpartyType.INTERNAL,
+                    CounterpartyName: till.AccountName), token);
             }
             else
             {
@@ -538,12 +565,28 @@ public partial class CashbookService : ICashbookService
 
             var dropOpId = Uuid7.NewGuid();
             var refCode = "CD-" + shift.Id.ToString()[..8];
-            await BuildAndAddEntryAsync(till, till.BranchId, CashbookEntryType.Payment, request.Amount,
-                "CASH_DROP", shift.Id, refCode, "Cash drop chuyển tiền két quầy sang két sắt",
-                null, dropOpId, shift.Id, "INTERNAL", lockedSafe.AccountName, null, null, token);
-            await BuildAndAddEntryAsync(lockedSafe, till.BranchId, CashbookEntryType.Receipt, request.Amount,
-                "CASH_DROP", shift.Id, refCode, "Nhận cash drop từ két quầy",
-                null, dropOpId, shift.Id, "INTERNAL", till.AccountName, null, null, token);
+            await BuildAndAddEntryAsync(till, till.BranchId, new CashMovementInput(
+                EntryType: CashbookEntryType.Payment,
+                Amount: request.Amount,
+                SourceType: CashbookSourceTypes.CashDrop,
+                ReferenceCode: refCode,
+                Description: "Cash drop chuyển tiền két quầy sang két sắt",
+                SourceId: shift.Id,
+                OperationId: dropOpId,
+                ShiftId: shift.Id,
+                CounterpartyType: CounterpartyType.INTERNAL,
+                CounterpartyName: lockedSafe.AccountName), token);
+            await BuildAndAddEntryAsync(lockedSafe, till.BranchId, new CashMovementInput(
+                EntryType: CashbookEntryType.Receipt,
+                Amount: request.Amount,
+                SourceType: CashbookSourceTypes.CashDrop,
+                ReferenceCode: refCode,
+                Description: "Nhận cash drop từ két quầy",
+                SourceId: shift.Id,
+                OperationId: dropOpId,
+                ShiftId: shift.Id,
+                CounterpartyType: CounterpartyType.INTERNAL,
+                CounterpartyName: till.AccountName), token);
 
             await _unitOfWork.SaveChangesAsync(token);
             return true;
@@ -554,49 +597,41 @@ public partial class CashbookService : ICashbookService
     // 4. PHÂN LOẠI TỰ ĐỘNG & MAPPER CHUNG
     // =========================================================================
 
-    private async Task<EntryClassification> ResolveAutomaticClassificationAsync(
-        string sourceType,
-        CashbookEntryType entryType,
-        Guid? sourceId,
-        CancellationToken ct)
-    {
-        var source = sourceType.ToUpperInvariant();
-        if (source is "EXPENSE" or "EXPENSE_REVERSAL" && sourceId.HasValue && _expenseVoucherRepo != null)
-        {
-            var voucher = await _expenseVoucherRepo.GetByIdAsync(sourceId.Value, ct);
-            if (voucher != null)
-            {
-                var treatment = voucher.IsTaxDeductible
-                    ? CashbookTaxTreatment.DeductibleExpense
-                    : CashbookTaxTreatment.NonDeductibleExpense;
-                return new EntryClassification(source, voucher.Category, treatment);
-            }
-        }
-
-        return InferAutomaticClassification(sourceType, entryType);
-    }
-
     private static EntryClassification InferAutomaticClassification(string sourceType, CashbookEntryType entryType)
     {
         var source = sourceType.ToUpperInvariant();
-        if (source is "INTERNAL_TRANSFER" or "CASH_DROP" or "BANK_DEPOSIT" or "SHIFT_OPENING_FLOAT" or "SHIFT_CASH_IN")
-            return new EntryClassification(source, "Chuyển quỹ nội bộ", CashbookTaxTreatment.InternalTransfer);
-        if (source == "TAX_PAYMENT")
-            return new EntryClassification("TAX_PAYMENT", "Nộp thuế nhà nước", CashbookTaxTreatment.TaxPayment);
-        if (source is "POS" or "POS_SALE" or "PREORDER_DEPOSIT" or "PREORDER_PICKUP" or "EXCHANGE_EXTRA" or "BUSINESS_DAY_CLOSE")
-            return new EntryClassification(source, "Doanh thu bán hàng POS", CashbookTaxTreatment.TaxableRevenue);
-        if (source is "DEBT" or "DEBT_REPAYMENT")
-            return new EntryClassification("DEBT_COLLECTION", "Thu nợ khách hàng", CashbookTaxTreatment.NonTaxableReceipt);
-        if (source is "SUPPLIER_PAYMENT" or "AP_PAYMENT")
-            return new EntryClassification("SUPPLIER_PAYMENT", "Thanh toán công nợ NCC", CashbookTaxTreatment.NonDeductibleExpense);
-        if (source is "RETURN_REFUND" or "PREORDER_CANCEL_REFUND" or "ADJUSTMENT")
-            return new EntryClassification(source, "Hoàn tiền / Điều chỉnh kiểm kê", CashbookTaxTreatment.NonTaxableReceipt);
-        if (source == "SHIFT_EXPENSE")
-            return new EntryClassification(source, "Chi yêu cầu trong ca POS", CashbookTaxTreatment.NonDeductibleExpense);
-        if (source is "EXPENSE" or "EXPENSE_REVERSAL" or "SALARY" or "SALARY_ADVANCE" or "PAYSLIP")
-            return new EntryClassification(source, "Chi phí vận hành / Lương", CashbookTaxTreatment.DeductibleExpense);
+        if (CashbookSourceTypes.IsInternalTransfer(source))
+            return new EntryClassification(source, "Chuyển quỹ nội bộ", false);
+        if (source == CashbookSourceTypes.TaxPayment)
+            return new EntryClassification(CashbookSourceTypes.TaxPayment, "Nộp thuế nhà nước", false);
+        if (source is CashbookSourceTypes.Pos or CashbookSourceTypes.PosSale or CashbookSourceTypes.PreorderDeposit or CashbookSourceTypes.PreorderPickup or CashbookSourceTypes.ExchangeExtra or CashbookSourceTypes.BusinessDayClose)
+            return new EntryClassification(source, "Doanh thu bán hàng POS", true);
+        if (source is CashbookSourceTypes.Debt or CashbookSourceTypes.DebtRepayment)
+            return new EntryClassification("DEBT_COLLECTION", "Thu nợ khách hàng", false);
+        if (source is CashbookSourceTypes.SupplierPayment or CashbookSourceTypes.ApPayment)
+            return new EntryClassification(CashbookSourceTypes.SupplierPayment, "Thanh toán công nợ NCC", false);
+        if (source is CashbookSourceTypes.ReturnRefund or CashbookSourceTypes.PreorderCancelRefund or CashbookSourceTypes.Adjustment)
+            return new EntryClassification(source, "Hoàn tiền / Điều chỉnh kiểm kê", false);
+        if (source == CashbookSourceTypes.ShiftExpense)
+            return new EntryClassification(source, "Chi yêu cầu trong ca POS", false);
+        if (source is CashbookSourceTypes.Expense or CashbookSourceTypes.ExpenseReversal or CashbookSourceTypes.Salary or CashbookSourceTypes.SalaryAdvance or CashbookSourceTypes.Payslip)
+            return new EntryClassification(source, "Chi phí vận hành / Lương", true);
 
-        return new EntryClassification("REVIEW_REQUIRED", $"Chờ phân loại ({sourceType}/{entryType})", CashbookTaxTreatment.ReviewRequired);
+        return new EntryClassification("OTHER", $"Khác ({sourceType}/{entryType})", false);
+    }
+
+    /// <summary>
+    /// Chuyển chuỗi CounterpartyType từ request sang enum chuẩn CounterpartyType? để chặn lưu chuỗi sai chính tả vào DB.
+    /// </summary>
+    private static CounterpartyType? ParseCounterpartyType(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        if (Enum.TryParse<CounterpartyType>(raw.Trim(), ignoreCase: true, out var parsed) &&
+            Enum.IsDefined(typeof(CounterpartyType), parsed))
+        {
+            return parsed;
+        }
+        throw new BusinessException("INVALID_COUNTERPARTY_TYPE", $"Nhóm đối tượng '{raw}' không hợp lệ.");
     }
 
     private static bool IsAccountInBranch(FinanceAccount account, Guid? branchId)
@@ -644,14 +679,14 @@ public partial class CashbookService : ICashbookService
                 account.Id, account.BranchId, branchName,
                 FormatAccountDisplayName(account),
                 "BANK", account.BankName, account.AccountNumber,
-                account.CurrentBalance, account.CurrentBalance, account.IsActive, "VND", false,
+                account.CurrentBalance, account.IsActive, false,
                 account.BankCode, account.AccountHolderName, account.IsDefaultForVietQr);
         }
 
         return new CashAccountResponse(
             account.Id, account.BranchId, branchName, FormatAccountDisplayName(account),
-            "CASH", null, null, account.CurrentBalance, account.CurrentBalance,
-            account.IsActive, account.Currency, account.AccountType == FinanceAccountType.Safe);
+            "CASH", null, null, account.CurrentBalance,
+            account.IsActive, account.AccountType == FinanceAccountType.Safe);
     }
 
     private static ShiftResponse MapShiftResponse(ShiftZReport s) =>
@@ -690,7 +725,7 @@ public partial class CashbookService : ICashbookService
             return fullName;
         }
 
-        return string.Equals(entry.SourceType, "MANUAL", StringComparison.OrdinalIgnoreCase)
+        return string.Equals(entry.SourceType, CashbookSourceTypes.Manual, StringComparison.OrdinalIgnoreCase)
             ? "Chủ cửa hàng"
             : "Hệ thống";
     }
@@ -727,9 +762,9 @@ public partial class CashbookService : ICashbookService
             e.Id, e.EntryCode, e.AccountId, resolvedType.ToString(), e.BranchId,
             e.EntryType.ToString(), e.Amount, e.BalanceAfter,
             e.SourceType, e.SourceId, e.ReferenceCode, e.Description, e.OccurredAtUtc,
-            e.CategoryCode, e.TaxTreatment, false,
-            e.OperationId, e.ShiftId, categoryLabel, e.CounterpartyType, e.CounterpartyName,
-            accountName, resolvedCreator);
+            e.CategoryCode, e.IsTaxApplicable, false,
+            e.OperationId, e.ShiftId, categoryLabel, e.CounterpartyType?.ToString(), e.CounterpartyName,
+            accountName, resolvedCreator, e.ReversedEntryId);
     }
 
     private void RequireOwner() => TenantRoleGuard.RequireStoreOwner(_tenantContext, "sổ quỹ và tài chính");

@@ -717,11 +717,11 @@ public class ExpenseService : IExpenseService
                 var receiptCategoryCode = string.IsNullOrWhiteSpace(request.ReceiptCategoryCode)
                     ? "OWNER_DEPOSIT"
                     : request.ReceiptCategoryCode.Trim().ToUpperInvariant();
-                var taxTreatment = receiptCategoryCode switch
+                var isTaxApplicable = receiptCategoryCode switch
                 {
-                    "OFF_POS_SALE" => CashbookTaxTreatment.TaxableRevenue,
-                    "BANK_INTEREST" or "OWNER_DEPOSIT" or "INTERNAL_REIMBURSEMENT" => CashbookTaxTreatment.NonTaxableReceipt,
-                    _ => request.IsTaxDeductible ? CashbookTaxTreatment.TaxableRevenue : CashbookTaxTreatment.NonTaxableReceipt
+                    "OFF_POS_SALE" => true,
+                    "BANK_INTEREST" or "OWNER_DEPOSIT" or "INTERNAL_REIMBURSEMENT" => false,
+                    _ => request.IsTaxDeductible
                 };
 
                 if (voucher.PaymentSourceAccountId.HasValue)
@@ -734,7 +734,7 @@ public class ExpenseService : IExpenseService
                             $"[SePay Triage] {noteText}",
                             voucher.VoucherCode,
                             receiptCategoryCode,
-                            taxTreatment),
+                            isTaxApplicable),
                         token);
                 }
 
@@ -778,7 +778,7 @@ public class ExpenseService : IExpenseService
                                 $"[SePay Triage - Rút vốn] {noteText}",
                                 voucher.VoucherCode,
                                 "OWNER_DRAW",
-                                CashbookTaxTreatment.NonDeductibleExpense),
+                                false),
                             token);
                     }
                     else

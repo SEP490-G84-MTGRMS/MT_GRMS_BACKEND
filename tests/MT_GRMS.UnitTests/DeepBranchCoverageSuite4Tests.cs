@@ -201,7 +201,7 @@ public class DeepBranchCoverageSuite4Tests
         cashbookRepo.Accounts.AddRange(new[] { tillAcc, safeAcc });
         accountRepo.Items.AddRange(new[] { tillAcc, safeAcc });
 
-        var paymentRes = await service.CreatePaymentAsync(new CreatePaymentRequest(safeAcc.Id, 100000m, "Chi vat", "Mua da", null, TaxTreatment: CashbookTaxTreatment.NonDeductibleExpense));
+        var paymentRes = await service.CreatePaymentAsync(new CreatePaymentRequest(safeAcc.Id, 100000m, "Chi vat", "Mua da", null, IsTaxApplicable: false));
         Assert.NotNull(paymentRes);
         Assert.Equal(400000m, safeAcc.CurrentBalance);
 
@@ -257,7 +257,7 @@ public class DeepBranchCoverageSuite4Tests
         Assert.True(resolvedBank.IsActive);
 
         // 9. ResolveAccountTypeAsync: account not found -> NotFoundException
-        await Assert.ThrowsAsync<NotFoundException>(() => service.CreateReceiptAsync(new CreateReceiptRequest(Guid.NewGuid(), 1000m, "OTHER", "Desc", "REF01", TaxTreatment: CashbookTaxTreatment.TaxableRevenue)));
+        await Assert.ThrowsAsync<NotFoundException>(() => service.CreateReceiptAsync(new CreateReceiptRequest(Guid.NewGuid(), 1000m, "OTHER", "Desc", "REF01", IsTaxApplicable: true)));
     }
 
     // =========================================================================

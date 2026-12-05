@@ -13,6 +13,10 @@ public class CashbookEntryConfiguration : IEntityTypeConfiguration<CashbookEntry
     {
         builder.ToTable("CashbookEntries");
 
+        builder.Property(e => e.TenantId)
+            .HasMaxLength(50)
+            .IsRequired();
+
         builder.Property(e => e.EntryCode)
             .HasMaxLength(50)
             .IsRequired();
@@ -37,13 +41,19 @@ public class CashbookEntryConfiguration : IEntityTypeConfiguration<CashbookEntry
             .HasMaxLength(120);
 
         builder.Property(e => e.CounterpartyType)
+            .HasConversion<string>()
             .HasMaxLength(30);
 
         builder.Property(e => e.CounterpartyName)
             .HasMaxLength(200);
 
         builder.Property(e => e.ReferenceCode)
-            .HasMaxLength(100);
+            .HasMaxLength(100)
+            .IsRequired();
+
+        builder.Property(e => e.Description)
+            .HasMaxLength(500)
+            .IsRequired();
 
         // Khóa ngoại chuẩn 3NF trỏ tới tài khoản quỹ (không xóa cascade để bảo toàn lịch sử sổ quỹ)
         builder.HasOne(e => e.Account)
@@ -53,7 +63,7 @@ public class CashbookEntryConfiguration : IEntityTypeConfiguration<CashbookEntry
 
         builder.HasIndex(e => new { e.TenantId, e.AccountId, e.OccurredAtUtc });
         builder.HasIndex(e => new { e.TenantId, e.SourceType, e.SourceId });
-        builder.HasIndex(e => new { e.TenantId, e.TaxTreatment, e.OccurredAtUtc });
+        builder.HasIndex(e => new { e.TenantId, e.IsTaxApplicable, e.OccurredAtUtc });
 
         // Đảm bảo mã phiếu là duy nhất trong phạm vi cửa hàng
         builder.HasIndex(e => new { e.TenantId, e.EntryCode })

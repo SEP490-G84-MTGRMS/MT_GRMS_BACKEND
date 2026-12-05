@@ -144,7 +144,7 @@ public class PaymentsController : BaseApiController
         }
 
         var isSepayAuto = tenant?.IsSepayEnabled == true
-            && string.Equals(bank.SepayConnectionStatus, "Connected", StringComparison.OrdinalIgnoreCase);
+            && bank.SepayConnectionStatus == MT_GRMS.Domain.Enums.SepayConnectionStatus.Connected;
 
         return Ok(new
         {
@@ -1035,7 +1035,7 @@ public class PaymentsController : BaseApiController
             EntryType = CashbookEntryType.Receipt, Amount = verifiedAmountIn,
             BalanceAfter = bankAccount.CurrentBalance, SourceType = "POS_SALE",
             CategoryCode = "POS_SALE", CategoryName = "Bán hàng POS",
-            TaxTreatment = CashbookTaxTreatment.TaxableRevenue, SourceId = paymentTx.Id,
+            IsTaxApplicable = true, SourceId = paymentTx.Id,
             ReferenceCode = order.OrderCode, Description = entryDescription,
             OccurredAtUtc = DateTime.UtcNow
         };

@@ -142,7 +142,7 @@ public partial class FinanceAccountService
         }
 
         var isSepayAuto = await _db.Tenants.AnyAsync(x => x.Id == branch.TenantId && x.IsSepayEnabled && !x.IsDeleted, ct)
-            && string.Equals(account.SepayConnectionStatus, "Connected", StringComparison.OrdinalIgnoreCase);
+            && account.SepayConnectionStatus == SepayConnectionStatus.Connected;
 
         var dto = new VietQrAccountDto(
             account.Id,
@@ -248,7 +248,7 @@ public partial class FinanceAccountService
         x.CurrentBalance,
         x.IsActive,
         x.IsDefaultForVietQr,
-        x.SepayConnectionStatus,
+        x.SepayConnectionStatus.ToString(),
         x.SepayLastVerifiedAtUtc,
         x.SepayLastError,
         x.AccountNumber,

@@ -62,12 +62,13 @@ public class PnLReportRepository : IPnLReportRepository
             salesReturns += ro.ReturnedAmount;
         }
 
-        // Cộng thêm doanh thu ngoài POS (phiếu thu tay Sổ quỹ gắn nhãn TaxableRevenue) để khớp 100% với Thuế & Sổ S2c
+        // Cộng thêm doanh thu ngoài POS (phiếu thu tay Sổ quỹ có IsTaxApplicable = true) để khớp 100% với Thuế & Sổ S2c
         var manualRevenueQuery = _context.CashbookEntries.AsNoTracking().Where(e =>
             e.OccurredAtUtc >= fromDate &&
             e.OccurredAtUtc <= toDate &&
-            (e.SourceType == "MANUAL" || e.SourceType == "COMPENSATING") &&
-            e.TaxTreatment == CashbookTaxTreatment.TaxableRevenue);
+            e.IsTaxApplicable &&
+            ((e.SourceType == "MANUAL" && e.EntryType == CashbookEntryType.Receipt) ||
+             (e.SourceType == "COMPENSATING" && e.EntryType == CashbookEntryType.Payment)));
         if (branchId.HasValue)
         {
             manualRevenueQuery = manualRevenueQuery.Where(e => e.BranchId == branchId.Value);
@@ -267,10 +268,11 @@ public class PnLReportRepository : IPnLReportRepository
         // Cộng thêm các phiếu chi chi phí dịch vụ lập trực tiếp từ Sổ quỹ (kiểu KiotViet, không đi qua ExpenseVouchers)
         var manualOpexQuery = _context.CashbookEntries.AsNoTracking().Where(e =>
             e.OccurredAtUtc >= fromDate && e.OccurredAtUtc <= toDate &&
-            (e.SourceType == "MANUAL" || e.SourceType == "COMPENSATING") &&
-            (e.TaxTreatment == CashbookTaxTreatment.DeductibleExpense || e.TaxTreatment == CashbookTaxTreatment.NonDeductibleExpense) &&
+            ((e.SourceType == "MANUAL" && e.EntryType == CashbookEntryType.Payment) ||
+             (e.SourceType == "COMPENSATING" && e.EntryType == CashbookEntryType.Receipt)) &&
             e.CategoryCode != "OWNER_DRAW" &&
-            e.CategoryCode != "ASSET_PURCHASE");
+            e.CategoryCode != "ASSET_PURCHASE" &&
+            e.CategoryCode != "TAX_PAYMENT");
         if (branchId.HasValue)
         {
             manualOpexQuery = manualOpexQuery.Where(e => e.BranchId == branchId.Value);
@@ -408,10 +410,11 @@ public class PnLReportRepository : IPnLReportRepository
         // 2B. Cộng thêm phiếu chi chi phí vận hành lập trực tiếp từ Sổ quỹ (không cộng đúp ExpenseVouchers)
         var manualOpexQuery = _context.CashbookEntries.AsNoTracking().Where(e =>
             e.OccurredAtUtc >= fromDate && e.OccurredAtUtc <= toDate &&
-            (e.SourceType == "MANUAL" || e.SourceType == "COMPENSATING") &&
-            (e.TaxTreatment == CashbookTaxTreatment.DeductibleExpense || e.TaxTreatment == CashbookTaxTreatment.NonDeductibleExpense) &&
+            ((e.SourceType == "MANUAL" && e.EntryType == CashbookEntryType.Payment) ||
+             (e.SourceType == "COMPENSATING" && e.EntryType == CashbookEntryType.Receipt)) &&
             e.CategoryCode != "OWNER_DRAW" &&
-            e.CategoryCode != "ASSET_PURCHASE");
+            e.CategoryCode != "ASSET_PURCHASE" &&
+            e.CategoryCode != "TAX_PAYMENT");
         if (branchId.HasValue) manualOpexQuery = manualOpexQuery.Where(e => e.BranchId == branchId.Value);
         var manualOpexEntries = await manualOpexQuery
             .Select(e => new { e.OccurredAtUtc, e.EntryType, e.Amount })
@@ -421,8 +424,9 @@ public class PnLReportRepository : IPnLReportRepository
         var manualRevenueQuery = _context.CashbookEntries.AsNoTracking().Where(e =>
             e.OccurredAtUtc >= fromDate &&
             e.OccurredAtUtc <= toDate &&
-            (e.SourceType == "MANUAL" || e.SourceType == "COMPENSATING") &&
-            e.TaxTreatment == CashbookTaxTreatment.TaxableRevenue);
+            e.IsTaxApplicable &&
+            ((e.SourceType == "MANUAL" && e.EntryType == CashbookEntryType.Receipt) ||
+             (e.SourceType == "COMPENSATING" && e.EntryType == CashbookEntryType.Payment)));
         if (branchId.HasValue) manualRevenueQuery = manualRevenueQuery.Where(e => e.BranchId == branchId.Value);
         var manualRevenues = await manualRevenueQuery
             .Select(e => new { e.OccurredAtUtc, e.EntryType, e.Amount })

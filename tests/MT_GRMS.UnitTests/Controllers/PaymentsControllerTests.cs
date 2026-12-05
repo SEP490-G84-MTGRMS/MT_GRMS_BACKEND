@@ -105,7 +105,7 @@ public class PaymentsControllerTests
         // 3. Config exists with SePay enabled -> Success (SEPAY_AUTO)
         var tenant = PaymentTestSupport.AddTenant(context, TenantId, enabled: true);
         var bank = PaymentTestSupport.AddBank(context, TenantId, "0987654321");
-        bank.SepayConnectionStatus = "Connected";
+        bank.SepayConnectionStatus = MT_GRMS.Domain.Enums.SepayConnectionStatus.Connected;
         await context.SaveChangesAsync();
 
         var resSuccess = Assert.IsType<OkObjectResult>(await controller.GetPublicQrConfig(TenantId, bank.BranchId, null, CancellationToken.None));
@@ -114,7 +114,7 @@ public class PaymentsControllerTests
 
         // 4. Tenant disabled SePay / Bank in manual mode -> Still returns 200 with MANUAL mode
         tenant.IsSepayEnabled = false;
-        bank.SepayConnectionStatus = "NotConfigured";
+        bank.SepayConnectionStatus = MT_GRMS.Domain.Enums.SepayConnectionStatus.NotConfigured;
         await context.SaveChangesAsync();
 
         var resManual = Assert.IsType<OkObjectResult>(await controller.GetPublicQrConfig(TenantId, bank.BranchId, null, CancellationToken.None));

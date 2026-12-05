@@ -75,6 +75,7 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
 
         await EnsureMissingModelSchemaAsync(context, logger);
         await SyncMissingColumnsAsync(context, logger);
+        await ExecuteSqlSafeAsync(context, Migrations.SimplifyCashbookTaxToBool.UpSql, logger);
 
         // Supplier data-removal migrations must be applied explicitly, not marked as applied by schema repair.
         var pending = (await context.Database.GetPendingMigrationsAsync())
@@ -839,6 +840,7 @@ ON ""HouseholdTaxSnapshots"" (
         await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""CashbookEntries"" DROP COLUMN IF EXISTS ""FinancialNature"";", logger);
         await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""CashbookEntries"" DROP COLUMN IF EXISTS ""TaxTreatmentReason"";", logger);
         await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""CashbookEntries"" DROP COLUMN IF EXISTS ""AccountType"";", logger);
+        await ExecuteSqlSafeAsync(context, Migrations.SimplifyCashbookTaxToBool.UpSql, logger);
         await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""CashbookEntries"" ADD COLUMN IF NOT EXISTS ""OperationId"" uuid NULL;", logger);
         await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""CashbookEntries"" ADD COLUMN IF NOT EXISTS ""ShiftId"" uuid NULL;", logger);
         await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""CashbookEntries"" ADD COLUMN IF NOT EXISTS ""CategoryName"" character varying(120) NULL;", logger);
@@ -1097,6 +1099,7 @@ ON ""HouseholdTaxSnapshots"" (
                         ALTER TABLE IF EXISTS ""PaymentTransactions"" ADD COLUMN IF NOT EXISTS ""BranchId"" uuid;
                         ALTER TABLE IF EXISTS ""PaymentTransactions"" ADD COLUMN IF NOT EXISTS ""PaymentAccountId"" uuid;
                         ALTER TABLE IF EXISTS ""FinanceAccounts"" DROP COLUMN IF EXISTS ""PaymentAccountId"";
+                        ALTER TABLE IF EXISTS ""FinanceAccounts"" DROP COLUMN IF EXISTS ""Currency"";
                         CREATE INDEX IF NOT EXISTS ""IX_Orders_PaymentAccountId"" ON ""Orders"" (""PaymentAccountId"");
                         CREATE INDEX IF NOT EXISTS ""IX_PaymentTransactions_TenantId_BranchId_TransactionDate""
                             ON ""PaymentTransactions"" (""TenantId"", ""BranchId"", ""TransactionDate"");
@@ -1740,7 +1743,7 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
             CashbookEntry AddCashbook(
                 FinanceAccount account, Guid branchId, DateTime utcTime, string entryCode,
                 CashbookEntryType type, decimal amount, string sourceType, string category,
-                FinancialNature nature, CashbookTaxTreatment treatment, string description,
+                FinancialNature nature, bool isTaxApplicable, string description,
                 string reference, Guid? sourceId = null)
             {
                 _ = nature;
@@ -1750,7 +1753,7 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
                 {
                     TenantId = tenantId, AccountId = account.Id, BranchId = branchId,
                     EntryCode = entryCode, EntryType = type, Amount = amount, BalanceAfter = account.CurrentBalance,
-                    SourceType = sourceType, CategoryCode = category, CategoryName = category, TaxTreatment = treatment,
+                    SourceType = sourceType, CategoryCode = category, CategoryName = category, IsTaxApplicable = isTaxApplicable,
                     SourceId = sourceId, Description = description, ReferenceCode = reference,
                     OccurredAtUtc = occurredAt, CreatedAt = occurredAt
                 };
@@ -1778,7 +1781,7 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
                 AddCashbook(
                     account, branchId, utcTime, "CB-" + voucherCode, CashbookEntryType.Payment,
                     amount, "EXPENSE", "EXPENSE", FinancialNature.OperatingExpense,
-                    CashbookTaxTreatment.DeductibleExpense, description, voucherCode, voucher.Id);
+                    true, description, voucherCode, voucher.Id);
             }
 
             // 1. Nộp vốn lưu động đầu kỳ cho tất cả chi nhánh
@@ -1789,19 +1792,19 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
                     bankByBranch[branch.Id], branch.Id, openingTime.AddMinutes(bIdx),
                     bIdx == 1 ? openingBankCode : $"{openingBankCode}-{bIdx}",
                     CashbookEntryType.Receipt, 220_000_000m, "MANUAL", "OWNER_DEPOSIT",
-                    FinancialNature.OwnerDeposit, CashbookTaxTreatment.NonTaxableReceipt,
+                    FinancialNature.OwnerDeposit, false,
                     $"Chủ hộ nộp vốn lưu động đầu kỳ vào TK ngân hàng CN{bIdx}", $"GV-{tag}-B{bIdx}");
                 AddCashbook(
                     safeByBranch[branch.Id], branch.Id, openingTime.AddMinutes(10 + bIdx),
                     $"DM-{tag}-VON-SAFE-{bIdx}",
                     CashbookEntryType.Receipt, 45_000_000m, "MANUAL", "OWNER_DEPOSIT",
-                    FinancialNature.OwnerDeposit, CashbookTaxTreatment.NonTaxableReceipt,
+                    FinancialNature.OwnerDeposit, false,
                     $"Nộp quỹ tiền mặt dự phòng đầu kỳ két sắt CN{bIdx}", $"GV-{tag}-S{bIdx}");
                 AddCashbook(
                     tillByBranch[branch.Id], branch.Id, openingTime.AddMinutes(20 + bIdx),
                     $"DM-{tag}-VON-TILL-{bIdx}",
                     CashbookEntryType.Receipt, 5_000_000m, "SHIFT_OPENING_FLOAT", "SHIFT_OPENING_FLOAT",
-                    FinancialNature.InternalTransfer, CashbookTaxTreatment.InternalTransfer,
+                    FinancialNature.InternalTransfer, false,
                     $"Tiền lẻ đầu ca tại quầy thu ngân CN{bIdx}", $"CA-{tag}-{bIdx}");
             }
 
@@ -1837,14 +1840,14 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
                     AddCashbook(
                         bank, branch.Id, mStart.AddDays(dSale1 - 1).AddHours(3),
                         prefix + "-THU-SI1", CashbookEntryType.Receipt, batch1,
-                        "MANUAL", "OFF_POS_SALE", FinancialNature.OtherIncome, CashbookTaxTreatment.TaxableRevenue,
+                        "MANUAL", "OFF_POS_SALE", FinancialNature.OtherIncome, true,
                         $"Thu tiền giao hàng tạp hóa hợp đồng đại lý đợt 1 ({mStart:MM/yyyy}) - CN{bIdx}",
                         $"HD-SI1-{mStart:yyyyMM}-{bIdx}");
 
                     AddCashbook(
                         bank, branch.Id, mStart.AddDays(dSale2 - 1).AddHours(4),
                         prefix + "-THU-SI2", CashbookEntryType.Receipt, batch2,
-                        "MANUAL", "OFF_POS_SALE", FinancialNature.OtherIncome, CashbookTaxTreatment.TaxableRevenue,
+                        "MANUAL", "OFF_POS_SALE", FinancialNature.OtherIncome, true,
                         $"Thu tiền cung ứng nhu yếu phẩm bếp ăn & tạp hóa đợt 2 ({mStart:MM/yyyy}) - CN{bIdx}",
                         $"HD-SI2-{mStart:yyyyMM}-{bIdx}");
 
@@ -1886,7 +1889,7 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
             AddCashbook(
                 bankByBranch[hqBranch.Id], hqBranch.Id, prevMonthStart.AddDays(25).AddHours(8),
                 $"DM-{tag}-RUTVON", CashbookEntryType.Payment, 20_000_000m,
-                "MANUAL", "OWNER_DRAW", FinancialNature.OwnerDraw, CashbookTaxTreatment.NonDeductibleExpense,
+                "MANUAL", "OWNER_DRAW", FinancialNature.OwnerDraw, false,
                 "Chủ hộ rút lợi nhuận phục vụ chi tiêu gia đình", $"RV-{tag}-01");
 
             // 3. Ghi nhận toàn bộ hóa đơn bán hàng POS (Orders) vào Sổ Quỹ Thu Chi
@@ -1903,7 +1906,7 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
                 AddCashbook(
                     targetAcc, order.BranchId, order.CreatedAt,
                     "CB-" + order.OrderCode, CashbookEntryType.Receipt, order.FinalAmount,
-                    "POS", "POS", FinancialNature.OtherIncome, CashbookTaxTreatment.TaxableRevenue,
+                    "POS", "POS", FinancialNature.OtherIncome, true,
                     $"Thu tiền hóa đơn bán lẻ POS #{order.OrderCode} ({(isBank ? "Chuyển khoản VietQR" : "Tiền mặt")})",
                     order.OrderCode, order.Id);
             }
@@ -2023,7 +2026,7 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
                         var cbEntry = AddCashbook(
                             bank, emp.BranchId, payTime, salaryVoucherCode,
                             CashbookEntryType.Payment, netSalary, "SALARY", "SALARY",
-                            FinancialNature.OperatingExpense, CashbookTaxTreatment.DeductibleExpense,
+                            FinancialNature.OperatingExpense, true,
                             salaryDesc, payslipCode, payslipId);
                         salaryCashbookId = cbEntry.Id;
 

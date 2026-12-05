@@ -1,5 +1,6 @@
 using MT_GRMS.Application.Cashbook.Dtos;
 using MT_GRMS.Application.Common;
+using MT_GRMS.Domain.Constants;
 using MT_GRMS.Domain.Entities.Finance;
 using MT_GRMS.Domain.Enums;
 using MT_GRMS.Domain.Exceptions;
@@ -40,7 +41,7 @@ public partial class CashbookService
         => GetEntriesPageAsync(accountId, branchId, fromDate, toDate, page, pageSize, entryType, sourceType, keyword, status, counterparty, null, null, ct);
 
     /// <summary>
-    /// Lấy danh sách phiếu Sổ quỹ có phân trang, hỗ trợ lọc theo tab quỹ (TILL/SAFE/BANK/CASH) và phân loại thuế (INCLUDED/EXCLUDED/REVIEW).
+    /// Lấy danh sách phiếu Sổ quỹ có phân trang, hỗ trợ lọc theo tab quỹ (TILL/SAFE/BANK/CASH) và cờ tính thuế (INCLUDED/EXCLUDED).
     /// </summary>
     public async Task<PagedResult<CashbookEntryResponse>> GetEntriesPageAsync(
         Guid? accountId,
@@ -58,28 +59,29 @@ public partial class CashbookService
         string? accountingMode,
         CancellationToken ct = default)
     {
+        // Bước 1: Kiểm tra quyền Chủ, quy đổi khoảng ngày lọc sang UTC (+07:00 -> UTC) và tải map tài khoản quỹ
         RequireOwner();
         var (fromUtc, toUtc) = ResolveDateRangeUtc(fromDate, toDate);
 
-        // Nạp map toàn bộ FinanceAccounts theo AccountId (dùng cả AccountType để lọc lẫn AccountName để trả về DTO)
         var allAccounts = await _accountRepo.GetAllAsync(ct);
         var accountMap = allAccounts.ToDictionary(a => a.Id);
+        // Tài khoản ngân hàng chưa gắn chi nhánh (BranchId == null) được dùng chung khi xem bất kỳ chi nhánh nào
         var unallocatedBankIds = allAccounts
             .Where(a => a.AccountType == FinanceAccountType.Bank && !a.BranchId.HasValue)
             .Select(a => a.Id)
             .ToHashSet();
 
+        // Bước 2: Chuẩn hóa từ khóa tìm kiếm rồi truy vấn trực tiếp bảng CashbookEntries
         var kw = keyword?.Trim().ToLowerInvariant();
         var party = counterparty?.Trim().ToLowerInvariant();
         var isGuid = Guid.TryParse(kw, out var searchGuid);
-        var (matchedVoucherIds, matchedVoucherRefs) = await FindMatchingVoucherRefsAsync(kw, ct);
 
         var entries = await _cashbookRepo.FindAsync(e =>
             (!accountId.HasValue || e.AccountId == accountId.Value) &&
             (!branchId.HasValue || e.BranchId == branchId.Value || unallocatedBankIds.Contains(e.AccountId)) &&
             (!fromUtc.HasValue || e.OccurredAtUtc >= fromUtc.Value) &&
             (!toUtc.HasValue || e.OccurredAtUtc <= toUtc.Value) &&
-            (!entryType.HasValue || (e.EntryType == entryType.Value && e.SourceType != "ADJUSTMENT")) &&
+            (!entryType.HasValue || (e.EntryType == entryType.Value && e.SourceType != CashbookSourceTypes.Adjustment)) &&
             (string.IsNullOrEmpty(sourceType) || e.SourceType == sourceType) &&
             (string.IsNullOrEmpty(party) ||
              (e.CounterpartyName ?? (e.ReferenceCode == "" ? e.SourceType : e.ReferenceCode)).ToLower().Contains(party)) &&
@@ -89,11 +91,10 @@ public partial class CashbookService
              e.EntryCode.ToLower().Contains(kw) ||
              (e.CategoryName != null && e.CategoryName.ToLower().Contains(kw)) ||
              (e.CounterpartyName != null && e.CounterpartyName.ToLower().Contains(kw)) ||
-             (isGuid && e.SourceId == searchGuid) ||
-             (e.SourceId.HasValue && matchedVoucherIds.Contains(e.SourceId.Value)) ||
-             (e.ReferenceCode != "" && matchedVoucherRefs.Contains(e.ReferenceCode.ToLower()))),
+             (isGuid && e.SourceId == searchGuid)),
             ct);
 
+        // Bước 3: Tìm tập phiếu đã bị gạch bỏ (voidedIds) rồi lọc theo Tab quỹ, chế độ thuế và trạng thái phiếu
         var voidedIds = await ResolveVoidedEntryIdsAsync(entries, ct);
         var normalizedFund = fundType?.Trim().ToUpperInvariant();
         var normalizedTaxMode = accountingMode?.Trim().ToUpperInvariant();
@@ -103,11 +104,11 @@ public partial class CashbookService
             .Where(e => MatchesFundScope(
                 accountMap.TryGetValue(e.AccountId, out var acc) ? acc.AccountType : FinanceAccountType.Safe,
                 normalizedFund))
-            .Where(e => MatchesAccountingMode(e.TaxTreatment, normalizedTaxMode))
+            .Where(e => MatchesAccountingMode(e.IsTaxApplicable, normalizedTaxMode))
             .Where(e => MatchesEntryStatus(e, normalizedStatus, voidedIds))
             .ToList();
 
-        // Cắt phân trang trước, sau đó chỉ tra bảng Users cho đúng danh sách CreatedBy của trang hiện tại
+        // Bước 4: Sắp xếp mới nhất trước và cắt trang (Skip/Take)
         var pageEntities = filtered
             .OrderByDescending(e => e.OccurredAtUtc)
             .ThenByDescending(e => e.Id)
@@ -115,6 +116,7 @@ public partial class CashbookService
             .Take(pageSize)
             .ToList();
 
+        // Bước 5: Batch query bảng Users 1 lần duy nhất (tránh N+1) cho danh sách CreatedBy của trang hiện tại rồi map DTO
         var creatorIds = pageEntities
             .Where(e => e.CreatedBy.HasValue && e.CreatedBy.Value != Guid.Empty)
             .Select(e => e.CreatedBy!.Value);
@@ -140,7 +142,7 @@ public partial class CashbookService
         GetSummaryAsync(branchId, null, null, null, ct);
 
     /// <summary>
-    /// Tính 4 chỉ số KPI Sổ quỹ (Đầu kỳ, Tổng thu, Tổng chi, Tồn cuối kỳ).
+    /// Tính 4 chỉ số KPI Sổ quỹ (Đầu kỳ, Tổng thu, Tổng chi, Tồn cuối kỳ) và số dư hiện tại của 3 nhóm quỹ.
     /// Khi 2 vế chuyển tiền nội bộ (cùng OperationId hoặc Receipt.SourceId == Payment.Id) đều nằm trong phạm vi đang xem,
     /// cả 2 vế được tự động đối trừ để Tổng thu/Tổng chi chỉ phản ánh tiền thực vào/ra phạm vi đó.
     /// </summary>
@@ -151,6 +153,7 @@ public partial class CashbookService
         DateTime? toDate,
         CancellationToken ct = default)
     {
+        // Bước 1: Quy đổi khoảng ngày UTC và lấy các tài khoản quỹ thuộc chi nhánh + tab quỹ đang xem
         RequireOwner();
         var (fromUtc, toUtc) = ResolveDateRangeUtc(fromDate, toDate);
         var accounts = await GetAccountsAsync(branchId, ct);
@@ -163,17 +166,20 @@ public partial class CashbookService
             e => scopedAccountIds.Contains(e.AccountId),
             ct);
 
+        // Bước 2: Tính số dư hiện tại của 3 loại quỹ (hiển thị trên thẻ quỹ) và tổng số dư phạm vi đang xem
         decimal totalCashInDrawers = accounts.Where(a => a.AccountType == "CASH" && !a.IsSafeDeposit).Sum(a => a.CurrentBalance);
         decimal totalSafeDepositBalance = accounts.Where(a => a.IsSafeDeposit).Sum(a => a.CurrentBalance);
         decimal totalBankDeposits = accounts.Where(a => a.AccountType == "BANK").Sum(a => a.CurrentBalance);
         decimal currentClosing = scopedAccounts.Sum(a => a.CurrentBalance);
 
-        // Lùi từ số dư hiện tại về cuối kỳ toUtc nếu người dùng đang xem kỳ quá khứ
+        // Bước 3: Lùi từ số dư hiện tại về cuối kỳ toUtc (nếu đang xem kỳ quá khứ): Closing = Current - Biến động sau toUtc
         decimal afterPeriodNet = toUtc.HasValue
             ? entries.Where(e => e.OccurredAtUtc > toUtc.Value)
                 .Sum(e => e.EntryType == CashbookEntryType.Receipt ? e.Amount : -e.Amount)
             : 0m;
 
+        // Bước 4: Trong các bút toán thuộc kỳ [fromUtc, toUtc], đối trừ cặp chuyển quỹ nội bộ cùng phạm vi
+        // rồi tính Tổng thu, Tổng chi và suy ra Tồn đầu kỳ theo công thức kế toán: Opening = Closing - Receipts + Payments
         var periodEntries = entries.Where(e =>
             (!fromUtc.HasValue || e.OccurredAtUtc >= fromUtc.Value) &&
             (!toUtc.HasValue || e.OccurredAtUtc <= toUtc.Value)).ToList();
@@ -236,32 +242,14 @@ public partial class CashbookService
         return (fromUtc, toUtc);
     }
 
-    private async Task<(HashSet<Guid> VoucherIds, HashSet<string> VoucherRefs)> FindMatchingVoucherRefsAsync(string? kw, CancellationToken ct)
-    {
-        var ids = new HashSet<Guid>();
-        var refs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        if (string.IsNullOrEmpty(kw) || _expenseVoucherRepo == null) return (ids, refs);
-
-        var linkedVouchers = await _expenseVoucherRepo.FindAsync(
-            v => v.VoucherCode.ToLower().Contains(kw) || (v.ReferenceCode != null && v.ReferenceCode.ToLower().Contains(kw)),
-            ct);
-        foreach (var v in linkedVouchers)
-        {
-            ids.Add(v.Id);
-            if (!string.IsNullOrWhiteSpace(v.ReferenceCode))
-                refs.Add(v.ReferenceCode.Trim().ToLowerInvariant());
-        }
-        return (ids, refs);
-    }
-
     private async Task<HashSet<Guid>> ResolveVoidedEntryIdsAsync(IReadOnlyList<CashbookEntry> entries, CancellationToken ct)
     {
         var entryIds = entries
-            .Where(e => e.SourceType != "COMPENSATING" && e.SourceType != "EXPENSE_REVERSAL")
+            .Where(e => e.SourceType != CashbookSourceTypes.Compensating && e.SourceType != CashbookSourceTypes.ExpenseReversal)
             .Select(e => e.Id)
             .ToArray();
         var voidedIds = entryIds.Length > 0
-            ? (await _cashbookRepo.FindAsync(e => e.SourceType == "COMPENSATING" &&
+            ? (await _cashbookRepo.FindAsync(e => e.SourceType == CashbookSourceTypes.Compensating &&
                 ((e.SourceId.HasValue && entryIds.Contains(e.SourceId.Value)) ||
                  (e.ReversedEntryId.HasValue && entryIds.Contains(e.ReversedEntryId.Value))), ct))
                 .Select(e => e.ReversedEntryId ?? e.SourceId!.Value)
@@ -269,18 +257,18 @@ public partial class CashbookService
             : new HashSet<Guid>();
 
         var expenseSourceIds = entries
-            .Where(e => string.Equals(e.SourceType, "EXPENSE", StringComparison.OrdinalIgnoreCase) && e.SourceId.HasValue)
+            .Where(e => string.Equals(e.SourceType, CashbookSourceTypes.Expense, StringComparison.OrdinalIgnoreCase) && e.SourceId.HasValue)
             .Select(e => e.SourceId!.Value)
             .Distinct()
             .ToArray();
         if (expenseSourceIds.Length > 0)
         {
             var reversedExpenseIds = (await _cashbookRepo.FindAsync(
-                e => e.SourceType == "EXPENSE_REVERSAL" && e.SourceId.HasValue && expenseSourceIds.Contains(e.SourceId.Value), ct))
+                e => e.SourceType == CashbookSourceTypes.ExpenseReversal && e.SourceId.HasValue && expenseSourceIds.Contains(e.SourceId.Value), ct))
                 .Select(e => e.SourceId!.Value)
                 .ToHashSet();
             foreach (var entry in entries.Where(e => e.SourceId.HasValue && reversedExpenseIds.Contains(e.SourceId.Value) &&
-                                                     string.Equals(e.SourceType, "EXPENSE", StringComparison.OrdinalIgnoreCase)))
+                                                     string.Equals(e.SourceType, CashbookSourceTypes.Expense, StringComparison.OrdinalIgnoreCase)))
             {
                 voidedIds.Add(entry.Id);
             }
@@ -291,7 +279,7 @@ public partial class CashbookService
     private static HashSet<Guid> FindPairedInternalTransferIds(IReadOnlyList<CashbookEntry> periodEntries)
     {
         var pairedIds = new HashSet<Guid>();
-        var internalEntries = periodEntries.Where(e => e.TaxTreatment == CashbookTaxTreatment.InternalTransfer).ToList();
+        var internalEntries = periodEntries.Where(e => CashbookSourceTypes.IsInternalTransfer(e.SourceType)).ToList();
 
         // 1. Đối trừ theo OperationId mới (chuẩn 2 vế cùng OperationId)
         foreach (var group in internalEntries.Where(e => e.OperationId.HasValue).GroupBy(e => e.OperationId!.Value))
@@ -340,19 +328,18 @@ public partial class CashbookService
         _ => true
     };
 
-    private static bool MatchesAccountingMode(CashbookTaxTreatment treatment, string? mode) => mode switch
+    private static bool MatchesAccountingMode(bool isTaxApplicable, string? mode) => mode switch
     {
-        "INCLUDED" => treatment is CashbookTaxTreatment.TaxableRevenue or CashbookTaxTreatment.DeductibleExpense,
-        "EXCLUDED" => treatment is not (CashbookTaxTreatment.TaxableRevenue or CashbookTaxTreatment.DeductibleExpense or CashbookTaxTreatment.ReviewRequired),
-        "REVIEW" => treatment == CashbookTaxTreatment.ReviewRequired,
+        "INCLUDED" => isTaxApplicable,
+        "EXCLUDED" => !isTaxApplicable,
         _ => true
     };
 
     private static bool MatchesEntryStatus(CashbookEntry e, string? status, HashSet<Guid> voidedIds) => status switch
     {
         "VOIDED" => voidedIds.Contains(e.Id),
-        "COMPENSATING" => e.SourceType is "COMPENSATING" or "EXPENSE_REVERSAL",
-        "ACTIVE" => e.SourceType is not ("COMPENSATING" or "EXPENSE_REVERSAL") && !voidedIds.Contains(e.Id),
+        "COMPENSATING" => e.SourceType is CashbookSourceTypes.Compensating or CashbookSourceTypes.ExpenseReversal,
+        "ACTIVE" => e.SourceType is not (CashbookSourceTypes.Compensating or CashbookSourceTypes.ExpenseReversal) && !voidedIds.Contains(e.Id),
         _ => true
     };
 }

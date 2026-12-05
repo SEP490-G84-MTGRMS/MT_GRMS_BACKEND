@@ -94,8 +94,7 @@ public class FinanceControllerAuthorizationTests
         {
             nameof(CashbookController.GetOrCreateTill),
             nameof(CashbookController.CreateReceipt),
-            nameof(CashbookController.CreatePayment),
-            nameof(CashbookController.RecordTaxPayment)
+            nameof(CashbookController.CreatePayment)
         })
         {
             var action = controller.GetMethod(actionName);
@@ -106,8 +105,7 @@ public class FinanceControllerAuthorizationTests
         foreach (var actionName in new[]
         {
             nameof(CashbookController.CreateReceipt),
-            nameof(CashbookController.CreatePayment),
-            nameof(CashbookController.RecordTaxPayment)
+            nameof(CashbookController.CreatePayment)
         })
         {
             Assert.NotNull(controller.GetMethod(actionName)!.GetCustomAttribute<MT_GRMS.Api.Filters.RequireIdempotencyAttribute>());

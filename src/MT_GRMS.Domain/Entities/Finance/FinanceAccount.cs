@@ -1,4 +1,5 @@
 using System.ComponentModel.DataAnnotations;
+using System.ComponentModel.DataAnnotations.Schema;
 using MT_GRMS.Domain.Common;
 using MT_GRMS.Domain.Enums;
 
@@ -9,6 +10,7 @@ namespace MT_GRMS.Domain.Entities.Finance;
 /// Quản lý 3 loại quỹ của cửa hàng gồm Két quầy tại POS (Till), Két sắt chi nhánh của Chủ (Safe) và Tài khoản ngân hàng (Bank).
 /// Quy tắc: Mỗi chi nhánh đang hoạt động có tối đa 01 két Till và 01 két Safe active (ràng buộc qua unique index DB).
 /// </summary>
+[Table("FinanceAccounts")]
 public class FinanceAccount : ITenantEntity
 {
     [Key]
@@ -22,6 +24,7 @@ public class FinanceAccount : ITenantEntity
     public Guid? BranchId { get; set; }
 
     /// <summary>Loại quỹ: 1 = Till (Két quầy ca nhân viên), 2 = Safe (Két sắt chủ), 3 = Bank (Ngân hàng).</summary>
+    [Required]
     public FinanceAccountType AccountType { get; set; }
 
     /// <summary>Tên quỹ hiển thị trên sổ quỹ.</summary>
@@ -29,6 +32,8 @@ public class FinanceAccount : ITenantEntity
     public string AccountName { get; set; } = string.Empty;
 
     /// <summary>Số dư hiện tại. Cập nhật nguyên tử trong cùng transaction khi ghi bút toán CashbookEntries; két vật lý luôn >= 0.</summary>
+    [Required]
+    [Column(TypeName = "decimal(18,2)")]
     public decimal CurrentBalance { get; set; }
 
     // --- Nhóm thông tin tài khoản Ngân hàng / VietQR / SePay ---
@@ -44,14 +49,11 @@ public class FinanceAccount : ITenantEntity
     [MaxLength(30)]
     public string? BankCode { get; set; }
 
-    /// <summary>Đơn vị tiền tệ, mặc định VND.</summary>
-    [Required, MaxLength(3)]
-    public string Currency { get; set; } = "VND";
-
     public bool IsDefaultForVietQr { get; set; }
 
-    [Required, MaxLength(30)]
-    public string SepayConnectionStatus { get; set; } = "NotConfigured";
+    /// <summary>Trạng thái kết nối tự động SePay (lưu dạng chuỗi tối đa 30 ký tự qua HasConversion&lt;string&gt;).</summary>
+    [Required]
+    public SepayConnectionStatus SepayConnectionStatus { get; set; } = SepayConnectionStatus.NotConfigured;
 
     public DateTime? SepayLastVerifiedAtUtc { get; set; }
 
@@ -61,11 +63,14 @@ public class FinanceAccount : ITenantEntity
     /// <summary>Trạng thái đang sử dụng của quỹ.</summary>
     public bool IsActive { get; set; } = true;
 
-    /// <summary>Token kiểm soát đồng thời (Optimistic Concurrency) khi cập nhật số dư.</summary>
+    /// <summary>Token kiểm soát đồng thời (Optimistic Concurrency) khi cập nhật số dư; AppDbContext tự sinh bytea mới mỗi lần lưu.</summary>
+    [ConcurrencyCheck]
     public byte[]? RowVersion { get; set; }
 
     // --- Trường hệ thống ---
     public Guid? CreatedBy { get; set; }
+
+    [Required]
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime? UpdatedAt { get; set; }
     public bool IsDeleted { get; set; } = false;

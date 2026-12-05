@@ -44,7 +44,7 @@ public partial class FinanceAccountService : IFinanceAccountService
         if (account.AccountType == FinanceAccountType.Bank)
         {
             account.IsActive = request.IsActive;
-            account.SepayConnectionStatus = "NotConfigured";
+            account.SepayConnectionStatus = SepayConnectionStatus.NotConfigured;
             if (account.IsActive) account.IsDefaultForVietQr = true;
         }
 
@@ -177,7 +177,7 @@ public partial class FinanceAccountService : IFinanceAccountService
         account.IsDeleted = true;
         account.IsActive = false;
         account.IsDefaultForVietQr = false;
-        account.SepayConnectionStatus = "NotConfigured";
+        account.SepayConnectionStatus = SepayConnectionStatus.NotConfigured;
         account.SepayLastError = null;
         account.UpdatedAt = DateTime.UtcNow;
 
@@ -285,7 +285,7 @@ public partial class FinanceAccountService : IFinanceAccountService
         var successMsg = !request.IsActive
             ? "Đã ngừng hoạt động."
             : account.AccountType == FinanceAccountType.Bank
-                ? (string.Equals(account.SepayConnectionStatus, "Connected", StringComparison.OrdinalIgnoreCase)
+                ? (account.SepayConnectionStatus == SepayConnectionStatus.Connected
                     ? "Đã kích hoạt tài khoản ngân hàng nhận VietQR tự động qua SePay."
                     : "Đã kích hoạt tài khoản ngân hàng ở chế độ VietQR xác nhận thủ công.")
                 : "Đã kích hoạt và chuyển làm két hoạt động chính của chi nhánh.";
@@ -305,7 +305,7 @@ public partial class FinanceAccountService : IFinanceAccountService
 
         if (bankIdentityChanged)
         {
-            account.SepayConnectionStatus = "NotConfigured";
+            account.SepayConnectionStatus = SepayConnectionStatus.NotConfigured;
             account.SepayLastVerifiedAtUtc = null;
             account.SepayLastError = null;
             await SyncTenantSepayFlagIfNoOtherConnectedAsync(account.TenantId, account.Id, ct);

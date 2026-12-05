@@ -68,10 +68,10 @@ public class FinanceAccountsControllerTests
         BuildController(db, tenantContext: _mockTenant.Object);
 
     [Theory]
-    [InlineData("NotConfigured")]
-    [InlineData("Error")]
-    [InlineData("")]
-    public async Task SetStatus_ActivatingBankAccountWithoutSepayConnected_ActivatesManualModeAndBindsBranch(string sepayStatus)
+    [InlineData(SepayConnectionStatus.NotConfigured)]
+    [InlineData(SepayConnectionStatus.Error)]
+    [InlineData(SepayConnectionStatus.Paused)]
+    public async Task SetStatus_ActivatingBankAccountWithoutSepayConnected_ActivatesManualModeAndBindsBranch(SepayConnectionStatus sepayStatus)
     {
         using var db = CreateDbContext();
         var branchId = Guid.NewGuid();
@@ -121,7 +121,7 @@ public class FinanceAccountsControllerTests
             BankCode = "MB",
             AccountNumber = "0123456789",
             AccountHolderName = "NGUYEN VAN A",
-            SepayConnectionStatus = "Connected",
+            SepayConnectionStatus = SepayConnectionStatus.Connected,
             IsActive = false
         };
         db.FinanceAccounts.Add(account);
@@ -279,7 +279,7 @@ public class FinanceAccountsControllerTests
             BankCode = "MB",
             AccountNumber = "0999888777",
             AccountHolderName = "NGUYEN VAN A",
-            SepayConnectionStatus = "Connected",
+            SepayConnectionStatus = SepayConnectionStatus.Connected,
             SepayLastVerifiedAtUtc = verifiedAt,
             IsActive = true,
             IsDefaultForVietQr = true
@@ -297,7 +297,7 @@ public class FinanceAccountsControllerTests
         var refreshedBank = await db.FinanceAccounts.FindAsync(bank.Id);
         var refreshedBranch = await db.Branches.FindAsync(branchId);
         var refreshedTenant = await db.Tenants.FindAsync(tenant.CurrentTenantId);
-        Assert.Equal("Paused", refreshedBank!.SepayConnectionStatus);
+        Assert.Equal(SepayConnectionStatus.Paused, refreshedBank!.SepayConnectionStatus);
         Assert.Equal(verifiedAt, refreshedBank.SepayLastVerifiedAtUtc);
         Assert.True(refreshedBank.IsActive);
         Assert.Equal(bank.Id, refreshedBranch!.CurrentBankFinanceAccountId);
@@ -307,7 +307,7 @@ public class FinanceAccountsControllerTests
         // 1-click bật lại SePay xác minh live với SePay trước khi cho Connected
         var resumeResult = await controller.ResumeSepay(bank.Id, CancellationToken.None);
         Assert.IsType<OkObjectResult>(resumeResult.Result);
-        Assert.Equal("Connected", (await db.FinanceAccounts.FindAsync(bank.Id))!.SepayConnectionStatus);
+        Assert.Equal(SepayConnectionStatus.Connected, (await db.FinanceAccounts.FindAsync(bank.Id))!.SepayConnectionStatus);
         Assert.True((await db.Tenants.FindAsync(tenant.CurrentTenantId))!.IsSepayEnabled);
     }
 
@@ -416,7 +416,7 @@ public class FinanceAccountsControllerTests
             AccountNumber = "0123456789",
             AccountHolderName = "CHU CUA HANG",
             IsActive = true,
-            SepayConnectionStatus = "Connected"
+            SepayConnectionStatus = SepayConnectionStatus.Connected
         };
         db.FinanceAccounts.Add(bankAccount);
         var branch = await db.Branches.FirstAsync(b => b.Id == branchId);
@@ -547,7 +547,7 @@ public class FinanceAccountsControllerTests
             BankName = "MBBank",
             AccountNumber = "0999888777",
             AccountHolderName = "NGUYEN VAN A",
-            SepayConnectionStatus = "Paused",
+            SepayConnectionStatus = SepayConnectionStatus.Paused,
             IsActive = true
         };
         db.FinanceAccounts.Add(bank);
@@ -560,7 +560,7 @@ public class FinanceAccountsControllerTests
         var badReq = Assert.IsType<BadRequestObjectResult>(resumeResp.Result);
         var body = Assert.IsType<ApiResponse<bool>>(badReq.Value);
         Assert.Equal("SEPAY_VERIFICATION_FAILED", body.ErrorCode);
-        Assert.Equal("Error", (await db.FinanceAccounts.FindAsync(bank.Id))!.SepayConnectionStatus);
+        Assert.Equal(SepayConnectionStatus.Error, (await db.FinanceAccounts.FindAsync(bank.Id))!.SepayConnectionStatus);
         Assert.False((await db.Tenants.FindAsync(tenant.CurrentTenantId))!.IsSepayEnabled);
     }
 

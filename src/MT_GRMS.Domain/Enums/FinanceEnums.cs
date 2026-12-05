@@ -54,21 +54,6 @@ public enum FinancialNature
 }
 
 /// <summary>
-/// Explicit tax treatment for a cashbook entry. Never infer this value from a
-/// localized category label or free-text description.
-/// </summary>
-public enum CashbookTaxTreatment
-{
-    ReviewRequired = 0,
-    TaxableRevenue = 1,
-    NonTaxableReceipt = 2,
-    DeductibleExpense = 3,
-    NonDeductibleExpense = 4,
-    TaxPayment = 5,
-    InternalTransfer = 6
-}
-
-/// <summary>
 /// Cashier shift status.
 /// </summary>
 public enum ShiftState
@@ -136,4 +121,29 @@ public enum CashMovementStatus
     PendingApproval = 2, // Đang chờ chủ duyệt (phiếu chi > hạn mức)
     Rejected = 3,        // Chủ từ chối duyệt
     Cancelled = 4        // Nhân viên tự hủy khi đang pending
+}
+
+/// <summary>
+/// Nhóm đối tượng nộp / nhận tiền trên bút toán Sổ quỹ (lưu dạng chuỗi trong DB qua HasConversion&lt;string&gt;).
+/// </summary>
+public enum CounterpartyType
+{
+    CUSTOMER = 1,      // Khách hàng
+    SUPPLIER = 2,      // Nhà cung cấp
+    EMPLOYEE = 3,      // Nhân viên
+    TAX_AUTHORITY = 4, // Cơ quan thuế / Kho bạc nhà nước
+    INTERNAL = 5,      // Nội bộ cửa hàng (chuyển két, chuyển quỹ, bàn giao ca)
+    OTHER = 6          // Đối tượng khác
+}
+
+/// <summary>
+/// Trạng thái kết nối tự động đối soát chuyển khoản SePay của tài khoản Ngân hàng
+/// (lưu dạng chuỗi trong DB qua HasConversion&lt;string&gt; để tương thích dữ liệu cũ).
+/// </summary>
+public enum SepayConnectionStatus
+{
+    NotConfigured = 0, // Chưa cấu hình (dùng VietQR xác nhận thủ công)
+    Connected = 1,     // Đã xác minh token, đối soát tự động qua webhook SePay
+    Paused = 2,        // Tạm ngưng đối soát tự động, vẫn giữ cấu hình để bật lại
+    Error = 3          // Lỗi xác minh token / kết nối SePay gián đoạn
 }

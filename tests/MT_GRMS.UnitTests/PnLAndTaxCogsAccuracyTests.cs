@@ -692,7 +692,7 @@ public class PnLAndTaxCogsAccuracyTests
             EntryType = CashbookEntryType.Receipt,
             Amount = 2_500_000m,
             SourceType = "MANUAL",
-            TaxTreatment = CashbookTaxTreatment.TaxableRevenue,
+            IsTaxApplicable = true,
             Description = "Thu bán sỉ ngoài POS",
             OccurredAtUtc = txTimeUtc
         });

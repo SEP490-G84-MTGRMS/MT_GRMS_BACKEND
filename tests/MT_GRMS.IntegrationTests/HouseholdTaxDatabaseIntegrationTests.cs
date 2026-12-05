@@ -934,8 +934,8 @@ public class HouseholdTaxDatabaseIntegrationTests
         var occurredAt = new DateTime(2026, 2, 10, 10, 0, 0, DateTimeKind.Utc);
 
         context.CashbookEntries.AddRange(
-            NewCashbookEntry(branchId, occurredAt, 300_000m, CashbookEntryType.Receipt, CashbookTaxTreatment.TaxableRevenue),
-            NewCashbookEntry(branchId, occurredAt, 900_000m, CashbookEntryType.Receipt, CashbookTaxTreatment.NonTaxableReceipt));
+            NewCashbookEntry(branchId, occurredAt, 300_000m, CashbookEntryType.Receipt, true),
+            NewCashbookEntry(branchId, occurredAt, 900_000m, CashbookEntryType.Receipt, false));
         await context.SaveChangesAsync();
 
         var (gross, discounts, returns) = await repo.GetPeriodRevenueAsync(
@@ -955,8 +955,8 @@ public class HouseholdTaxDatabaseIntegrationTests
         var occurredAt = new DateTime(2026, 2, 10, 10, 0, 0, DateTimeKind.Utc);
 
         context.CashbookEntries.AddRange(
-            NewCashbookEntry(branchId, occurredAt, 120_000m, CashbookEntryType.Payment, CashbookTaxTreatment.DeductibleExpense),
-            NewCashbookEntry(branchId, occurredAt, 800_000m, CashbookEntryType.Payment, CashbookTaxTreatment.NonDeductibleExpense));
+            NewCashbookEntry(branchId, occurredAt, 120_000m, CashbookEntryType.Payment, true),
+            NewCashbookEntry(branchId, occurredAt, 800_000m, CashbookEntryType.Payment, false));
         await context.SaveChangesAsync();
 
         var total = await repo.GetPeriodOpexAsync(occurredAt.AddDays(-1), occurredAt.AddDays(1), branchId);
@@ -968,7 +968,7 @@ public class HouseholdTaxDatabaseIntegrationTests
         DateTime occurredAt,
         decimal amount,
         CashbookEntryType entryType,
-        CashbookTaxTreatment treatment) =>
+        bool isTaxApplicable) =>
         new()
         {
             TenantId = "tenant-tax-01",
@@ -982,7 +982,7 @@ public class HouseholdTaxDatabaseIntegrationTests
             SourceType = "MANUAL",
             CategoryCode = "TEST",
             FinancialNature = entryType == CashbookEntryType.Receipt ? FinancialNature.OtherIncome : FinancialNature.OperatingExpense,
-            TaxTreatment = treatment,
+            IsTaxApplicable = isTaxApplicable,
             ReferenceCode = "TEST",
             AuditHash = "TEST",
             Description = "Test classification",

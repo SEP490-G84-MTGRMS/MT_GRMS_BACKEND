@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
 using MT_GRMS.Domain.Entities.Finance;
+using MT_GRMS.Domain.Enums;
 
 namespace MT_GRMS.Infrastructure.Persistence.Configurations.Finance;
 
@@ -9,6 +10,10 @@ public class FinanceAccountConfiguration : IEntityTypeConfiguration<FinanceAccou
     public void Configure(EntityTypeBuilder<FinanceAccount> builder)
     {
         builder.ToTable("FinanceAccounts");
+
+        builder.Property(a => a.TenantId)
+            .HasMaxLength(50)
+            .IsRequired();
 
         builder.Property(a => a.AccountName)
             .HasMaxLength(150)
@@ -28,8 +33,10 @@ public class FinanceAccountConfiguration : IEntityTypeConfiguration<FinanceAccou
             .HasMaxLength(200);
 
         builder.Property(a => a.BankCode).HasMaxLength(30);
-        builder.Property(a => a.Currency).HasMaxLength(3).HasDefaultValue("VND");
-        builder.Property(a => a.SepayConnectionStatus).HasMaxLength(30).HasDefaultValue("NotConfigured");
+        builder.Property(a => a.SepayConnectionStatus)
+            .HasConversion<string>()
+            .HasMaxLength(30)
+            .HasDefaultValue(SepayConnectionStatus.NotConfigured);
         builder.Property(a => a.SepayLastError).HasMaxLength(500);
 
         builder.Property(a => a.RowVersion)

@@ -136,11 +136,11 @@ public class TwoDrawerCashbookTests
 
         // 1. Lập phiếu thu/chi trực tiếp trên Két quầy Till phải bị chặn
         var exReceiptTill = await Assert.ThrowsAsync<BusinessException>(() => service.CreateReceiptAsync(
-            new CreateReceiptRequest(till.Id, 100_000m, "Thu ngoài POS", "Ghi chú", null, "OFF_POS_SALE", CashbookTaxTreatment.TaxableRevenue)));
+            new CreateReceiptRequest(till.Id, 100_000m, "Thu ngoài POS", "Ghi chú", null, "OFF_POS_SALE", true)));
         Assert.Equal("TILL_MANUAL_VOUCHER_DENIED", exReceiptTill.ErrorCode);
 
         var exPayTill = await Assert.ThrowsAsync<BusinessException>(() => service.CreatePaymentAsync(
-            new CreatePaymentRequest(till.Id, 100_000m, "Chi phí điện", "Hóa đơn điện", "HD-01", "UTILITY_ELECTRIC", CashbookTaxTreatment.DeductibleExpense)));
+            new CreatePaymentRequest(till.Id, 100_000m, "Chi phí điện", "Hóa đơn điện", "HD-01", "UTILITY_ELECTRIC", true)));
         Assert.Equal("TILL_MANUAL_VOUCHER_DENIED", exPayTill.ErrorCode);
 
         // 2. Chi dịch vụ cố định (tiền điện) trực tiếp từ Két sắt Safe với cờ tính thuế & đối tượng nhận
@@ -151,7 +151,7 @@ public class TwoDrawerCashbookTests
             "Thanh toán tiền điện T11",
             "EVN-2026-11",
             "UTILITY_ELECTRIC",
-            CashbookTaxTreatment.DeductibleExpense,
+            true,
             CounterpartyType: "SUPPLIER",
             CounterpartyName: "EVN TP.HCM"));
 
@@ -161,7 +161,7 @@ public class TwoDrawerCashbookTests
         Assert.Equal("Chi phí điện", payment.Category);
         Assert.Equal("SUPPLIER", payment.CounterpartyType);
         Assert.Equal("EVN TP.HCM", payment.CounterpartyName);
-        Assert.Equal(CashbookTaxTreatment.DeductibleExpense, payment.TaxTreatment);
+        Assert.True(payment.IsTaxApplicable);
 
         // 3. Thu ngoài POS qua Ngân hàng lưu đúng thông tin tính thuế và đối tượng khách hàng
         var receipt = await service.CreateReceiptAsync(new CreateReceiptRequest(
@@ -171,14 +171,14 @@ public class TwoDrawerCashbookTests
             "Khách chuyển khoản lẻ",
             "OFF-01",
             "OFF_POS_SALE",
-            CashbookTaxTreatment.TaxableRevenue,
+            true,
             CounterpartyType: "CUSTOMER",
             CounterpartyName: "Anh Hùng"));
 
         Assert.Equal(10_300_000m, bank.CurrentBalance);
         Assert.Equal("Thu bán hàng ngoài POS", receipt.Category);
         Assert.Equal("Anh Hùng", receipt.CounterpartyName);
-        Assert.Equal(CashbookTaxTreatment.TaxableRevenue, receipt.TaxTreatment);
+        Assert.True(receipt.IsTaxApplicable);
     }
 
     [Fact]
@@ -233,7 +233,7 @@ public class TwoDrawerCashbookTests
         Assert.Null(setupIn.ShiftId);
         Assert.Equal(setupIn.OperationId, setupIn.Payment.OperationId);
         Assert.Equal(setupIn.OperationId, setupIn.Receipt.OperationId);
-        Assert.Equal(CashbookTaxTreatment.InternalTransfer, setupIn.Payment.TaxTreatment);
+        Assert.False(setupIn.Payment.IsTaxApplicable);
 
         // 2. Setup chiều ngược Till -> Safe
         var setupOut = await service.TransferBetweenDrawersAsync(new DrawerTransferRequest(
@@ -341,10 +341,10 @@ public class TwoDrawerCashbookTests
         var d1 = new DateTime(2026, 12, 2, 10, 0, 0, DateTimeKind.Utc);
         var transferOperationId = Guid.NewGuid();
         cashbookRepo.Items.AddRange([
-            new CashbookEntry { Id = Guid.NewGuid(), TenantId = tenant.CurrentTenantId, AccountId = safe.Id, Account = safe, BranchId = branchId, EntryType = CashbookEntryType.Receipt, Amount = 5_000_000m, BalanceAfter = 5_000_000m, CategoryCode = "OFF_POS_SALE", TaxTreatment = CashbookTaxTreatment.TaxableRevenue, SourceType = "MANUAL", OccurredAtUtc = d1 },
-            new CashbookEntry { Id = Guid.NewGuid(), TenantId = tenant.CurrentTenantId, AccountId = safe.Id, Account = safe, BranchId = branchId, EntryType = CashbookEntryType.Payment, Amount = 1_000_000m, BalanceAfter = 4_000_000m, CategoryCode = "DRAWER_SETUP", TaxTreatment = CashbookTaxTreatment.InternalTransfer, SourceType = "INTERNAL_TRANSFER", OperationId = transferOperationId, OccurredAtUtc = d1 },
-            new CashbookEntry { Id = Guid.NewGuid(), TenantId = tenant.CurrentTenantId, AccountId = till.Id, Account = till, BranchId = branchId, EntryType = CashbookEntryType.Receipt, Amount = 1_000_000m, BalanceAfter = 1_000_000m, CategoryCode = "DRAWER_SETUP", TaxTreatment = CashbookTaxTreatment.InternalTransfer, SourceType = "INTERNAL_TRANSFER", OperationId = transferOperationId, OccurredAtUtc = d1 },
-            new CashbookEntry { Id = Guid.NewGuid(), TenantId = tenant.CurrentTenantId, AccountId = bank.Id, Account = bank, BranchId = branchId, EntryType = CashbookEntryType.Payment, Amount = 2_000_000m, BalanceAfter = 8_000_000m, CategoryCode = "UTILITY_ELECTRIC", TaxTreatment = CashbookTaxTreatment.DeductibleExpense, SourceType = "MANUAL", OccurredAtUtc = d1 }
+            new CashbookEntry { Id = Guid.NewGuid(), TenantId = tenant.CurrentTenantId, AccountId = safe.Id, Account = safe, BranchId = branchId, EntryType = CashbookEntryType.Receipt, Amount = 5_000_000m, BalanceAfter = 5_000_000m, CategoryCode = "OFF_POS_SALE", IsTaxApplicable = true, SourceType = "MANUAL", OccurredAtUtc = d1 },
+            new CashbookEntry { Id = Guid.NewGuid(), TenantId = tenant.CurrentTenantId, AccountId = safe.Id, Account = safe, BranchId = branchId, EntryType = CashbookEntryType.Payment, Amount = 1_000_000m, BalanceAfter = 4_000_000m, CategoryCode = "DRAWER_SETUP", IsTaxApplicable = false, SourceType = "INTERNAL_TRANSFER", OperationId = transferOperationId, OccurredAtUtc = d1 },
+            new CashbookEntry { Id = Guid.NewGuid(), TenantId = tenant.CurrentTenantId, AccountId = till.Id, Account = till, BranchId = branchId, EntryType = CashbookEntryType.Receipt, Amount = 1_000_000m, BalanceAfter = 1_000_000m, CategoryCode = "DRAWER_SETUP", IsTaxApplicable = false, SourceType = "INTERNAL_TRANSFER", OperationId = transferOperationId, OccurredAtUtc = d1 },
+            new CashbookEntry { Id = Guid.NewGuid(), TenantId = tenant.CurrentTenantId, AccountId = bank.Id, Account = bank, BranchId = branchId, EntryType = CashbookEntryType.Payment, Amount = 2_000_000m, BalanceAfter = 8_000_000m, CategoryCode = "UTILITY_ELECTRIC", IsTaxApplicable = true, SourceType = "MANUAL", OccurredAtUtc = d1 }
         ]);
 
         var service = CreateService(cashbookRepo, accountRepo, shiftRepo, tenant);
@@ -376,9 +376,9 @@ public class TwoDrawerCashbookTests
 
         var txTime = new DateTime(2026, 12, 3, 9, 0, 0, DateTimeKind.Utc);
         db.CashbookEntries.AddRange([
-            new CashbookEntry { Id = Guid.NewGuid(), TenantId = tenant.CurrentTenantId, BranchId = branchId, AccountId = safe.Id, Account = safe, EntryCode = "PC-01", EntryType = CashbookEntryType.Payment, Amount = 900_000m, BalanceAfter = 100_000m, SourceType = "MANUAL", CategoryCode = "UTILITY_ELECTRIC", CategoryName = "Chi phí điện", TaxTreatment = CashbookTaxTreatment.DeductibleExpense, OccurredAtUtc = txTime },
-            new CashbookEntry { Id = Guid.NewGuid(), TenantId = tenant.CurrentTenantId, BranchId = branchId, AccountId = safe.Id, Account = safe, EntryCode = "PC-02", EntryType = CashbookEntryType.Payment, Amount = 400_000m, BalanceAfter = 0m, SourceType = "MANUAL", CategoryCode = "OTHER_PAYMENT", CategoryName = "Tiếp khách", TaxTreatment = CashbookTaxTreatment.NonDeductibleExpense, OccurredAtUtc = txTime },
-            new CashbookEntry { Id = Guid.NewGuid(), TenantId = tenant.CurrentTenantId, BranchId = branchId, AccountId = safe.Id, Account = safe, EntryCode = "PC-03", EntryType = CashbookEntryType.Payment, Amount = 5_000_000m, BalanceAfter = 0m, SourceType = "MANUAL", CategoryCode = "OWNER_DRAW", CategoryName = "Rút vốn chủ", TaxTreatment = CashbookTaxTreatment.NonDeductibleExpense, OccurredAtUtc = txTime }
+            new CashbookEntry { Id = Guid.NewGuid(), TenantId = tenant.CurrentTenantId, BranchId = branchId, AccountId = safe.Id, Account = safe, EntryCode = "PC-01", EntryType = CashbookEntryType.Payment, Amount = 900_000m, BalanceAfter = 100_000m, SourceType = "MANUAL", CategoryCode = "UTILITY_ELECTRIC", CategoryName = "Chi phí điện", IsTaxApplicable = true, OccurredAtUtc = txTime },
+            new CashbookEntry { Id = Guid.NewGuid(), TenantId = tenant.CurrentTenantId, BranchId = branchId, AccountId = safe.Id, Account = safe, EntryCode = "PC-02", EntryType = CashbookEntryType.Payment, Amount = 400_000m, BalanceAfter = 0m, SourceType = "MANUAL", CategoryCode = "OTHER_PAYMENT", CategoryName = "Tiếp khách", IsTaxApplicable = false, OccurredAtUtc = txTime },
+            new CashbookEntry { Id = Guid.NewGuid(), TenantId = tenant.CurrentTenantId, BranchId = branchId, AccountId = safe.Id, Account = safe, EntryCode = "PC-03", EntryType = CashbookEntryType.Payment, Amount = 5_000_000m, BalanceAfter = 0m, SourceType = "MANUAL", CategoryCode = "OWNER_DRAW", CategoryName = "Rút vốn chủ", IsTaxApplicable = false, OccurredAtUtc = txTime }
         ]);
         await db.SaveChangesAsync();
 
@@ -458,7 +458,7 @@ public class TwoDrawerCashbookTests
             SourceType = "MANUAL",
             CategoryCode = "OWNER_DEPOSIT",
             CategoryName = "Chủ nạp thêm vốn",
-            TaxTreatment = CashbookTaxTreatment.NonTaxableReceipt,
+            IsTaxApplicable = false,
             Description = "Nạp vốn ngân hàng",
             OccurredAtUtc = DateTime.UtcNow,
             CreatedBy = creatorId
@@ -472,5 +472,37 @@ public class TwoDrawerCashbookTests
         Assert.Equal("Vietcombank - TK 0123456789", item.AccountName);
         Assert.Equal("Nguyễn Văn Chủ", item.CreatedByName);
         Assert.Equal("Chủ nạp thêm vốn", item.Category);
+    }
+
+    [Fact]
+    public async Task CreateReceipt_InvalidCounterpartyType_ThrowsBusinessException()
+    {
+        var branchId = Guid.NewGuid();
+        var tenant = new FakeTenantContext { CurrentBranchId = branchId };
+        var cashbookRepo = new FakeCashbookRepo();
+        var accountRepo = new FakeGenericRepo<FinanceAccount>();
+        var shiftRepo = new FakeGenericRepo<ShiftZReport>();
+
+        var safe = new FinanceAccount
+        {
+            Id = Guid.NewGuid(),
+            TenantId = tenant.CurrentTenantId,
+            BranchId = branchId,
+            AccountType = FinanceAccountType.Safe,
+            AccountName = "Két sắt",
+            CurrentBalance = 1_000_000m,
+            IsActive = true
+        };
+        accountRepo.Items.Add(safe);
+        cashbookRepo.Accounts.Add(safe);
+
+        var service = CreateService(cashbookRepo, accountRepo, shiftRepo, tenant);
+        var ex = await Assert.ThrowsAsync<BusinessException>(() => service.CreateReceiptAsync(
+            new CreateReceiptRequest(
+                safe.Id, 200_000m, "Chủ nạp thêm vốn", "Test sai enum", null,
+                "OWNER_DEPOSIT", false,
+                CounterpartyType: "TYPO_PARTY")));
+
+        Assert.Equal("INVALID_COUNTERPARTY_TYPE", ex.ErrorCode);
     }
 }

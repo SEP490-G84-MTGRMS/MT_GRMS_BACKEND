@@ -8,8 +8,6 @@ using MT_GRMS.Api.Controllers;
 using MT_GRMS.Application.Cashbook;
 using MT_GRMS.Application.Cashbook.Dtos;
 using MT_GRMS.Application.Common;
-using MT_GRMS.Application.Expenses;
-using MT_GRMS.Application.Expenses.Dtos;
 using MT_GRMS.Domain.Entities.Finance;
 using MT_GRMS.Domain.Enums;
 using Xunit;
@@ -19,14 +17,12 @@ namespace MT_GRMS.UnitTests.Controllers;
 public class CashbookControllerTests
 {
     private readonly Mock<ICashbookService> _mockCashbookService;
-    private readonly Mock<IExpenseService> _mockExpenseService;
     private readonly CashbookController _controller;
 
     public CashbookControllerTests()
     {
         _mockCashbookService = new Mock<ICashbookService>();
-        _mockExpenseService = new Mock<IExpenseService>();
-        _controller = new CashbookController(_mockCashbookService.Object, _mockExpenseService.Object);
+        _controller = new CashbookController(_mockCashbookService.Object);
     }
 
     [Fact]
@@ -109,29 +105,6 @@ public class CashbookControllerTests
         Assert.True(apiResponse.Data);
     }
 
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task RecordTaxPayment_ReturnsVoucherAndCashbookEntry(bool hasSnapshot)
-    {
-        Guid? snapshotId = hasSnapshot ? Guid.NewGuid() : null;
-        var request = new RecordTaxPaymentRequest(Guid.NewGuid(), 5_000_000m, "Kho bạc", "TAX-01", null, snapshotId, null);
-        var voucherId = Guid.NewGuid();
-        var entry = new CashbookEntryResponse(Guid.NewGuid(), "CB-TAX", request.SourceAccountId, "Bank", null,
-            "Payment", request.Amount, 1_000_000m, "TAX_PAYMENT", voucherId, "TAX-01", "Nộp thuế", DateTime.UtcNow);
-        var receipt = new TaxPaymentResponse(voucherId, snapshotId, entry);
-        _mockCashbookService
-            .Setup(s => s.RecordTaxPaymentAsync(request, CancellationToken.None))
-            .ReturnsAsync(receipt);
-
-        var actionResult = await _controller.RecordTaxPayment(request, CancellationToken.None);
-
-        var okResult = Assert.IsType<OkObjectResult>(actionResult.Result);
-        var response = Assert.IsType<ApiResponse<TaxPaymentResponse>>(okResult.Value);
-        Assert.True(response.Success);
-        Assert.Equal(receipt, response.Data);
-    }
-
     [Fact]
     public async Task GetEntries_ShouldReturnOk_WithEntries()
     {
@@ -195,7 +168,7 @@ public class CashbookControllerTests
     {
         var accounts = new List<CashAccountResponse>
         {
-            new(Guid.NewGuid(), Guid.NewGuid(), "Branch 1", "Till 1", "Till", null, null, 1_000_000m, 1_000_000m, true, "VND", false)
+            new(Guid.NewGuid(), Guid.NewGuid(), "Branch 1", "Till 1", "Till", null, null, 1_000_000m, true, false)
         };
 
         _mockCashbookService
@@ -339,59 +312,4 @@ public class CashbookControllerTests
         Assert.True(apiResponse.Success);
         Assert.Equal("CB-VOID", apiResponse.Data?.EntryCode);
     }
-
-    [Fact]
-    public async Task GetPendingTriage_ShouldReturnOk()
-    {
-        var vouchers = new List<ExpenseVoucherResponse>();
-        _mockExpenseService
-            .Setup(s => s.GetPendingTriageAsync(null, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(vouchers);
-
-        var actionResult = await _controller.GetPendingTriage(null, CancellationToken.None);
-
-        var okResult = Assert.IsType<OkObjectResult>(actionResult.Result);
-        var apiResponse = Assert.IsType<ApiResponse<List<ExpenseVoucherResponse>>>(okResult.Value);
-        Assert.True(apiResponse.Success);
-    }
-
-    [Fact]
-    public async Task ResolveTriage_ShouldReturnOk()
-    {
-        var triageId = Guid.NewGuid();
-        var request = new ResolveTriageRequest(FinancialNature.OperatingExpense, true, "Other", "Resolved");
-        var voucher = new ExpenseVoucherResponse(
-            Id: triageId,
-            VoucherCode: "EXP-TRG",
-            BranchId: Guid.NewGuid(),
-            BeneficiaryName: "Beneficiary",
-            Category: "Other",
-            Amount: 100_000m,
-            Status: "RESOLVED",
-            PaymentSourceType: "Till",
-            PaymentSourceAccountId: null,
-            IsTaxDeductible: true,
-            InvoiceNumber: null,
-            SellerTaxCode: null,
-            EvidenceAttachmentUrl: null,
-            IsFlaggedAsSuspiciousSplit: false,
-            SuspiciousReason: null,
-            ApprovedByUserId: null,
-            ApprovedAtUtc: null,
-            PaidAtUtc: null,
-            ExpenseDate: DateTime.UtcNow,
-            Note: "Da xu ly");
-
-        _mockExpenseService
-            .Setup(s => s.ResolveTriageAsync(triageId, request, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(voucher);
-
-        var actionResult = await _controller.ResolveTriage(triageId, request, CancellationToken.None);
-
-        var okResult = Assert.IsType<OkObjectResult>(actionResult.Result);
-        var apiResponse = Assert.IsType<ApiResponse<ExpenseVoucherResponse>>(okResult.Value);
-        Assert.True(apiResponse.Success);
-        Assert.Equal("EXP-TRG", apiResponse.Data?.VoucherCode);
-    }
-
 }

@@ -151,8 +151,9 @@ public class TaxExportService : ITaxExportService
                 ? await _context.CashbookEntries.AsNoTracking()
                     .Where(e => e.BranchId.HasValue && branchIds.Contains(e.BranchId.Value) &&
                                 e.OccurredAtUtc >= fromDateUtc && e.OccurredAtUtc < toDateUtc &&
-                                (e.SourceType == "MANUAL" || e.SourceType == "COMPENSATING") &&
-                                e.TaxTreatment == CashbookTaxTreatment.TaxableRevenue)
+                                e.IsTaxApplicable &&
+                                ((e.SourceType == "MANUAL" && e.EntryType == CashbookEntryType.Receipt) ||
+                                 (e.SourceType == "COMPENSATING" && e.EntryType == CashbookEntryType.Payment)))
                     .GroupBy(e => e.BranchId!.Value)
                     .Select(g => new
                     {
@@ -219,8 +220,9 @@ public class TaxExportService : ITaxExportService
             var manualRevenueQuery = _context.CashbookEntries.AsNoTracking().Where(e =>
                 e.OccurredAtUtc >= fromDateUtc &&
                 e.OccurredAtUtc < toDateUtc &&
-                (e.SourceType == "MANUAL" || e.SourceType == "COMPENSATING") &&
-                e.TaxTreatment == CashbookTaxTreatment.TaxableRevenue);
+                e.IsTaxApplicable &&
+                ((e.SourceType == "MANUAL" && e.EntryType == CashbookEntryType.Receipt) ||
+                 (e.SourceType == "COMPENSATING" && e.EntryType == CashbookEntryType.Payment)));
             if (!string.IsNullOrWhiteSpace(currentTenantId))
             {
                 manualRevenueQuery = manualRevenueQuery.Where(e => e.TenantId == currentTenantId);

@@ -398,8 +398,8 @@ public class PendingPaymentAndShiftCashbookTests
         Assert.Equal(910_000m, safe.CurrentBalance);
         Assert.Equal(CashbookPostingStatus.Posted, shift1.CashbookPostingStatus);
 
-        // Verify all expected entries posted and none fell into ReviewRequired
-        Assert.DoesNotContain(cashbookRepo.Items, e => e.TaxTreatment == CashbookTaxTreatment.ReviewRequired);
+        // Verify all expected entries posted with valid categories (none fell into fallback OTHER)
+        Assert.DoesNotContain(cashbookRepo.Items, e => e.CategoryCode == "OTHER");
         Assert.Contains(cashbookRepo.Items, e => e.AccountId == till.Id && e.SourceType == "SHIFT_OPENING_FLOAT" && e.Amount == 500_000m);
         Assert.Contains(cashbookRepo.Items, e => e.AccountId == till.Id && e.SourceType == "POS_SALE" && e.Amount == 1_000_000m);
         Assert.Contains(cashbookRepo.Items, e => e.AccountId == till.Id && e.SourceType == "SHIFT_CASH_IN" && e.Amount == 100_000m);

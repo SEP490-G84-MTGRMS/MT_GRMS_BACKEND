@@ -84,8 +84,9 @@ public partial class HouseholdTaxRepository : IHouseholdTaxRepository
         // payments so a voided receipt cannot inflate taxable revenue.
         var manualTaxableReceipts = await _context.CashbookEntries
             .Where(e => e.OccurredAtUtc >= startOfYearUtc && e.OccurredAtUtc < upToDateUtc &&
-                        (e.SourceType == "MANUAL" || e.SourceType == "COMPENSATING") &&
-                        e.TaxTreatment == CashbookTaxTreatment.TaxableRevenue)
+                        e.IsTaxApplicable &&
+                        ((e.SourceType == "MANUAL" && e.EntryType == CashbookEntryType.Receipt) ||
+                         (e.SourceType == "COMPENSATING" && e.EntryType == CashbookEntryType.Payment)))
             .SumAsync(e => (decimal?)(e.EntryType == CashbookEntryType.Receipt ? e.Amount : -e.Amount), cancellationToken) ?? 0m;
 
         var netRevenue = orderGross - orderDiscounts - returns + manualTaxableReceipts;
@@ -140,8 +141,9 @@ public partial class HouseholdTaxRepository : IHouseholdTaxRepository
 
         var manualRevenueQuery = _context.CashbookEntries.Where(e =>
             e.OccurredAtUtc >= fromDateUtc && e.OccurredAtUtc < toDateUtc &&
-            (e.SourceType == "MANUAL" || e.SourceType == "COMPENSATING") &&
-            e.TaxTreatment == CashbookTaxTreatment.TaxableRevenue);
+            e.IsTaxApplicable &&
+            ((e.SourceType == "MANUAL" && e.EntryType == CashbookEntryType.Receipt) ||
+             (e.SourceType == "COMPENSATING" && e.EntryType == CashbookEntryType.Payment)));
         if (branchId.HasValue)
         {
             manualRevenueQuery = manualRevenueQuery.Where(e => e.BranchId == branchId.Value);
@@ -209,8 +211,9 @@ public partial class HouseholdTaxRepository : IHouseholdTaxRepository
             .Include(e => e.Account)
             .Where(e =>
                 e.OccurredAtUtc >= fromDateUtc && e.OccurredAtUtc < toDateUtc &&
-                (e.SourceType == "MANUAL" || e.SourceType == "COMPENSATING") &&
-                e.TaxTreatment == CashbookTaxTreatment.DeductibleExpense);
+                e.IsTaxApplicable &&
+                ((e.SourceType == "MANUAL" && e.EntryType == CashbookEntryType.Payment) ||
+                 (e.SourceType == "COMPENSATING" && e.EntryType == CashbookEntryType.Receipt)));
         if (branchId.HasValue)
         {
             manualExpenseQuery = manualExpenseQuery.Where(e => e.BranchId == branchId.Value);
@@ -267,8 +270,8 @@ public partial class HouseholdTaxRepository : IHouseholdTaxRepository
             .Where(e =>
                 e.OccurredAtUtc >= fromDateUtc &&
                 e.OccurredAtUtc < toDateUtc &&
-                (e.SourceType == "MANUAL" || e.SourceType == "COMPENSATING") &&
-                e.TaxTreatment == CashbookTaxTreatment.DeductibleExpense &&
+                e.SourceType == "MANUAL" &&
+                e.IsTaxApplicable &&
                 e.EntryType == CashbookEntryType.Payment);
         if (branchId.HasValue)
         {

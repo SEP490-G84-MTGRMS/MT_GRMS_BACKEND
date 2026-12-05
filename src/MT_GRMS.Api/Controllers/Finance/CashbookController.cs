@@ -4,8 +4,6 @@ using MT_GRMS.Api.Filters;
 using MT_GRMS.Application.Cashbook;
 using MT_GRMS.Application.Cashbook.Dtos;
 using MT_GRMS.Application.Common;
-using MT_GRMS.Application.Expenses;
-using MT_GRMS.Application.Expenses.Dtos;
 using MT_GRMS.Domain.Constants;
 using MT_GRMS.Domain.Enums;
 
@@ -20,12 +18,10 @@ namespace MT_GRMS.Api.Controllers;
 public class CashbookController : BaseApiController
 {
     private readonly ICashbookService _cashbookService;
-    private readonly IExpenseService _expenseService;
 
-    public CashbookController(ICashbookService cashbookService, IExpenseService expenseService)
+    public CashbookController(ICashbookService cashbookService)
     {
         _cashbookService = cashbookService;
-        _expenseService = expenseService;
     }
 
     #region 1. Truy vấn Sổ quỹ & KPI
@@ -80,7 +76,7 @@ public class CashbookController : BaseApiController
 
     #endregion
 
-    #region 2. Lập phiếu thu/chi, Nộp thuế & Đảo phiếu
+    #region 2. Lập phiếu thu/chi & Đảo phiếu
 
     /// <summary>Chủ cửa hàng lập Phiếu thu thủ công vào Két sắt (Safe) hoặc Ngân hàng (Bank).</summary>
     [HttpPost("receipts")]
@@ -94,20 +90,7 @@ public class CashbookController : BaseApiController
         return Ok(ApiResponse<CashbookEntryResponse>.Ok(result, "Ghi nhận phiếu thu thành công."));
     }
 
-    /// <summary>Chủ nạp nhanh tiền vốn vào Két sắt chi nhánh.</summary>
-    [HttpPost("owner-safe-deposits")]
-    [RequireIdempotency]
-    public async Task<ActionResult<ApiResponse<CashbookEntryResponse>>> DepositOwnerCash(
-        [FromBody] OwnerSafeDepositRequest request, CancellationToken ct)
-    {
-        if (request.BranchId == Guid.Empty || request.Amount <= 0)
-            return BadRequest(ApiResponse<CashbookEntryResponse>.Fail("INVALID_SAFE_DEPOSIT", "Cần chọn chi nhánh và nhập số tiền lớn hơn 0."));
-
-        var result = await _cashbookService.DepositOwnerCashAsync(request, ct);
-        return Ok(ApiResponse<CashbookEntryResponse>.Ok(result, "Đã nộp tiền vào két sắt chi nhánh."));
-    }
-
-    /// <summary>Chủ cửa hàng lập Phiếu chi (bao gồm chi phí dịch vụ kiểu KiotViet) từ Két sắt (Safe) hoặc Ngân hàng (Bank).</summary>
+    /// <summary>Chủ cửa hàng lập Phiếu chi (bao gồm chi phí dịch vụ kiểu KiotViet và nộp thuế) từ Két sắt (Safe) hoặc Ngân hàng (Bank).</summary>
     [HttpPost("payments")]
     [RequireIdempotency(transactional: true)]
     [Authorize(Roles = SystemRoles.StoreOwner)]
@@ -117,18 +100,6 @@ public class CashbookController : BaseApiController
     {
         var result = await _cashbookService.CreatePaymentAsync(request, ct);
         return Ok(ApiResponse<CashbookEntryResponse>.Ok(result, "Ghi nhận phiếu chi thành công."));
-    }
-
-    /// <summary>Ghi nhận chứng từ Nộp thuế từ Ngân hàng hoặc Két sắt.</summary>
-    [HttpPost("tax-payments")]
-    [RequireIdempotency(transactional: true)]
-    [Authorize(Roles = SystemRoles.StoreOwner)]
-    public async Task<ActionResult<ApiResponse<TaxPaymentResponse>>> RecordTaxPayment(
-        [FromBody] RecordTaxPaymentRequest request,
-        CancellationToken ct)
-    {
-        var result = await _cashbookService.RecordTaxPaymentAsync(request, ct);
-        return Ok(ApiResponse<TaxPaymentResponse>.Ok(result, "Đã ghi nhận chứng từ nộp thuế trong sổ quỹ. Chứng từ này không xác nhận nghĩa vụ thuế ngoài hệ thống đã được quyết toán."));
     }
 
     /// <summary>Hủy phiếu thu/chi thủ công bằng bút toán đảo COMPENSATING trỏ ReversedEntryId về phiếu gốc.</summary>
@@ -185,34 +156,7 @@ public class CashbookController : BaseApiController
 
     #endregion
 
-    #region 4. Hộp phân loại Triage
-
-    /// <summary>Lấy danh sách khoản tiền chưa phân loại (Triage Inbox từ SePay).</summary>
-    [HttpGet("triage/pending")]
-    public async Task<ActionResult<ApiResponse<List<ExpenseVoucherResponse>>>> GetPendingTriage(
-        [FromQuery] Guid? branchId,
-        CancellationToken ct = default)
-    {
-        var result = await _expenseService.GetPendingTriageAsync(branchId, ct);
-        return Ok(ApiResponse<List<ExpenseVoucherResponse>>.Ok(result));
-    }
-
-    /// <summary>Phân loại một khoản tiền trong Triage Inbox.</summary>
-    [HttpPost("triage/{id:guid}/resolve")]
-    [RequireIdempotency]
-    [Authorize(Roles = SystemRoles.StoreOwner)]
-    public async Task<ActionResult<ApiResponse<ExpenseVoucherResponse>>> ResolveTriage(
-        [FromRoute] Guid id,
-        [FromBody] ResolveTriageRequest request,
-        CancellationToken ct = default)
-    {
-        var result = await _expenseService.ResolveTriageAsync(id, request, ct);
-        return Ok(ApiResponse<ExpenseVoucherResponse>.Ok(result, "Xử lý mục tài chính trong Triage Inbox thành công."));
-    }
-
-    #endregion
-
-    #region 5. Tương thích Ca thu ngân cũ (Legacy / Tests)
+    #region 4. Tương thích Ca thu ngân cũ (Legacy / Tests)
 
     /// <summary>Khởi tạo hoặc lấy ID két quầy của chi nhánh.</summary>
     [HttpPost("tills/init")]

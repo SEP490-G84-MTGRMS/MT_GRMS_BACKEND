@@ -139,7 +139,7 @@ public class AccountingInvariantsTests
 
         var request = new CreatePaymentRequest(
             safeAccount.Id, 150_000m, "Chi mua đá", "Chi quá tiền két", null,
-            TaxTreatment: CashbookTaxTreatment.NonDeductibleExpense);
+            IsTaxApplicable: false);
 
         // Poka-yoke GBR-CSH-03: Thao tác chi vượt số dư tiền mặt phải bị chặn
         var ex = await Assert.ThrowsAsync<BusinessException>(() => service.CreatePaymentAsync(request));
@@ -340,8 +340,8 @@ public class AccountingInvariantsTests
 
         Assert.NotNull(transfer.Payment.OperationId);
         Assert.Equal(transfer.Payment.OperationId, transfer.Receipt.OperationId);
-        Assert.Equal(CashbookTaxTreatment.InternalTransfer, transfer.Payment.TaxTreatment);
-        Assert.Equal(CashbookTaxTreatment.InternalTransfer, transfer.Receipt.TaxTreatment);
+        Assert.False(transfer.Payment.IsTaxApplicable);
+        Assert.False(transfer.Receipt.IsTaxApplicable);
     }
 
     [Fact]

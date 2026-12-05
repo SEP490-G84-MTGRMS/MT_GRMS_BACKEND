@@ -9,8 +9,6 @@ using MT_GRMS.Application.Branches.Dtos;
 using MT_GRMS.Application.Branches.Validators;
 using MT_GRMS.Application.BusinessDays.Dtos;
 using MT_GRMS.Application.BusinessDays.Validators;
-using MT_GRMS.Application.Cashbook.Dtos;
-using MT_GRMS.Application.Cashbook.Validators;
 using MT_GRMS.Application.Inventory.Dtos;
 using MT_GRMS.Application.Inventory.Validators;
 using MT_GRMS.Domain.Enums;
@@ -283,10 +281,6 @@ public class AdminAndBranchValidatorsTests
         var batchValidator = new BatchCreateRequestValidator();
         var batchReq = new BatchCreateRequest(Guid.NewGuid(), Guid.NewGuid(), "B01", DateTime.UtcNow, DateTime.UtcNow.AddDays(10), 10, 5000);
         batchValidator.TestValidate(batchReq).ShouldNotHaveAnyValidationErrors();
-
-        var cashbookValidator = new CashbookCreateRequestValidator();
-        var cashbookReq = new CashbookCreateRequest(Guid.NewGuid(), CashbookEntryType.Receipt, "Cat", 1000m, "REF01", "Desc");
-        cashbookValidator.TestValidate(cashbookReq).ShouldNotHaveAnyValidationErrors();
 
         var stockAdjValidator = new StockAdjustmentRequestValidator();
         var stockAdjReq = new StockAdjustmentRequest(Guid.NewGuid(), Guid.NewGuid(), null, 15m, "Reason");

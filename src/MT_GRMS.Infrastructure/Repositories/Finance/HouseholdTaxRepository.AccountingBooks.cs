@@ -59,8 +59,9 @@ public partial class HouseholdTaxRepository
             var manualRevenueQuery = _context.CashbookEntries.AsNoTracking().Where(e =>
                 e.OccurredAtUtc >= fromDateUtc &&
                 e.OccurredAtUtc < toDateUtc &&
-                (e.SourceType == "MANUAL" || e.SourceType == "COMPENSATING") &&
-                e.TaxTreatment == CashbookTaxTreatment.TaxableRevenue);
+                e.IsTaxApplicable &&
+                ((e.SourceType == "MANUAL" && e.EntryType == CashbookEntryType.Receipt) ||
+                 (e.SourceType == "COMPENSATING" && e.EntryType == CashbookEntryType.Payment)));
             if (branchId.HasValue)
             {
                 manualRevenueQuery = manualRevenueQuery.Where(e => e.BranchId == branchId.Value);

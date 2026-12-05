@@ -39,7 +39,7 @@ public partial class FinanceAccountService
                 : tenant.SepayWebhookSecret;
             tenant.IsSepayEnabled = true;
 
-            account.SepayConnectionStatus = "Connected";
+            account.SepayConnectionStatus = SepayConnectionStatus.Connected;
             account.SepayLastVerifiedAtUtc = DateTime.UtcNow;
             account.SepayLastError = null;
             account.IsDefaultForVietQr = true;
@@ -59,7 +59,7 @@ public partial class FinanceAccountService
 
             await _db.SaveChangesAsync(ct);
             var webhookUrl = _sepayGateway.ResolvePublicWebhookUrl(fallbackWebhookUrl);
-            var dto = new SepayConnectionDto("Connected", account.SepayLastVerifiedAtUtc, null, webhookUrl, tenant.SepayWebhookSecret);
+            var dto = new SepayConnectionDto(SepayConnectionStatus.Connected.ToString(), account.SepayLastVerifiedAtUtc, null, webhookUrl, tenant.SepayWebhookSecret);
             return FinanceAccountOpResult<SepayConnectionDto>.Ok(dto, "Kết nối SePay thành công.");
         }
         catch (Exception ex) when (ex is HttpRequestException or InvalidOperationException or JsonException or TaskCanceledException)
@@ -77,12 +77,11 @@ public partial class FinanceAccountService
         if (account == null || account.AccountType != FinanceAccountType.Bank)
             return FinanceAccountOpResult<bool>.NotFound("BANK_ACCOUNT_NOT_FOUND", "Không tìm thấy tài khoản ngân hàng.");
 
-        var wasConfigured = string.Equals(account.SepayConnectionStatus, "Connected", StringComparison.OrdinalIgnoreCase)
-            || string.Equals(account.SepayConnectionStatus, "Paused", StringComparison.OrdinalIgnoreCase)
+        var wasConfigured = account.SepayConnectionStatus is SepayConnectionStatus.Connected or SepayConnectionStatus.Paused
             || account.SepayLastVerifiedAtUtc.HasValue;
 
         // Giữ lại cấu hình SePay đã xác minh (Paused) để bật lại bằng 1 click
-        account.SepayConnectionStatus = wasConfigured ? "Paused" : "NotConfigured";
+        account.SepayConnectionStatus = wasConfigured ? SepayConnectionStatus.Paused : SepayConnectionStatus.NotConfigured;
         account.SepayLastError = null;
         await SyncTenantSepayFlagIfNoOtherConnectedAsync(account.TenantId, account.Id, ct);
 
@@ -111,8 +110,7 @@ public partial class FinanceAccountService
             return FinanceAccountOpResult<bool>.NotFound("TENANT_NOT_FOUND", "Không tìm thấy cửa hàng.");
 
         if (string.IsNullOrWhiteSpace(tenant.SepayApiKeyEncrypted) ||
-            (!string.Equals(account.SepayConnectionStatus, "Paused", StringComparison.OrdinalIgnoreCase) &&
-             !string.Equals(account.SepayConnectionStatus, "Connected", StringComparison.OrdinalIgnoreCase)))
+            account.SepayConnectionStatus is not (SepayConnectionStatus.Paused or SepayConnectionStatus.Connected))
         {
             return FinanceAccountOpResult<bool>.BadRequest(
                 "SEPAY_TOKEN_REQUIRED",
@@ -142,7 +140,7 @@ public partial class FinanceAccountService
         await using var tx = _db.Database.IsRelational() ? await _db.Database.BeginTransactionAsync(ct) : null;
         tenant.IsSepayEnabled = true;
         tenant.UpdatedAt = DateTime.UtcNow;
-        account.SepayConnectionStatus = "Connected";
+        account.SepayConnectionStatus = SepayConnectionStatus.Connected;
         account.SepayLastVerifiedAtUtc = DateTime.UtcNow;
         account.SepayLastError = null;
         account.IsActive = true;
@@ -186,14 +184,14 @@ public partial class FinanceAccountService
         try
         {
             await _sepayGateway.VerifyBankAccountAsync(storedToken, account.AccountNumber ?? string.Empty, ct);
-            account.SepayConnectionStatus = "Connected";
+            account.SepayConnectionStatus = SepayConnectionStatus.Connected;
             account.SepayLastVerifiedAtUtc = DateTime.UtcNow;
             account.SepayLastError = null;
             account.UpdatedAt = DateTime.UtcNow;
             tenant.IsSepayEnabled = true;
             await _db.SaveChangesAsync(ct);
 
-            var dto = new SepayConnectionDto("Connected", account.SepayLastVerifiedAtUtc, null, null, tenant.SepayWebhookSecret);
+            var dto = new SepayConnectionDto(SepayConnectionStatus.Connected.ToString(), account.SepayLastVerifiedAtUtc, null, null, tenant.SepayWebhookSecret);
             return FinanceAccountOpResult<SepayConnectionDto>.Ok(dto, "Kết nối SePay đang hoạt động bình thường.");
         }
         catch (Exception ex) when (ex is HttpRequestException or InvalidOperationException or JsonException or TaskCanceledException)
@@ -211,7 +209,7 @@ public partial class FinanceAccountService
         bool syncTenantFlag,
         CancellationToken ct)
     {
-        account.SepayConnectionStatus = "Error";
+        account.SepayConnectionStatus = SepayConnectionStatus.Error;
         account.SepayLastError = rawErrorMessage.Length > 500 ? rawErrorMessage[..500] : rawErrorMessage;
         account.UpdatedAt = DateTime.UtcNow;
 
@@ -230,7 +228,7 @@ public partial class FinanceAccountService
         var hasOtherSepayBank = await _db.FinanceAccounts.AnyAsync(
             x => x.Id != excludeAccountId && !x.IsDeleted &&
                  x.AccountType == FinanceAccountType.Bank &&
-                 x.SepayConnectionStatus == "Connected",
+                 x.SepayConnectionStatus == SepayConnectionStatus.Connected,
             ct);
 
         if (!hasOtherSepayBank)
