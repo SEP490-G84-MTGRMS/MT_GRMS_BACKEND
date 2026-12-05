@@ -964,7 +964,25 @@ public class ScheduleService : IScheduleService
         CancellationToken cancellationToken = default)
     {
         IReadOnlyList<EmployeeSchedule> schedules = await _scheduleRepository.GetListAsync(filter, cancellationToken);
-        return MapToResponseList(schedules);
+
+        bool filterBySpecificEmployee = filter.EmployeeId.HasValue && filter.EmployeeId.Value != Guid.Empty;
+        if (filterBySpecificEmployee)
+        {
+            return MapToResponseList(schedules);
+        }
+
+        var activeEmployeeSchedules = new List<EmployeeSchedule>();
+        foreach (EmployeeSchedule schedule in schedules)
+        {
+            if (schedule.Employee != null && (schedule.Employee.IsDeleted || schedule.Employee.Status != EmployeeStatus.Active))
+            {
+                continue;
+            }
+
+            activeEmployeeSchedules.Add(schedule);
+        }
+
+        return MapToResponseList(activeEmployeeSchedules);
     }
 
     public async Task<IReadOnlyList<ScheduleResponse>> GetMySchedulesAsync(
