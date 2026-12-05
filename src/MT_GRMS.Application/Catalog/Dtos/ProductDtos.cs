@@ -36,16 +36,42 @@ public record ProductResponse(
     bool IsRawMaterial = false,
     List<ComboComponentDto>? ComboComponents = null,
     Guid BranchId = default
-)
-{
-    // Backward compatibility aliases
-    public string SKU => ProductCode;
-    public string ProductName => Name;
-    public decimal BasePrice => SellingPrice;
-    public string UnitName => BaseUnit;
-    public bool IsActive => Status == "Active";
-    public bool HasTransactions => HasOrders;
-}
+);
+
+/// <summary>
+/// DTO danh sách sản phẩm dành cho Nhân viên / tra cứu chung (KHÔNG chứa Giá vốn CostPrice và Ghi chú nội bộ).
+/// </summary>
+public record StaffProductResponse(
+    Guid Id,
+    string ProductCode,
+    string? Barcode,
+    string Name,
+    Guid CategoryId,
+    string CategoryName,
+    string BaseUnit,
+    decimal SellingPrice,
+    decimal MinStock,
+    decimal MaxStock,
+    decimal VatRate,
+    string ProductType,
+    string Status,
+    string? ImageUrl,
+    string? Description,
+    bool HasBatches,
+    bool IsFavorite,
+    DateTime CreatedAt,
+    DateTime? UpdatedAt,
+    List<string>? ImageUrls = null,
+    string TaxCategory = "STANDARD_1PCT",
+    bool EligibleForVatReduction = false,
+    bool IsBaseUnitPurchaseUnit = true,
+    string? PurchaseUnit = null,
+    List<ProductUnitResponse>? UnitPrices = null,
+    bool SellRawByWeight = true,
+    int? NearExpiryThresholdDays = null,
+    bool IsRawMaterial = false,
+    Guid BranchId = default
+);
 
 [method: JsonConstructor]
 public record ProductCreateRequest(
@@ -74,7 +100,8 @@ public record ProductCreateRequest(
     int? NearExpiryThresholdDays = null,
     bool IsRawMaterial = false,
     List<ComboComponentDto>? ComboComponents = null,
-    Guid? BranchId = null
+    Guid? BranchId = null,
+    List<ProductUnitCreateItem>? Units = null
 )
 {
     // Backward compatibility constructor
@@ -125,7 +152,34 @@ public record ProductUpdateRequest(
     int? NearExpiryThresholdDays = null,
     bool IsRawMaterial = false,
     List<ComboComponentDto>? ComboComponents = null,
-    string? ProductType = null
+    string? ProductType = null,
+    List<ProductUnitUpdateItem>? Units = null
+);
+
+public record ProductUnitCreateItem(
+    string UnitName,
+    decimal ConversionRate,
+    decimal Price,
+    string? Barcode = null,
+    bool IsPurchaseUnit = false
+);
+
+public record ProductUnitUpdateItem(
+    Guid? Id,
+    string UnitName,
+    decimal ConversionRate,
+    decimal Price,
+    string? Barcode = null,
+    bool IsPurchaseUnit = false
+);
+
+public record BulkUpdateProductStatusRequest(
+    List<Guid> ProductIds,
+    string Status
+);
+
+public record BulkDeleteProductsRequest(
+    List<Guid> ProductIds
 );
 
 public record ComboComponentDto(
@@ -149,6 +203,8 @@ public class ProductQueryFilter
     public Guid? CategoryId { get; set; }
     public List<Guid>? CategoryIds { get; set; }
     public string? Status { get; set; }
+    public string? SortBy { get; set; }
+    public string? SortDir { get; set; }
     public int PageIndex { get; set; } = 1;
     public int PageSize { get; set; } = 20;
 }

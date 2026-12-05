@@ -95,8 +95,20 @@ public class ProductRepository : GenericRepository<Product>, IProductRepository
         var pageIndex = Math.Max(1, filter.PageIndex);
         var pageSize = Math.Clamp(filter.PageSize, 1, 100);
 
-        var items = await query
-            .OrderBy(p => p.ProductCode)
+        var isDesc = string.Equals(filter.SortDir, "desc", StringComparison.OrdinalIgnoreCase);
+        var sortBy = filter.SortBy?.Trim().ToLowerInvariant();
+        IOrderedQueryable<Product> orderedQuery = sortBy switch
+        {
+            "name" => isDesc ? query.OrderByDescending(p => p.Name) : query.OrderBy(p => p.Name),
+            "costprice" => isDesc ? query.OrderByDescending(p => p.CostPrice ?? 0m) : query.OrderBy(p => p.CostPrice ?? 0m),
+            "sellingprice" => isDesc
+                ? query.OrderByDescending(p => p.Units.Where(u => !u.IsDeleted && u.IsBaseUnit).Select(u => u.Price).FirstOrDefault())
+                : query.OrderBy(p => p.Units.Where(u => !u.IsDeleted && u.IsBaseUnit).Select(u => u.Price).FirstOrDefault()),
+            "status" => isDesc ? query.OrderByDescending(p => p.Status) : query.OrderBy(p => p.Status),
+            _ => isDesc ? query.OrderByDescending(p => p.ProductCode) : query.OrderBy(p => p.ProductCode),
+        };
+
+        var items = await orderedQuery
             .ThenBy(p => p.Name)
             .Skip((pageIndex - 1) * pageSize)
             .Take(pageSize)
