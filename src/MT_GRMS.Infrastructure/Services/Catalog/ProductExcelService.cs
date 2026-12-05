@@ -407,7 +407,7 @@ public class ProductExcelService : IProductExcelService
                     errors.Add("ĐVT cơ bản tối đa 30 ký tự.");
 
                 // Giá bán & Giá vốn
-                decimal sellingPrice = existing?.SellingPrice ?? 0m;
+                decimal sellingPrice = existing?.GetBaseSellingPrice() ?? 0m;
                 if (!string.IsNullOrWhiteSpace(rawSellingPrice))
                 {
                     if (!TryParseDecimal(rawSellingPrice, out sellingPrice) || sellingPrice < 0m)
@@ -628,7 +628,6 @@ public class ProductExcelService : IProductExcelService
                                 Name = op.Name,
                                 CategoryId = op.Category.Id,
                                 BaseUnit = op.BaseUnit,
-                                SellingPrice = op.SellingPrice,
                                 CostPrice = op.CostPrice,
                                 MinStock = 0m,
                                 MaxStock = 1000m,
@@ -703,7 +702,6 @@ public class ProductExcelService : IProductExcelService
                             prod.CategoryId = op.Category.Id;
                             prod.Barcode = op.Barcode;
                             prod.BaseUnit = op.BaseUnit;
-                            prod.SellingPrice = op.SellingPrice;
                             prod.CostPrice = op.CostPrice;
                             prod.Status = op.Status;
                             prod.Description = op.Description;
@@ -1221,7 +1219,7 @@ public class ProductExcelService : IProductExcelService
         if (existing.CategoryId != op.Category.Id) return true;
         if (!string.Equals(existing.Barcode ?? string.Empty, op.Barcode ?? string.Empty, StringComparison.Ordinal)) return true;
         if (!string.Equals(existing.BaseUnit, op.BaseUnit, StringComparison.Ordinal)) return true;
-        if (existing.SellingPrice != op.SellingPrice) return true;
+        if (existing.GetBaseSellingPrice() != op.SellingPrice) return true;
         if (existing.CostPrice != op.CostPrice) return true;
         if (existing.Status != op.Status) return true;
         if (!string.Equals(existing.Description ?? string.Empty, op.Description ?? string.Empty, StringComparison.Ordinal)) return true;

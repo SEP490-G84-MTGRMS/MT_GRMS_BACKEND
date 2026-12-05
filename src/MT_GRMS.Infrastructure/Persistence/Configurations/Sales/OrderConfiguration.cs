@@ -21,6 +21,9 @@ public class OrderConfiguration : IEntityTypeConfiguration<Order>
         builder.Property(x => x.FinalAmount).HasColumnType("decimal(18,2)").HasDefaultValue(0.00m);
         builder.Property(x => x.DepositAmount).HasColumnType("decimal(18,2)").HasDefaultValue(0.00m);
         builder.Property(x => x.PaymentMethod).HasMaxLength(50).HasDefaultValue("CASH");
+        builder.Property(x => x.PaymentSplitsJson).HasMaxLength(1000);
+        builder.Property(x => x.OverpaidAmount).HasColumnType("decimal(18,2)").HasDefaultValue(0.00m);
+        builder.Property(x => x.OverpaidRefunded).HasDefaultValue(false);
         builder.Property(x => x.PaymentStatus).HasMaxLength(30).HasDefaultValue("PAID");
         builder.Property(x => x.ShiftId).HasColumnName("ShiftID");
         builder.Property(x => x.BusinessDate).IsRequired();

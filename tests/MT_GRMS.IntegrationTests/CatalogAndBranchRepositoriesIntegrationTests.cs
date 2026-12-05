@@ -88,7 +88,6 @@ public class CatalogAndBranchRepositoriesIntegrationTests
                 CategoryId = cat1.Id,
                 BaseUnit = "Chai",
                 CostPrice = 20_000m,
-                SellingPrice = 30_000m,
                 CreatedAt = DateTime.UtcNow
             };
             await context.Products.AddAsync(prod1);
@@ -154,7 +153,6 @@ public class CatalogAndBranchRepositoriesIntegrationTests
                 CategoryId = cat.Id,
                 BaseUnit = "Kg",
                 CostPrice = 25_000m,
-                SellingPrice = 35_000m,
                 Status = ProductStatus.Active,
                 CreatedAt = DateTime.UtcNow
             };
@@ -250,7 +248,6 @@ public class CatalogAndBranchRepositoriesIntegrationTests
                 Name = "Bia Saigon",
                 BaseUnit = "Lon",
                 CostPrice = 10_000m,
-                SellingPrice = 15_000m,
                 Barcode = "8930000000001",
                 CreatedAt = DateTime.UtcNow
             };
@@ -453,36 +450,25 @@ public class CatalogAndBranchRepositoriesIntegrationTests
             {
                 Id = Guid.NewGuid(),
                 TenantId = TenantId,
+                BranchId = branch.Id,
+                Branch = branch,
                 ProductCode = "SP01",
                 Name = "Sữa đặc",
                 CategoryId = cat.Id,
                 Category = cat,
                 BaseUnit = "Hộp",
                 CostPrice = 20_000m,
-                SellingPrice = 25_000m,
-                CreatedAt = DateTime.UtcNow
-            };
-            var bp = new BranchProduct
-            {
-                Id = Guid.NewGuid(),
-                TenantId = TenantId,
-                BranchId = branch.Id,
-                ProductId = prod.Id,
-                Branch = branch,
-                Product = prod,
-                Status = "Active",
                 CreatedAt = DateTime.UtcNow
             };
             await context.Categories.AddAsync(cat);
             await context.Branches.AddAsync(branch);
-            await context.Products.AddAsync(prod);
-            await repo.AddBranchProductAsync(bp);
+            await repo.AddProductAsync(prod);
             await context.SaveChangesAsync();
 
             // 1. GetBranchProductAsync
             var found = await repo.GetBranchProductAsync(branch.Id, prod.Id);
             Assert.NotNull(found);
-            Assert.Equal("Active", found!.Status);
+            Assert.Equal(Domain.Enums.ProductStatus.Active, found!.Status);
 
             // 2. GetPagedBranchProductsAsync
             var (items, count) = await repo.GetPagedBranchProductsAsync(branch.Id, "Sữa", null, "Active", null, 1, 10);
@@ -497,12 +483,7 @@ public class CatalogAndBranchRepositoriesIntegrationTests
             Assert.NotNull(await repo.GetProductByIdAsync(prod.Id));
             Assert.NotNull(await repo.GetBranchByIdAsync(branch.Id));
 
-            // 5. RemoveBranchProduct
-            repo.RemoveBranchProduct(bp);
-            await context.SaveChangesAsync();
-            Assert.True(bp.IsDeleted);
-
-            // 6. BranchStocks methods
+            // 5. BranchStocks methods
             var stock1 = new BranchStock
             {
                 Id = Guid.NewGuid(),
@@ -522,9 +503,14 @@ public class CatalogAndBranchRepositoriesIntegrationTests
             await context.SaveChangesAsync();
             Assert.True(stock1.IsDeleted);
 
-            // 7. Assignable products
+            // 6. Assignable products
             var assignables = await repo.GetAssignableProductsForBranchAsync(branch.Id);
             Assert.NotNull(assignables);
+
+            // 7. RemoveProduct
+            repo.RemoveProduct(prod);
+            await context.SaveChangesAsync();
+            Assert.True(prod.IsDeleted);
         }
     }
 
@@ -556,25 +542,15 @@ public class CatalogAndBranchRepositoriesIntegrationTests
             {
                 Id = Guid.NewGuid(),
                 TenantId = TenantId,
+                BranchId = branch.Id,
+                Branch = branch,
                 ProductCode = "SKU-MILK-01",
                 Name = "Sữa Ba Vì",
                 CategoryId = cat.Id,
                 Category = cat,
                 BaseUnit = "Hộp",
                 CostPrice = 15_000m,
-                SellingPrice = 20_000m,
                 MinStock = 5,
-                CreatedAt = DateTime.UtcNow
-            };
-            var bp = new BranchProduct
-            {
-                Id = Guid.NewGuid(),
-                TenantId = TenantId,
-                BranchId = branch.Id,
-                ProductId = prod.Id,
-                Branch = branch,
-                Product = prod,
-                Status = "Active",
                 CreatedAt = DateTime.UtcNow
             };
             var stock = new BranchStock
@@ -590,7 +566,6 @@ public class CatalogAndBranchRepositoriesIntegrationTests
             await context.Categories.AddAsync(cat);
             await context.Branches.AddAsync(branch);
             await context.Products.AddAsync(prod);
-            await context.BranchProducts.AddAsync(bp);
             await context.BranchStocks.AddAsync(stock);
             await context.SaveChangesAsync();
 
@@ -647,20 +622,20 @@ public class CatalogAndBranchRepositoriesIntegrationTests
             var p1 = new Product
             {
                 Id = Guid.NewGuid(), TenantId = TenantId, CategoryId = cat.Id, ProductCode = "SP-001",
-                Name = "Coca Cola 330ml", Barcode = "8930001", BaseUnit = "Lon", SellingPrice = 10000m,
+                Name = "Coca Cola 330ml", Barcode = "8930001", BaseUnit = "Lon",
                 Status = ProductStatus.Active,
                 ImageUrls = new List<string> { "https://cdn.test/mat-sau.jpg", "https://cdn.test/mat-truoc.jpg" }
             };
             var p2 = new Product
             {
                 Id = Guid.NewGuid(), TenantId = TenantId, CategoryId = cat.Id, ProductCode = "SP-002",
-                Name = "Pepsi 330ml", Barcode = "8930002", BaseUnit = "Lon", SellingPrice = 10000m,
+                Name = "Pepsi 330ml", Barcode = "8930002", BaseUnit = "Lon",
                 Status = ProductStatus.Inactive
             };
             var p3 = new Product
             {
                 Id = Guid.NewGuid(), TenantId = TenantId, CategoryId = cat.Id, ProductCode = "SP-003",
-                Name = "Nước suối 500ml", Barcode = "8930003", BaseUnit = "Chai", SellingPrice = 5000m,
+                Name = "Nước suối 500ml", Barcode = "8930003", BaseUnit = "Chai",
                 Status = ProductStatus.Active
             };
 
@@ -668,11 +643,11 @@ public class CatalogAndBranchRepositoriesIntegrationTests
             await context.Products.AddRangeAsync(p1, p2, p3);
             await context.SaveChangesAsync();
 
-            // Verify multi-image persistence after reload
+            // Verify multi-image persistence after reload (native PostgreSQL text[] List<string>)
             var reloaded = await repo.GetByIdWithCategoryAsync(p1.Id);
             Assert.NotNull(reloaded);
-            Assert.Equal("https://cdn.test/mat-sau.jpg", reloaded!.ImageUrl);
-            Assert.Equal(2, reloaded.ImageUrls.Count);
+            Assert.Equal(2, reloaded!.ImageUrls.Count);
+            Assert.Equal("https://cdn.test/mat-sau.jpg", reloaded.ImageUrls[0]);
             Assert.Equal("https://cdn.test/mat-truoc.jpg", reloaded.ImageUrls[1]);
 
             // Multi-token Skus filter
@@ -727,7 +702,7 @@ public class CatalogAndBranchRepositoriesIntegrationTests
             Assert.NotNull(barcodeIndex);
             Assert.True(barcodeIndex!.IsUnique);
             Assert.Equal(
-                new[] { nameof(Product.TenantId), nameof(Product.Barcode) },
+                new[] { nameof(Product.TenantId), nameof(Product.BranchId), nameof(Product.Barcode) },
                 barcodeIndex.Properties.Select(p => p.Name).ToArray());
 
             var catA = new Category { Id = Guid.NewGuid(), TenantId = "tenant-a", CategoryCode = "CAT-A", Name = "Cat A" };
@@ -739,8 +714,7 @@ public class CatalogAndBranchRepositoriesIntegrationTests
                 ProductCode = "SP000001",
                 Barcode = "123456",
                 Name = "SP Tenant A",
-                BaseUnit = "Cái",
-                SellingPrice = 10_000m
+                BaseUnit = "Cái"
             };
             await ctxA.Categories.AddAsync(catA);
             await ctxA.Products.AddAsync(prodA);
@@ -767,8 +741,7 @@ public class CatalogAndBranchRepositoriesIntegrationTests
                 ProductCode = "SP000001",
                 Barcode = "123456",
                 Name = "SP Tenant B",
-                BaseUnit = "Cái",
-                SellingPrice = 12_000m
+                BaseUnit = "Cái"
             };
             await ctxB.Categories.AddAsync(catB);
             await ctxB.Products.AddAsync(prodB);

@@ -49,8 +49,7 @@ public static class DbInitializer
         await context.Database.ExecuteSqlRawAsync(Migrations.AddBranchConversionRulesAndNotifications.UpSql);
         await context.Database.ExecuteSqlRawAsync(Migrations.ScheduleFefoDiscounts.UpSql);
         await context.Database.ExecuteSqlRawAsync(Migrations.RemoveGoodsReceiptFreight.UpSql);
-        await context.Database.ExecuteSqlRawAsync(Migrations.AddProductImageUrlsJson.UpSql);
-        await context.Database.ExecuteSqlRawAsync(Migrations.AddBranchProductProcessedPrice.UpSql);
+        await EnsureBranchProductsSchemaAsync(context, logger);
         await context.Database.ExecuteSqlRawAsync(@"DROP TABLE IF EXISTS ""TenantMedia"";");
         await context.Database.ExecuteSqlRawAsync(@"DROP TABLE IF EXISTS ""MasterProductUnits""; DROP TABLE IF EXISTS ""MasterProducts"";");
         await context.Database.ExecuteSqlRawAsync(@"
@@ -288,81 +287,79 @@ CREATE UNIQUE INDEX IF NOT EXISTS ""IX_OutboxMessages_TenantId_IdempotencyKey""
         try
         {
             await context.Database.ExecuteSqlRawAsync(@"
-                CREATE TABLE IF NOT EXISTS ""BranchProducts"" (
-                    ""Id"" uuid NOT NULL PRIMARY KEY,
-                    ""TenantId"" character varying(50) NOT NULL,
-                    ""BranchId"" uuid NOT NULL,
-                    ""ProductId"" uuid NOT NULL,
-                    ""SellingPriceOverride"" numeric(18,2) NULL,
-                    ""Status"" character varying(20) NOT NULL DEFAULT 'Active',
-                    ""ShelfLocation"" character varying(50) NULL,
-                    ""CreatedAt"" timestamp with time zone NOT NULL DEFAULT (NOW() AT TIME ZONE 'UTC'),
-                    ""UpdatedAt"" timestamp with time zone NULL,
-                    ""IsDeleted"" boolean NOT NULL DEFAULT FALSE,
-                    ""CreatedBy"" uuid NULL
-                );
-                CREATE INDEX IF NOT EXISTS ""IX_BranchProducts_BranchId"" ON ""BranchProducts"" (""BranchId"");
-                CREATE INDEX IF NOT EXISTS ""IX_BranchProducts_ProductId"" ON ""BranchProducts"" (""ProductId"");
+                ALTER TABLE IF EXISTS ""Products"" ADD COLUMN IF NOT EXISTS ""BranchID"" uuid NULL;
+                ALTER TABLE IF EXISTS ""Products"" ADD COLUMN IF NOT EXISTS ""ImageUrls"" text[] NOT NULL DEFAULT ARRAY[]::text[];
 
-                WITH ranked_bp AS (
-                    SELECT ""Id"",
-                           ROW_NUMBER() OVER (PARTITION BY ""TenantId"", ""BranchId"", ""ProductId"" ORDER BY ""CreatedAt"" ASC) AS rn
-                    FROM ""BranchProducts""
-                    WHERE ""IsDeleted"" = false
-                )
-                DELETE FROM ""BranchProducts""
-                WHERE ""Id"" IN (SELECT ""Id"" FROM ranked_bp WHERE rn > 1);
+                DO $$
+                BEGIN
+                    IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'Products' AND column_name = 'ImageUrl') THEN
+                        UPDATE ""Products""
+                        SET ""ImageUrls"" = ARRAY[""ImageUrl""]
+                        WHERE ""ImageUrl"" IS NOT NULL AND ""ImageUrl"" <> '' AND cardinality(""ImageUrls"") = 0;
+                    END IF;
 
-                CREATE UNIQUE INDEX IF NOT EXISTS ""IX_BranchProducts_TenantId_BranchId_ProductId""
-                    ON ""BranchProducts"" (""TenantId"", ""BranchId"", ""ProductId"")
+                    IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'Products' AND column_name = 'SellingPrice') THEN
+                        INSERT INTO ""ProductUnits"" (""UnitID"", ""TenantId"", ""ProductID"", ""UnitName"", ""ConversionRate"", ""Price"", ""Barcode"", ""IsBaseUnit"", ""IsPurchaseUnit"", ""CreatedAt"", ""IsDeleted"")
+                        SELECT gen_random_uuid(), p.""TenantID"", p.""ProductID"", COALESCE(NULLIF(p.""BaseUnit"", ''), 'Cái'), 1.00, COALESCE(p.""SellingPrice"", 0.00), p.""Barcode"", true, true, CURRENT_TIMESTAMP, false
+                        FROM ""Products"" p
+                        WHERE NOT EXISTS (
+                            SELECT 1 FROM ""ProductUnits"" u
+                            WHERE u.""ProductID"" = p.""ProductID"" AND u.""IsBaseUnit"" = true AND u.""IsDeleted"" = false
+                        );
+                    END IF;
+
+                    IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'BranchProducts') THEN
+                        UPDATE ""Products"" p
+                        SET ""BranchID"" = bp.""BranchId""
+                        FROM (
+                            SELECT DISTINCT ON (""ProductId"") ""ProductId"", ""BranchId""
+                            FROM ""BranchProducts""
+                            WHERE ""IsDeleted"" = false
+                            ORDER BY ""ProductId"", ""CreatedAt"" ASC
+                        ) bp
+                        WHERE p.""ProductID"" = bp.""ProductId"" AND p.""BranchID"" IS NULL;
+                    END IF;
+
+                    UPDATE ""Products"" p
+                    SET ""BranchID"" = b.""BranchID""
+                    FROM (
+                        SELECT DISTINCT ON (""TenantID"") ""TenantID"", ""BranchID""
+                        FROM ""Branches""
+                        WHERE ""IsDeleted"" = false
+                        ORDER BY ""TenantID"", ""IsHeadquarter"" DESC, ""CreatedAt"" ASC
+                    ) b
+                    WHERE p.""TenantID"" = b.""TenantID"" AND p.""BranchID"" IS NULL;
+
+                    UPDATE ""Products""
+                    SET ""BranchID"" = '00000000-0000-0000-0000-000000000000'::uuid
+                    WHERE ""BranchID"" IS NULL;
+                END $$;
+
+                ALTER TABLE IF EXISTS ""Products"" ALTER COLUMN ""BranchID"" SET NOT NULL;
+                ALTER TABLE IF EXISTS ""Products"" DROP COLUMN IF EXISTS ""ImageUrlsJson"";
+                ALTER TABLE IF EXISTS ""Products"" DROP COLUMN IF EXISTS ""ImageUrl"";
+                ALTER TABLE IF EXISTS ""Products"" DROP COLUMN IF EXISTS ""SellingPrice"";
+
+                DROP TABLE IF EXISTS ""BranchProductUnitPrices"" CASCADE;
+                DROP TABLE IF EXISTS ""BranchProducts"" CASCADE;
+                DROP TABLE IF EXISTS ""ProductPriceHistories"" CASCADE;
+
+                DROP INDEX IF EXISTS ""IX_Products_TenantID_ProductCode"";
+                CREATE UNIQUE INDEX IF NOT EXISTS ""IX_Products_TenantID_BranchID_ProductCode""
+                    ON ""Products"" (""TenantID"", ""BranchID"", ""ProductCode"")
                     WHERE ""IsDeleted"" = false;
 
-                CREATE TABLE IF NOT EXISTS ""BranchProductUnitPrices"" (
-                    ""Id"" uuid NOT NULL PRIMARY KEY,
-                    ""TenantId"" character varying(50) NOT NULL,
-                    ""BranchProductId"" uuid NOT NULL,
-                    ""ProductUnitId"" uuid NOT NULL,
-                    ""SellingPriceOverride"" numeric(18,2) NOT NULL,
-                    ""CreatedAt"" timestamp with time zone NOT NULL DEFAULT (NOW() AT TIME ZONE 'UTC'),
-                    ""UpdatedAt"" timestamp with time zone NULL,
-                    ""IsDeleted"" boolean NOT NULL DEFAULT FALSE,
-                    ""CreatedBy"" uuid NULL
-                );
-                CREATE UNIQUE INDEX IF NOT EXISTS ""IX_BranchProductUnitPrices_BranchProductId_ProductUnitId""
-                    ON ""BranchProductUnitPrices"" (""BranchProductId"", ""ProductUnitId"")
-                    WHERE ""IsDeleted"" = false;
-
-                ALTER TABLE ""BranchStocks"" ADD COLUMN IF NOT EXISTS ""RetailPrice"" numeric(18,2) NULL;
-                ALTER TABLE ""BranchStocks"" ADD COLUMN IF NOT EXISTS ""ShelfLocation"" character varying(100) NULL;
-
-                INSERT INTO ""BranchProducts"" (""Id"", ""TenantId"", ""BranchId"", ""ProductId"", ""SellingPriceOverride"", ""Status"", ""ShelfLocation"", ""CreatedAt"", ""IsDeleted"")
-                SELECT
-                    md5(bs.""TenantId"" || ':' || bs.""BranchId""::text || ':' || bs.""ProductId""::text)::uuid,
-                    bs.""TenantId"",
-                    bs.""BranchId"",
-                    bs.""ProductId"",
-                    MAX(bs.""RetailPrice""),
-                    'Active',
-                    MAX(bs.""ShelfLocation""),
-                    NOW() AT TIME ZONE 'UTC',
-                    false
-                FROM ""BranchStocks"" bs
-                INNER JOIN ""Branches"" b ON b.""BranchID"" = bs.""BranchId"" AND b.""TenantID"" = bs.""TenantId"" AND b.""IsDeleted"" = false
-                INNER JOIN ""Products"" p ON p.""ProductID"" = bs.""ProductId"" AND p.""TenantID"" = bs.""TenantId"" AND p.""IsDeleted"" = false
-                WHERE bs.""IsDeleted"" = false
-                  AND NOT EXISTS (
-                      SELECT 1 FROM ""BranchProducts"" bp
-                      WHERE bp.""TenantId"" = bs.""TenantId""
-                        AND bp.""BranchId"" = bs.""BranchId""
-                        AND bp.""ProductId"" = bs.""ProductId""
-                  )
-                GROUP BY bs.""TenantId"", bs.""BranchId"", bs.""ProductId"";
+                DROP INDEX IF EXISTS ""IX_Products_Barcode"";
+                DROP INDEX IF EXISTS ""IX_Products_TenantID_Barcode"";
+                CREATE UNIQUE INDEX IF NOT EXISTS ""IX_Products_TenantID_BranchID_Barcode""
+                    ON ""Products"" (""TenantID"", ""BranchID"", ""Barcode"")
+                    WHERE ""IsDeleted"" = false AND ""Barcode"" IS NOT NULL;
             ");
-            logger?.LogInformation("[MT-GRMS] Đã đồng bộ bảng BranchProducts, BranchProductUnitPrices và backfill theo chi nhánh.");
+            logger?.LogInformation("[MT-GRMS] Đã đồng bộ cột BranchID, ImageUrls (text[]) trên Products và gỡ các bảng BranchProducts, BranchProductUnitPrices, ProductPriceHistories.");
         }
         catch (Exception ex)
         {
-            logger?.LogWarning(ex, "Cảnh báo khi đồng bộ bảng BranchProducts");
+            logger?.LogWarning(ex, "Cảnh báo khi đồng bộ schema Products/BranchID");
         }
     }
 
@@ -375,7 +372,6 @@ CREATE UNIQUE INDEX IF NOT EXISTS ""IX_OutboxMessages_TenantId_IdempotencyKey""
                 ALTER TABLE IF EXISTS ""Products"" ADD COLUMN IF NOT EXISTS ""NearExpiryThresholdDays"" integer NULL;
                 ALTER TABLE IF EXISTS ""Products"" DROP COLUMN IF EXISTS ""AllowRepack"";
                 ALTER TABLE IF EXISTS ""Products"" DROP COLUMN IF EXISTS ""ProcessedSellingPricePerKg"";
-                ALTER TABLE IF EXISTS ""BranchProducts"" DROP COLUMN IF EXISTS ""ProcessedSellingPricePerKg"";
                 DROP TABLE IF EXISTS ""Packages"";
                 DROP TABLE IF EXISTS ""RepackOrders"";
                 ALTER TABLE IF EXISTS ""OrderDetails"" DROP COLUMN IF EXISTS ""PackageId"";
@@ -520,31 +516,43 @@ CREATE UNIQUE INDEX IF NOT EXISTS ""IX_OutboxMessages_TenantId_IdempotencyKey""
                 CREATE INDEX IF NOT EXISTS ""IX_WalletTransactions_ReferenceCode"" ON ""WalletTransactions"" (""ReferenceCode"");
 
 
-                CREATE TABLE IF NOT EXISTS ""LoyaltySettings"" (
-                    ""LoyaltySettingID"" uuid NOT NULL PRIMARY KEY,
-                    ""TenantID"" character varying(50) NOT NULL,
-                    ""IsEnabled"" boolean NOT NULL DEFAULT true,
-                    ""EarningRateAmount"" numeric(18,2) NOT NULL DEFAULT 10000.00,
-                    ""EarningPoints"" integer NOT NULL DEFAULT 1,
-                    ""RedemptionRatePoints"" integer NOT NULL DEFAULT 1,
-                    ""RedemptionRateAmount"" numeric(18,2) NOT NULL DEFAULT 1000.00,
-                    ""MinRedemptionPoints"" integer NOT NULL DEFAULT 20,
-                    ""PointsExpiryMonths"" integer NOT NULL DEFAULT 12,
-                    ""MaxRedemptionPercent"" integer NOT NULL DEFAULT 50,
-                    ""AllowPointsWithPromotions"" boolean NOT NULL DEFAULT true,
-                    ""CreatedBy"" uuid NULL,
-                    ""CreatedAt"" timestamp with time zone NOT NULL DEFAULT (NOW() AT TIME ZONE 'UTC'),
-                    ""UpdatedAt"" timestamp with time zone NULL,
-                    ""IsDeleted"" boolean NOT NULL DEFAULT false
-                );
-                ALTER TABLE IF EXISTS ""LoyaltySettings"" ADD COLUMN IF NOT EXISTS ""PointsExpiryMonths"" integer NOT NULL DEFAULT 12;
-                ALTER TABLE IF EXISTS ""LoyaltySettings"" ADD COLUMN IF NOT EXISTS ""MaxRedemptionPercent"" integer NOT NULL DEFAULT 50;
-                CREATE UNIQUE INDEX IF NOT EXISTS ""IX_LoyaltySettings_TenantID"" ON ""LoyaltySettings"" (""TenantID"");
+                -- Gộp cấu hình tích điểm từ LoyaltySettings vào bảng Tenants
+                ALTER TABLE IF EXISTS ""Tenants"" ADD COLUMN IF NOT EXISTS ""LoyaltyIsEnabled"" boolean NOT NULL DEFAULT true;
+                ALTER TABLE IF EXISTS ""Tenants"" ADD COLUMN IF NOT EXISTS ""LoyaltyEarningRateAmount"" numeric(18,2) NOT NULL DEFAULT 10000.00;
+                ALTER TABLE IF EXISTS ""Tenants"" ADD COLUMN IF NOT EXISTS ""LoyaltyEarningPoints"" integer NOT NULL DEFAULT 1;
+                ALTER TABLE IF EXISTS ""Tenants"" ADD COLUMN IF NOT EXISTS ""LoyaltyRedemptionRatePoints"" integer NOT NULL DEFAULT 1;
+                ALTER TABLE IF EXISTS ""Tenants"" ADD COLUMN IF NOT EXISTS ""LoyaltyRedemptionRateAmount"" numeric(18,2) NOT NULL DEFAULT 1000.00;
+                ALTER TABLE IF EXISTS ""Tenants"" ADD COLUMN IF NOT EXISTS ""LoyaltyMinRedemptionPoints"" integer NOT NULL DEFAULT 20;
+                ALTER TABLE IF EXISTS ""Tenants"" ADD COLUMN IF NOT EXISTS ""LoyaltyPointsExpiryMonths"" integer NOT NULL DEFAULT 12;
+                ALTER TABLE IF EXISTS ""Tenants"" ADD COLUMN IF NOT EXISTS ""LoyaltyMaxRedemptionPercent"" integer NOT NULL DEFAULT 50;
+                ALTER TABLE IF EXISTS ""Tenants"" ADD COLUMN IF NOT EXISTS ""LoyaltyAllowPointsWithPromotions"" boolean NOT NULL DEFAULT true;
+
+                DO $$
+                BEGIN
+                    IF to_regclass('public.""LoyaltySettings""') IS NOT NULL THEN
+                        UPDATE ""Tenants"" t
+                        SET
+                            ""LoyaltyIsEnabled"" = ls.""IsEnabled"",
+                            ""LoyaltyEarningRateAmount"" = ls.""EarningRateAmount"",
+                            ""LoyaltyEarningPoints"" = ls.""EarningPoints"",
+                            ""LoyaltyRedemptionRatePoints"" = ls.""RedemptionRatePoints"",
+                            ""LoyaltyRedemptionRateAmount"" = ls.""RedemptionRateAmount"",
+                            ""LoyaltyMinRedemptionPoints"" = ls.""MinRedemptionPoints"",
+                            ""LoyaltyPointsExpiryMonths"" = COALESCE(ls.""PointsExpiryMonths"", 12),
+                            ""LoyaltyMaxRedemptionPercent"" = COALESCE(ls.""MaxRedemptionPercent"", 50),
+                            ""LoyaltyAllowPointsWithPromotions"" = ls.""AllowPointsWithPromotions""
+                        FROM ""LoyaltySettings"" ls
+                        WHERE t.""TenantID"" = ls.""TenantID"" AND ls.""IsDeleted"" = false;
+                    END IF;
+                END $$;
+
+                DROP TABLE IF EXISTS ""LoyaltySettings"" CASCADE;
+                DROP TABLE IF EXISTS ""LoyaltyPointAdjustments"" CASCADE;
                 ALTER TABLE IF EXISTS ""Orders"" ADD COLUMN IF NOT EXISTS ""ExpectedPickupDate"" timestamp with time zone NULL;
 
 
             ");
-            logger?.LogInformation("[MT-GRMS] Đã đồng bộ cột Wallet/Subscription và LoyaltySettings.");
+            logger?.LogInformation("[MT-GRMS] Đã đồng bộ cột Wallet/Subscription và gộp cấu hình Loyalty vào bảng Tenants.");
         }
         catch (Exception ex)
         {
@@ -792,7 +800,7 @@ ON ""HouseholdTaxSnapshots"" (
             {
                 if (!await context.Database.CanConnectAsync())
                 {
-                    logger?.LogError("❌ Không thể kết nối tới cơ sở dữ liệu PostgreSQL tại '{DataSource}'. Vui lòng bật Docker container 'mtgrms-postgres' (docker compose up -d postgres) hoặc kiểm tra dịch vụ PostgreSQL!", 
+                    logger?.LogError("❌ Không thể kết nối tới cơ sở dữ liệu PostgreSQL tại '{DataSource}'. Vui lòng bật Docker container 'mtgrms-postgres' (docker compose up -d postgres) hoặc kiểm tra dịch vụ PostgreSQL!",
                         context.Database.GetDbConnection().DataSource);
                     return;
                 }
@@ -814,12 +822,6 @@ ON ""HouseholdTaxSnapshots"" (
         await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""ProductUnits"" ADD COLUMN IF NOT EXISTS ""UpdatedAt"" timestamp without time zone;", logger);
         await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""ProductUnits"" ADD COLUMN IF NOT EXISTS ""IsDeleted"" boolean DEFAULT false;", logger);
         await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""ProductUnits"" ADD COLUMN IF NOT EXISTS ""IsPurchaseUnit"" boolean NOT NULL DEFAULT false;", logger);
-
-        await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""BranchProductUnitPrices"" ADD COLUMN IF NOT EXISTS ""CreatedBy"" uuid;", logger);
-        await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""BranchProductUnitPrices"" ADD COLUMN IF NOT EXISTS ""TenantId"" character varying(50);", logger);
-        await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""BranchProductUnitPrices"" ADD COLUMN IF NOT EXISTS ""CreatedAt"" timestamp without time zone DEFAULT CURRENT_TIMESTAMP;", logger);
-        await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""BranchProductUnitPrices"" ADD COLUMN IF NOT EXISTS ""UpdatedAt"" timestamp without time zone;", logger);
-        await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""BranchProductUnitPrices"" ADD COLUMN IF NOT EXISTS ""IsDeleted"" boolean DEFAULT false;", logger);
 
         await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""OrderDetails"" ADD COLUMN IF NOT EXISTS ""CreatedBy"" uuid;", logger);
         await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""OrderDetails"" ADD COLUMN IF NOT EXISTS ""TenantId"" character varying(50);", logger);
@@ -854,83 +856,6 @@ ON ""HouseholdTaxSnapshots"" (
         await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""BranchStocks"" ADD COLUMN IF NOT EXISTS ""CreatedAt"" timestamp without time zone DEFAULT CURRENT_TIMESTAMP;", logger);
         await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""BranchStocks"" ADD COLUMN IF NOT EXISTS ""UpdatedAt"" timestamp without time zone;", logger);
         await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""BranchStocks"" ADD COLUMN IF NOT EXISTS ""IsDeleted"" boolean DEFAULT false;", logger);
-
-        // Đảm bảo bảng BranchProducts tồn tại
-        await ExecuteSqlSafeAsync(context, @"
-CREATE TABLE IF NOT EXISTS ""BranchProducts"" (
-    ""Id"" uuid NOT NULL PRIMARY KEY,
-    ""TenantId"" character varying(50) NOT NULL,
-    ""BranchId"" uuid NOT NULL,
-    ""ProductId"" uuid NOT NULL,
-    ""SellingPriceOverride"" numeric(18,2) NULL,
-    ""Status"" character varying(20) NOT NULL DEFAULT 'Active',
-    ""ShelfLocation"" character varying(50) NULL,
-    ""CreatedAt"" timestamp with time zone NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    ""UpdatedAt"" timestamp with time zone NULL,
-    ""IsDeleted"" boolean NOT NULL DEFAULT false,
-    ""CreatedBy"" uuid NULL
-);
-CREATE UNIQUE INDEX IF NOT EXISTS ""IX_BranchProducts_TenantId_BranchId_ProductId""
-    ON ""BranchProducts"" (""TenantId"", ""BranchId"", ""ProductId"")
-    WHERE ""IsDeleted"" = false;
-CREATE INDEX IF NOT EXISTS ""IX_BranchProducts_BranchId"" ON ""BranchProducts"" (""BranchId"");
-CREATE INDEX IF NOT EXISTS ""IX_BranchProducts_ProductId"" ON ""BranchProducts"" (""ProductId"");
-", logger);
-
-        // Đảm bảo bảng BranchProductUnitPrices tồn tại
-        await ExecuteSqlSafeAsync(context, @"
-CREATE TABLE IF NOT EXISTS ""BranchProductUnitPrices"" (
-    ""Id"" uuid NOT NULL PRIMARY KEY,
-    ""TenantId"" character varying(50) NOT NULL,
-    ""BranchProductId"" uuid NOT NULL,
-    ""ProductUnitId"" uuid NOT NULL,
-    ""SellingPriceOverride"" numeric(18,2) NOT NULL,
-    ""CreatedAt"" timestamp with time zone NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    ""UpdatedAt"" timestamp with time zone NULL,
-    ""IsDeleted"" boolean NOT NULL DEFAULT false,
-    ""CreatedBy"" uuid NULL
-);
-CREATE UNIQUE INDEX IF NOT EXISTS ""IX_BranchProductUnitPrices_BranchProductId_ProductUnitId""
-    ON ""BranchProductUnitPrices"" (""BranchProductId"", ""ProductUnitId"")
-    WHERE ""IsDeleted"" = false;
-CREATE INDEX IF NOT EXISTS ""IX_BranchProductUnitPrices_ProductUnitId""
-    ON ""BranchProductUnitPrices"" (""ProductUnitId"");
-", logger);
-
-        // Backfill BranchProducts từ BranchStocks nếu trống (chỉ chạy khi bảng BranchStocks đã tồn tại)
-        await ExecuteSqlSafeAsync(context, @"
-DO $$
-BEGIN
-    IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'BranchStocks') THEN
-        INSERT INTO ""BranchProducts"" (
-            ""Id"", ""TenantId"", ""BranchId"", ""ProductId"", ""SellingPriceOverride"",
-            ""Status"", ""ShelfLocation"", ""CreatedAt"", ""UpdatedAt"", ""IsDeleted"", ""CreatedBy""
-        )
-        SELECT
-            gen_random_uuid(),
-            src.""TenantId"",
-            src.""BranchId"",
-            src.""ProductId"",
-            NULL,
-            'Active',
-            src.""ShelfLocation"",
-            CURRENT_TIMESTAMP,
-            CURRENT_TIMESTAMP,
-            false,
-            NULL
-        FROM (
-            SELECT DISTINCT ON (bs.""TenantId"", bs.""BranchId"", bs.""ProductId"")
-                bs.""TenantId"",
-                bs.""BranchId"",
-                bs.""ProductId"",
-                bs.""ShelfLocation""
-            FROM ""BranchStocks"" bs
-            WHERE bs.""IsDeleted"" = false
-        ) src
-        ON CONFLICT DO NOTHING;
-    END IF;
-END $$;
-", logger);
 
         // 1. Tự động áp dụng Migrations hoặc EnsureCreatedAsync để khởi tạo toàn bộ CSDL và các bảng nếu chưa có
         try
@@ -1040,9 +965,11 @@ END $$;
                         ALTER TABLE IF EXISTS ""Orders"" ADD COLUMN IF NOT EXISTS ""PointsRedeemed"" integer DEFAULT 0;
                         ALTER TABLE IF EXISTS ""Orders"" ADD COLUMN IF NOT EXISTS ""PointsDiscountAmount"" numeric(18,2) DEFAULT 0;
                         ALTER TABLE IF EXISTS ""Orders"" ADD COLUMN IF NOT EXISTS ""BusinessDate"" date;
-                        ALTER TABLE IF EXISTS ""Orders"" ADD COLUMN IF NOT EXISTS ""BusinessDayClosingId"" uuid;
                         UPDATE ""Orders"" SET ""BusinessDate"" = (""OrderDate"" + interval '7 hours' - interval '6 hours')::date WHERE ""BusinessDate"" IS NULL;
                         ALTER TABLE IF EXISTS ""Orders"" ALTER COLUMN ""BusinessDate"" SET NOT NULL;
+                        ALTER TABLE IF EXISTS ""Orders"" DROP COLUMN IF EXISTS ""BusinessDayClosingId"";
+                        ALTER TABLE IF EXISTS ""ShiftZReports"" DROP COLUMN IF EXISTS ""BusinessDayClosingId"";
+                        DROP TABLE IF EXISTS ""BusinessDayClosings"" CASCADE;
                         ALTER TABLE IF EXISTS ""Branches"" ADD COLUMN IF NOT EXISTS ""BusinessDayStartTime"" interval DEFAULT interval '6 hours';
 
                         ALTER TABLE IF EXISTS ""OrderDetails"" ADD COLUMN IF NOT EXISTS ""ProductUnitID"" uuid;
@@ -1085,7 +1012,6 @@ END $$;
                         ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""TotalCashSales"" numeric(18,2) DEFAULT 0;
                         ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""SnapshotLocked"" boolean DEFAULT false;
                         ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""CashbookPostingStatus"" integer DEFAULT 1;
-                        ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""BusinessDayClosingId"" uuid;
                         ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""DiscrepancyReason"" character varying(500);
                         ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""ClosingVersion"" bigint NOT NULL DEFAULT 1;
                         ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""DestinationFundId"" uuid;
@@ -1093,33 +1019,6 @@ END $$;
                         ALTER TABLE IF EXISTS ""ShiftZReports"" ALTER COLUMN ""BusinessDate"" SET NOT NULL;
                         ALTER TABLE IF EXISTS ""ShiftCashMovements"" DROP COLUMN IF EXISTS ""PostedCashbookEntryId"";
                         ALTER TABLE IF EXISTS ""ShiftCashMovements"" ADD COLUMN IF NOT EXISTS ""PostedAtUtc"" timestamp without time zone;
-
-                        CREATE TABLE IF NOT EXISTS ""BusinessDayClosings"" (
-                            ""Id"" uuid NOT NULL PRIMARY KEY, ""TenantId"" text NOT NULL, ""BranchId"" uuid NOT NULL,
-                            ""BusinessDate"" date NOT NULL, ""BusinessDayStartTime"" interval NOT NULL,
-                            ""Status"" integer NOT NULL, ""TotalShifts"" integer NOT NULL, ""TotalOrders"" integer NOT NULL,
-                            ""TotalCashSales"" numeric(18,2) NOT NULL, ""TotalBankSales"" numeric(18,2) NOT NULL,
-                            ""OwnerShiftlessCashSales"" numeric(18,2) NOT NULL, ""OwnerShiftlessBankSales"" numeric(18,2) NOT NULL,
-                            ""TotalCashIn"" numeric(18,2) NOT NULL, ""TotalCashOut"" numeric(18,2) NOT NULL,
-                            ""TotalRetainedFloat"" numeric(18,2) NOT NULL, ""TotalDroppedToSafe"" numeric(18,2) NOT NULL,
-                            ""TotalDiscrepancy"" numeric(18,2) NOT NULL, ""ClosedByUserId"" uuid NOT NULL,
-                            ""ClosedAtUtc"" timestamp without time zone, ""Note"" character varying(500),
-                            ""ReferenceCode"" character varying(100) NOT NULL, ""CreatedBy"" uuid,
-                            ""CreatedAt"" timestamp without time zone NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                            ""UpdatedAt"" timestamp without time zone, ""IsDeleted"" boolean NOT NULL DEFAULT false
-                        );
-                        CREATE UNIQUE INDEX IF NOT EXISTS ""IX_BusinessDayClosings_Tenant_Branch_Date"" ON ""BusinessDayClosings"" (""TenantId"", ""BranchId"", ""BusinessDate"");
-                        ALTER TABLE IF EXISTS ""BusinessDayClosings"" ADD COLUMN IF NOT EXISTS ""Version"" integer NOT NULL DEFAULT 1;
-                        ALTER TABLE IF EXISTS ""BusinessDayClosings"" ADD COLUMN IF NOT EXISTS ""IsActive"" boolean NOT NULL DEFAULT true;
-                        ALTER TABLE IF EXISTS ""BusinessDayClosings"" ADD COLUMN IF NOT EXISTS ""SupersedesClosingId"" uuid;
-                        ALTER TABLE IF EXISTS ""BusinessDayClosings"" ADD COLUMN IF NOT EXISTS ""PreviewToken"" character varying(128) NOT NULL DEFAULT '';
-                        ALTER TABLE IF EXISTS ""BusinessDayClosings"" ADD COLUMN IF NOT EXISTS ""ReopenedAtUtc"" timestamp without time zone;
-                        ALTER TABLE IF EXISTS ""BusinessDayClosings"" ADD COLUMN IF NOT EXISTS ""ReopenedByUserId"" uuid;
-                        ALTER TABLE IF EXISTS ""BusinessDayClosings"" ADD COLUMN IF NOT EXISTS ""ReopenReason"" character varying(500);
-                        DROP INDEX IF EXISTS ""IX_BusinessDayClosings_Tenant_Branch_Date"";
-            DROP INDEX IF EXISTS ""IX_BusinessDayClosings_TenantId_BranchId_BusinessDate"";
-                        CREATE UNIQUE INDEX IF NOT EXISTS ""IX_BusinessDayClosings_TenantId_BranchId_BusinessDate_Version"" ON ""BusinessDayClosings"" (""TenantId"", ""BranchId"", ""BusinessDate"", ""Version"");
-                        CREATE UNIQUE INDEX IF NOT EXISTS ""IX_BusinessDayClosings_TenantId_BranchId_BusinessDate_IsActive"" ON ""BusinessDayClosings"" (""TenantId"", ""BranchId"", ""BusinessDate"", ""IsActive"") WHERE ""IsActive"" = TRUE;
 
                         ALTER TABLE IF EXISTS ""ShiftZReports""
                             ADD COLUMN IF NOT EXISTS ""ParticipantsJson"" jsonb NOT NULL DEFAULT '[]'::jsonb;
@@ -1186,12 +1085,6 @@ END $$;
                         ALTER TABLE IF EXISTS ""ProductUnits"" ADD COLUMN IF NOT EXISTS ""IsDeleted"" boolean DEFAULT false;
                         ALTER TABLE IF EXISTS ""ProductUnits"" ADD COLUMN IF NOT EXISTS ""IsPurchaseUnit"" boolean NOT NULL DEFAULT false;
 
-                        ALTER TABLE IF EXISTS ""BranchProductUnitPrices"" ADD COLUMN IF NOT EXISTS ""CreatedBy"" uuid;
-                        ALTER TABLE IF EXISTS ""BranchProductUnitPrices"" ADD COLUMN IF NOT EXISTS ""TenantId"" character varying(50);
-                        ALTER TABLE IF EXISTS ""BranchProductUnitPrices"" ADD COLUMN IF NOT EXISTS ""CreatedAt"" timestamp without time zone DEFAULT CURRENT_TIMESTAMP;
-                        ALTER TABLE IF EXISTS ""BranchProductUnitPrices"" ADD COLUMN IF NOT EXISTS ""UpdatedAt"" timestamp without time zone;
-                        ALTER TABLE IF EXISTS ""BranchProductUnitPrices"" ADD COLUMN IF NOT EXISTS ""IsDeleted"" boolean DEFAULT false;
-
                         ALTER TABLE IF EXISTS ""OrderDetails"" ADD COLUMN IF NOT EXISTS ""CreatedBy"" uuid;
                         ALTER TABLE IF EXISTS ""OrderDetails"" ADD COLUMN IF NOT EXISTS ""TenantId"" character varying(50);
                         ALTER TABLE IF EXISTS ""OrderDetails"" ADD COLUMN IF NOT EXISTS ""CreatedAt"" timestamp without time zone DEFAULT CURRENT_TIMESTAMP;
@@ -1204,12 +1097,7 @@ END $$;
                         ALTER TABLE IF EXISTS ""SupplierDeliveryConfigs"" DROP COLUMN IF EXISTS ""LeadTimeDays"";
                         DROP TABLE IF EXISTS ""SupplierCategories"" CASCADE;
                         DROP TABLE IF EXISTS ""ProductCombos"";
-                        DROP INDEX IF EXISTS ""IX_Products_TenantID_ProductCode"";
-                        CREATE UNIQUE INDEX IF NOT EXISTS ""IX_Products_TenantID_ProductCode"" ON ""Products"" (""TenantID"", ""ProductCode"") WHERE ""IsDeleted"" = false;
-                        DROP INDEX IF EXISTS ""IX_Products_Barcode"";
-                        DROP INDEX IF EXISTS ""IX_Products_TenantID_Barcode"";
-                        CREATE UNIQUE INDEX IF NOT EXISTS ""IX_Products_TenantID_Barcode"" ON ""Products"" (""TenantID"", ""Barcode"") WHERE ""IsDeleted"" = false AND ""Barcode"" IS NOT NULL;
-                        DROP TABLE IF EXISTS ""ProductPriceHistories"";
+                        DROP TABLE IF EXISTS ""ProductPriceHistories"" CASCADE;
                     ");
                 }
                 catch (Exception ex)
@@ -1534,11 +1422,9 @@ END $$;
                     await context.Database.ExecuteSqlRawAsync(Migrations.AddBranchConversionRulesAndNotifications.UpSql);
                     await context.Database.ExecuteSqlRawAsync(Migrations.RemoveGoodsReceiptFreight.UpSql);
                     await context.Database.ExecuteSqlRawAsync(Migrations.ScheduleFefoDiscounts.UpSql);
-                    await context.Database.ExecuteSqlRawAsync(Migrations.AddProductImageUrlsJson.UpSql);
-                    await context.Database.ExecuteSqlRawAsync(Migrations.AddBranchProductProcessedPrice.UpSql);
-        await context.Database.ExecuteSqlRawAsync(@"DROP TABLE IF EXISTS ""TenantMedia"";");
-        await context.Database.ExecuteSqlRawAsync(@"DROP TABLE IF EXISTS ""MasterProductUnits""; DROP TABLE IF EXISTS ""MasterProducts"";");
-        await context.Database.ExecuteSqlRawAsync(@"
+                    await context.Database.ExecuteSqlRawAsync(@"DROP TABLE IF EXISTS ""TenantMedia"";");
+                    await context.Database.ExecuteSqlRawAsync(@"DROP TABLE IF EXISTS ""MasterProductUnits""; DROP TABLE IF EXISTS ""MasterProducts"";");
+                    await context.Database.ExecuteSqlRawAsync(@"
 DO $$
 BEGIN
     IF to_regclass('public.""SupplierAPLedgers""') IS NOT NULL
@@ -1661,9 +1547,9 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
             }
 
             await transaction.CommitAsync();
-            }
-            catch (Exception ex)
-            {
+        }
+        catch (Exception ex)
+        {
             throw new InvalidOperationException("MERGE_SCHEMA_FAILED: Không thể chuyển dữ liệu chốt ca, tài khoản thanh toán hoặc chính sách chấm công cũ.", ex);
         }
     }
@@ -1788,8 +1674,10 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
                 {
                     till = new FinanceAccount
                     {
-                        TenantId = tenantId, BranchId = branch.Id,
-                        AccountType = FinanceAccountType.Till, AccountName = $"Két tiền mặt tại quầy - CN{bIdx}"
+                        TenantId = tenantId,
+                        BranchId = branch.Id,
+                        AccountType = FinanceAccountType.Till,
+                        AccountName = $"Két tiền mặt tại quầy - CN{bIdx}"
                     };
                     db.FinanceAccounts.Add(till);
                 }
@@ -1799,8 +1687,10 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
                 {
                     safe = new FinanceAccount
                     {
-                        TenantId = tenantId, BranchId = branch.Id,
-                        AccountType = FinanceAccountType.Safe, AccountName = $"Két sắt cửa hàng - CN{bIdx}"
+                        TenantId = tenantId,
+                        BranchId = branch.Id,
+                        AccountType = FinanceAccountType.Safe,
+                        AccountName = $"Két sắt cửa hàng - CN{bIdx}"
                     };
                     db.FinanceAccounts.Add(safe);
                 }
@@ -1810,10 +1700,12 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
                 {
                     bank = new FinanceAccount
                     {
-                        TenantId = tenantId, BranchId = branch.Id,
+                        TenantId = tenantId,
+                        BranchId = branch.Id,
                         AccountType = FinanceAccountType.Bank,
                         AccountName = $"Vietcombank Kinh doanh - CN{bIdx}",
-                        BankName = "Vietcombank", BankCode = "VCB",
+                        BankName = "Vietcombank",
+                        BankCode = "VCB",
                         AccountNumber = $"102888{bIdx:00}9999",
                         AccountHolderName = "HO KINH DOANH THVIET",
                         IsDefaultForVietQr = bIdx == 1
@@ -1839,11 +1731,23 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
                 var occurredAt = AsDbTime(utcTime);
                 var entry = new CashbookEntry
                 {
-                    TenantId = tenantId, AccountId = account.Id, AccountType = account.AccountType, BranchId = branchId,
-                    EntryCode = entryCode, EntryType = type, Amount = amount, BalanceAfter = account.CurrentBalance,
-                    SourceType = sourceType, CategoryCode = category, FinancialNature = nature, TaxTreatment = treatment,
-                    SourceId = sourceId, Description = description, ReferenceCode = reference,
-                    OccurredAtUtc = occurredAt, CreatedAt = occurredAt
+                    TenantId = tenantId,
+                    AccountId = account.Id,
+                    AccountType = account.AccountType,
+                    BranchId = branchId,
+                    EntryCode = entryCode,
+                    EntryType = type,
+                    Amount = amount,
+                    BalanceAfter = account.CurrentBalance,
+                    SourceType = sourceType,
+                    CategoryCode = category,
+                    FinancialNature = nature,
+                    TaxTreatment = treatment,
+                    SourceId = sourceId,
+                    Description = description,
+                    ReferenceCode = reference,
+                    OccurredAtUtc = occurredAt,
+                    CreatedAt = occurredAt
                 };
                 var prevHash = lastHashByAccount.GetValueOrDefault(account.Id, "GENESIS_HASH");
                 entry.AuditHash = hashService?.ComputeEntryHash(prevHash, entry) ?? string.Empty;
@@ -1860,13 +1764,25 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
                 var occurredAt = AsDbTime(utcTime);
                 var voucher = new ExpenseVoucher
                 {
-                    TenantId = tenantId, BranchId = branchId, VoucherCode = voucherCode,
-                    BeneficiaryName = beneficiary, Category = category, Amount = amount,
-                    Status = ExpenseVoucherStatus.Paid, Nature = FinancialNature.OperatingExpense,
-                    PaymentSourceType = account.AccountType, PaymentSourceAccountId = account.Id,
-                    IsTaxDeductible = true, InvoiceNumber = invoiceNo, SellerTaxCode = sellerTaxCode,
-                    IsSettled = true, ExpenseDate = occurredAt, PaidAtUtc = occurredAt,
-                    ApprovedAtUtc = occurredAt, CreatedAt = occurredAt, Note = description
+                    TenantId = tenantId,
+                    BranchId = branchId,
+                    VoucherCode = voucherCode,
+                    BeneficiaryName = beneficiary,
+                    Category = category,
+                    Amount = amount,
+                    Status = ExpenseVoucherStatus.Paid,
+                    Nature = FinancialNature.OperatingExpense,
+                    PaymentSourceType = account.AccountType,
+                    PaymentSourceAccountId = account.Id,
+                    IsTaxDeductible = true,
+                    InvoiceNumber = invoiceNo,
+                    SellerTaxCode = sellerTaxCode,
+                    IsSettled = true,
+                    ExpenseDate = occurredAt,
+                    PaidAtUtc = occurredAt,
+                    ApprovedAtUtc = occurredAt,
+                    CreatedAt = occurredAt,
+                    Note = description
                 };
                 db.ExpenseVouchers.Add(voucher);
                 AddCashbook(
@@ -2123,14 +2039,24 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
 
                         db.ExpenseVouchers.Add(new ExpenseVoucher
                         {
-                            TenantId = tenantId, BranchId = emp.BranchId,
+                            TenantId = tenantId,
+                            BranchId = emp.BranchId,
                             VoucherCode = $"EXP-SAL-{periodShort}-{tag}-{seq:D3}",
-                            BeneficiaryName = emp.FullName, Category = "Salary", Amount = netSalary,
-                            Status = ExpenseVoucherStatus.Paid, Nature = FinancialNature.OperatingExpense,
-                            PaymentSourceType = FinanceAccountType.Bank, PaymentSourceAccountId = bank.Id,
-                            IsTaxDeductible = true, IsSettled = true,
-                            ExpenseDate = paidAt.Value, PaidAtUtc = paidAt.Value, ApprovedAtUtc = paidAt.Value,
-                            CreatedAt = paidAt.Value, ReferenceCode = payslipCode, Note = salaryDesc
+                            BeneficiaryName = emp.FullName,
+                            Category = "Salary",
+                            Amount = netSalary,
+                            Status = ExpenseVoucherStatus.Paid,
+                            Nature = FinancialNature.OperatingExpense,
+                            PaymentSourceType = FinanceAccountType.Bank,
+                            PaymentSourceAccountId = bank.Id,
+                            IsTaxDeductible = true,
+                            IsSettled = true,
+                            ExpenseDate = paidAt.Value,
+                            PaidAtUtc = paidAt.Value,
+                            ApprovedAtUtc = paidAt.Value,
+                            CreatedAt = paidAt.Value,
+                            ReferenceCode = payslipCode,
+                            Note = salaryDesc
                         });
                     }
 
@@ -2305,7 +2231,7 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
         var carton = milk.Units.FirstOrDefault(u => u.UnitName == "Thùng" && !u.IsDeleted);
         if (carton == null)
         {
-            carton = new ProductUnit(milk.Id, "Thùng", 12m, milk.SellingPrice * 12m * 0.95m, isPurchaseUnit: true) { TenantId = tenantId };
+            carton = new ProductUnit(milk.Id, "Thùng", 12m, milk.GetBaseSellingPrice() * 12m * 0.95m, isPurchaseUnit: true) { TenantId = tenantId };
             db.ProductUnits.Add(carton);
         }
 
@@ -2423,12 +2349,12 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
             var rawProd = new Product
             {
                 TenantId = tenantId,
+                BranchId = branches[0].Id,
                 CategoryId = rawCategory.Id,
                 ProductCode = rCode,
                 Name = rName,
                 BaseUnit = rUnit,
                 CostPrice = rCost,
-                SellingPrice = rPrice,
                 MinStock = 5m,
                 HasBatches = true,
                 IsRawMaterial = true,
@@ -2441,13 +2367,6 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
 
             foreach (var branch in branches)
             {
-                db.BranchProducts.Add(new BranchProduct
-                {
-                    TenantId = tenantId,
-                    BranchId = branch.Id,
-                    ProductId = rawProd.Id,
-                    Status = "Active"
-                });
                 db.BranchStocks.Add(new BranchStock
                 {
                     TenantId = tenantId,
@@ -2478,12 +2397,12 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
             var mfgProd = new Product
             {
                 TenantId = tenantId,
+                BranchId = branches[0].Id,
                 CategoryId = mfgCategory.Id,
                 ProductCode = spec.Code,
                 Name = spec.Name,
                 BaseUnit = spec.Unit,
                 CostPrice = bomCost,
-                SellingPrice = spec.SellPrice,
                 MinStock = 5m,
                 HasBatches = false,
                 IsRawMaterial = false,
@@ -2508,13 +2427,6 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
 
             foreach (var branch in branches)
             {
-                db.BranchProducts.Add(new BranchProduct
-                {
-                    TenantId = tenantId,
-                    BranchId = branch.Id,
-                    ProductId = mfgProd.Id,
-                    Status = "Active"
-                });
                 db.BranchStocks.Add(new BranchStock
                 {
                     TenantId = tenantId,
@@ -2593,9 +2505,15 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
                 }
                 continue;
             }
-            db.SubscriptionPlans.Add(new SubscriptionPlan {
-                Id = "plan_" + code.ToLowerInvariant(), PlanCode = code, PlanName = name,
-                PriceMonthly = monthly, PriceYearly = monthly * 12, MaxBranches = branches, MaxStaff = staff,
+            db.SubscriptionPlans.Add(new SubscriptionPlan
+            {
+                Id = "plan_" + code.ToLowerInvariant(),
+                PlanCode = code,
+                PlanName = name,
+                PriceMonthly = monthly,
+                PriceYearly = monthly * 12,
+                MaxBranches = branches,
+                MaxStaff = staff,
                 EnabledModulesJson = code == "STANDARD"
                     ? "[\"Catalog\",\"Pos\",\"Inventory\",\"Supplier\",\"Finance\"]"
                     : "[\"Catalog\",\"Pos\",\"Inventory\",\"Supplier\",\"Finance\",\"HR\",\"Tax\",\"MultiBranch\"]"
@@ -2617,10 +2535,20 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
     private static User CreateUser(string id, string username, string name, string phone, string password, bool admin = false)
     {
         var email = username + (admin || id.StartsWith("demo-owner-", StringComparison.Ordinal) ? "@mtgrms.vn" : "@demo.thviet.example");
-        return new User {
-            Id = id, UserName = username, FullName = name, Phone = phone, NormalizedPhone = phone,
-            Email = email, NormalizedEmail = email.ToLowerInvariant(), PasswordHash = PasswordHasher.Hash(password),
-            IsActive = true, IsAdmin = admin, IsEmailVerified = true, IsTwoFactorEnabled = false
+        return new User
+        {
+            Id = id,
+            UserName = username,
+            FullName = name,
+            Phone = phone,
+            NormalizedPhone = phone,
+            Email = email,
+            NormalizedEmail = email.ToLowerInvariant(),
+            PasswordHash = PasswordHasher.Hash(password),
+            IsActive = true,
+            IsAdmin = admin,
+            IsEmailVerified = true,
+            IsTwoFactorEnabled = false
         };
     }
 
@@ -2633,11 +2561,18 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
         owner.TrialConsumedAt = scenario.State == "NO_PLAN" ? null : now.AddDays(-5);
         if (scenario.State == "TRIAL") owner.TrialConsumedAt = now;
         db.Users.Add(owner);
-        var tenant = new Tenant {
-            Id = id, Code = "DEMO-" + scenario.Key.ToUpperInvariant(), Subdomain = "demo-" + scenario.Key,
-            Name = scenario.Name, TaxCode = $"010889000{number}",
-            City = "Hà Nội", Address = "Số 10 phố Demo, Quận Cầu Giấy, Hà Nội", Hotline = owner.Phone,
-            CurrentPlan = scenario.Plan, SubscriptionStatus = scenario.State,
+        var tenant = new Tenant
+        {
+            Id = id,
+            Code = "DEMO-" + scenario.Key.ToUpperInvariant(),
+            Subdomain = "demo-" + scenario.Key,
+            Name = scenario.Name,
+            TaxCode = $"010889000{number}",
+            City = "Hà Nội",
+            Address = "Số 10 phố Demo, Quận Cầu Giấy, Hà Nội",
+            Hotline = owner.Phone,
+            CurrentPlan = scenario.Plan,
+            SubscriptionStatus = scenario.State,
             Status = scenario.Key == "locked" ? "LOCKED" : scenario.Key == "grace" ? "GRACE_PERIOD" : "ACTIVE",
             SubscriptionExpiresAt = scenario.Plan == null ? null : now.AddDays(scenario.DaysLeft),
             FirstPaidAt = paid ? now.AddDays(scenario.DaysLeft - (scenario.Key == "pro-extra" ? 365 : scenario.Key == "pro" ? 90 : 30)) : null,
@@ -2652,9 +2587,15 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
         };
         db.Tenants.Add(tenant);
         db.TenantUsers.Add(new TenantUser { TenantId = id, UserId = owner.Id, Role = "STORE_OWNER" });
-        var branches = Enumerable.Range(1, scenario.Branches).Select(i => new Branch {
-            TenantId = id, BranchCode = $"DEMO-{scenario.Key}-{i:00}", Name = scenario.Name + $" - Chi nhánh {i}",
-            Address = $"Số {i * 10} phố Demo, Hà Nội", Phone = $"0243888{number:00}{i:00}", IsHeadquarter = i == 1, IsActive = true
+        var branches = Enumerable.Range(1, scenario.Branches).Select(i => new Branch
+        {
+            TenantId = id,
+            BranchCode = $"DEMO-{scenario.Key}-{i:00}",
+            Name = scenario.Name + $" - Chi nhánh {i}",
+            Address = $"Số {i * 10} phố Demo, Hà Nội",
+            Phone = $"0243888{number:00}{i:00}",
+            IsHeadquarter = i == 1,
+            IsActive = true
         }).ToList();
         db.Branches.AddRange(branches);
         if (paid) await SeedPurchasesAsync(db, tenant, scenario, ct);
@@ -2662,8 +2603,16 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
         {
             foreach (var (branch, b) in branches.Select((branch, i) => (branch, i + 1)))
             {
-                var shift = new ShiftConfig { TenantId = id, BranchId = branch.Id, ShiftCode = $"DM-{scenario.Key}-{b}",
-                    ShiftName = "Ca ngày demo", StartTime = new TimeSpan(8, 0, 0), EndTime = new TimeSpan(16, 0, 0), DurationHours = 8 };
+                var shift = new ShiftConfig
+                {
+                    TenantId = id,
+                    BranchId = branch.Id,
+                    ShiftCode = $"DM-{scenario.Key}-{b}",
+                    ShiftName = "Ca ngày demo",
+                    StartTime = new TimeSpan(8, 0, 0),
+                    EndTime = new TimeSpan(16, 0, 0),
+                    DurationHours = 8
+                };
                 db.ShiftConfigs.Add(shift);
                 for (var employeeIndex = 1; employeeIndex <= 3; employeeIndex++)
                 {
@@ -2673,10 +2622,17 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
                         $"{roleLabel} {b}-{employeeIndex}", $"092{number:00}{b:00}{employeeIndex:000}", "Demo@123456");
                     db.Users.Add(staff);
                     db.TenantUsers.Add(new TenantUser { TenantId = id, UserId = staff.Id, Role = isManager ? "BRANCH_MANAGER" : "STAFF" });
-                    var employee = new Employee {
-                        TenantId = id, BranchId = branch.Id, UserId = staff.Id,
-                        EmployeeCode = $"DM-{scenario.Key}-{b}-{employeeIndex}", FullName = staff.FullName, Phone = staff.Phone!, Email = staff.Email,
-                        CitizenId = $"099{number:00}{b:00}{employeeIndex:00000}", StartDate = now.AddMonths(-8),
+                    var employee = new Employee
+                    {
+                        TenantId = id,
+                        BranchId = branch.Id,
+                        UserId = staff.Id,
+                        EmployeeCode = $"DM-{scenario.Key}-{b}-{employeeIndex}",
+                        FullName = staff.FullName,
+                        Phone = staff.Phone!,
+                        Email = staff.Email,
+                        CitizenId = $"099{number:00}{b:00}{employeeIndex:00000}",
+                        StartDate = now.AddMonths(-8),
                         BaseRate = isManager ? 9_000_000m : 6_500_000m,
                         HasLaborContract = true,
                         InsuranceBaseSalary = isManager ? 6_000_000m : 5_000_000m,
@@ -2691,10 +2647,19 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
                         employee.Allowances.Add(new EmployeeAllowance { TenantId = id, EmployeeId = employee.Id, Name = "Phụ cấp trách nhiệm quản lý", Amount = 1_200_000m });
                     }
                     db.Employees.Add(employee);
-                    db.EmployeeSchedules.Add(new EmployeeSchedule { TenantId = id, EmployeeId = employee.Id,
-                        BranchId = branch.Id, ShiftConfigId = shift.Id, WorkDate = now.AddHours(7).Date,
-                        ShiftCode = shift.ShiftCode, ShiftName = shift.ShiftName, PlannedStartTime = shift.StartTime,
-                        PlannedEndTime = shift.EndTime, DurationHours = 8 });
+                    db.EmployeeSchedules.Add(new EmployeeSchedule
+                    {
+                        TenantId = id,
+                        EmployeeId = employee.Id,
+                        BranchId = branch.Id,
+                        ShiftConfigId = shift.Id,
+                        WorkDate = now.AddHours(7).Date,
+                        ShiftCode = shift.ShiftCode,
+                        ShiftName = shift.ShiftName,
+                        PlannedStartTime = shift.StartTime,
+                        PlannedEndTime = shift.EndTime,
+                        DurationHours = 8
+                    });
                 }
             }
             await SeedOperationsAsync(db, id, branches, now, ct);
@@ -2710,17 +2675,49 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
         var vat = Math.Round(basePrice * 0.1m, 2);
         var total = basePrice + vat + addon;
         var purchaseAt = tenant.FirstPaidAt!.Value;
-        db.WalletTransactions.Add(new WalletTransaction { TenantId = tenant.Id, TransactionCode = "DEMO-" + scenario.Key + "-TOPUP",
-            Type = "TOPUP", Amount = total, BalanceBefore = 0, BalanceAfter = total, PaymentMethod = "BANK_TRANSFER",
-            Status = "SUCCESS", Description = "Nạp ví demo để mua gói", CreatedAt = purchaseAt.AddMinutes(-1), CompletedAt = purchaseAt.AddMinutes(-1) });
-        db.WalletTransactions.Add(new WalletTransaction { TenantId = tenant.Id, TransactionCode = "DEMO-" + scenario.Key + "-PLAN",
-            Type = "PURCHASE_PLAN", Amount = basePrice + vat, BalanceBefore = total, BalanceAfter = addon, PaymentMethod = "WALLET",
-            Status = "SUCCESS", Description = $"Demo mua {scenario.Plan} ({months} tháng)", CreatedAt = purchaseAt, CompletedAt = purchaseAt });
+        db.WalletTransactions.Add(new WalletTransaction
+        {
+            TenantId = tenant.Id,
+            TransactionCode = "DEMO-" + scenario.Key + "-TOPUP",
+            Type = "TOPUP",
+            Amount = total,
+            BalanceBefore = 0,
+            BalanceAfter = total,
+            PaymentMethod = "BANK_TRANSFER",
+            Status = "SUCCESS",
+            Description = "Nạp ví demo để mua gói",
+            CreatedAt = purchaseAt.AddMinutes(-1),
+            CompletedAt = purchaseAt.AddMinutes(-1)
+        });
+        db.WalletTransactions.Add(new WalletTransaction
+        {
+            TenantId = tenant.Id,
+            TransactionCode = "DEMO-" + scenario.Key + "-PLAN",
+            Type = "PURCHASE_PLAN",
+            Amount = basePrice + vat,
+            BalanceBefore = total,
+            BalanceAfter = addon,
+            PaymentMethod = "WALLET",
+            Status = "SUCCESS",
+            Description = $"Demo mua {scenario.Plan} ({months} tháng)",
+            CreatedAt = purchaseAt,
+            CompletedAt = purchaseAt
+        });
         if (addon > 0)
-            db.WalletTransactions.Add(new WalletTransaction { TenantId = tenant.Id, TransactionCode = "DEMO-" + scenario.Key + "-ADDON",
-                Type = "PURCHASE_ADDON", Amount = addon, BalanceBefore = addon, BalanceAfter = 0, PaymentMethod = "WALLET",
-                Status = "SUCCESS", Description = scenario.Plan == "STANDARD" ? "Demo mua quản lý nhân viên" : "Demo mua thêm 1 chi nhánh",
-                CreatedAt = purchaseAt.AddSeconds(1), CompletedAt = purchaseAt.AddSeconds(1) });
+            db.WalletTransactions.Add(new WalletTransaction
+            {
+                TenantId = tenant.Id,
+                TransactionCode = "DEMO-" + scenario.Key + "-ADDON",
+                Type = "PURCHASE_ADDON",
+                Amount = addon,
+                BalanceBefore = addon,
+                BalanceAfter = 0,
+                PaymentMethod = "WALLET",
+                Status = "SUCCESS",
+                Description = scenario.Plan == "STANDARD" ? "Demo mua quản lý nhân viên" : "Demo mua thêm 1 chi nhánh",
+                CreatedAt = purchaseAt.AddSeconds(1),
+                CompletedAt = purchaseAt.AddSeconds(1)
+            });
     }
 
     private static async Task SeedOperationsAsync(AppDbContext db, string tenantId, List<Branch> branches, DateTime now, CancellationToken ct)
@@ -2736,18 +2733,43 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
             ("Nước suối 500 ml", "Chai", 2500m, 5000m, 100m),
             ("Dầu ăn 1 lít", "Chai", 36000m, 45000m, 4m) })
         {
-            var product = new Product { TenantId = tenantId, CategoryId = category.Id, ProductCode = $"DM-{tag}-SP-{products.Count + 1:00}",
-                Name = name, BaseUnit = unit, CostPrice = cost, SellingPrice = price, MinStock = 10, HasBatches = true };
-            product.Units.Add(new ProductUnit { TenantId = tenantId, ProductId = product.Id, UnitName = unit,
-                ConversionRate = 1, Price = price, IsBaseUnit = true, IsPurchaseUnit = true });
+            var product = new Product
+            {
+                TenantId = tenantId,
+                BranchId = branches[0].Id,
+                CategoryId = category.Id,
+                ProductCode = $"DM-{tag}-SP-{products.Count + 1:00}",
+                Name = name,
+                BaseUnit = unit,
+                CostPrice = cost,
+                MinStock = 10,
+                HasBatches = true
+            };
+            product.Units.Add(new ProductUnit
+            {
+                TenantId = tenantId,
+                ProductId = product.Id,
+                UnitName = unit,
+                ConversionRate = 1,
+                Price = price,
+                IsBaseUnit = true,
+                IsPurchaseUnit = true
+            });
             products.Add(product);
             db.Products.Add(product);
             foreach (var branch in branches)
             {
-                db.BranchProducts.Add(new BranchProduct { TenantId = tenantId, BranchId = branch.Id, ProductId = product.Id });
-                db.BranchStocks.Add(new BranchStock { TenantId = tenantId, BranchId = branch.Id, ProductId = product.Id,
-                    BatchCode = "DEMO-" + product.ProductCode, QuantityOnHand = stock, LandedCostPerUnit = cost,
-                    ManufactureDate = now.AddDays(-15), ExpiryDate = now.AddDays(name.StartsWith("Sữa") ? 5 : 180) });
+                db.BranchStocks.Add(new BranchStock
+                {
+                    TenantId = tenantId,
+                    BranchId = branch.Id,
+                    ProductId = product.Id,
+                    BatchCode = "DEMO-" + product.ProductCode,
+                    QuantityOnHand = stock,
+                    LandedCostPerUnit = cost,
+                    ManufactureDate = now.AddDays(-15),
+                    ExpiryDate = now.AddDays(name.StartsWith("Sữa") ? 5 : 180)
+                });
             }
         }
         var supplier = new Supplier { TenantId = tenantId, Code = "DM-" + tag + "-NCC", Name = "Nhà phân phối Demo Việt", Phone = "0902000000" };
@@ -2769,33 +2791,53 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
                     (products[1], 36m + day * 4m + index * 2m),   // Sữa tươi 1L (32k)
                     (products[3], 140m + day * 15m + index * 10m) // Nước suối 500ml (5k)
                 };
-                var orderTotal = lineSpecs.Sum(x => x.Prod.SellingPrice * x.Qty);
+                var orderTotal = lineSpecs.Sum(x => x.Prod.GetBaseSellingPrice() * x.Qty);
                 var order = new Order
                 {
-                    TenantId = tenantId, BranchId = branch.Id, OrderCode = $"DM-{tag}-HD-{index}-{day}",
-                    OrderDate = soldAt, CreatedAt = soldAt, BusinessDate = DateOnly.FromDateTime(soldAt.AddHours(7)),
-                    TotalAmount = orderTotal, FinalAmount = orderTotal,
-                    Status = "Completed", PaymentStatus = "PAID", PaymentMethod = paymentMethod,
+                    TenantId = tenantId,
+                    BranchId = branch.Id,
+                    OrderCode = $"DM-{tag}-HD-{index}-{day}",
+                    OrderDate = soldAt,
+                    CreatedAt = soldAt,
+                    BusinessDate = DateOnly.FromDateTime(soldAt.AddHours(7)),
+                    TotalAmount = orderTotal,
+                    FinalAmount = orderTotal,
+                    Status = "Completed",
+                    PaymentStatus = "PAID",
+                    PaymentMethod = paymentMethod,
                     CashierName = $"Nhân viên {index}-2"
                 };
                 foreach (var (prod, qty) in lineSpecs)
                 {
+                    var unitPrice = prod.GetBaseSellingPrice();
                     order.Details.Add(new OrderDetail
                     {
-                        ProductId = prod.Id, Qty = qty, UnitPrice = prod.SellingPrice,
-                        ActualPrice = prod.SellingPrice, CostPriceAtSale = prod.CostPrice!.Value, UnitName = prod.BaseUnit,
-                        ProductUnitId = prod.Units.Single().Id, CreatedAt = soldAt
+                        ProductId = prod.Id,
+                        Qty = qty,
+                        UnitPrice = unitPrice,
+                        ActualPrice = unitPrice,
+                        CostPriceAtSale = prod.CostPrice!.Value,
+                        UnitName = prod.BaseUnit,
+                        ProductUnitId = prod.Units.Single().Id,
+                        CreatedAt = soldAt
                     });
                 }
                 db.Orders.Add(order);
             }
-            db.ExpenseVouchers.Add(new ExpenseVoucher {
-                TenantId = tenantId, BranchId = branch.Id,
-                VoucherCode = $"DM-{tag}-CP-{index}", BeneficiaryName = "Dịch vụ Kỹ thuật Điện lạnh Hà Nội",
-                Category = "Bảo trì thiết bị", Amount = 1_500_000m,
-                Status = ExpenseVoucherStatus.PendingApproval, Nature = FinancialNature.OperatingExpense,
-                IsTaxDeductible = true, DueDate = DateOnly.FromDateTime(now.AddHours(7).AddDays(2)),
-                ExpenseDate = now, CreatedAt = now,
+            db.ExpenseVouchers.Add(new ExpenseVoucher
+            {
+                TenantId = tenantId,
+                BranchId = branch.Id,
+                VoucherCode = $"DM-{tag}-CP-{index}",
+                BeneficiaryName = "Dịch vụ Kỹ thuật Điện lạnh Hà Nội",
+                Category = "Bảo trì thiết bị",
+                Amount = 1_500_000m,
+                Status = ExpenseVoucherStatus.PendingApproval,
+                Nature = FinancialNature.OperatingExpense,
+                IsTaxDeductible = true,
+                DueDate = DateOnly.FromDateTime(now.AddHours(7).AddDays(2)),
+                ExpenseDate = now,
+                CreatedAt = now,
                 Note = $"Bảo dưỡng định kỳ tủ mát trưng bày chi nhánh {index}"
             });
         }

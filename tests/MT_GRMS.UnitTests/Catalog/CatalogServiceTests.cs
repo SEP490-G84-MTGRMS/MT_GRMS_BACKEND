@@ -162,19 +162,6 @@ public class CatalogServiceTests
             return Task.CompletedTask;
         }
 
-        public Task<Dictionary<Guid, BranchProduct>> GetBranchProductMapAsync(
-            Guid branchId,
-            IEnumerable<Guid> productIds,
-            CancellationToken cancellationToken = default)
-        {
-            return Task.FromResult(new Dictionary<Guid, BranchProduct>());
-        }
-
-        public Task EnsureBranchProductsForActiveBranchesAsync(Product product, CancellationToken cancellationToken = default)
-        {
-            return Task.CompletedTask;
-        }
-
         public Task<Dictionary<Guid, Product>> GetProductsByIdsAsync(
             IEnumerable<Guid> productIds,
             CancellationToken cancellationToken = default)
@@ -461,7 +448,7 @@ public class CatalogServiceTests
             ProductCode = "SP-BEER",
             Barcode = "999888",
             CostPrice = 18000,
-            SellingPrice = 22000
+            Units = { new ProductUnit(prodId, "Cái", 1m, 22000m, isBaseUnit: true) }
         });
 
         var result = await service.GetByIdAsync(prodId);
@@ -484,7 +471,7 @@ public class CatalogServiceTests
             ProductCode = "SP-BEER",
             Barcode = "999888",
             CostPrice = 18000,
-            SellingPrice = 22000
+            Units = { new ProductUnit(prodId, "Cái", 1m, 22000m, isBaseUnit: true) }
         });
 
         var result = await service.GetByIdAsync(prodId);
@@ -507,8 +494,7 @@ public class CatalogServiceTests
             ProductCode = "SP000001",
             CategoryId = catId,
             BaseUnit = "Gói",
-            CostPrice = 15000m,
-            SellingPrice = 20000m
+            CostPrice = 15000m
         };
         product.Units.Add(new ProductUnit(prodId, "Gói", 1m, 20000m, isBaseUnit: true, isPurchaseUnit: false));
         product.Units.Add(new ProductUnit(prodId, "Thùng", 24m, 450000m, isBaseUnit: false, isPurchaseUnit: true));
@@ -527,6 +513,7 @@ public class CatalogServiceTests
 
         Assert.Equal("Bánh Oreo Vani", response.Name);
         Assert.Equal("Hộp", response.BaseUnit);
+        Assert.Equal(12000m, response.SellingPrice);
         Assert.True(response.IsBaseUnitPurchaseUnit);
         Assert.Equal("Hộp", response.PurchaseUnit);
 
@@ -586,7 +573,7 @@ public class CatalogServiceTests
         Assert.Equal("https://res.cloudinary.com/img1.png", response.ImageUrl);
         Assert.Single(prodRepo.Products);
         Assert.Equal(2, prodRepo.Products[0].ImageUrls.Count);
-        Assert.Equal("https://res.cloudinary.com/img1.png", prodRepo.Products[0].ImageUrl);
+        Assert.Equal("https://res.cloudinary.com/img1.png", prodRepo.Products[0].ImageUrls.FirstOrDefault());
     }
 
     [Fact]
@@ -642,10 +629,10 @@ public class CatalogServiceTests
             Name = "Existing Product",
             ProductCode = "SP-001",
             Barcode = "893000001",
-            SellingPrice = 50000m,
             CostPrice = 30000m,
             CategoryId = catId,
-            BaseUnit = "Gói"
+            BaseUnit = "Gói",
+            Units = { new ProductUnit(prodId, "Gói", 1m, 50000m, isBaseUnit: true) }
         };
         prodRepo.Products.Add(existing);
 

@@ -83,7 +83,6 @@ public class ProductionServiceTests
                 Name = "Bánh mì tươi",
                 BaseUnit = "Ổ",
                 CostPrice = 0m,
-                SellingPrice = 15000m,
                 ProductType = "MANUFACTURED",
                 Status = ProductStatus.Active,
                 Components = new List<ProductComponent>
@@ -152,7 +151,6 @@ public class ProductionServiceTests
             Assert.Equal(10m, cakeStock.QuantityOnHand);
             Assert.Equal(9800m, cakeStock.LandedCostPerUnit);
             Assert.Equal(9800m, cake.CostPrice);
-            Assert.True(await db.BranchProducts.AnyAsync(bp => bp.BranchId == branchId && bp.ProductId == finishedCakeId));
 
             var paged = await service.GetPagedAsync(new ProductionOrderFilter
             {

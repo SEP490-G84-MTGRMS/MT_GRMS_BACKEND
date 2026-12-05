@@ -7,6 +7,7 @@ using Microsoft.EntityFrameworkCore;
 using MT_GRMS.Application.PosShifts;
 using MT_GRMS.Domain.Entities.Finance;
 using MT_GRMS.Domain.Entities.HR;
+using MT_GRMS.Domain.Entities.Sales;
 using MT_GRMS.Domain.Enums;
 using MT_GRMS.Infrastructure.Persistence;
 
@@ -104,17 +105,30 @@ public class ShiftRepository : GenericRepository<ShiftZReport>, IShiftRepository
             .Where(o => o.ShiftId == shiftId && o.Status != "Cancelled" && o.Status != "PendingPayment" && o.PaymentStatus != "PENDING_PAYMENT")
             .ToListAsync(cancellationToken);
 
-        decimal cashSales = orders
-            .Where(o => string.Equals(o.PaymentMethod, "CASH", StringComparison.OrdinalIgnoreCase))
-            .Sum(o => o.Status == "PendingPickup" ? o.DepositAmount : o.FinalAmount);
+        decimal cashSales = 0m;
+        decimal bankRevenue = 0m;
 
-        decimal bankRevenue = orders
-            .Where(o => !string.Equals(o.PaymentMethod, "CASH", StringComparison.OrdinalIgnoreCase))
-            .Sum(o => o.Status == "PendingPickup" ? o.DepositAmount : o.FinalAmount);
+        foreach (var order in orders)
+        {
+            cashSales += OrderPaymentSplitHelper.GetCashAmount(order);
+            bankRevenue += OrderPaymentSplitHelper.GetBankAmount(order);
+        }
 
         int count = orders.Count;
 
         return (cashSales, bankRevenue, count);
+    }
+
+    /// <summary>Lấy danh sách mã hóa đơn thuộc ca này có tiền chuyển thừa VietQR nhưng chưa thối lại khách.</summary>
+    public async Task<IReadOnlyList<string>> GetUnrefundedOverpaymentOrderCodesAsync(
+        Guid shiftId,
+        CancellationToken cancellationToken = default)
+    {
+        return await _context.Orders
+            .AsNoTracking()
+            .Where(o => o.ShiftId == shiftId && o.Status != "Cancelled" && o.OverpaidAmount > 0m && !o.OverpaidRefunded)
+            .Select(o => o.OrderCode)
+            .ToListAsync(cancellationToken);
     }
 
     public async Task<string> GenerateNextShiftCodeAsync(Guid branchId, CancellationToken cancellationToken = default)
@@ -216,15 +230,4 @@ public class ShiftRepository : GenericRepository<ShiftZReport>, IShiftRepository
             .ToListAsync(cancellationToken);
     }
 
-    public async Task<bool> IsBusinessDayClosedAsync(Guid branchId, DateOnly businessDate, CancellationToken cancellationToken = default)
-    {
-        return await _context.BusinessDayClosings
-            .AnyAsync(c =>
-                c.BranchId == branchId &&
-                c.BusinessDate == businessDate &&
-                c.IsActive &&
-                c.Status == BusinessDayClosingStatus.Closed &&
-                !c.IsDeleted,
-                cancellationToken);
-    }
 }

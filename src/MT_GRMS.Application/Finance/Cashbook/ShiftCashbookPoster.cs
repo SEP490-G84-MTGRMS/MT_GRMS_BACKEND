@@ -5,7 +5,7 @@ namespace MT_GRMS.Application.Cashbook;
 
 /// <summary>
 /// Đồng bộ toàn bộ dòng tiền mặt của một ca làm việc vào Sổ quỹ qua Két quầy (Till) và Két sắt (Safe)
-/// khi Chủ cửa hàng xác nhận bàn giao ca (hoặc khi khóa sổ cuối ngày cho ca chưa post).
+/// khi Chủ cửa hàng xác nhận bàn giao ca (hoặc khi chủ buộc đóng ca).
 /// Đảm bảo số dư Két quầy sau kết chuyển khớp đúng tiền để lại ca sau (RetainedFloatAmount)
 /// và mọi khoản chuyển quỹ giữa Két quầy <-> Két sắt cân bằng nội bộ.
 /// </summary>

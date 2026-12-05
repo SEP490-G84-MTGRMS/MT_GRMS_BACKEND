@@ -1,5 +1,6 @@
 using System.Text.RegularExpressions;
 using MT_GRMS.Application.Catalog.Dtos;
+using MT_GRMS.Application.Catalog.Validators;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Application.Common.Interfaces;
 using MT_GRMS.Domain.Entities.Catalog;
@@ -11,6 +12,7 @@ namespace MT_GRMS.Application.Catalog;
 public class CatalogService : ICatalogService
 {
     private static readonly Regex ProductCodeRegex = new(@"^[A-Z0-9_-]{1,50}$", RegexOptions.Compiled);
+    private static readonly ProductCreateRequestValidator CreateValidator = new();
     private const decimal MaxAllowedPrice = 1_000_000_000m;
     private readonly IProductRepository _productRepository;
     private readonly ICategoryRepository _categoryRepository;
@@ -35,10 +37,9 @@ public class CatalogService : ICatalogService
     private static ProductResponse MapToResponse(
         Product p,
         bool canViewCostPrice = true,
-        bool hasOrders = false,
-        BranchProduct? branchOverride = null)
+        bool hasOrders = false)
     {
-        var imageUrls = p.ImageUrls != null && p.ImageUrls.Any() ? p.ImageUrls : new List<string>();
+        var imageUrls = p.ImageUrls is { Count: > 0 } ? p.ImageUrls : new List<string>();
         var avatar = imageUrls.FirstOrDefault();
 
         var activeUnits = p.Units?.Where(u => !u.IsDeleted).ToList() ?? new List<ProductUnit>();
@@ -49,8 +50,8 @@ public class CatalogService : ICatalogService
             : (baseUnitEntity?.IsPurchaseUnit ?? !activeUnits.Any(u => !u.IsBaseUnit && u.IsPurchaseUnit));
         var purchaseUnitName = purchaseUnitEntity?.UnitName ?? p.BaseUnit;
 
-        var effectiveSellingPrice = branchOverride?.SellingPriceOverride ?? p.SellingPrice;
-        var effectiveStatus = !string.IsNullOrWhiteSpace(branchOverride?.Status) ? branchOverride!.Status : p.Status.ToString();
+        var effectiveSellingPrice = p.GetBaseSellingPrice();
+        var effectiveStatus = p.Status.ToString();
 
         var unitPrices = new List<ProductUnitResponse>
         {
@@ -102,7 +103,7 @@ public class CatalogService : ICatalogService
                 c.ComponentProduct?.BaseUnit ?? "Cái",
                 c.Quantity,
                 c.ComponentProduct?.CostPrice ?? 0m,
-                c.ComponentProduct?.SellingPrice ?? 0m))
+                c.ComponentProduct?.GetBaseSellingPrice() ?? 0m))
             .ToList();
 
         return new ProductResponse(
@@ -137,27 +138,120 @@ public class CatalogService : ICatalogService
             p.SellRawByWeight,
             p.NearExpiryThresholdDays,
             p.IsRawMaterial,
-            comboComponents
+            comboComponents,
+            p.BranchId
+        );
+    }
+
+    private static StaffProductResponse MapToStaffResponse(Product p)
+    {
+        var imageUrls = p.ImageUrls is { Count: > 0 } ? p.ImageUrls : new List<string>();
+        var avatar = imageUrls.FirstOrDefault();
+
+        var activeUnits = p.Units?.Where(u => !u.IsDeleted).ToList() ?? new List<ProductUnit>();
+        var purchaseUnitEntity = activeUnits.FirstOrDefault(u => u.IsPurchaseUnit);
+        var baseUnitEntity = activeUnits.FirstOrDefault(u => u.IsBaseUnit);
+        var isBaseUnitPurchaseUnit = purchaseUnitEntity != null
+            ? purchaseUnitEntity.IsBaseUnit
+            : (baseUnitEntity?.IsPurchaseUnit ?? !activeUnits.Any(u => !u.IsBaseUnit && u.IsPurchaseUnit));
+        var purchaseUnitName = purchaseUnitEntity?.UnitName ?? p.BaseUnit;
+
+        var effectiveSellingPrice = p.GetBaseSellingPrice();
+
+        var unitPrices = new List<ProductUnitResponse>
+        {
+            new()
+            {
+                Id = baseUnitEntity?.Id ?? Guid.Empty,
+                ProductId = p.Id,
+                UnitName = p.BaseUnit,
+                ConversionRate = 1.00m,
+                Price = effectiveSellingPrice,
+                Barcode = p.Barcode,
+                IsBaseUnit = true,
+                IsPurchaseUnit = isBaseUnitPurchaseUnit,
+                CreatedAt = p.CreatedAt,
+                UpdatedAt = p.UpdatedAt
+            }
+        };
+
+        if (activeUnits.Count > 0)
+        {
+            unitPrices.AddRange(activeUnits
+                .Where(u => !u.IsBaseUnit)
+                .OrderBy(u => u.ConversionRate)
+                .ThenBy(u => u.UnitName)
+                .Select(u => new ProductUnitResponse
+                {
+                    Id = u.Id,
+                    ProductId = u.ProductId,
+                    UnitName = u.UnitName,
+                    ConversionRate = u.ConversionRate,
+                    Price = u.Price,
+                    Barcode = u.Barcode,
+                    IsBaseUnit = false,
+                    IsPurchaseUnit = u.IsPurchaseUnit,
+                    CreatedAt = u.CreatedAt,
+                    UpdatedAt = u.UpdatedAt
+                }));
+        }
+
+        return new StaffProductResponse(
+            p.Id,
+            p.ProductCode,
+            p.Barcode,
+            p.Name,
+            p.CategoryId,
+            p.Category?.Name ?? "Chưa phân loại",
+            p.BaseUnit,
+            effectiveSellingPrice,
+            p.MinStock,
+            p.MaxStock,
+            p.VatRate,
+            p.ProductType,
+            p.Status.ToString(),
+            avatar,
+            p.Description,
+            p.HasBatches,
+            p.IsFavorite,
+            p.CreatedAt,
+            p.UpdatedAt,
+            imageUrls,
+            p.TaxCategory ?? "STANDARD_1PCT",
+            p.EligibleForVatReduction,
+            isBaseUnitPurchaseUnit,
+            purchaseUnitName,
+            unitPrices,
+            p.SellRawByWeight,
+            p.NearExpiryThresholdDays,
+            p.IsRawMaterial,
+            p.BranchId
         );
     }
 
     public async Task<PagedResult<ProductResponse>> GetProductsPagedAsync(ProductQueryFilter filter, CancellationToken cancellationToken = default)
     {
         var (items, totalCount) = await _productRepository.GetPagedListAsync(filter, cancellationToken);
-        var canSeeCost = CanViewCostPrice();
         var itemIds = items.Select(x => x.Id).ToList();
         var productIdsWithOrders = await _productRepository.GetProductIdsWithOrdersAsync(itemIds, cancellationToken) ?? new HashSet<Guid>();
-        var branchProductMap = filter.BranchId.HasValue && filter.BranchId.Value != Guid.Empty
-            ? (await _productRepository.GetBranchProductMapAsync(filter.BranchId.Value, itemIds, cancellationToken)) ?? new Dictionary<Guid, BranchProduct>()
-            : new Dictionary<Guid, BranchProduct>();
 
-        var dtos = items.Select(p =>
-        {
-            branchProductMap.TryGetValue(p.Id, out var branchOverride);
-            return MapToResponse(p, canSeeCost, productIdsWithOrders.Contains(p.Id), branchOverride);
-        }).ToList();
+        var dtos = items.Select(p => MapToResponse(p, canViewCostPrice: true, productIdsWithOrders.Contains(p.Id))).ToList();
 
         return new PagedResult<ProductResponse>
+        {
+            Items = dtos,
+            Page = Math.Max(1, filter.PageIndex),
+            PageSize = Math.Clamp(filter.PageSize, 1, 100),
+            TotalItems = totalCount
+        };
+    }
+
+    public async Task<PagedResult<StaffProductResponse>> GetStaffProductsPagedAsync(ProductQueryFilter filter, CancellationToken cancellationToken = default)
+    {
+        var (items, totalCount) = await _productRepository.GetPagedListAsync(filter, cancellationToken);
+        var dtos = items.Select(MapToStaffResponse).ToList();
+
+        return new PagedResult<StaffProductResponse>
         {
             Items = dtos,
             Page = Math.Max(1, filter.PageIndex),
@@ -177,137 +271,32 @@ public class CatalogService : ICatalogService
 
     public async Task<ProductResponse> CreateProductAsync(ProductCreateRequest request, CancellationToken cancellationToken = default)
     {
-        if (string.IsNullOrWhiteSpace(request.Name))
-        {
-            throw new ArgumentException("Tên sản phẩm không được để trống.");
-        }
+        // 1. Validate dữ liệu đầu vào qua FluentValidation (ProductCreateRequestValidator)
+        var validation = CreateValidator.Validate(request);
+        if (!validation.IsValid)
+            throw new ArgumentException(validation.Errors[0].ErrorMessage);
 
         var trimmedName = request.Name.Trim();
-        if (trimmedName.Length > 200)
-        {
-            throw new ArgumentException("Tên sản phẩm không được vượt quá 200 ký tự.");
-        }
-
-        if (string.IsNullOrWhiteSpace(request.BaseUnit))
-        {
-            throw new ArgumentException("Tên đơn vị cơ bản không được để trống.");
-        }
-
         var trimmedBaseUnit = request.BaseUnit.Trim();
-        if (trimmedBaseUnit.Length > 30)
-        {
-            throw new ArgumentException("Tên đơn vị cơ bản không được vượt quá 30 ký tự.");
-        }
-
-        if (request.IsRawMaterial)
-        {
-            if (request.SellingPrice < 0 || request.SellingPrice > MaxAllowedPrice)
-            {
-                throw new ArgumentException("Giá bán không được nhỏ hơn 0 hoặc vượt quá 1.000.000.000 đ.");
-            }
-        }
-        else if (request.SellingPrice <= 0 || request.SellingPrice > MaxAllowedPrice)
-        {
-            throw new ArgumentException("Giá bán phải lớn hơn 0 và không vượt quá 1.000.000.000 đ.");
-        }
-
-        if (request.VatRate < 0 || request.VatRate > 100)
-        {
-            throw new ArgumentException("Thuế suất VAT phải nằm trong khoảng 0% đến 100%.");
-        }
-
-        if (request.NearExpiryThresholdDays.HasValue && (request.NearExpiryThresholdDays.Value < 1 || request.NearExpiryThresholdDays.Value > 3650))
-        {
-            throw new ArgumentException("Số ngày cảnh báo cận hạn phải nằm trong khoảng từ 1 đến 3650 ngày.");
-        }
-
-        if (!string.IsNullOrWhiteSpace(request.Status) && !Enum.TryParse<ProductStatus>(request.Status.Trim(), true, out _))
-        {
-            throw new ArgumentException("Trạng thái sản phẩm không hợp lệ (chỉ chấp nhận Active, Inactive, Discontinued).");
-        }
-
-        if (request.CostPrice.HasValue && (request.CostPrice.Value < 0 || request.CostPrice.Value > MaxAllowedPrice))
-        {
-            throw new ArgumentException("Giá vốn không được nhỏ hơn 0 hoặc vượt quá 1.000.000.000 đ.");
-        }
-
-        if (request.MinStock < 0 || request.MaxStock < request.MinStock)
-        {
-            throw new ArgumentException("Định mức tồn kho không hợp lệ (Tồn tối đa phải lớn hơn hoặc bằng tồn tối thiểu).");
-        }
-
         var trimmedDescription = string.IsNullOrWhiteSpace(request.Description) ? null : request.Description.Trim();
-        if (trimmedDescription != null && trimmedDescription.Length > 1000)
-        {
-            throw new ArgumentException("Mô tả sản phẩm không được vượt quá 1000 ký tự.");
-        }
-
         var trimmedInternalNote = string.IsNullOrWhiteSpace(request.InternalNote) ? null : request.InternalNote.Trim();
-        if (trimmedInternalNote != null && trimmedInternalNote.Length > 500)
-        {
-            throw new ArgumentException("Ghi chú nội bộ không được vượt quá 500 ký tự.");
-        }
+        var productStatus = !string.IsNullOrWhiteSpace(request.Status) && Enum.TryParse<ProductStatus>(request.Status.Trim(), true, out var parsedStatus)
+            ? parsedStatus
+            : ProductStatus.Active;
 
-        if (request.CategoryId == Guid.Empty)
-        {
-            throw new ArgumentException("Vui lòng chọn nhóm hàng hợp lệ.");
-        }
-
+        // 2. Kiểm tra nhóm hàng tồn tại
         var category = await _categoryRepository.GetByIdAsync(request.CategoryId, cancellationToken);
         if (category == null)
-        {
             throw new BusinessException("CATEGORY_NOT_FOUND", "Nhóm hàng không tồn tại trong hệ thống.");
-        }
 
-        string code;
-        if (string.IsNullOrWhiteSpace(request.ProductCode))
-        {
-            var maxCode = await _productRepository.GetMaxSequentialCodeAsync("SP", 8, cancellationToken);
-            var nextNumber = 1;
-            if (!string.IsNullOrWhiteSpace(maxCode) && maxCode.Length == 8 && int.TryParse(maxCode[2..], out var currentMax))
-            {
-                nextNumber = currentMax + 1;
-            }
+        // 3. Tự sinh hoặc kiểm tra trùng Mã hàng (SKU) và Mã vạch (Barcode)
+        var code = await ResolveProductCodeAsync(request.ProductCode, cancellationToken);
+        var barcode = await ValidateAndNormalizeBarcodeAsync(request.Barcode, cancellationToken);
 
-            code = $"SP{nextNumber:D6}";
-            while (await _productRepository.ExistsByCodeAsync(code, null, cancellationToken))
-            {
-                nextNumber++;
-                code = $"SP{nextNumber:D6}";
-            }
-        }
-        else
-        {
-            code = request.ProductCode.Trim().ToUpper();
-            if (code.Length > 50 || !ProductCodeRegex.IsMatch(code))
-            {
-                throw new ArgumentException("Mã hàng không được vượt quá 50 ký tự và chỉ gồm chữ cái không dấu, số, gạch ngang/dưới.");
-            }
-            if (await _productRepository.ExistsByCodeAsync(code, null, cancellationToken))
-            {
-                throw new BusinessException("PRODUCT_CODE_EXISTS", $"Mã sản phẩm '{code}' đã tồn tại trong hệ thống.");
-            }
-        }
-
-        string? barcode = string.IsNullOrWhiteSpace(request.Barcode) ? null : request.Barcode.Trim();
-        if (!string.IsNullOrWhiteSpace(barcode))
-        {
-            if (barcode.Length > 50 || barcode.Any(char.IsWhiteSpace))
-            {
-                throw new ArgumentException("Mã vạch không hợp lệ (tối đa 50 ký tự, không chứa khoảng trắng).");
-            }
-            if (await _productRepository.ExistsByBarcodeAsync(barcode, null, cancellationToken))
-            {
-                throw new BusinessException("PRODUCT_BARCODE_EXISTS", $"Mã vạch '{barcode}' đã được sử dụng bởi sản phẩm khác.");
-            }
-        }
-
+        // 4. Chuẩn hóa & upload danh sách ảnh sản phẩm lên Cloudinary (nếu là data URL)
         var imageUrls = BuildOrderedImageList(request.ImageUrl, request.ImageUrls);
-
         if (imageUrls.Any(u => !CloudinaryDataUrlHelper.IsDataImageUrl(u) && u.Length > 500))
-        {
             throw new ArgumentException("Đường dẫn ảnh hàng hóa không được vượt quá 500 ký tự.");
-        }
 
         imageUrls = await CloudinaryDataUrlHelper.ResolveImageUrlsAsync(
             _cloudinaryService,
@@ -316,10 +305,7 @@ public class CatalogService : ICatalogService
             $"product-{code}",
             cancellationToken);
 
-        var productStatus = !string.IsNullOrWhiteSpace(request.Status) && Enum.TryParse<ProductStatus>(request.Status, true, out var parsedStatus)
-            ? parsedStatus
-            : ProductStatus.Active;
-
+        // 5. Xác định loại hàng (STANDARD / MANUFACTURED) và tính định mức nguyên liệu (BOM) nếu có
         var hasComponents = request.ComboComponents != null && request.ComboComponents.Count > 0;
         var resolvedProductType = !string.IsNullOrWhiteSpace(request.ProductType)
             ? request.ProductType.Trim().ToUpperInvariant()
@@ -330,10 +316,12 @@ public class CatalogService : ICatalogService
             request.ComboComponents,
             cancellationToken);
 
+        // 6. Khởi tạo entity Product, gắn thành phần BOM và các đơn vị tính (cơ bản + quy đổi)
         var product = new Product
         {
             Id = Guid.NewGuid(),
             TenantId = _tenantContext.CurrentTenantId,
+            BranchId = request.BranchId ?? _tenantContext.CurrentBranchId ?? Guid.Empty,
             Name = trimmedName,
             CategoryId = request.CategoryId,
             Category = category,
@@ -343,7 +331,6 @@ public class CatalogService : ICatalogService
             CostPrice = hasComponents && (!request.CostPrice.HasValue || request.CostPrice.Value <= 0)
                 ? computedBomCost
                 : request.CostPrice,
-            SellingPrice = request.SellingPrice,
             MinStock = request.MinStock,
             MaxStock = request.MaxStock,
             VatRate = request.VatRate,
@@ -357,7 +344,6 @@ public class CatalogService : ICatalogService
             IsRawMaterial = request.IsRawMaterial,
             SellRawByWeight = request.SellRawByWeight,
             IsFavorite = request.IsFavorite,
-            IsActive = true,
             TaxCategory = string.IsNullOrWhiteSpace(request.TaxCategory) ? "STANDARD_1PCT" : request.TaxCategory.Trim().ToUpperInvariant(),
             EligibleForVatReduction = request.EligibleForVatReduction
         };
@@ -368,24 +354,132 @@ public class CatalogService : ICatalogService
             product.Components.Add(comp);
         }
 
-        product.Units.Add(new ProductUnit(
-            product.Id,
-            product.BaseUnit,
-            1.00m,
-            product.SellingPrice,
-            null,
-            isBaseUnit: true,
-            isPurchaseUnit: request.IsBaseUnitPurchaseUnit)
-        {
-            TenantId = _tenantContext.CurrentTenantId
-        });
+        await AttachProductUnitsAsync(product, request, cancellationToken);
 
+        // 7. Lưu vào DB, nạp lại đầy đủ navigation (Category, Units, Components) và trả DTO
         await _productRepository.AddAsync(product, cancellationToken);
-        await _productRepository.EnsureBranchProductsForActiveBranchesAsync(product, cancellationToken);
         await _unitOfWork.SaveChangesAsync(cancellationToken);
 
         var reloaded = await _productRepository.GetByIdWithCategoryAsync(product.Id, cancellationToken);
         return MapToResponse(reloaded ?? product, CanViewCostPrice());
+    }
+
+    private async Task<string> ResolveProductCodeAsync(string? requestedCode, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(requestedCode))
+        {
+            var maxCode = await _productRepository.GetMaxSequentialCodeAsync("SP", 8, cancellationToken);
+            var nextNumber = 1;
+            if (!string.IsNullOrWhiteSpace(maxCode) && maxCode.Length == 8 && int.TryParse(maxCode[2..], out var currentMax))
+                nextNumber = currentMax + 1;
+
+            var code = $"SP{nextNumber:D6}";
+            while (await _productRepository.ExistsByCodeAsync(code, null, cancellationToken))
+            {
+                nextNumber++;
+                code = $"SP{nextNumber:D6}";
+            }
+            return code;
+        }
+
+        var normalized = requestedCode.Trim().ToUpper();
+        if (normalized.Length > 50 || !ProductCodeRegex.IsMatch(normalized))
+            throw new ArgumentException("Mã hàng không được vượt quá 50 ký tự và chỉ gồm chữ cái không dấu, số, gạch ngang/dưới.");
+
+        if (await _productRepository.ExistsByCodeAsync(normalized, null, cancellationToken))
+            throw new BusinessException("PRODUCT_CODE_EXISTS", $"Mã sản phẩm '{normalized}' đã tồn tại trong hệ thống.");
+
+        return normalized;
+    }
+
+    private async Task<string?> ValidateAndNormalizeBarcodeAsync(string? requestedBarcode, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(requestedBarcode))
+            return null;
+
+        var barcode = requestedBarcode.Trim();
+        if (barcode.Length > 50 || barcode.Any(char.IsWhiteSpace))
+            throw new ArgumentException("Mã vạch không hợp lệ (tối đa 50 ký tự, không chứa khoảng trắng).");
+
+        if (await _productRepository.ExistsByBarcodeAsync(barcode, null, cancellationToken))
+            throw new BusinessException("PRODUCT_BARCODE_EXISTS", $"Mã vạch '{barcode}' đã được sử dụng bởi sản phẩm khác.");
+
+        return barcode;
+    }
+
+    private async Task AttachProductUnitsAsync(Product product, ProductCreateRequest request, CancellationToken cancellationToken)
+    {
+        var conversionUnits = (request.Units ?? [])
+            .Where(u => !string.IsNullOrWhiteSpace(u.UnitName))
+            .ToList();
+        var baseIsPurchaseUnit = !conversionUnits.Any(u => u.IsPurchaseUnit) && request.IsBaseUnitPurchaseUnit;
+
+        product.Units.Add(new ProductUnit(
+            product.Id,
+            product.BaseUnit,
+            1.00m,
+            request.SellingPrice,
+            null,
+            isBaseUnit: true,
+            isPurchaseUnit: baseIsPurchaseUnit)
+        {
+            TenantId = _tenantContext.CurrentTenantId
+        });
+
+        if (conversionUnits.Count == 0)
+            return;
+
+        var seenUnitNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { product.BaseUnit };
+        var seenBarcodes = new HashSet<string>(StringComparer.Ordinal);
+        if (!string.IsNullOrWhiteSpace(product.Barcode))
+            seenBarcodes.Add(product.Barcode);
+
+        var assignedPurchaseUnit = baseIsPurchaseUnit;
+        foreach (var u in conversionUnits)
+        {
+            var uName = u.UnitName.Trim();
+            if (uName.Length > 30)
+                throw new ArgumentException($"Tên đơn vị tính '{uName}' không được vượt quá 30 ký tự.");
+
+            var lowerName = uName.ToLowerInvariant();
+            if (lowerName is "khay" or "tray" or "hộp khay" or "hop khay")
+                throw new ArgumentException("Không sử dụng đơn vị quy đổi \"Khay/Tray\".");
+
+            if (!seenUnitNames.Add(uName))
+                throw new ArgumentException($"Đơn vị tính '{uName}' bị trùng lặp.");
+
+            if (u.ConversionRate <= 0 || u.ConversionRate > 100_000m)
+                throw new ArgumentException($"Tỷ lệ quy đổi của '{uName}' phải lớn hơn 0 và không vượt quá 100.000.");
+
+            if (u.Price <= 0 || u.Price > MaxAllowedPrice)
+                throw new ArgumentException($"Giá bán của đơn vị '{uName}' phải lớn hơn 0 và không vượt quá 1.000.000.000 đ.");
+
+            var uBarcode = string.IsNullOrWhiteSpace(u.Barcode) ? null : u.Barcode.Trim();
+            if (!string.IsNullOrWhiteSpace(uBarcode))
+            {
+                if (uBarcode.Length > 50 || uBarcode.Any(char.IsWhiteSpace))
+                    throw new ArgumentException($"Mã vạch đơn vị '{uName}' không hợp lệ (tối đa 50 ký tự, không chứa khoảng trắng).");
+
+                if (!seenBarcodes.Add(uBarcode) || await _productRepository.ExistsByBarcodeAsync(uBarcode, null, cancellationToken))
+                    throw new BusinessException("PRODUCT_BARCODE_EXISTS", $"Mã vạch '{uBarcode}' đã tồn tại trong hệ thống.");
+            }
+
+            var isPurchase = !assignedPurchaseUnit && u.IsPurchaseUnit;
+            if (isPurchase)
+                assignedPurchaseUnit = true;
+
+            product.Units.Add(new ProductUnit(
+                product.Id,
+                uName,
+                u.ConversionRate,
+                u.Price,
+                uBarcode,
+                isBaseUnit: false,
+                isPurchaseUnit: isPurchase)
+            {
+                TenantId = _tenantContext.CurrentTenantId
+            });
+        }
     }
 
     public async Task<ProductResponse> UpdateProductAsync(Guid id, ProductUpdateRequest request, CancellationToken cancellationToken = default)
@@ -507,7 +601,6 @@ public class CatalogService : ICatalogService
         }
 
         product.CostPrice = request.CostPrice;
-        product.SellingPrice = request.SellingPrice;
         product.MinStock = nextMinStock;
         product.MaxStock = nextMaxStock;
         product.VatRate = request.VatRate;
@@ -545,13 +638,13 @@ public class CatalogService : ICatalogService
             }
         }
 
-        if (product.Units != null && product.Units.Any())
+        if (product.Units != null)
         {
             var baseUnitEntity = product.Units.FirstOrDefault(u => !u.IsDeleted && u.IsBaseUnit);
             if (baseUnitEntity != null)
             {
                 baseUnitEntity.UnitName = product.BaseUnit;
-                baseUnitEntity.Price = product.SellingPrice;
+                baseUnitEntity.Price = request.SellingPrice;
                 baseUnitEntity.ConversionRate = 1.00m;
                 if (request.IsBaseUnitPurchaseUnit.HasValue)
                 {
@@ -565,20 +658,21 @@ public class CatalogService : ICatalogService
                     }
                 }
             }
-            else if (request.IsBaseUnitPurchaseUnit.HasValue)
+            else
             {
+                var isPurchase = request.IsBaseUnitPurchaseUnit ?? !product.Units.Any(u => !u.IsDeleted && u.IsPurchaseUnit);
                 product.Units.Add(new ProductUnit(
                     product.Id,
                     product.BaseUnit,
                     1.00m,
-                    product.SellingPrice,
+                    request.SellingPrice,
                     null,
                     isBaseUnit: true,
-                    isPurchaseUnit: request.IsBaseUnitPurchaseUnit.Value)
+                    isPurchaseUnit: isPurchase)
                 {
                     TenantId = _tenantContext.CurrentTenantId
                 });
-                if (request.IsBaseUnitPurchaseUnit.Value)
+                if (isPurchase)
                 {
                     foreach (var otherUnit in product.Units.Where(u => !u.IsDeleted && !u.IsBaseUnit && u.IsPurchaseUnit))
                     {
@@ -586,20 +680,96 @@ public class CatalogService : ICatalogService
                     }
                 }
             }
-        }
-        else if (request.IsBaseUnitPurchaseUnit.HasValue && product.Units != null)
-        {
-            product.Units.Add(new ProductUnit(
-                product.Id,
-                product.BaseUnit,
-                1.00m,
-                product.SellingPrice,
-                null,
-                isBaseUnit: true,
-                isPurchaseUnit: request.IsBaseUnitPurchaseUnit.Value)
+
+            // Đồng bộ danh sách đơn vị quy đổi trong 1 transaction khi request.Units được truyền lên
+            if (request.Units != null)
             {
-                TenantId = _tenantContext.CurrentTenantId
-            });
+                var requestedUnits = request.Units
+                    .Where(u => !string.IsNullOrWhiteSpace(u.UnitName))
+                    .ToList();
+
+                var keepIds = requestedUnits
+                    .Where(u => u.Id.HasValue && u.Id.Value != Guid.Empty)
+                    .Select(u => u.Id!.Value)
+                    .ToHashSet();
+
+                // 1. Soft-delete các đơn vị quy đổi không còn trong danh sách
+                foreach (var existing in product.Units.Where(u => !u.IsDeleted && !u.IsBaseUnit && !keepIds.Contains(u.Id)))
+                {
+                    existing.IsDeleted = true;
+                    existing.UpdatedAt = DateTime.UtcNow;
+                }
+
+                // 2. Validate & cập nhật hoặc thêm mới từng đơn vị quy đổi
+                var seenUnitNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { product.BaseUnit };
+                var seenBarcodes = new HashSet<string>(StringComparer.Ordinal);
+                if (!string.IsNullOrWhiteSpace(product.Barcode))
+                {
+                    seenBarcodes.Add(product.Barcode);
+                }
+
+                foreach (var u in requestedUnits)
+                {
+                    var uName = u.UnitName.Trim();
+                    if (uName.Length > 30)
+                    {
+                        throw new ArgumentException($"Tên đơn vị tính '{uName}' không được vượt quá 30 ký tự.");
+                    }
+                    if (!seenUnitNames.Add(uName))
+                    {
+                        throw new ArgumentException($"Đơn vị tính '{uName}' bị trùng lặp.");
+                    }
+                    if (u.ConversionRate <= 0 || u.ConversionRate > 100_000m)
+                    {
+                        throw new ArgumentException($"Tỷ lệ quy đổi của '{uName}' phải lớn hơn 0 và không vượt quá 100.000.");
+                    }
+                    if (u.Price <= 0 || u.Price > MaxAllowedPrice)
+                    {
+                        throw new ArgumentException($"Giá bán của đơn vị '{uName}' phải lớn hơn 0 và không vượt quá 1.000.000.000 đ.");
+                    }
+
+                    var uBarcode = string.IsNullOrWhiteSpace(u.Barcode) ? null : u.Barcode.Trim();
+                    if (!string.IsNullOrWhiteSpace(uBarcode))
+                    {
+                        if (uBarcode.Length > 50 || uBarcode.Any(char.IsWhiteSpace))
+                        {
+                            throw new ArgumentException($"Mã vạch đơn vị '{uName}' không hợp lệ.");
+                        }
+                        if (!seenBarcodes.Add(uBarcode) || await _productRepository.ExistsByBarcodeAsync(uBarcode, product.Id, cancellationToken))
+                        {
+                            throw new BusinessException("PRODUCT_BARCODE_EXISTS", $"Mã vạch '{uBarcode}' đã tồn tại trong hệ thống.");
+                        }
+                    }
+
+                    var existingUnit = u.Id.HasValue
+                        ? product.Units.FirstOrDefault(x => !x.IsDeleted && !x.IsBaseUnit && x.Id == u.Id.Value)
+                        : null;
+
+                    if (existingUnit != null)
+                    {
+                        existingUnit.UnitName = uName;
+                        existingUnit.ConversionRate = u.ConversionRate;
+                        existingUnit.Price = u.Price;
+                        existingUnit.Barcode = uBarcode;
+                        existingUnit.IsPurchaseUnit = u.IsPurchaseUnit;
+                        existingUnit.UpdatedAt = DateTime.UtcNow;
+                    }
+                    else
+                    {
+                        product.Units.Add(new ProductUnit(
+                            product.Id,
+                            uName,
+                            u.ConversionRate,
+                            u.Price,
+                            uBarcode,
+                            isBaseUnit: false,
+                            isPurchaseUnit: u.IsPurchaseUnit)
+                        {
+                            TenantId = _tenantContext.CurrentTenantId
+                        });
+                    }
+                }
+            }
         }
 
         if (request.ImageUrls != null)
@@ -694,6 +864,71 @@ public class CatalogService : ICatalogService
 
         await _productRepository.DeleteWithUnitsAsync(product, cancellationToken);
         await _unitOfWork.SaveChangesAsync(cancellationToken);
+    }
+
+    public async Task<int> BulkUpdateStatusAsync(IReadOnlyList<Guid> productIds, string status, CancellationToken cancellationToken = default)
+    {
+        if (productIds == null || productIds.Count == 0)
+        {
+            return 0;
+        }
+
+        var normalizedStatus = string.Equals(status?.Trim(), "Discontinued", StringComparison.OrdinalIgnoreCase)
+            ? nameof(ProductStatus.Inactive)
+            : status?.Trim();
+
+        if (!Enum.TryParse<ProductStatus>(normalizedStatus, true, out var targetStatus))
+        {
+            throw new ArgumentException("Trạng thái sản phẩm không hợp lệ (chỉ chấp nhận Active, Inactive, Discontinued).");
+        }
+
+        var distinctIds = productIds.Distinct().ToList();
+        var updatedCount = 0;
+
+        foreach (var id in distinctIds)
+        {
+            var product = await _productRepository.GetByIdAsync(id, cancellationToken);
+            if (product == null) continue;
+            product.Status = targetStatus;
+            product.UpdatedAt = DateTime.UtcNow;
+            _productRepository.Update(product);
+            updatedCount++;
+        }
+
+        if (updatedCount > 0)
+        {
+            await _unitOfWork.SaveChangesAsync(cancellationToken);
+        }
+
+        return updatedCount;
+    }
+
+    public async Task<int> BulkDeleteProductsAsync(IReadOnlyList<Guid> productIds, CancellationToken cancellationToken = default)
+    {
+        if (productIds == null || productIds.Count == 0)
+        {
+            return 0;
+        }
+
+        var distinctIds = productIds.Distinct().ToList();
+        var idsWithOrders = await _productRepository.GetProductIdsWithOrdersAsync(distinctIds, cancellationToken);
+        var deletedCount = 0;
+
+        foreach (var id in distinctIds)
+        {
+            if (idsWithOrders.Contains(id)) continue;
+            var product = await _productRepository.GetByIdAsync(id, cancellationToken);
+            if (product == null) continue;
+            await _productRepository.DeleteWithUnitsAsync(product, cancellationToken);
+            deletedCount++;
+        }
+
+        if (deletedCount > 0)
+        {
+            await _unitOfWork.SaveChangesAsync(cancellationToken);
+        }
+
+        return deletedCount;
     }
 
     public async Task<ProductResponse?> GetByBarcodeAsync(string barcode, CancellationToken cancellationToken = default)

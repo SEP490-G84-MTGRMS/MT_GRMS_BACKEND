@@ -133,10 +133,19 @@ public class OrderAndInventoryBranchCoverageTests
             ProductCode = "SP-001",
             Name = "Nuoc Ngot Lon",
             BaseUnit = "Lon",
-            SellingPrice = 10000m,
+            BranchId = branchId,
             CostPrice = 7000m,
             Units = new List<ProductUnit>
             {
+                new ProductUnit
+                {
+                    ProductId = prodId,
+                    UnitName = "Lon",
+                    ConversionRate = 1m,
+                    Price = 12000m,
+                    IsBaseUnit = true,
+                    IsDeleted = false
+                },
                 new ProductUnit
                 {
                     Id = unitId,
@@ -160,17 +169,6 @@ public class OrderAndInventoryBranchCoverageTests
             QuantityReserved = 0m
         };
         orderRepo.BranchStocks.Add(stock);
-
-        var bp = new BranchProduct
-        {
-            Id = Guid.NewGuid(),
-            TenantId = tenantContext.CurrentTenantId,
-            BranchId = branchId,
-            ProductId = prodId,
-            Status = "Active",
-            SellingPriceOverride = 12000m
-        };
-        orderRepo.BranchProducts.Add(bp);
 
         var orderService = new OrderService(
             orderRepo, uow, printMock.Object,
@@ -214,13 +212,10 @@ public class OrderAndInventoryBranchCoverageTests
             CurrentBankFinanceAccountId = bankAccountId
         });
 
-        var p1 = new Product { Id = Guid.NewGuid(), TenantId = tenantContext.CurrentTenantId, Name = "P1", BaseUnit = "Cai", SellingPrice = 50000m };
-        var p2 = new Product { Id = Guid.NewGuid(), TenantId = tenantContext.CurrentTenantId, Name = "P2", BaseUnit = "Cai", SellingPrice = 50000m };
+        var p1 = new Product { Id = Guid.NewGuid(), TenantId = tenantContext.CurrentTenantId, Name = "P1", BaseUnit = "Cai", Units = { new ProductUnit { UnitName = "Cái", ConversionRate = 1m, Price = 50000m , IsBaseUnit = true } }};
+        var p2 = new Product { Id = Guid.NewGuid(), TenantId = tenantContext.CurrentTenantId, Name = "P2", BaseUnit = "Cai", Units = { new ProductUnit { UnitName = "Cái", ConversionRate = 1m, Price = 50000m , IsBaseUnit = true } }};
         orderRepo.Products.Add(p1);
         orderRepo.Products.Add(p2);
-
-        orderRepo.BranchProducts.Add(new BranchProduct { Id = Guid.NewGuid(), TenantId = tenantContext.CurrentTenantId, BranchId = branchId, ProductId = p1.Id, Status = "Active" });
-        orderRepo.BranchProducts.Add(new BranchProduct { Id = Guid.NewGuid(), TenantId = tenantContext.CurrentTenantId, BranchId = branchId, ProductId = p2.Id, Status = "Active" });
 
         orderRepo.BranchStocks.Add(new BranchStock { Id = Guid.NewGuid(), TenantId = tenantContext.CurrentTenantId, BranchId = branchId, ProductId = p1.Id, QuantityOnHand = 10m });
         orderRepo.BranchStocks.Add(new BranchStock { Id = Guid.NewGuid(), TenantId = tenantContext.CurrentTenantId, BranchId = branchId, ProductId = p2.Id, QuantityOnHand = 10m });
@@ -249,81 +244,6 @@ public class OrderAndInventoryBranchCoverageTests
         Assert.True(res.AppliedPromotionSummary?.Length <= 300);
     }
 
-    [Fact]
-    public async Task CreatePreOrderAsync_NegativeDeposit_ThrowsInvalidOperationException()
-    {
-        var tenantContext = new FakeTenantContext();
-        var orderRepo = new FakeOrderRepository();
-        var uow = new LocalUnitOfWork();
-        var printMock = new Mock<IThermalPrintService>();
-        var orderService = new OrderService(orderRepo, uow, printMock.Object, tenantContext: tenantContext);
-
-        var branchId = tenantContext.CurrentBranchId!.Value;
-        var custId = Guid.NewGuid();
-
-        var req = new PreOrderCreateRequest(
-            BranchId: branchId,
-            CustomerId: custId,
-            DepositAmount: -10000m, // Negative deposit
-            ExpectedPickupDate: DateTime.UtcNow.AddDays(2),
-            Items: new List<OrderItemCreateDto>
-            {
-                new OrderItemCreateDto(Guid.NewGuid(), 1, 50000m)
-            }
-        );
-
-        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => orderService.CreatePreOrderAsync(req));
-        Assert.Contains("Tiền đặt cọc không được là số âm", ex.Message);
-    }
-
-    [Fact]
-    public async Task CreatePreOrderAsync_GiftInactiveAndLimitedStock_AddsWarnings()
-    {
-        var tenantContext = new FakeTenantContext();
-        var orderRepo = new FakeOrderRepository();
-        var uow = new LocalUnitOfWork();
-        var printMock = new Mock<IThermalPrintService>();
-
-        var branchId = tenantContext.CurrentBranchId!.Value;
-        var custId = Guid.NewGuid();
-        orderRepo.Branches.Add(new Branch { Id = branchId, TenantId = tenantContext.CurrentTenantId, Name = "Branch 1" });
-        orderRepo.Customers.Add(new Customer { Id = custId, TenantId = tenantContext.CurrentTenantId, Name = "Khach Test" });
-
-        var pMain = new Product { Id = Guid.NewGuid(), TenantId = tenantContext.CurrentTenantId, Name = "Banh Mi", BaseUnit = "Cai", SellingPrice = 20000m };
-        var pGiftInactive = new Product { Id = Guid.NewGuid(), TenantId = tenantContext.CurrentTenantId, Name = "Qua Inactive", BaseUnit = "Cai", SellingPrice = 5000m };
-        var pGiftLimited = new Product { Id = Guid.NewGuid(), TenantId = tenantContext.CurrentTenantId, Name = "Qua Limited", BaseUnit = "Cai", SellingPrice = 5000m };
-
-        orderRepo.Products.Add(pMain);
-        orderRepo.Products.Add(pGiftInactive);
-        orderRepo.Products.Add(pGiftLimited);
-
-        // BranchProduct for pGiftLimited is active, but pGiftInactive is not in BranchProducts (inactive)
-        orderRepo.BranchProducts.Add(new BranchProduct { Id = Guid.NewGuid(), TenantId = tenantContext.CurrentTenantId, BranchId = branchId, ProductId = pMain.Id, Status = "Active" });
-        orderRepo.BranchProducts.Add(new BranchProduct { Id = Guid.NewGuid(), TenantId = tenantContext.CurrentTenantId, BranchId = branchId, ProductId = pGiftLimited.Id, Status = "Active" });
-
-        // BranchStock for pGiftLimited has only 1 available, while requested 5
-        orderRepo.BranchStocks.Add(new BranchStock { Id = Guid.NewGuid(), TenantId = tenantContext.CurrentTenantId, BranchId = branchId, ProductId = pMain.Id, QuantityOnHand = 100m });
-        orderRepo.BranchStocks.Add(new BranchStock { Id = Guid.NewGuid(), TenantId = tenantContext.CurrentTenantId, BranchId = branchId, ProductId = pGiftLimited.Id, QuantityOnHand = 1m, QuantityReserved = 0m });
-
-        var orderService = new OrderService(orderRepo, uow, printMock.Object, tenantContext: tenantContext);
-
-        var req = new PreOrderCreateRequest(
-            BranchId: branchId,
-            CustomerId: custId,
-            DepositAmount: 10000m,
-            ExpectedPickupDate: DateTime.UtcNow.AddDays(2),
-            Items: new List<OrderItemCreateDto>
-            {
-                new OrderItemCreateDto(pMain.Id, 2, 20000m, IsGift: false),
-                new OrderItemCreateDto(pGiftInactive.Id, 1, 0m, IsGift: true),
-                new OrderItemCreateDto(pGiftLimited.Id, 5, 0m, IsGift: true)
-            }
-        );
-
-        var res = await orderService.CreatePreOrderAsync(req);
-        Assert.NotNull(res);
-        Assert.NotNull(res.GiftStockWarning);
-    }
 
     // =========================================================================
     // SECTION 4: StocktakeService Branches

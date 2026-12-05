@@ -531,9 +531,9 @@ public class PromotionManagementTests
         public void Update(Promotion entity) { }
         public void Delete(Promotion entity) => entity.IsDeleted = true;
 
-        private LoyaltySetting? _loyaltySetting;
-        public Task<LoyaltySetting?> GetLoyaltySettingAsync(string tenantId, CancellationToken cancellationToken = default) => Task.FromResult(_loyaltySetting);
-        public Task SaveLoyaltySettingAsync(LoyaltySetting setting, CancellationToken cancellationToken = default) { _loyaltySetting = setting; return Task.CompletedTask; }
+        private LoyaltyConfigDto? _loyaltySetting;
+        public Task<LoyaltyConfigDto?> GetLoyaltySettingAsync(string tenantId, CancellationToken cancellationToken = default) => Task.FromResult(_loyaltySetting);
+        public Task SaveLoyaltySettingAsync(string tenantId, LoyaltyConfigDto config, CancellationToken cancellationToken = default) { _loyaltySetting = config; return Task.CompletedTask; }
     }
 
     private class FakeUnitOfWork : IUnitOfWork

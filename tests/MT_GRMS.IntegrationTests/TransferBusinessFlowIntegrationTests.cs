@@ -85,7 +85,6 @@ public class TransferBusinessFlowIntegrationTests
             transferRequests: new GenericRepository<TransferRequest>(context),
             transferRequestDetails: new GenericRepository<TransferRequestDetail>(context),
             transferRepository: new TransferRepository(context),
-            branchProducts: new GenericRepository<BranchProduct>(context),
             userRepository: new UserRepository(context));
 
         return (service, context);
@@ -126,7 +125,6 @@ public class TransferBusinessFlowIntegrationTests
             Name = "Bia Heineken Sleek 330ml",
             BaseUnit = "Lon",
             CostPrice = 18_000m,
-            BasePrice = 22_000m,
             HasBatches = true,
             Status = ProductStatus.Active
         });
@@ -139,7 +137,6 @@ public class TransferBusinessFlowIntegrationTests
             Name = "Mì Omachi Sườn Hầm",
             BaseUnit = "Gói",
             CostPrice = 8_000m,
-            BasePrice = 10_000m,
             HasBatches = false,
             Status = ProductStatus.Active
         });
@@ -554,15 +551,6 @@ public class TransferBusinessFlowIntegrationTests
         var (service, context) = CreateServiceScope(dbName, tenant);
         var (branchA, branchB, prodA, prodB) = await SeedBaseDataAsync(context, tenant.CurrentTenantId);
 
-        // prodB already has an Inactive BranchProduct at branchB
-        context.BranchProducts.Add(new BranchProduct
-        {
-            Id = Guid.NewGuid(),
-            TenantId = tenant.CurrentTenantId,
-            BranchId = branchB,
-            ProductId = prodB,
-            Status = "Inactive"
-        });
         context.BranchStocks.AddRange(
             new BranchStock
             {
@@ -640,14 +628,6 @@ public class TransferBusinessFlowIntegrationTests
             .ToListAsync();
         Assert.Single(destStocksA);
         Assert.Equal(13m, destStocksA[0].QuantityOnHand);
-
-        // BUG-041: BranchProduct auto-created Active for prodA and reactivated to Active for prodB
-        var bpA = await context.BranchProducts.SingleOrDefaultAsync(bp => bp.BranchId == branchB && bp.ProductId == prodA);
-        var bpB = await context.BranchProducts.SingleOrDefaultAsync(bp => bp.BranchId == branchB && bp.ProductId == prodB);
-        Assert.NotNull(bpA);
-        Assert.Equal("Active", bpA.Status);
-        Assert.NotNull(bpB);
-        Assert.Equal("Active", bpB.Status);
     }
 
     [Fact]

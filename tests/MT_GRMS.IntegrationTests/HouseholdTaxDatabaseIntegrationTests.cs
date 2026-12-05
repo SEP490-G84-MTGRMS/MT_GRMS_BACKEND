@@ -245,15 +245,13 @@ public class HouseholdTaxDatabaseIntegrationTests
 
         var prodA = new MT_GRMS.Domain.Entities.Catalog.Product
         {
-            ProductName = "Sản phẩm A",
-            CostPrice = 70_000m,
-            BasePrice = 100_000m
+            Name = "Sản phẩm A",
+            CostPrice = 70_000m
         };
         var prodB = new MT_GRMS.Domain.Entities.Catalog.Product
         {
-            ProductName = "Sản phẩm B",
-            CostPrice = 35_000m,
-            BasePrice = 50_000m
+            Name = "Sản phẩm B",
+            CostPrice = 35_000m
         };
         context.Products.AddRange(prodA, prodB);
         await context.SaveChangesAsync();
@@ -296,9 +294,8 @@ public class HouseholdTaxDatabaseIntegrationTests
 
         var prodNoCost = new MT_GRMS.Domain.Entities.Catalog.Product
         {
-            ProductName = "Sản phẩm chưa có giá vốn",
-            CostPrice = 0m,
-            BasePrice = 100_000m
+            Name = "Sản phẩm chưa có giá vốn",
+            CostPrice = 0m
         };
         context.Products.Add(prodNoCost);
         await context.SaveChangesAsync();

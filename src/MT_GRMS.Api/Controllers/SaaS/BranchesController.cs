@@ -160,36 +160,6 @@ public class BranchesController : BaseApiController
     }
 
     /// <summary>
-    /// Lấy sản phẩm khả dụng để gán vào chi nhánh (chỉ SP thuộc NCC đang liên kết chi nhánh)
-    /// </summary>
-    [HttpGet("{id:guid}/assignable-products")]
-    public async Task<IActionResult> GetAssignableProducts(
-        Guid id,
-        CancellationToken cancellationToken)
-    {
-        var scope = new TenantBranchScope(_tenantContext.CurrentTenantId, id);
-        var authResult = await _authorizationService.AuthorizeAsync(User, scope, "TenantOwnerOrAssignedBranchStaff");
-        if (!authResult.Succeeded) return Forbid();
-
-        var result = await _branchProductService.GetAssignableProductsAsync(id, cancellationToken);
-        return Ok(ApiResponse<IReadOnlyList<AssignableBranchProductDto>>.Ok(result));
-    }
-
-    /// <summary>
-    /// Gán một hoặc nhiều sản phẩm từ Master Catalog vào Chi nhánh
-    /// </summary>
-    [HttpPost("{id:guid}/products")]
-    [Authorize(Roles = SystemRoles.StoreOwnerOrAdmin)]
-    public async Task<IActionResult> AssignProducts(
-        Guid id,
-        [FromBody] AssignBranchProductsCommand command,
-        CancellationToken cancellationToken)
-    {
-        var result = await _branchProductService.AssignProductsAsync(id, command, cancellationToken);
-        return Ok(ApiResponse<IReadOnlyList<BranchProductDto>>.Ok(result, "Gán sản phẩm vào chi nhánh thành công."));
-    }
-
-    /// <summary>
     /// Cập nhật giá bán lẻ niêm yết, định mức tồn tối thiểu và vị trí quầy kệ tại chi nhánh
     /// </summary>
     [HttpPut("{id:guid}/products/{productId:guid}")]
@@ -217,20 +187,6 @@ public class BranchesController : BaseApiController
     {
         var result = await _branchProductService.ToggleStatusAsync(id, productId, request.Status, cancellationToken);
         return Ok(ApiResponse<BranchProductDto>.Ok(result, "Cập nhật trạng thái kinh doanh thành công."));
-    }
-
-    /// <summary>
-    /// Gỡ sản phẩm khỏi danh mục kinh doanh của chi nhánh (chặn nếu tồn kho thực tế SOH > 0)
-    /// </summary>
-    [HttpDelete("{id:guid}/products/{productId:guid}")]
-    [Authorize(Roles = SystemRoles.StoreOwnerOrAdmin)]
-    public async Task<IActionResult> RemoveProduct(
-        Guid id,
-        Guid productId,
-        CancellationToken cancellationToken)
-    {
-        await _branchProductService.RemoveProductAsync(id, productId, cancellationToken);
-        return Ok(ApiResponse<object>.Ok(null!, "Gỡ sản phẩm khỏi chi nhánh thành công."));
     }
 
     /// <summary>

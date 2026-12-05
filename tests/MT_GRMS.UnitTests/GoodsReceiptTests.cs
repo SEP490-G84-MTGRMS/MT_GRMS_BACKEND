@@ -62,7 +62,6 @@ public class GoodsReceiptTests
             Name = "Sữa Tươi Vinamilk 1L",
             BaseUnit = "Hộp",
             CostPrice = 20000m,
-            SellingPrice = 32000m,
             HasBatches = true,
             Status = ProductStatus.Active,
             Units = new List<ProductUnit>
@@ -80,7 +79,6 @@ public class GoodsReceiptTests
             Name = "Nước suối Aquafina",
             BaseUnit = "Chai",
             CostPrice = 3500m,
-            SellingPrice = 6000m,
             HasBatches = false,
             Status = ProductStatus.Active
         });

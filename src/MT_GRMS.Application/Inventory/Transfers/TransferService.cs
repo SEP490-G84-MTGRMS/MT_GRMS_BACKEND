@@ -24,7 +24,6 @@ public sealed class TransferService(
     IRepository<TransferRequest>? transferRequests = null,
     IRepository<TransferRequestDetail>? transferRequestDetails = null,
     ITransferRepository? transferRepository = null,
-    IRepository<BranchProduct>? branchProducts = null,
     IUserRepository? userRepository = null) : ITransferService
 {
     private static DateTime TodayVnDate => DateTime.UtcNow.AddHours(7).Date;
@@ -439,36 +438,6 @@ public sealed class TransferService(
                     if (!isNewlyCreatedStock)
                     {
                         stocks.Update(destStock);
-                    }
-                }
-            }
-
-            if (branchProducts != null && receivedProductIds.Count > 0)
-            {
-                var receivedProductIdList = receivedProductIds.ToList();
-                var existingBranchProducts = (await branchProducts.FindAsync(
-                    bp => bp.TenantId == tenant.CurrentTenantId
-                        && bp.BranchId == transfer.ToBranchId
-                        && receivedProductIdList.Contains(bp.ProductId),
-                    ct)).ToDictionary(bp => bp.ProductId);
-
-                foreach (var productId in receivedProductIds)
-                {
-                    if (!existingBranchProducts.TryGetValue(productId, out var existingBp))
-                    {
-                        await branchProducts.AddAsync(new BranchProduct
-                        {
-                            TenantId = tenant.CurrentTenantId,
-                            BranchId = transfer.ToBranchId,
-                            ProductId = productId,
-                            Status = "Active",
-                            CreatedBy = tenant.CurrentUserId
-                        }, ct);
-                    }
-                    else if (!string.Equals(existingBp.Status, "Active", StringComparison.OrdinalIgnoreCase))
-                    {
-                        existingBp.Status = "Active";
-                        branchProducts.Update(existingBp);
                     }
                 }
             }

@@ -39,25 +39,25 @@ public partial class BranchProductRepository
         var (query, supplierCodeTerms, supplierNameTerms) = await BuildFilteredBranchProductQueryAsync(
             branchId, filter, cancellationToken);
 
-        var projected = query.Select(bp => new
+        var projected = query.Select(p => new
         {
-            bp.Id,
-            bp.BranchId,
-            BranchCode = bp.Branch!.BranchCode,
-            BranchName = bp.Branch.Name,
-            bp.ProductId,
-            ProductName = bp.Product!.Name,
-            ProductCode = bp.Product.ProductCode,
-            Barcode = bp.Product.Barcode,
-            CategoryName = bp.Product.Category != null ? bp.Product.Category.Name : "Khác",
-            Unit = bp.Product.BaseUnit,
-            MasterRetailPrice = bp.Product.SellingPrice,
-            CostPrice = bp.Product.CostPrice ?? 0m,
-            MinStock = bp.Product.MinStock,
-            RetailPrice = bp.SellingPriceOverride ?? bp.Product.SellingPrice,
-            ProductStatus = bp.Status,
-            ShelfLocation = bp.ShelfLocation,
-            AssignedDate = bp.CreatedAt
+            p.Id,
+            p.BranchId,
+            BranchCode = p.Branch!.BranchCode,
+            BranchName = p.Branch.Name,
+            ProductId = p.Id,
+            ProductName = p.Name,
+            ProductCode = p.ProductCode,
+            Barcode = p.Barcode,
+            CategoryName = p.Category != null ? p.Category.Name : "Khác",
+            Unit = p.BaseUnit,
+            MasterRetailPrice = p.Units.Where(u => !u.IsDeleted && u.IsBaseUnit).Select(u => u.Price).FirstOrDefault(),
+            CostPrice = p.CostPrice ?? 0m,
+            MinStock = p.MinStock,
+            RetailPrice = p.Units.Where(u => !u.IsDeleted && u.IsBaseUnit).Select(u => u.Price).FirstOrDefault(),
+            ProductStatus = p.Status.ToString(),
+            ShelfLocation = (string?)null,
+            AssignedDate = p.CreatedAt
         });
 
         // Stock alert cần QuantityOnHand từ BranchStocks; lọc NCC theo lịch sử nhập / lô tồn.
@@ -254,14 +254,12 @@ public partial class BranchProductRepository
 
         var productExtras = await _context.Products
             .AsNoTracking()
-            .Include(p => p.Units)
             .Where(p => pagedProductIds.Contains(p.Id))
             .Select(p => new
             {
                 p.Id,
-                p.ImageUrl,
+                p.ImageUrls,
                 p.BaseUnit,
-                p.SellingPrice,
                 Units = p.Units.Select(u => new
                 {
                     u.Id,
@@ -275,29 +273,15 @@ public partial class BranchProductRepository
             .ToListAsync(cancellationToken);
         var productExtraLookup = productExtras.ToDictionary(p => p.Id);
 
-        var pagedBranchProductIds = pagedData.Select(x => x.Id).ToList();
-        var unitOverrideRows = await _context.BranchProductUnitPrices
-            .AsNoTracking()
-            .Where(u => pagedBranchProductIds.Contains(u.BranchProductId) && !u.IsDeleted)
-            .Select(u => new { u.BranchProductId, u.ProductUnitId, u.SellingPriceOverride })
-            .ToListAsync(cancellationToken);
-        var unitOverrideLookup = unitOverrideRows
-            .GroupBy(u => u.BranchProductId)
-            .ToDictionary(
-                g => g.Key,
-                g => (IReadOnlyDictionary<Guid, decimal>)g.ToDictionary(x => x.ProductUnitId, x => x.SellingPriceOverride));
-
         var dtos = new List<BranchProductDto>();
         foreach (var x in pagedData)
         {
             productExtraLookup.TryGetValue(x.ProductId, out var extra);
             stockLookup.TryGetValue((x.BranchId, x.ProductId), out var currentStock);
-            unitOverrideLookup.TryGetValue(x.Id, out var unitOverrides);
             var unitPrices = BuildUnitPrices(
                 extra?.Units.Select(u => (u.Id, u.UnitName, u.ConversionRate, u.Price, u.IsBaseUnit)),
                 x.Unit,
-                x.RetailPrice,
-                unitOverrides);
+                x.RetailPrice);
             var catalogPurchaseUnitName = extra?.Units.FirstOrDefault(u => u.IsPurchaseUnit)?.UnitName;
 
             var stockUnitName = string.IsNullOrWhiteSpace(extra?.BaseUnit)
@@ -332,7 +316,7 @@ public partial class BranchProductRepository
                 Unit = inboundUnit,
                 StockUnit = stockUnitName,
                 PurchaseToStockRate = purchaseToStockRate,
-                ImageUrl = extra?.ImageUrl,
+                ImageUrl = extra?.ImageUrls?.FirstOrDefault(),
                 RetailPrice = x.RetailPrice,
                 CostPrice = latestImportCost,
                 AverageCost = averageCost,
@@ -356,20 +340,20 @@ public partial class BranchProductRepository
     }
 
 
-    private async Task<(IQueryable<BranchProduct> Query, List<string> SupplierCodeTerms, List<string> SupplierNameTerms)> BuildFilteredBranchProductQueryAsync(
+    private async Task<(IQueryable<Product> Query, List<string> SupplierCodeTerms, List<string> SupplierNameTerms)> BuildFilteredBranchProductQueryAsync(
         Guid branchId,
         BranchProductQueryFilter filter,
         CancellationToken cancellationToken)
     {
-        var query = _context.BranchProducts
-            .Include(bp => bp.Product)!.ThenInclude(p => p!.Category)
-            .Include(bp => bp.Branch)
+        var query = _context.Products
+            .Include(p => p.Category)
+            .Include(p => p.Branch)
             .AsNoTracking()
-            .Where(bp => bp.Product != null && bp.Branch != null);
+            .Where(p => !p.IsDeleted && p.Branch != null);
 
         if (branchId != Guid.Empty)
         {
-            query = query.Where(bp => bp.BranchId == branchId);
+            query = query.Where(p => p.BranchId == branchId);
         }
 
         if (!string.IsNullOrWhiteSpace(filter.SearchTerm))
@@ -384,42 +368,42 @@ public partial class BranchProductRepository
 
             var matchingProductIdsFromSP = await GetProductIdsForSuppliersAsync(matchingSupplierIds, cancellationToken);
 
-            query = query.Where(bp =>
-                (bp.Product != null && bp.Product.Name.ToLower().Contains(kw)) ||
-                (bp.Product != null && bp.Product.ProductCode.ToLower().Contains(kw)) ||
-                (bp.Product != null && bp.Product.Barcode != null && bp.Product.Barcode.ToLower().Contains(kw)) ||
-                (bp.Branch != null && bp.Branch.BranchCode.ToLower().Contains(kw)) ||
-                (bp.Branch != null && bp.Branch.Name.ToLower().Contains(kw)) ||
-                matchingProductIdsFromSP.Contains(bp.ProductId));
+            query = query.Where(p =>
+                p.Name.ToLower().Contains(kw) ||
+                p.ProductCode.ToLower().Contains(kw) ||
+                (p.Barcode != null && p.Barcode.ToLower().Contains(kw)) ||
+                (p.Branch != null && p.Branch.BranchCode.ToLower().Contains(kw)) ||
+                (p.Branch != null && p.Branch.Name.ToLower().Contains(kw)) ||
+                matchingProductIdsFromSP.Contains(p.Id));
         }
 
         var skuTerms = CleanTerms(filter.Skus);
         if (skuTerms.Count > 0)
         {
-            query = WhereAnyContains(query, bp => bp.Product!.ProductCode, skuTerms, true);
+            query = WhereAnyContains(query, p => p.ProductCode, skuTerms, true);
         }
 
         var nameTerms = CleanTerms(filter.Names);
         if (nameTerms.Count > 0)
         {
-            query = WhereAnyContains(query, bp => bp.Product!.Name, nameTerms, true);
+            query = WhereAnyContains(query, p => p.Name, nameTerms, true);
         }
 
         var branchCodeTerms = CleanTerms(filter.BranchCodes);
         if (branchCodeTerms.Count > 0)
         {
-            query = WhereAnyContains(query, bp => bp.Branch!.BranchCode, branchCodeTerms, true);
+            query = WhereAnyContains(query, p => p.Branch!.BranchCode, branchCodeTerms, true);
         }
         else if (!string.IsNullOrWhiteSpace(filter.BranchCode) && !string.Equals(filter.BranchCode, "all", StringComparison.OrdinalIgnoreCase))
         {
             var code = filter.BranchCode.Trim().ToLower();
-            query = query.Where(bp => bp.Branch != null && bp.Branch.BranchCode.ToLower().Contains(code));
+            query = query.Where(p => p.Branch != null && p.Branch.BranchCode.ToLower().Contains(code));
         }
 
         var branchNameTerms = CleanTerms(filter.BranchNames);
         if (branchNameTerms.Count > 0)
         {
-            query = WhereAnyContains(query, bp => bp.Branch!.Name, branchNameTerms, true);
+            query = WhereAnyContains(query, p => p.Branch!.Name, branchNameTerms, true);
         }
 
         var supplierCodeTerms = CleanTerms(filter.SupplierCodes);
@@ -438,7 +422,7 @@ public partial class BranchProductRepository
             var productIds = await GetProductIdsForSuppliersAsync(ids, cancellationToken);
             query = productIds.Count == 0
                 ? query.Where(_ => false)
-                : query.Where(bp => productIds.Contains(bp.ProductId));
+                : query.Where(p => productIds.Contains(p.Id));
         }
 
         var supplierNameTerms = CleanTerms(filter.SupplierNames);
@@ -457,17 +441,20 @@ public partial class BranchProductRepository
             var productIds = await GetProductIdsForSuppliersAsync(ids, cancellationToken);
             query = productIds.Count == 0
                 ? query.Where(_ => false)
-                : query.Where(bp => productIds.Contains(bp.ProductId));
+                : query.Where(p => productIds.Contains(p.Id));
         }
 
         if (!string.IsNullOrWhiteSpace(filter.Category) && !string.Equals(filter.Category, "all", StringComparison.OrdinalIgnoreCase))
         {
-            query = query.Where(bp => bp.Product != null && bp.Product.Category != null && bp.Product.Category.Name == filter.Category);
+            query = query.Where(p => p.Category != null && p.Category.Name == filter.Category);
         }
 
         if (!string.IsNullOrWhiteSpace(filter.Status) && !string.Equals(filter.Status, "all", StringComparison.OrdinalIgnoreCase))
         {
-            query = query.Where(bp => bp.Status == filter.Status);
+            if (Enum.TryParse<Domain.Enums.ProductStatus>(filter.Status.Trim(), true, out var parsedStatus))
+            {
+                query = query.Where(p => p.Status == parsedStatus);
+            }
         }
 
         return (query, supplierCodeTerms, supplierNameTerms);

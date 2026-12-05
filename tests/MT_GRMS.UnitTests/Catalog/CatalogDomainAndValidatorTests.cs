@@ -127,35 +127,8 @@ public class CatalogDomainAndValidatorTests
             ImageUrls = new List<string> { "img1.png", "img2.png" }
         };
 
-        Assert.Equal("img1.png", product.ImageUrl);
+        Assert.Equal("img1.png", product.ImageUrls.FirstOrDefault());
         Assert.Equal(2, product.ImageUrls.Count);
-    }
-
-    [Fact]
-    public void Product_ImageUrls_WhenLoadedFromDbWithSingleImageUrl_AutomaticallyCreatesList()
-    {
-        var product = new Product
-        {
-            ImageUrl = "old-image.jpg"
-        };
-
-        var urls = product.ImageUrls;
-
-        Assert.Single(urls);
-        Assert.Equal("old-image.jpg", urls[0]);
-    }
-
-    [Fact]
-    public void Product_ImageUrls_SanitizesDirtyInputsAndTrimsWhitespace()
-    {
-        var product = new Product
-        {
-            ImageUrls = new List<string> { " img.png ", "", "   ", null! }
-        };
-
-        Assert.Single(product.ImageUrls);
-        Assert.Equal("img.png", product.ImageUrls[0]);
-        Assert.Equal("img.png", product.ImageUrl);
     }
 
     [Fact]
@@ -199,59 +172,6 @@ public class CatalogDomainAndValidatorTests
     // =========================================================================
 
     [Fact]
-    public void Product_SKU_Alias_MapsBidirectionallyToProductCode()
-    {
-        var product = new Product();
-        product.SKU = "SP001";
-
-        Assert.Equal("SP001", product.ProductCode);
-        Assert.Equal("SP001", product.SKU);
-    }
-
-    [Fact]
-    public void Product_IsActive_WhenSetToFalse_SetsStatusToInactive()
-    {
-        var product = new Product { Status = ProductStatus.Active };
-        product.IsActive = false;
-
-        Assert.Equal(ProductStatus.Inactive, product.Status);
-        Assert.False(product.IsActive);
-    }
-
-    [Fact]
-    public void Product_IsActive_WhenSetToTrue_SetsStatusToActive()
-    {
-        var product = new Product { Status = ProductStatus.Inactive };
-        product.IsActive = true;
-
-        Assert.Equal(ProductStatus.Active, product.Status);
-        Assert.True(product.IsActive);
-    }
-
-    [Fact]
-    public void Product_UnitName_Alias_MapsBidirectionallyToBaseUnit()
-    {
-        var product = new Product();
-        product.UnitName = "Hộp";
-
-        Assert.Equal("Hộp", product.BaseUnit);
-        Assert.Equal("Hộp", product.UnitName);
-    }
-
-    [Fact]
-    public void Product_ProductNameAndBasePrice_Aliases_MapBidirectionally()
-    {
-        var product = new Product();
-        product.ProductName = "Sữa tươi TH";
-        product.BasePrice = 32000m;
-
-        Assert.Equal("Sữa tươi TH", product.Name);
-        Assert.Equal(32000m, product.SellingPrice);
-        Assert.Equal("Sữa tươi TH", product.ProductName);
-        Assert.Equal(32000m, product.BasePrice);
-    }
-
-    [Fact]
     public void Category_CategoryName_Alias_MapsBidirectionallyToName()
     {
         var category = new Category();
@@ -262,22 +182,7 @@ public class CatalogDomainAndValidatorTests
     }
 
     [Fact]
-    public void Product_ImageUrls_WhenAssignedNullOrEmpty_ResetsToEmptyListAndNullImageUrl()
-    {
-        var product = new Product { ImageUrls = new List<string> { "https://img1.png" } };
-        Assert.Equal("https://img1.png", product.ImageUrl);
-
-        product.ImageUrls = null!;
-        Assert.Empty(product.ImageUrls);
-        Assert.Null(product.ImageUrl);
-
-        product.ImageUrls = new List<string>();
-        Assert.Empty(product.ImageUrls);
-        Assert.Null(product.ImageUrl);
-    }
-
-    [Fact]
-    public void ProductResponse_And_CategoryResponse_ComputedAliases_ReturnExpectedValues()
+    public void ProductResponse_And_CategoryResponse_ReturnExpectedValues()
     {
         var prodId = Guid.NewGuid();
         var catId = Guid.NewGuid();
@@ -309,12 +214,12 @@ public class CatalogDomainAndValidatorTests
             HasOrders: true
         );
 
-        Assert.Equal("SP000123", productResponse.SKU);
-        Assert.Equal("Nước khoáng Lavie", productResponse.ProductName);
-        Assert.Equal(6000m, productResponse.BasePrice);
-        Assert.Equal("Chai", productResponse.UnitName);
-        Assert.True(productResponse.IsActive);
-        Assert.True(productResponse.HasTransactions);
+        Assert.Equal("SP000123", productResponse.ProductCode);
+        Assert.Equal("Nước khoáng Lavie", productResponse.Name);
+        Assert.Equal(6000m, productResponse.SellingPrice);
+        Assert.Equal("Chai", productResponse.BaseUnit);
+        Assert.Equal("Active", productResponse.Status);
+        Assert.True(productResponse.HasOrders);
 
         var categoryResponse = new CategoryResponse(catId, "CAT000001", "Nước uống", "Mô tả nhóm", 15);
         Assert.Equal("CAT000001", categoryResponse.CategoryCode);

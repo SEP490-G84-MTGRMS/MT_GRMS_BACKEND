@@ -217,43 +217,24 @@ public class GoodsReceiptRepository : IGoodsReceiptRepository
         await _context.BranchStocks.AddAsync(stock, cancellationToken);
     }
 
-    public async Task EnsureActiveBranchProductAsync(
+    public Task EnsureActiveBranchProductAsync(
         string tenantId,
         Guid branchId,
         Product product,
         CancellationToken cancellationToken = default)
     {
-        var existing = _context.BranchProducts.Local.FirstOrDefault(bp =>
-            bp.TenantId == tenantId &&
-            bp.BranchId == branchId &&
-            bp.ProductId == product.Id &&
-            !bp.IsDeleted);
-
-        existing ??= await _context.BranchProducts.FirstOrDefaultAsync(bp =>
-            bp.TenantId == tenantId &&
-            bp.BranchId == branchId &&
-            bp.ProductId == product.Id &&
-            !bp.IsDeleted, cancellationToken);
-
-        if (existing != null)
+        if (product.BranchId == Guid.Empty)
         {
-            if (!string.Equals(existing.Status, "Active", StringComparison.OrdinalIgnoreCase))
-            {
-                existing.Status = "Active";
-                existing.UpdatedAt = DateTime.UtcNow;
-            }
-            return;
+            product.BranchId = branchId;
         }
 
-        await _context.BranchProducts.AddAsync(new BranchProduct
+        if (product.Status != Domain.Enums.ProductStatus.Active)
         {
-            Id = Guid.NewGuid(),
-            TenantId = tenantId,
-            BranchId = branchId,
-            ProductId = product.Id,
-            Status = "Active",
-            CreatedAt = DateTime.UtcNow
-        }, cancellationToken);
+            product.Status = Domain.Enums.ProductStatus.Active;
+            product.UpdatedAt = DateTime.UtcNow;
+        }
+
+        return Task.CompletedTask;
     }
 
     public async Task<IReadOnlyDictionary<Guid, Product>> GetProductsByIdsAsync(

@@ -72,6 +72,41 @@ public class Tenant : IAuditableEntity, ISoftDeletable
     public decimal CashOutApprovalThreshold { get; set; } = 200000m;
     public decimal CashOutShiftTotalLimit { get; set; }
 
+    // ── Cấu hình tích điểm & tiêu điểm thành viên (gộp từ bảng LoyaltySettings) ──
+    /// <summary>Bật/tắt chương trình tích điểm thành viên toàn gian hàng.</summary>
+    public bool LoyaltyIsEnabled { get; set; } = true;
+
+    /// <summary>Mức chi tiêu (VND) để tích được số điểm tương ứng (VD: 10.000đ).</summary>
+    [Range(0, double.MaxValue)]
+    public decimal LoyaltyEarningRateAmount { get; set; } = 10000.00m;
+
+    /// <summary>Số điểm nhận được cho mỗi mức chi tiêu (VD: 1 điểm).</summary>
+    [Range(0, int.MaxValue)]
+    public int LoyaltyEarningPoints { get; set; } = 1;
+
+    /// <summary>Số điểm tiêu chuẩn khi quy đổi thành tiền (VD: 1 điểm).</summary>
+    [Range(1, int.MaxValue)]
+    public int LoyaltyRedemptionRatePoints { get; set; } = 1;
+
+    /// <summary>Giá trị quy đổi thành tiền (VND) của mức điểm tiêu (VD: 1.000đ).</summary>
+    [Range(0, double.MaxValue)]
+    public decimal LoyaltyRedemptionRateAmount { get; set; } = 1000.00m;
+
+    /// <summary>Số điểm tối thiểu khách cần có để bắt đầu đổi điểm.</summary>
+    [Range(0, int.MaxValue)]
+    public int LoyaltyMinRedemptionPoints { get; set; } = 20;
+
+    /// <summary>Thời hạn hiệu lực điểm thưởng (tháng, 0 = không hết hạn).</summary>
+    [Range(0, int.MaxValue)]
+    public int LoyaltyPointsExpiryMonths { get; set; } = 12;
+
+    /// <summary>Tỷ lệ % tối đa giá trị đơn hàng được phép thanh toán bằng điểm (1–100%).</summary>
+    [Range(1, 100)]
+    public int LoyaltyMaxRedemptionPercent { get; set; } = 50;
+
+    /// <summary>Cho phép tiêu điểm đồng thời với chương trình khuyến mãi / voucher hay không.</summary>
+    public bool LoyaltyAllowPointsWithPromotions { get; set; } = true;
+
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime? UpdatedAt { get; set; }
     public bool IsDeleted { get; set; } = false;

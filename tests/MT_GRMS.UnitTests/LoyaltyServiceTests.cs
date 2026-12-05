@@ -144,14 +144,14 @@ public class LoyaltyServiceTests
     #region Fakes
     private class FakePromotionRepository : IPromotionRepository
     {
-        private readonly Dictionary<string, LoyaltySetting> _settings = new();
+        private readonly Dictionary<string, LoyaltyConfigDto> _settings = new();
 
-        public Task<LoyaltySetting?> GetLoyaltySettingAsync(string tenantId, CancellationToken cancellationToken = default)
+        public Task<LoyaltyConfigDto?> GetLoyaltySettingAsync(string tenantId, CancellationToken cancellationToken = default)
             => Task.FromResult(_settings.TryGetValue(tenantId, out var setting) ? setting : null);
 
-        public Task SaveLoyaltySettingAsync(LoyaltySetting setting, CancellationToken cancellationToken = default)
+        public Task SaveLoyaltySettingAsync(string tenantId, LoyaltyConfigDto config, CancellationToken cancellationToken = default)
         {
-            _settings[setting.TenantId] = setting;
+            _settings[tenantId] = config;
             return Task.CompletedTask;
         }
 

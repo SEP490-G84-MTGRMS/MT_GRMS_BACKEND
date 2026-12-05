@@ -118,15 +118,6 @@ public enum CashbookPostingStatus
     Failed = 3
 }
 
-public enum BusinessDayClosingStatus
-{
-    Closing = 1,
-    Closed = 2,
-    Failed = 3,
-    Reopened = 4,
-    Superseded = 5
-}
-
 /// <summary>
 /// Trạng thái phê duyệt của phiếu thu/chi ca POS.
 /// </summary>
