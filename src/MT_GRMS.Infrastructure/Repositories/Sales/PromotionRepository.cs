@@ -391,34 +391,52 @@ public class PromotionRepository : GenericRepository<Promotion>, IPromotionRepos
                 cancellationToken);
     }
 
-    public async Task<LoyaltySetting?> GetLoyaltySettingAsync(string tenantId, CancellationToken cancellationToken = default)
+    /// <summary>Đọc cấu hình tích điểm thành viên trực tiếp từ bản ghi Tenant.</summary>
+    public async Task<LoyaltyConfigDto?> GetLoyaltySettingAsync(string tenantId, CancellationToken cancellationToken = default)
     {
-        return await _context.LoyaltySettings
-            .FirstOrDefaultAsync(s => s.TenantId == tenantId && !s.IsDeleted, cancellationToken);
+        var tenant = await _context.Tenants
+            .AsNoTracking()
+            .FirstOrDefaultAsync(t => t.Id == tenantId && !t.IsDeleted, cancellationToken);
+
+        if (tenant == null)
+        {
+            return null;
+        }
+
+        return new LoyaltyConfigDto(
+            IsEnabled: tenant.LoyaltyIsEnabled,
+            EarningRateAmount: tenant.LoyaltyEarningRateAmount,
+            EarningPoints: tenant.LoyaltyEarningPoints,
+            RedemptionRatePoints: tenant.LoyaltyRedemptionRatePoints,
+            RedemptionRateAmount: tenant.LoyaltyRedemptionRateAmount,
+            MinRedemptionPoints: tenant.LoyaltyMinRedemptionPoints,
+            AllowPointsWithPromotions: tenant.LoyaltyAllowPointsWithPromotions,
+            PointsExpiryMonths: tenant.LoyaltyPointsExpiryMonths,
+            MaxRedemptionPercent: tenant.LoyaltyMaxRedemptionPercent
+        );
     }
 
-    public async Task SaveLoyaltySettingAsync(LoyaltySetting setting, CancellationToken cancellationToken = default)
+    /// <summary>Lưu cấu hình tích điểm thành viên trực tiếp lên bản ghi Tenant.</summary>
+    public async Task SaveLoyaltySettingAsync(string tenantId, LoyaltyConfigDto config, CancellationToken cancellationToken = default)
     {
-        var existing = await _context.LoyaltySettings
-            .FirstOrDefaultAsync(s => s.TenantId == setting.TenantId && !s.IsDeleted, cancellationToken);
+        var tenant = await _context.Tenants
+            .FirstOrDefaultAsync(t => t.Id == tenantId && !t.IsDeleted, cancellationToken);
 
-        if (existing == null)
+        if (tenant == null)
         {
-            await _context.LoyaltySettings.AddAsync(setting, cancellationToken);
+            throw new InvalidOperationException($"Không tìm thấy gian hàng '{tenantId}' để cập nhật cấu hình tích điểm.");
         }
-        else
-        {
-            existing.IsEnabled = setting.IsEnabled;
-            existing.EarningRateAmount = setting.EarningRateAmount;
-            existing.EarningPoints = setting.EarningPoints;
-            existing.RedemptionRatePoints = setting.RedemptionRatePoints;
-            existing.RedemptionRateAmount = setting.RedemptionRateAmount;
-            existing.MinRedemptionPoints = setting.MinRedemptionPoints;
-            existing.PointsExpiryMonths = setting.PointsExpiryMonths;
-            existing.MaxRedemptionPercent = setting.MaxRedemptionPercent;
-            existing.AllowPointsWithPromotions = setting.AllowPointsWithPromotions;
-            existing.UpdatedAt = DateTime.UtcNow;
-        }
+
+        tenant.LoyaltyIsEnabled = config.IsEnabled;
+        tenant.LoyaltyEarningRateAmount = config.EarningRateAmount;
+        tenant.LoyaltyEarningPoints = config.EarningPoints;
+        tenant.LoyaltyRedemptionRatePoints = config.RedemptionRatePoints;
+        tenant.LoyaltyRedemptionRateAmount = config.RedemptionRateAmount;
+        tenant.LoyaltyMinRedemptionPoints = config.MinRedemptionPoints;
+        tenant.LoyaltyPointsExpiryMonths = config.PointsExpiryMonths;
+        tenant.LoyaltyMaxRedemptionPercent = config.MaxRedemptionPercent;
+        tenant.LoyaltyAllowPointsWithPromotions = config.AllowPointsWithPromotions;
+        tenant.UpdatedAt = DateTime.UtcNow;
 
         await _context.SaveChangesAsync(cancellationToken);
     }

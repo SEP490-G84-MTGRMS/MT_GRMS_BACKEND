@@ -1121,7 +1121,7 @@ public class CashbookService : ICashbookService
         if (source is "SUPPLIER_PAYMENT" or "AP_PAYMENT")
             // Thanh toán AP chỉ tất toán công nợ (BS), không ghi thêm OPEX — NonDeductible + Suspense
             return new EntryClassification("SUPPLIER_PAYMENT", FinancialNature.Suspense, CashbookTaxTreatment.NonDeductibleExpense);
-        if (source is "RETURN_REFUND" or "PREORDER_CANCEL_REFUND" or "ADJUSTMENT")
+        if (source is "RETURN_REFUND" or "OVERPAYMENT_REFUND" or "PREORDER_CANCEL_REFUND" or "ADJUSTMENT")
             return new EntryClassification(source, FinancialNature.OtherIncome, CashbookTaxTreatment.NonTaxableReceipt);
         if (source == "SHIFT_EXPENSE")
             return new EntryClassification(source, FinancialNature.OperatingExpense, CashbookTaxTreatment.NonDeductibleExpense,
