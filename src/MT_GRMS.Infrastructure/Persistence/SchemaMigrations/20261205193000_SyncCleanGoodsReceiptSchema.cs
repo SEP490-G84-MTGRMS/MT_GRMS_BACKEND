@@ -12,7 +12,16 @@ public sealed class SyncCleanGoodsReceiptSchema : Migration
     public const string MigrationId = "20261205193000_SyncCleanGoodsReceiptSchema";
 
     public const string UpSql = """
-        -- 1. Đồng bộ bảng GoodsReceipts cũ sang schema mới trên nhánh dev (tránh lỗi NOT NULL ReceivedAtUtc / ReceiverUserId / PaymentMethod)
+        -- 1. Đồng bộ bảng GoodsReceipts cũ sang schema mới trên nhánh dev (bổ sung cột mới trước khi backfill dữ liệu)
+        ALTER TABLE IF EXISTS public."GoodsReceipts"
+            ADD COLUMN IF NOT EXISTS "SupplierExpenseAmount" numeric(18,2) NOT NULL DEFAULT 0.00,
+            ADD COLUMN IF NOT EXISTS "PaidAmount" numeric(18,2) NOT NULL DEFAULT 0.00,
+            ADD COLUMN IF NOT EXISTS "PaymentMethod" character varying(30) NULL,
+            ADD COLUMN IF NOT EXISTS "Note" character varying(1000) NULL,
+            ADD COLUMN IF NOT EXISTS "CancelledByUserId" character varying(50) NULL,
+            ADD COLUMN IF NOT EXISTS "CancelledAtUtc" timestamp without time zone NULL,
+            ADD COLUMN IF NOT EXISTS "CancellationReason" character varying(500) NULL;
+
         DO $$
         BEGIN
             IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'GoodsReceipts') THEN
@@ -43,9 +52,14 @@ public sealed class SyncCleanGoodsReceiptSchema : Migration
             ALTER COLUMN "PaymentMethod" TYPE character varying(30),
             ALTER COLUMN "Note" TYPE character varying(1000);
 
-        UPDATE public."GoodsReceipts"
-        SET "PaymentMethod" = NULL
-        WHERE "PaidAmount" = 0 OR UPPER(COALESCE("PaymentMethod", '')) = 'AP';
+        DO $$
+        BEGIN
+            IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'GoodsReceipts') THEN
+                UPDATE public."GoodsReceipts"
+                SET "PaymentMethod" = NULL
+                WHERE "PaidAmount" = 0 OR UPPER(COALESCE("PaymentMethod", '')) = 'AP';
+            END IF;
+        END $$;
 
         ALTER TABLE IF EXISTS public."GoodsReceipts"
             DROP COLUMN IF EXISTS "PurchaseOrderId",
@@ -62,7 +76,16 @@ public sealed class SyncCleanGoodsReceiptSchema : Migration
             DROP COLUMN IF EXISTS "CreateApOnConfirm",
             DROP COLUMN IF EXISTS "AttachmentUrlsJson";
 
-        -- 2. Đồng bộ bảng GoodsReceiptDetails cũ sang schema mới (backfill ReceivedQty từ AcceptedQty, ConversionRate >= 1, PurchaseUnitCost numeric(18,4))
+        -- 2. Đồng bộ bảng GoodsReceiptDetails cũ sang schema mới (bổ sung cột mới trước khi backfill ReceivedQty từ AcceptedQty)
+        ALTER TABLE IF EXISTS public."GoodsReceiptDetails"
+            ADD COLUMN IF NOT EXISTS "UnitId" uuid NULL,
+            ADD COLUMN IF NOT EXISTS "UnitName" character varying(50) NOT NULL DEFAULT '',
+            ADD COLUMN IF NOT EXISTS "ConversionRate" numeric(18,4) NOT NULL DEFAULT 1.0000,
+            ADD COLUMN IF NOT EXISTS "ReceivedQty" numeric(18,3) NOT NULL DEFAULT 0.000,
+            ADD COLUMN IF NOT EXISTS "DiscountAmount" numeric(18,2) NOT NULL DEFAULT 0.00,
+            ADD COLUMN IF NOT EXISTS "PurchaseUnitCost" numeric(18,4) NOT NULL DEFAULT 0.0000,
+            ADD COLUMN IF NOT EXISTS "Note" character varying(500) NULL;
+
         DO $$
         BEGIN
             IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'GoodsReceiptDetails') THEN

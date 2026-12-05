@@ -79,6 +79,33 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
         await EnsureMissingModelSchemaAsync(context, logger);
         await SyncMissingColumnsAsync(context, logger);
 
+        // Nới lỏng NOT NULL trên các cột cũ của Suppliers chưa chạy migration xóa cột,
+        // tránh lỗi 23502 khi INSERT Supplier mới (bao gồm nhập nhanh tại POS) mà vẫn bảo toàn dữ liệu cũ.
+        await context.Database.ExecuteSqlRawAsync("""
+            DO $$
+            DECLARE
+                col_name text;
+            BEGIN
+                FOR col_name IN
+                    SELECT column_name
+                    FROM information_schema.columns
+                    WHERE table_schema = 'public'
+                      AND table_name = 'Suppliers'
+                      AND is_nullable = 'NO'
+                      AND column_name = ANY(ARRAY[
+                          'SupplierType',
+                          'PaymentTermDays', 'CreditLimit', 'CurrentDebt', 'OverdueDebt', 'Rating',
+                          'CutoffDayOffset', 'CutoffTime', 'DeliveryWeekdaysMask', 'DeliveryDaysJson',
+                          'MinOrderQuantity', 'AllowUrgent', 'UrgentLeadTimeHours', 'UrgentFeePercent',
+                          'AllowStoreEdit', 'EditWindowType', 'HoursBeforeDelivery', 'HoursAfterOrder',
+                          'LinkedCustomerId'
+                      ])
+                LOOP
+                    EXECUTE format('ALTER TABLE public."Suppliers" ALTER COLUMN %I DROP NOT NULL', col_name);
+                END LOOP;
+            END $$;
+            """);
+
         // Supplier data-removal migrations must be applied explicitly, not marked as applied by schema repair.
         var pending = (await context.Database.GetPendingMigrationsAsync())
             .Where(id => id != Migrations.RemoveObsoleteSupplierConfiguration.MigrationId

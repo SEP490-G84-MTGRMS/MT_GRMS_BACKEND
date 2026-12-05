@@ -4,6 +4,8 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.ModelBinding;
+using Microsoft.Extensions.DependencyInjection;
 using Moq;
 using MT_GRMS.Api.Controllers;
 using MT_GRMS.Application.Cashbook;
@@ -855,5 +857,39 @@ public class PosSalesApiV1Tests
         Assert.Equal("COMPLETED", repo.GoodsReceipts[0].Status);
         Assert.Equal(75000m, repo.GoodsReceipts[0].GrandTotal);
         Assert.Equal(7500m, repo.GoodsReceipts[0].Lines.First().UnitPrice);
+    }
+
+    [Fact]
+    public void PosRequestRecords_ValidationMetadata_DoesNotThrowInAspNetCoreModelBinding()
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddControllers();
+        using var sp = services.BuildServiceProvider();
+        var provider = sp.GetRequiredService<IModelMetadataProvider>();
+
+        var recordTypes = new[]
+        {
+            typeof(OrderCreateRequest),
+            typeof(OrderItemCreateDto),
+            typeof(OrderPaymentSplitDto),
+            typeof(ConfirmOrderPaymentRequest),
+            typeof(RefundOverpaymentRequest),
+            typeof(QuickStockInPosProductRequest),
+            typeof(QuickCreatePosProductRequest),
+            typeof(PrintOrderRequest),
+            typeof(CancelOrderRequest),
+            typeof(ReturnExchangeRequest)
+        };
+
+        foreach (var type in recordTypes)
+        {
+            var metadata = provider.GetMetadataForType(type);
+            Assert.NotNull(metadata);
+            foreach (var prop in metadata.Properties)
+            {
+                _ = prop.ValidatorMetadata;
+            }
+        }
     }
 }

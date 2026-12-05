@@ -65,55 +65,55 @@ public record PosPrintOrderResponse(
 
 /// <summary>Một phần thanh toán độc lập trong đơn hàng kết hợp hoặc trả trước ghi nợ (CASH / BANK / CREDIT).</summary>
 public record OrderPaymentSplitDto(
-    [property: Required(ErrorMessage = "Phương thức thanh toán thành phần là bắt buộc.")]
-    [property: MaxLength(30)]
+    [Required(ErrorMessage = "Phương thức thanh toán thành phần là bắt buộc.")]
+    [MaxLength(30)]
     string Method,
-    [property: Range(0.01, double.MaxValue, ErrorMessage = "Số tiền phân bổ phải lớn hơn 0.")]
+    [Range(0.01, double.MaxValue, ErrorMessage = "Số tiền phân bổ phải lớn hơn 0.")]
     decimal Amount
 );
 
 /// <summary>Yêu cầu xác nhận thanh toán cho đơn chờ VietQR (hỗ trợ thu phần thiếu bằng tiền mặt).</summary>
 public record ConfirmOrderPaymentRequest(
-    [property: MaxLength(20)]
+    [MaxLength(20)]
     string RemainingSettlementMethod = "BANK"
 );
 
 /// <summary>Yêu cầu ghi nhận thu ngân đã lấy tiền mặt trong két thối lại phần khách chuyển thừa VietQR.</summary>
 public record RefundOverpaymentRequest(
-    [property: MaxLength(500, ErrorMessage = "Ghi chú tối đa 500 ký tự.")]
+    [MaxLength(500, ErrorMessage = "Ghi chú tối đa 500 ký tự.")]
     string? Note = null
 );
 
 /// <summary>Yêu cầu nhập kho nhanh ngay tại quầy POS cho sản phẩm đã có nhưng đang hết tồn (tự lấy giá vốn từ Products.CostPrice nếu không nhập).</summary>
 public record QuickStockInPosProductRequest(
     Guid? BranchId,
-    [property: Range(0.001, 1_000_000, ErrorMessage = "Số lượng nhập nhanh phải lớn hơn 0.")]
+    [Range(0.001, 1_000_000, ErrorMessage = "Số lượng nhập nhanh phải lớn hơn 0.")]
     decimal Quantity,
-    [property: Range(0, 1_000_000_000, ErrorMessage = "Giá vốn nhập không được âm.")]
+    [Range(0, 1_000_000_000, ErrorMessage = "Giá vốn nhập không được âm.")]
     decimal? CostPrice = null,
     DateTime? ExpiryDate = null,
-    [property: MaxLength(500, ErrorMessage = "Ghi chú tối đa 500 ký tự.")]
+    [MaxLength(500, ErrorMessage = "Ghi chú tối đa 500 ký tự.")]
     string? Note = null
 );
 
 /// <summary>Yêu cầu thêm nhanh hàng hóa ngay tại quầy POS kèm số lượng nhập kho nhanh ban đầu (không cho bán âm).</summary>
 public record QuickCreatePosProductRequest(
     Guid? BranchId,
-    [property: Required(ErrorMessage = "Tên sản phẩm là bắt buộc.")]
-    [property: MaxLength(255, ErrorMessage = "Tên sản phẩm tối đa 255 ký tự.")]
+    [Required(ErrorMessage = "Tên sản phẩm là bắt buộc.")]
+    [MaxLength(255, ErrorMessage = "Tên sản phẩm tối đa 255 ký tự.")]
     string Name,
-    [property: MaxLength(50, ErrorMessage = "Mã hàng tối đa 50 ký tự.")]
+    [MaxLength(50, ErrorMessage = "Mã hàng tối đa 50 ký tự.")]
     string? Sku = null,
-    [property: MaxLength(50, ErrorMessage = "Mã vạch tối đa 50 ký tự.")]
+    [MaxLength(50, ErrorMessage = "Mã vạch tối đa 50 ký tự.")]
     string? Barcode = null,
-    [property: Required(ErrorMessage = "Đơn vị tính là bắt buộc.")]
-    [property: MaxLength(30, ErrorMessage = "Đơn vị tính tối đa 30 ký tự.")]
+    [Required(ErrorMessage = "Đơn vị tính là bắt buộc.")]
+    [MaxLength(30, ErrorMessage = "Đơn vị tính tối đa 30 ký tự.")]
     string BaseUnit = "Cái",
-    [property: Range(0, 1_000_000_000, ErrorMessage = "Giá bán phải từ 0 đến 1 tỷ.")]
+    [Range(0, 1_000_000_000, ErrorMessage = "Giá bán phải từ 0 đến 1 tỷ.")]
     decimal SellingPrice = 0m,
-    [property: Range(0, 1_000_000_000, ErrorMessage = "Giá vốn phải từ 0 đến 1 tỷ.")]
+    [Range(0, 1_000_000_000, ErrorMessage = "Giá vốn phải từ 0 đến 1 tỷ.")]
     decimal CostPrice = 0m,
-    [property: Range(0, 1_000_000, ErrorMessage = "Số lượng nhập ban đầu không hợp lệ.")]
+    [Range(0, 1_000_000, ErrorMessage = "Số lượng nhập ban đầu không hợp lệ.")]
     decimal InitialStock = 0m,
     Guid? CategoryId = null,
     bool HasBatches = false,
@@ -139,37 +139,37 @@ public record PosBarcodeSuggestionDto(
 public record OrderCreateRequest(
     Guid? BranchId,
     Guid? CustomerId,
-    [property: Required(ErrorMessage = "Phương thức thanh toán là bắt buộc.")]
-    [property: MaxLength(30, ErrorMessage = "Phương thức thanh toán tối đa 30 ký tự.")]
+    [Required(ErrorMessage = "Phương thức thanh toán là bắt buộc.")]
+    [MaxLength(30, ErrorMessage = "Phương thức thanh toán tối đa 30 ký tự.")]
     string PaymentMethod,
-    [property: Required(ErrorMessage = "Giỏ hàng không được để trống.")]
-    [property: MinLength(1, ErrorMessage = "Giỏ hàng phải có ít nhất 1 sản phẩm.")]
+    [Required(ErrorMessage = "Giỏ hàng không được để trống.")]
+    [MinLength(1, ErrorMessage = "Giỏ hàng phải có ít nhất 1 sản phẩm.")]
     List<OrderItemCreateDto> Items,
-    [property: Range(0, double.MaxValue, ErrorMessage = "Tiền khách đưa không được âm.")]
+    [Range(0, double.MaxValue, ErrorMessage = "Tiền khách đưa không được âm.")]
     decimal? CashTendered = null,
-    [property: Range(0, double.MaxValue, ErrorMessage = "Giảm giá không được âm.")]
+    [Range(0, double.MaxValue, ErrorMessage = "Giảm giá không được âm.")]
     decimal? DiscountAmount = null,
-    [property: MaxLength(100)]
+    [MaxLength(100)]
     string? ManagerBypassCode = null,
-    [property: MaxLength(1000, ErrorMessage = "Ghi chú tối đa 1000 ký tự.")]
+    [MaxLength(1000, ErrorMessage = "Ghi chú tối đa 1000 ký tự.")]
     string? Note = null,
-    [property: MaxLength(50)]
+    [MaxLength(50)]
     string? CreatorRole = null,
-    [property: MaxLength(150)]
+    [MaxLength(150)]
     string? CashierName = null,
-    [property: Range(0, int.MaxValue, ErrorMessage = "Điểm quy đổi không được âm.")]
+    [Range(0, int.MaxValue, ErrorMessage = "Điểm quy đổi không được âm.")]
     int? PointsRedeemed = null,
     Guid? ShiftId = null,
-    [property: MaxLength(100)]
+    [MaxLength(100)]
     string? VoucherCode = null,
     Guid? AppliedPromotionId = null,
-    [property: MaxLength(500)]
+    [MaxLength(500)]
     string? AppliedPromotionSummary = null,
-    [property: Range(0, double.MaxValue)]
+    [Range(0, double.MaxValue)]
     decimal? PromotionDiscountAmount = null,
-    [property: Range(0, double.MaxValue)]
+    [Range(0, double.MaxValue)]
     decimal? VoucherDiscountAmount = null,
-    [property: Range(0, double.MaxValue)]
+    [Range(0, double.MaxValue)]
     decimal? PointsDiscountAmount = null,
     bool IsPendingPayment = false,
     List<OrderPaymentSplitDto>? PaymentSplits = null
@@ -181,22 +181,22 @@ public record OrderCreateRequest(
 
 /// <summary>Thông tin từng dòng sản phẩm gửi lên khi tạo đơn hàng POS.</summary>
 public record OrderItemCreateDto(
-    [property: Required(ErrorMessage = "Mã sản phẩm là bắt buộc.")]
+    [Required(ErrorMessage = "Mã sản phẩm là bắt buộc.")]
     Guid ProductId,
-    [property: Range(0.0001, double.MaxValue, ErrorMessage = "Số lượng sản phẩm phải lớn hơn 0.")]
+    [Range(0.0001, double.MaxValue, ErrorMessage = "Số lượng sản phẩm phải lớn hơn 0.")]
     decimal Quantity,
-    [property: Range(0, double.MaxValue, ErrorMessage = "Đơn giá không được âm.")]
+    [Range(0, double.MaxValue, ErrorMessage = "Đơn giá không được âm.")]
     decimal UnitPrice,
-    [property: Range(0, double.MaxValue, ErrorMessage = "Chiết khấu dòng không được âm.")]
+    [Range(0, double.MaxValue, ErrorMessage = "Chiết khấu dòng không được âm.")]
     decimal? DiscountAmount = null,
-    [property: MaxLength(255)]
+    [MaxLength(255)]
     string? ProductName = null,
     Guid? UnitId = null,
-    [property: MaxLength(50)]
+    [MaxLength(50)]
     string? UnitName = null,
     bool IsGift = false,
     Guid? PromotionId = null,
-    [property: Range(0.0001, double.MaxValue, ErrorMessage = "Hệ số quy đổi phải lớn hơn 0.")]
+    [Range(0.0001, double.MaxValue, ErrorMessage = "Hệ số quy đổi phải lớn hơn 0.")]
     decimal ConversionRate = 1.00m,
     Guid? BatchId = null
 );
@@ -281,22 +281,22 @@ public record OrderFilterRequest(
 
 /// <summary>Yêu cầu in hóa đơn nhiệt POS-58.</summary>
 public record PrintOrderRequest(
-    [property: MaxLength(100)]
+    [MaxLength(100)]
     string? PrinterName = "POS-58",
-    [property: Range(0, double.MaxValue)]
+    [Range(0, double.MaxValue)]
     decimal? CashTendered = null,
-    [property: MaxLength(150)]
+    [MaxLength(150)]
     string? CashierName = null
 );
 
 /// <summary>Yêu cầu hủy đơn hàng hoặc đơn chờ chuyển khoản VietQR.</summary>
 public record CancelOrderRequest(
-    [property: Required(ErrorMessage = "Lý do hủy đơn là bắt buộc.")]
-    [property: MaxLength(500, ErrorMessage = "Lý do hủy tối đa 500 ký tự.")]
+    [Required(ErrorMessage = "Lý do hủy đơn là bắt buộc.")]
+    [MaxLength(500, ErrorMessage = "Lý do hủy tối đa 500 ký tự.")]
     string Reason,
-    [property: MaxLength(1000, ErrorMessage = "Ghi chú hủy tối đa 1000 ký tự.")]
+    [MaxLength(1000, ErrorMessage = "Ghi chú hủy tối đa 1000 ký tự.")]
     string? Note = null,
-    [property: MaxLength(50)]
+    [MaxLength(50)]
     string? UserRole = null
 );
 

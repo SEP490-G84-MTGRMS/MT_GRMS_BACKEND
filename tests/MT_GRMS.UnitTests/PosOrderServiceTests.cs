@@ -112,23 +112,49 @@ public class PosOrderServiceTests
             {
                 Id = _prodHaoHaoId,
                 TenantId = "tenant-01",
+                BranchId = _branchId,
                 ProductCode = "HH01",
                 Barcode = "8934563138164",
                 Name = "Mi Hao Hao Tom Chua Cay",
                 BaseUnit = "Goi",
                 VatRate = 0.01m,
-                Status = ProductStatus.Active
+                Status = ProductStatus.Active,
+                Units = new List<ProductUnit>
+                {
+                    new ProductUnit
+                    {
+                        Id = Guid.NewGuid(),
+                        ProductId = _prodHaoHaoId,
+                        UnitName = "Goi",
+                        ConversionRate = 1m,
+                        Price = 5000m,
+                        IsBaseUnit = true
+                    }
+                }
             },
             new Product
             {
                 Id = _prodCocaId,
                 TenantId = "tenant-01",
+                BranchId = _branchId,
                 ProductCode = "COCA01",
                 Barcode = "8935049500123",
                 Name = "Nuoc Ngot Coca-Cola 330ml",
                 BaseUnit = "Lon",
                 VatRate = 0.01m,
-                Status = ProductStatus.Active
+                Status = ProductStatus.Active,
+                Units = new List<ProductUnit>
+                {
+                    new ProductUnit
+                    {
+                        Id = Guid.NewGuid(),
+                        ProductId = _prodCocaId,
+                        UnitName = "Lon",
+                        ConversionRate = 1m,
+                        Price = 10000m,
+                        IsBaseUnit = true
+                    }
+                }
             }
         });
 
@@ -792,16 +818,29 @@ public class PosOrderServiceTests
     [Fact]
     public async Task REQ_POS_09_CreateOrder_BranchProduct_PriceOverride_AppliesBranchPrice()
     {
-        // Arrange: Sản phẩm có giá Master 14.000, Chi nhánh cấu hình override 13.500
+        // Arrange: Sản phẩm thuộc chi nhánh cấu hình đơn giá ĐVT cơ sở 13.500
         var prodId = Guid.NewGuid();
         var prod = new Product
         {
             Id = prodId,
             TenantId = "tenant-01",
+            BranchId = _branchId,
             Name = "Bia Ha Noi Sleek",
             BaseUnit = "Lon",
             VatRate = 0.01m,
-            Status = ProductStatus.Active
+            Status = ProductStatus.Active,
+            Units = new List<ProductUnit>
+            {
+                new ProductUnit
+                {
+                    Id = Guid.NewGuid(),
+                    ProductId = prodId,
+                    UnitName = "Lon",
+                    ConversionRate = 1m,
+                    Price = 13500m,
+                    IsBaseUnit = true
+                }
+            }
         };
         _orderRepo.Products.Add(prod);
 
@@ -836,16 +875,29 @@ public class PosOrderServiceTests
     [Fact]
     public async Task REQ_POS_09_CreateOrder_BranchProduct_NoOverride_FallsBackToMasterPrice()
     {
-        // Arrange: Chi nhánh có BranchProduct nhưng SellingPriceOverride = null -> kế thừa giá Master
+        // Arrange: Sản phẩm thuộc chi nhánh dùng giá ĐVT cơ sở 16.000
         var prodId = Guid.NewGuid();
         var prod = new Product
         {
             Id = prodId,
             TenantId = "tenant-01",
+            BranchId = _branchId,
             Name = "Muoi Cham Hao Hao",
             BaseUnit = "Hu",
             VatRate = 0.01m,
-            Status = ProductStatus.Active
+            Status = ProductStatus.Active,
+            Units = new List<ProductUnit>
+            {
+                new ProductUnit
+                {
+                    Id = Guid.NewGuid(),
+                    ProductId = prodId,
+                    UnitName = "Hu",
+                    ConversionRate = 1m,
+                    Price = 16000m,
+                    IsBaseUnit = true
+                }
+            }
         };
         _orderRepo.Products.Add(prod);
 
@@ -880,7 +932,7 @@ public class PosOrderServiceTests
     [Fact]
     public async Task REQ_POS_10_CreateOrder_MultiUnit_BranchProductUnitPrice_Override_AppliesOverride()
     {
-        // Arrange: Đơn vị quy đổi "Thùng" (x24 lon), giá Master ĐVT 330.000, chi nhánh override 320.000
+        // Arrange: Đơn vị quy đổi "Thùng" (x24 lon) tại chi nhánh có giá 320.000
         var prodId = Guid.NewGuid();
         var unitThungId = Guid.NewGuid();
         var unitThung = new ProductUnit
@@ -889,7 +941,7 @@ public class PosOrderServiceTests
             ProductId = prodId,
             UnitName = "Thung",
             ConversionRate = 24m,
-            Price = 330000m,
+            Price = 320000m,
             IsBaseUnit = false
         };
 
@@ -897,13 +949,13 @@ public class PosOrderServiceTests
         {
             Id = prodId,
             TenantId = "tenant-01",
+            BranchId = _branchId,
             Name = "Bia Ha Noi Sleek",
             BaseUnit = "Lon",
+            Status = ProductStatus.Active,
             Units = new List<ProductUnit> { unitThung }
         };
         _orderRepo.Products.Add(prod);
-
-        var bpId = Guid.NewGuid();
 
         _orderRepo.BranchStocks.Add(new BranchStock
         {
@@ -953,8 +1005,10 @@ public class PosOrderServiceTests
         {
             Id = prodId,
             TenantId = "tenant-01",
+            BranchId = _branchId,
             Name = "Bia Ha Noi Sleek",
             BaseUnit = "Lon",
+            Status = ProductStatus.Active,
             Units = new List<ProductUnit> { unitThung }
         };
         _orderRepo.Products.Add(prod);
@@ -1021,8 +1075,10 @@ public class PosOrderServiceTests
         {
             Id = prodId,
             TenantId = "tenant-01",
+            BranchId = _branchId,
             Name = "Ca phe G7 3in1",
             BaseUnit = "Hop",
+            Status = ProductStatus.Active,
             Units = new List<ProductUnit> { unitThung }
         };
         _orderRepo.Products.Add(prod);
@@ -1062,6 +1118,7 @@ public class PosOrderServiceTests
         {
             Id = prodId,
             TenantId = "tenant-01",
+            BranchId = _branchId,
             Name = "Nuoc Khoang Lavie",
             BaseUnit = "Chai",
             Status = ProductStatus.Active
