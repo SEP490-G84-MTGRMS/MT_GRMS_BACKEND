@@ -77,9 +77,14 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
         await EnsureMissingModelSchemaAsync(context, logger);
         await SyncMissingColumnsAsync(context, logger);
 
-        // The supplier cleanup deletes legacy configuration data and is applied explicitly.
+        // Supplier data-removal migrations must be applied explicitly, not marked as applied by schema repair.
         var pending = (await context.Database.GetPendingMigrationsAsync())
-            .Where(id => id != Migrations.RemoveObsoleteSupplierConfiguration.MigrationId)
+            .Where(id => id != Migrations.RemoveObsoleteSupplierConfiguration.MigrationId
+                && id != Migrations.RemoveSupplierFinancialFields.MigrationId
+                && id != Migrations.RemoveSupplierCustomerLink.MigrationId
+                && id != Migrations.AddSupplierBranchScope.MigrationId
+                && id != Migrations.ScopeSupplierDebtAndPhone.MigrationId
+                && id != Migrations.RemoveSupplierType.MigrationId)
             .ToList();
         if (pending.Count > 0)
         {
@@ -1462,7 +1467,12 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
                 try
                 {
                     var migrations = context.Database.GetMigrations()
-                        .Where(id => id != Migrations.RemoveObsoleteSupplierConfiguration.MigrationId);
+                        .Where(id => id != Migrations.RemoveObsoleteSupplierConfiguration.MigrationId
+                            && id != Migrations.RemoveSupplierFinancialFields.MigrationId
+                            && id != Migrations.RemoveSupplierCustomerLink.MigrationId
+                            && id != Migrations.AddSupplierBranchScope.MigrationId
+                && id != Migrations.ScopeSupplierDebtAndPhone.MigrationId
+                && id != Migrations.RemoveSupplierType.MigrationId);
                     foreach (var m in migrations)
                     {
                         await context.Database.ExecuteSqlRawAsync(
@@ -2170,6 +2180,7 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
             return;
         }
 
+        decimal supplierBDebt = 0m;
         var supplierB = new Supplier
         {
             TenantId = tenantId,
@@ -2178,8 +2189,6 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
             Phone = "0902000002",
             Email = "ncc-b@demo.thviet.example",
             Address = "KCN Bắc Thăng Long, Đông Anh, Hà Nội",
-            PaymentTermDays = 15,
-            CurrentDebt = 0m
         };
         var supplierC = new Supplier
         {
@@ -2189,8 +2198,6 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
             Phone = "0903888999",
             Email = "nguyenlieu@xanhfood.vn",
             Address = "18 Giải Phóng, Hoàng Mai, Hà Nội",
-            PaymentTermDays = 30,
-            CurrentDebt = 0m
         };
         db.Suppliers.AddRange(supplierB, supplierC);
 
@@ -2271,7 +2278,7 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
 
                     if (receipt.PaymentMethod == "AP")
                     {
-                        supplierB.CurrentDebt += lineAmount;
+                        supplierBDebt += lineAmount;
                         db.SupplierDebtHistories.Add(new SupplierDebtHistory
                         {
                             TenantId = tenantId,
@@ -2283,7 +2290,7 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
                             Description = $"Nhập kho trực tiếp theo phiếu {code}",
                             Amount = lineAmount,
                             Direction = 1,
-                            BalanceAfter = supplierB.CurrentDebt,
+                            BalanceAfter = supplierBDebt,
                             CreatedByName = "Nhân viên kho",
                             IdempotencyKey = $"SEED-{code}",
                             CreatedAt = receiptTime

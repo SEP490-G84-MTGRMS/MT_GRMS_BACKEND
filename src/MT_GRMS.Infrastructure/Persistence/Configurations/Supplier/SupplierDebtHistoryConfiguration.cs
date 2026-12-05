@@ -25,6 +25,7 @@ public class SupplierDebtHistoryConfiguration : IEntityTypeConfiguration<Supplie
         builder.Property(x => x.ReferenceNo).HasMaxLength(100);
 
         builder.HasIndex(x => new { x.TenantId, x.SupplierId, x.TransactionDate });
+        builder.HasIndex(x => new { x.TenantId, x.BranchId, x.SupplierId });
         builder.HasIndex(x => new { x.TenantId, x.GoodsReceiptId });
         builder.HasIndex(x => new { x.TenantId, x.IdempotencyKey });
 

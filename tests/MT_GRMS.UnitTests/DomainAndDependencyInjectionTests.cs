@@ -184,20 +184,15 @@ public class DomainAndDependencyInjectionTests
         Assert.NotNull(lineDto.ToString());
         Assert.Equal(lineDto, lineDto with {});
 
-        var supGoods = new SupplierSummaryDto { SupplierType = MT_GRMS.Domain.Enums.SupplierType.Goods, Status = MT_GRMS.Domain.Enums.SupplierStatus.Active };
-        Assert.Equal("Hàng hóa", supGoods.SupplierTypeName);
+        var supGoods = new SupplierSummaryDto { Status = MT_GRMS.Domain.Enums.SupplierStatus.Active };
         Assert.Equal("Đang hoạt động", supGoods.StatusName);
 
-        var supService = new SupplierSummaryDto { SupplierType = MT_GRMS.Domain.Enums.SupplierType.Service, Status = MT_GRMS.Domain.Enums.SupplierStatus.Inactive };
-        Assert.Equal("Dịch vụ", supService.SupplierTypeName);
+        var supService = new SupplierSummaryDto { Status = MT_GRMS.Domain.Enums.SupplierStatus.Inactive };
         Assert.Equal("Ngừng giao dịch", supService.StatusName);
 
-        var supBoth = new SupplierSummaryDto { SupplierType = MT_GRMS.Domain.Enums.SupplierType.Both, Status = (MT_GRMS.Domain.Enums.SupplierStatus)99 };
-        Assert.Equal("Cả hai", supBoth.SupplierTypeName);
+        var supBoth = new SupplierSummaryDto { Status = (MT_GRMS.Domain.Enums.SupplierStatus)99 };
         Assert.Equal("Không xác định", supBoth.StatusName);
 
-        var supOther = new SupplierSummaryDto { SupplierType = (MT_GRMS.Domain.Enums.SupplierType)99 };
-        Assert.Equal("Khác", supOther.SupplierTypeName);
 
         var phoneSugg = new PhoneSuggestionItemDto { Phone = "0912345678", SupplierId = Guid.NewGuid(), SupplierName = "NCC 1" };
         Assert.Equal("0912345678", phoneSugg.Phone);

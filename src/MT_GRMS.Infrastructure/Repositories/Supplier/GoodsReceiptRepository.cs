@@ -24,6 +24,15 @@ public class GoodsReceiptRepository : IGoodsReceiptRepository
         _context = context;
     }
 
+    public async Task<decimal> GetSupplierDebtAsync(string tenantId, Guid supplierId, CancellationToken cancellationToken = default)
+    {
+        return await _context.SupplierDebtHistories
+            .Where(l => l.TenantId == tenantId && l.SupplierId == supplierId && l.Supplier != null
+                && ((l.BranchId != null && l.BranchId == l.Supplier.BranchId)
+                || (l.BranchId == null && l.GoodsReceipt != null && l.GoodsReceipt.BranchId == l.Supplier.BranchId)))
+            .SumAsync(l => (decimal?)(l.Amount * l.Direction), cancellationToken) ?? 0m;
+    }
+
     public async Task<PagedResult<GoodsReceiptDto>> GetPagedAsync(
         string tenantId,
         GoodsReceiptFilterQuery query,

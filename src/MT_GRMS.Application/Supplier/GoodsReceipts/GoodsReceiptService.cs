@@ -91,6 +91,9 @@ public class GoodsReceiptService : IGoodsReceiptService
             throw new BusinessException("BRANCH_REQUIRED", "Vui lòng chọn chi nhánh nhập hàng.");
         }
 
+        if (supplier.BranchId.HasValue && supplier.BranchId != branchId)
+            throw new BusinessException("SUPPLIER_BRANCH_MISMATCH", "Nhà cung cấp không thuộc chi nhánh nhập hàng.");
+
         var branch = await _repository.GetBranchByIdAsync(tenantId, branchId, cancellationToken);
         if (branch == null || branch.IsDeleted)
         {
@@ -170,6 +173,8 @@ public class GoodsReceiptService : IGoodsReceiptService
             {
                 throw new NotFoundException("Nhà cung cấp", command.SupplierId);
             }
+            if (supplier.BranchId.HasValue && supplier.BranchId != receipt.BranchId)
+                throw new BusinessException("SUPPLIER_BRANCH_MISMATCH", "Nhà cung cấp không thuộc chi nhánh nhập hàng.");
             receipt.SupplierId = supplier.Id;
         }
 
@@ -612,13 +617,15 @@ public class GoodsReceiptService : IGoodsReceiptService
 
                 var txDate = receipt.ConfirmedAtUtc ?? DateTime.UtcNow;
                 var actor = await ResolveActorDisplayNameAsync(receipt.ConfirmedByUserId, receipt.ConfirmedByUser, cancellationToken);
-                var debtAfterInvoice = supplier.CurrentDebt + receipt.GrandTotal;
+                var currentDebt = await _repository.GetSupplierDebtAsync(tenantId, supplier.Id, cancellationToken);
+                var debtAfterInvoice = currentDebt + receipt.GrandTotal;
 
                 await _repository.AddSupplierLedgerAsync(new SupplierDebtHistory
                 {
                     Id = Guid.NewGuid(),
                     TenantId = tenantId,
                     SupplierId = supplier.Id,
+                    BranchId = receipt.BranchId,
                     GoodsReceiptId = receipt.Id,
                     TransactionDate = txDate,
                     DocType = APDocType.PurchaseInvoice,
@@ -643,6 +650,7 @@ public class GoodsReceiptService : IGoodsReceiptService
                         Id = Guid.NewGuid(),
                         TenantId = tenantId,
                         SupplierId = supplier.Id,
+                        BranchId = receipt.BranchId,
                         GoodsReceiptId = receipt.Id,
                         TransactionDate = txDate,
                         DocType = APDocType.PaymentVoucher,
@@ -650,23 +658,14 @@ public class GoodsReceiptService : IGoodsReceiptService
                         Description = $"Thanh toán ngay khi nhập kho {receipt.Code}",
                         Amount = receipt.GrandTotal,
                         Direction = -1,
-                        BalanceAfter = supplier.CurrentDebt,
+                        BalanceAfter = currentDebt,
                         CreatedByName = actor,
                         IdempotencyKey = $"GRN-CONFIRM-{receipt.Id}-PAY",
                         PaymentMethod = payMethod,
                         CreatedAt = DateTime.UtcNow
                     }, cancellationToken);
                 }
-                else
-                {
-                    if (!receipt.PaymentDueDate.HasValue)
-                    {
-                        receipt.PaymentDueDate = txDate.Date.AddDays(Math.Max(0, supplier.PaymentTermDays));
-                    }
 
-                    supplier.CurrentDebt = debtAfterInvoice;
-                    supplier.UpdatedAt = DateTime.UtcNow;
-                }
             }
         }
     }

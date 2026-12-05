@@ -125,8 +125,8 @@ public class EndToEndBusinessFlowIntegrationTests
             Name = "Công ty Cổ phần Sữa Việt Nam (Vinamilk)",
             Phone = "02854155555",
             Email = "contact@vinamilk.com.vn",
-            CurrentDebt = 0m,
-            CreditLimit = 50_000_000m
+
+
         });
 
         // 4. Tài khoản két quầy & tài khoản ngân hàng
