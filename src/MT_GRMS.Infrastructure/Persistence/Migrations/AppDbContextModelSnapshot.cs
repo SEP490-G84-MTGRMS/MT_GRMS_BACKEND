@@ -1474,7 +1474,7 @@ namespace MT_GRMS.Infrastructure.Persistence.Migrations
                     b.Property<Guid?>("CreatedBy")
                         .HasColumnType("uuid");
 
-                    b.Property<Guid>("GoodsReceiptId")
+                    b.Property<Guid?>("GoodsReceiptId")
                         .HasColumnType("uuid");
 
                     b.Property<bool>("IsDeleted")
@@ -1567,7 +1567,7 @@ namespace MT_GRMS.Infrastructure.Persistence.Migrations
                     b.Property<DateTime?>("ExpiryDate")
                         .HasColumnType("timestamp without time zone");
 
-                    b.Property<Guid>("GoodsReceiptDetailId")
+                    b.Property<Guid?>("GoodsReceiptDetailId")
                         .HasColumnType("uuid");
 
                     b.Property<Guid>("GoodsReceiptReturnId")

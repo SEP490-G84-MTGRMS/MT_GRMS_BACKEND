@@ -111,12 +111,13 @@ public class GoodsReceiptReturnRepository : IGoodsReceiptReturnRepository
 
         return await _db.GoodsReceiptReturnDetails
             .AsNoTracking()
-            .Where(d => detailIds.Contains(d.GoodsReceiptDetailId)
+            .Where(d => d.GoodsReceiptDetailId.HasValue
+                     && detailIds.Contains(d.GoodsReceiptDetailId.Value)
                      && !d.IsDeleted
                      && d.GoodsReceiptReturn != null
                      && !d.GoodsReceiptReturn.IsDeleted
                      && d.GoodsReceiptReturn.Status == "COMPLETED")
-            .GroupBy(d => d.GoodsReceiptDetailId)
+            .GroupBy(d => d.GoodsReceiptDetailId!.Value)
             .Select(g => new
             {
                 DetailId = g.Key,

@@ -24,9 +24,8 @@ public class GoodsReceiptReturnDetail : ITenantEntity
     [Required]
     public Guid GoodsReceiptReturnId { get; set; }
 
-    /// <summary>Khóa ngoại trỏ tới dòng chi tiết phiếu nhập gốc (GoodsReceiptDetails.Id) để đối soát số lượng tối đa được phép trả.</summary>
-    [Required]
-    public Guid GoodsReceiptDetailId { get; set; }
+    /// <summary>Khóa ngoại trỏ tới dòng chi tiết phiếu nhập gốc (GoodsReceiptDetails.Id) để đối soát số lượng tối đa được phép trả; null nếu trả trực tiếp theo tồn kho/lô.</summary>
+    public Guid? GoodsReceiptDetailId { get; set; }
 
     /// <summary>Khóa ngoại trỏ tới sản phẩm được trả.</summary>
     [Required]

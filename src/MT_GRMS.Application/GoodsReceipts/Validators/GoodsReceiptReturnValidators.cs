@@ -10,9 +10,6 @@ public class CreateGoodsReceiptReturnLineRequestValidator : AbstractValidator<Cr
 {
     public CreateGoodsReceiptReturnLineRequestValidator()
     {
-        RuleFor(x => x.GoodsReceiptDetailId)
-            .NotEmpty().WithMessage("Thiếu mã dòng chi tiết phiếu nhập gốc cần trả.");
-
         RuleFor(x => x.ReturnQty)
             .GreaterThan(0m).WithMessage("Số lượng xuất trả phải lớn hơn 0.");
 
@@ -27,8 +24,13 @@ public class CreateGoodsReceiptReturnRequestValidator : AbstractValidator<Create
 {
     public CreateGoodsReceiptReturnRequestValidator()
     {
-        RuleFor(x => x.GoodsReceiptId)
-            .NotEmpty().WithMessage("Vui lòng chọn phiếu nhập hàng gốc.");
+        RuleFor(x => x.BranchId)
+            .NotEmpty().WithMessage("Vui lòng chọn chi nhánh xuất trả.")
+            .When(x => !HasLinkedReceipt(x));
+
+        RuleFor(x => x.SupplierId)
+            .NotEmpty().WithMessage("Vui lòng chọn nhà cung cấp.")
+            .When(x => !HasLinkedReceipt(x));
 
         RuleFor(x => x.RefundAmount)
             .GreaterThanOrEqualTo(0m).WithMessage("Số tiền nhà cung cấp hoàn lại không được âm.");
@@ -47,11 +49,34 @@ public class CreateGoodsReceiptReturnRequestValidator : AbstractValidator<Create
             .When(x => !string.IsNullOrWhiteSpace(x.Note));
 
         RuleFor(x => x.Lines)
-            .NotEmpty().WithMessage("Phiếu trả hàng phải có ít nhất 1 dòng hàng hóa.")
-            .Must(lines => lines == null || lines.Select(l => l.GoodsReceiptDetailId).Distinct().Count() == lines.Count)
-            .WithMessage("Không được chọn trùng cùng một dòng phiếu nhập gốc trong cùng phiếu trả hàng.");
+            .NotEmpty().WithMessage("Phiếu trả hàng phải có ít nhất 1 dòng hàng hóa.");
 
         RuleForEach(x => x.Lines)
             .SetValidator(new CreateGoodsReceiptReturnLineRequestValidator());
+
+        When(HasLinkedReceipt, () =>
+        {
+            RuleFor(x => x.Lines)
+                .Must(lines => lines == null || lines.Select(l => l.GoodsReceiptDetailId).Distinct().Count() == lines.Count)
+                .WithMessage("Không được chọn trùng cùng một dòng phiếu nhập gốc trong cùng phiếu trả hàng.");
+
+            RuleForEach(x => x.Lines).ChildRules(line =>
+            {
+                line.RuleFor(x => x.GoodsReceiptDetailId)
+                    .NotEmpty().WithMessage("Thiếu mã dòng chi tiết phiếu nhập gốc cần trả.");
+            });
+        });
+
+        When(x => !HasLinkedReceipt(x), () =>
+        {
+            RuleForEach(x => x.Lines).ChildRules(line =>
+            {
+                line.RuleFor(x => x.ProductId)
+                    .NotEmpty().WithMessage("Thiếu mã sản phẩm cần trả.");
+            });
+        });
     }
+
+    private static bool HasLinkedReceipt(CreateGoodsReceiptReturnRequest req)
+        => req.GoodsReceiptId.HasValue && req.GoodsReceiptId.Value != Guid.Empty;
 }

@@ -46,6 +46,11 @@ public interface ISupplierService
         RecordAPTransactionCommand command,
         CancellationToken cancellationToken = default);
 
+    /// <summary>Lấy danh sách phiếu nhập hàng còn dư nợ thực tế của nhà cung cấp để phân bổ khi thanh toán công nợ.</summary>
+    Task<List<SupplierOpenBillDto>> GetOpenBillsAsync(
+        Guid supplierId,
+        CancellationToken cancellationToken = default);
+
     /// <summary>Lấy lịch sử phiếu nhập hàng (GoodsReceipts) của nhà cung cấp có phân trang.</summary>
     Task<PagedResult<SupplierTransactionDto>> GetTransactionsAsync(
         Guid supplierId,

@@ -23,9 +23,8 @@ public class GoodsReceiptReturn : ITenantEntity
     [Required, MaxLength(50)]
     public string Code { get; set; } = string.Empty;
 
-    /// <summary>Khóa ngoại trỏ tới phiếu nhập gốc phát sinh trả hàng (GoodsReceipts.Id).</summary>
-    [Required]
-    public Guid GoodsReceiptId { get; set; }
+    /// <summary>Khóa ngoại trỏ tới phiếu nhập gốc phát sinh trả hàng (GoodsReceipts.Id); null nếu lập phiếu trả trực tiếp theo tồn kho/lô.</summary>
+    public Guid? GoodsReceiptId { get; set; }
 
     /// <summary>Khóa ngoại trỏ tới Chi nhánh xuất trả hàng (kế thừa từ phiếu nhập gốc).</summary>
     [Required]

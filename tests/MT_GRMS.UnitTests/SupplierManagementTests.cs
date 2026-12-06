@@ -51,6 +51,59 @@ public class SupplierManagementTests
 
         public List<Supplier> Suppliers { get; } = new();
         public List<SupplierDebtHistory> Ledgers { get; } = new();
+        public List<SupplierTransactionDto> CompletedReceipts { get; } = new();
+
+        public Task<Dictionary<Guid, decimal>> GetDebtBalancesBySupplierIdsAsync(
+            IReadOnlyCollection<Guid> supplierIds,
+            Guid? branchId,
+            CancellationToken cancellationToken = default)
+        {
+            var dict = Ledgers
+                .Where(h => !h.IsDeleted && supplierIds.Contains(h.SupplierId) && (!branchId.HasValue || h.BranchId == branchId || h.BranchId == null))
+                .GroupBy(h => h.SupplierId)
+                .ToDictionary(g => g.Key, g => g.Sum(x => x.Amount * x.Direction));
+            return Task.FromResult(dict);
+        }
+
+        public Task<List<SupplierDebtHistory>> GetDebtHistoriesForAgingAsync(
+            Guid supplierId,
+            Guid? branchId,
+            CancellationToken cancellationToken = default)
+        {
+            var list = Ledgers
+                .Where(h => !h.IsDeleted && h.SupplierId == supplierId && (!branchId.HasValue || h.BranchId == branchId || h.BranchId == null))
+                .OrderByDescending(h => h.TransactionDate)
+                .ThenByDescending(h => h.CreatedAt)
+                .ThenByDescending(h => h.DocType)
+                .ThenByDescending(h => h.Id)
+                .ToList();
+            return Task.FromResult(list);
+        }
+
+        public Task<SupplierDebtHistory?> GetDebtHistoryByIdempotencyKeyAsync(
+            Guid supplierId,
+            string idempotencyKey,
+            CancellationToken cancellationToken = default)
+            => Task.FromResult(Ledgers.FirstOrDefault(h => !h.IsDeleted && h.SupplierId == supplierId && h.IdempotencyKey == idempotencyKey));
+
+        public Task AddDebtHistoryAsync(SupplierDebtHistory entry, CancellationToken cancellationToken = default)
+        {
+            Ledgers.Add(entry);
+            return Task.CompletedTask;
+        }
+
+        public Task<List<SupplierTransactionDto>> GetCompletedReceiptsForOpenBillsAsync(
+            Guid supplierId,
+            Guid? branchId,
+            CancellationToken cancellationToken = default)
+        {
+            var list = CompletedReceipts
+                .Where(r => r.Status == "COMPLETED" && (!branchId.HasValue || r.BranchId == branchId.Value))
+                .OrderBy(r => r.CreatedAt)
+                .ThenBy(r => r.Id)
+                .ToList();
+            return Task.FromResult(list);
+        }
 
         public Task AddAsync(Supplier entity, CancellationToken cancellationToken = default)
         {
@@ -971,6 +1024,169 @@ public class SupplierManagementTests
         Assert.NotNull(dto);
         Assert.Equal(0m, dto.CurrentDebt);
         Assert.Equal(0m, dto.OverdueDebt);
+    }
+
+    [Fact]
+    public async Task GetOpenBillsAsync_MatchesPaymentsToExactGoodsReceipt_DoesNotCrossAllocatePaidReceipt()
+    {
+        var repo = new FakeSupplierRepository();
+        var uow = new FakeUnitOfWork();
+        var branchId = Guid.Parse("22222222-2222-2222-2222-222222222222");
+        var supplier = new Supplier { Id = Guid.NewGuid(), BranchId = branchId, Code = "SUP-001", Name = "NCC Test", Phone = "0901234567" };
+        await repo.AddAsync(supplier);
+
+        var grn1Id = Guid.NewGuid();
+        var grn2Id = Guid.NewGuid();
+        var t1 = new DateTime(2026, 12, 6, 15, 48, 0, DateTimeKind.Utc);
+        var t2 = new DateTime(2026, 12, 6, 16, 3, 0, DateTimeKind.Utc);
+
+        repo.CompletedReceipts.AddRange(new[]
+        {
+            new SupplierTransactionDto { Id = grn1Id, Code = "GRN-20261206-0001", BranchId = branchId, Status = "COMPLETED", GrandTotal = 800_000m, PaidAmount = 0m, CreatedAt = t1 },
+            new SupplierTransactionDto { Id = grn2Id, Code = "GRN-20261206-0002", BranchId = branchId, Status = "COMPLETED", GrandTotal = 760_000m, PaidAmount = 760_000m, CreatedAt = t2 }
+        });
+        repo.Ledgers.AddRange(new[]
+        {
+            new SupplierDebtHistory { SupplierId = supplier.Id, BranchId = branchId, GoodsReceiptId = grn1Id, DocNo = "GRN-20261206-0001", DocType = APDocType.PurchaseInvoice, Amount = 800_000m, Direction = 1, TransactionDate = t1, CreatedAt = t1 },
+            new SupplierDebtHistory { SupplierId = supplier.Id, BranchId = branchId, GoodsReceiptId = grn2Id, DocNo = "GRN-20261206-0002", DocType = APDocType.PurchaseInvoice, Amount = 760_000m, Direction = 1, TransactionDate = t2, CreatedAt = t2 },
+            new SupplierDebtHistory { SupplierId = supplier.Id, BranchId = branchId, GoodsReceiptId = grn2Id, DocNo = "PAY-GRN-20261206-0002", DocType = APDocType.PaymentVoucher, Amount = 760_000m, Direction = -1, TransactionDate = t2.AddMilliseconds(1), CreatedAt = t2.AddMilliseconds(1) }
+        });
+
+        var service = new SupplierService(repo, uow, new FakeTenantContext { CurrentBranchId = branchId });
+        var openBills = await service.GetOpenBillsAsync(supplier.Id);
+
+        var onlyBill = Assert.Single(openBills);
+        Assert.Equal(grn1Id, onlyBill.GoodsReceiptId);
+        Assert.Equal("GRN-20261206-0001", onlyBill.DocNo);
+        Assert.Equal(800_000m, onlyBill.TotalAmount);
+        Assert.Equal(0m, onlyBill.PreviouslyPaid);
+        Assert.Equal(800_000m, onlyBill.RemainingDue);
+    }
+
+    [Fact]
+    public async Task GetOpenBillsAsync_WithReturnAndCashRefund_ComputesExactRemainingDue()
+    {
+        var repo = new FakeSupplierRepository();
+        var uow = new FakeUnitOfWork();
+        var branchId = Guid.NewGuid();
+        var supplier = new Supplier { Id = Guid.NewGuid(), BranchId = branchId, Code = "SUP-002", Name = "NCC Return", Phone = "0902222333" };
+        await repo.AddAsync(supplier);
+
+        var grnId = Guid.NewGuid();
+        var t = new DateTime(2026, 12, 6, 10, 0, 0, DateTimeKind.Utc);
+        repo.CompletedReceipts.Add(new SupplierTransactionDto
+        {
+            Id = grnId, Code = "GRN-001", BranchId = branchId, Status = "COMPLETED", GrandTotal = 1_000_000m, PaidAmount = 200_000m, CreatedAt = t
+        });
+        repo.Ledgers.AddRange(new[]
+        {
+            new SupplierDebtHistory { SupplierId = supplier.Id, BranchId = branchId, GoodsReceiptId = grnId, DocNo = "GRN-001", DocType = APDocType.PurchaseInvoice, Amount = 1_000_000m, Direction = 1, TransactionDate = t, CreatedAt = t },
+            new SupplierDebtHistory { SupplierId = supplier.Id, BranchId = branchId, GoodsReceiptId = grnId, DocNo = "PAY-GRN-001", DocType = APDocType.PaymentVoucher, Amount = 200_000m, Direction = -1, TransactionDate = t.AddSeconds(1), CreatedAt = t.AddSeconds(1) },
+            new SupplierDebtHistory { SupplierId = supplier.Id, BranchId = branchId, GoodsReceiptId = grnId, DocNo = "GRR-001", DocType = APDocType.PurchaseReturn, Amount = 300_000m, Direction = -1, TransactionDate = t.AddMinutes(5), CreatedAt = t.AddMinutes(5) },
+            new SupplierDebtHistory { SupplierId = supplier.Id, BranchId = branchId, GoodsReceiptId = grnId, DocNo = "REF-GRR-001", DocType = APDocType.PaymentReversal, Amount = 100_000m, Direction = 1, TransactionDate = t.AddMinutes(5).AddMilliseconds(1), CreatedAt = t.AddMinutes(5).AddMilliseconds(1) }
+        });
+
+        var service = new SupplierService(repo, uow, new FakeTenantContext { CurrentBranchId = branchId });
+        var openBills = await service.GetOpenBillsAsync(supplier.Id);
+
+        var bill = Assert.Single(openBills);
+        Assert.Equal(1_000_000m, bill.TotalAmount);
+        Assert.Equal(400_000m, bill.PreviouslyPaid);
+        Assert.Equal(600_000m, bill.RemainingDue);
+    }
+
+    [Fact]
+    public async Task RecordAPTransactionAsync_WithAllocations_PersistsReceiptLinksAndUpdatesOpenBills()
+    {
+        var repo = new FakeSupplierRepository();
+        var uow = new FakeUnitOfWork();
+        var branchId = Guid.NewGuid();
+        var supplier = new Supplier { Id = Guid.NewGuid(), BranchId = branchId, Code = "SUP-003", Name = "NCC Alloc", Phone = "0903333444" };
+        await repo.AddAsync(supplier);
+
+        var grn1Id = Guid.NewGuid();
+        var grn2Id = Guid.NewGuid();
+        var t1 = new DateTime(2026, 12, 6, 8, 0, 0, DateTimeKind.Utc);
+        var t2 = new DateTime(2026, 12, 6, 9, 0, 0, DateTimeKind.Utc);
+        repo.CompletedReceipts.AddRange(new[]
+        {
+            new SupplierTransactionDto { Id = grn1Id, Code = "GRN-001", BranchId = branchId, Status = "COMPLETED", GrandTotal = 800_000m, PaidAmount = 0m, CreatedAt = t1 },
+            new SupplierTransactionDto { Id = grn2Id, Code = "GRN-002", BranchId = branchId, Status = "COMPLETED", GrandTotal = 500_000m, PaidAmount = 0m, CreatedAt = t2 }
+        });
+        repo.Ledgers.AddRange(new[]
+        {
+            new SupplierDebtHistory { SupplierId = supplier.Id, BranchId = branchId, GoodsReceiptId = grn1Id, DocNo = "GRN-001", DocType = APDocType.PurchaseInvoice, Amount = 800_000m, Direction = 1, TransactionDate = t1, CreatedAt = t1 },
+            new SupplierDebtHistory { SupplierId = supplier.Id, BranchId = branchId, GoodsReceiptId = grn2Id, DocNo = "GRN-002", DocType = APDocType.PurchaseInvoice, Amount = 500_000m, Direction = 1, TransactionDate = t2, CreatedAt = t2 }
+        });
+
+        var service = new SupplierService(repo, uow, new FakeTenantContext { CurrentBranchId = branchId });
+
+        // Thanh toán 600k: phân bổ 100k vào GRN-001 và trả dứt điểm 500k cho GRN-002 (phi-FIFO theo lựa chọn user)
+        var payment = await service.RecordAPTransactionAsync(new RecordAPTransactionCommand
+        {
+            SupplierId = supplier.Id,
+            BranchId = branchId,
+            DocType = "PaymentVoucher",
+            Amount = 600_000m,
+            Direction = -1,
+            PaymentMethod = "BANK_TRANSFER",
+            Description = "Thanh toán công nợ",
+            IdempotencyKey = "idem-alloc-1",
+            Allocations = new List<SupplierPaymentAllocationItemDto>
+            {
+                new() { GoodsReceiptId = grn1Id, Amount = 100_000m },
+                new() { GoodsReceiptId = grn2Id, Amount = 500_000m }
+            }
+        });
+
+        Assert.Equal(600_000m, payment.Amount);
+        Assert.Equal(700_000m, payment.BalanceAfter);
+
+        var openBillsAfter = await service.GetOpenBillsAsync(supplier.Id);
+        var remainingBill = Assert.Single(openBillsAfter);
+        Assert.Equal(grn1Id, remainingBill.GoodsReceiptId);
+        Assert.Equal(100_000m, remainingBill.PreviouslyPaid);
+        Assert.Equal(700_000m, remainingBill.RemainingDue);
+    }
+
+    [Fact]
+    public async Task RecordAPTransactionAsync_WhenAllocationExceedsRemainingDue_ThrowsBusinessException()
+    {
+        var repo = new FakeSupplierRepository();
+        var uow = new FakeUnitOfWork();
+        var branchId = Guid.NewGuid();
+        var supplier = new Supplier { Id = Guid.NewGuid(), BranchId = branchId, Code = "SUP-004", Name = "NCC Guard", Phone = "0904444555" };
+        await repo.AddAsync(supplier);
+
+        var grnId = Guid.NewGuid();
+        var t = new DateTime(2026, 12, 6, 8, 0, 0, DateTimeKind.Utc);
+        repo.CompletedReceipts.Add(new SupplierTransactionDto
+        {
+            Id = grnId, Code = "GRN-001", BranchId = branchId, Status = "COMPLETED", GrandTotal = 500_000m, PaidAmount = 0m, CreatedAt = t
+        });
+        repo.Ledgers.Add(new SupplierDebtHistory
+        {
+            SupplierId = supplier.Id, BranchId = branchId, GoodsReceiptId = grnId, DocNo = "GRN-001", DocType = APDocType.PurchaseInvoice, Amount = 500_000m, Direction = 1, TransactionDate = t, CreatedAt = t
+        });
+
+        var service = new SupplierService(repo, uow, new FakeTenantContext { CurrentBranchId = branchId });
+
+        var ex = await Assert.ThrowsAsync<BusinessException>(() => service.RecordAPTransactionAsync(new RecordAPTransactionCommand
+        {
+            SupplierId = supplier.Id,
+            BranchId = branchId,
+            DocType = "PaymentVoucher",
+            Amount = 600_000m,
+            Direction = -1,
+            PaymentMethod = "CASH",
+            Description = "Thanh toán vượt dư nợ phiếu",
+            Allocations = new List<SupplierPaymentAllocationItemDto>
+            {
+                new() { GoodsReceiptId = grnId, Amount = 600_000m }
+            }
+        }));
+
+        Assert.Equal("ALLOCATION_EXCEEDS_DUE", ex.ErrorCode);
     }
 }
 

@@ -46,4 +46,16 @@ public class Uuid7Tests
         int version = (bytes[6] >> 4) & 0x0F;
         Assert.Equal(7, version);
     }
+
+    [Fact]
+    public void Uuid7_NewGuid_ShouldBeStrictlyMonotonicWithinSameMillisecond()
+    {
+        var ids = Enumerable.Range(0, 200).Select(_ => Uuid7.NewGuid().ToString()).ToList();
+
+        for (var i = 1; i < ids.Count; i++)
+        {
+            Assert.True(string.Compare(ids[i - 1], ids[i], StringComparison.Ordinal) < 0,
+                $"Expected {ids[i - 1]} < {ids[i]} at index {i}");
+        }
+    }
 }

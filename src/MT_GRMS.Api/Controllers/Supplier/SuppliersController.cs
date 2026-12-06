@@ -140,6 +140,14 @@ public class SuppliersController : BaseApiController
         return Ok(ApiResponse<PagedResult<SupplierAPLedgerDto>>.Ok(result));
     }
 
+    /// <summary>GET danh sách phiếu nhập hàng còn dư nợ thực tế của nhà cung cấp để phân bổ khi thanh toán.</summary>
+    [HttpGet("{id:guid}/ap/open-bills")]
+    public async Task<IActionResult> GetOpenBills(Guid id, CancellationToken cancellationToken)
+    {
+        var result = await _supplierService.GetOpenBillsAsync(id, cancellationToken);
+        return Ok(ApiResponse<List<SupplierOpenBillDto>>.Ok(result));
+    }
+
     /// <summary>POST ghi nhận giao dịch công nợ thủ công (thanh toán trả nợ, chiết khấu, điều chỉnh) có chống trùng IdempotencyKey và đồng bộ Cashbook.</summary>
     [HttpPost("{id:guid}/ap/transactions")]
     public async Task<IActionResult> RecordAPTransaction(
