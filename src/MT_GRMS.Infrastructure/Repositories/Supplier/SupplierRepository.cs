@@ -337,6 +337,7 @@ public class SupplierRepository : GenericRepository<Supplier>, ISupplierReposito
         return await query
             .OrderByDescending(h => h.TransactionDate)
             .ThenByDescending(h => h.CreatedAt)
+            .ThenByDescending(h => h.DocType)
             .ThenByDescending(h => h.Id)
             .ToListAsync(cancellationToken);
     }
@@ -391,6 +392,7 @@ public class SupplierRepository : GenericRepository<Supplier>, ISupplierReposito
         var items = await query
             .OrderByDescending(h => h.TransactionDate)
             .ThenByDescending(h => h.CreatedAt)
+            .ThenByDescending(h => h.DocType)
             .ThenByDescending(h => h.Id)
             .Skip((safePage - 1) * safeSize)
             .Take(safeSize)
