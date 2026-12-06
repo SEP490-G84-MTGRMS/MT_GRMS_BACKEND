@@ -1109,8 +1109,7 @@ public class ShiftManagementServiceTests
             TenantId = _tenantContext.CurrentTenantId,
             OpeningFloat = 2_000_000m,
             Status = ShiftState.Closing,
-            CashierUserId = cashierUserId,
-            BusinessDate = new DateOnly(2026, 11, 14)
+            CashierUserId = cashierUserId
         });
 
         var missingReason = await Assert.ThrowsAsync<BusinessException>(() =>
@@ -1133,7 +1132,6 @@ public class ShiftManagementServiceTests
 
         Assert.Equal(-50_000m, result.Discrepancy);
         Assert.Equal("Thiếu 50.000đ khi kiểm đếm", result.DiscrepancyReason);
-        Assert.Equal(new DateOnly(2026, 11, 14), result.BusinessDate);
         Assert.DoesNotContain("Thiếu 50.000đ", result.Notes ?? string.Empty);
     }
 
@@ -2279,6 +2277,181 @@ public class ShiftManagementServiceTests
             _service.ConfirmCloseShiftAsync(shiftId, _tenantContext.CurrentUserId, "Staff", request));
 
         Assert.Equal("DISCREPANCY_REASON_REQUIRED", ex.ErrorCode);
+    }
+
+    [Fact]
+    public async Task CheckCashierShiftEligibility_NotCheckedIn_ReturnsNotCheckedInReasonCode()
+    {
+        _shiftRepository.AutoProvideValidSchedule = false;
+        var branchId = Guid.NewGuid();
+        var userId = Guid.NewGuid();
+        var employee = new Employee { Id = Guid.NewGuid(), UserId = userId.ToString(), FullName = "Nguyễn Văn An", Status = EmployeeStatus.Active };
+        _shiftRepository.Employees.Add(employee);
+
+        var nowVn = DateTime.UtcNow.AddHours(7);
+        _shiftRepository.Schedules.Add(new EmployeeSchedule
+        {
+            Id = Guid.NewGuid(),
+            EmployeeId = employee.Id,
+            BranchId = branchId,
+            WorkDate = nowVn.Date,
+            PlannedStartTime = TimeSpan.Zero,
+            PlannedEndTime = new TimeSpan(23, 59, 59),
+            CheckInTime = null,
+            Status = ScheduleStatus.Published
+        });
+
+        var result = await _service.CheckCashierShiftEligibilityAsync(branchId, userId, "EMPLOYEE");
+
+        Assert.False(result.IsAllowed);
+        Assert.False(result.CanOpenShift);
+        Assert.False(result.CanSell);
+        Assert.False(result.CanCloseShift);
+        Assert.Equal("NOT_CHECKED_IN", result.ReasonCode);
+    }
+
+    [Fact]
+    public async Task CheckCashierShiftEligibility_ExpiredWithoutOt_BlocksSellAndOpen_AllowsClose()
+    {
+        _shiftRepository.AutoProvideValidSchedule = false;
+        var branchId = Guid.NewGuid();
+        var userId = Guid.NewGuid();
+        var employee = new Employee { Id = Guid.NewGuid(), UserId = userId.ToString(), FullName = "Nguyễn Văn An", Status = EmployeeStatus.Active };
+        _shiftRepository.Employees.Add(employee);
+
+        // Ca đã kết thúc từ 2 tiếng trước (quá 15p grace), chưa có OT và chưa Check-out
+        var nowVn = DateTime.UtcNow.AddHours(7);
+        var endedStart = nowVn.AddHours(-6);
+        var endedAt = nowVn.AddHours(-2);
+        _shiftRepository.Schedules.Add(new EmployeeSchedule
+        {
+            Id = Guid.NewGuid(),
+            EmployeeId = employee.Id,
+            BranchId = branchId,
+            WorkDate = endedStart.Date,
+            PlannedStartTime = endedStart.TimeOfDay,
+            PlannedEndTime = endedAt.TimeOfDay,
+            IsCheckInNextDay = endedAt.Date > endedStart.Date,
+            CheckInTime = endedStart,
+            CheckOutTime = null,
+            OvertimeMinutes = 0,
+            Status = ScheduleStatus.InProgress
+        });
+
+        var result = await _service.CheckCashierShiftEligibilityAsync(branchId, userId, "EMPLOYEE");
+
+        Assert.False(result.IsAllowed);
+        Assert.False(result.CanOpenShift);
+        Assert.False(result.CanSell);
+        Assert.True(result.CanCloseShift);
+        Assert.Equal("SHIFT_EXPIRED_NEED_OT", result.ReasonCode);
+    }
+
+    [Fact]
+    public async Task CheckCashierShiftEligibility_WithApprovedOvertime_AllowsSellAndOpen()
+    {
+        _shiftRepository.AutoProvideValidSchedule = false;
+        var branchId = Guid.NewGuid();
+        var userId = Guid.NewGuid();
+        var employee = new Employee { Id = Guid.NewGuid(), UserId = userId.ToString(), FullName = "Nguyễn Văn An", Status = EmployeeStatus.Active };
+        _shiftRepository.Employees.Add(employee);
+
+        // Ca gốc kết thúc từ 1 tiếng trước, nhưng Chủ đã duyệt OT +120 phút -> vẫn còn trong khung hợp lệ
+        var nowVn = DateTime.UtcNow.AddHours(7);
+        var startVn = nowVn.AddHours(-5);
+        var plannedEndVn = nowVn.AddHours(-1);
+        _shiftRepository.Schedules.Add(new EmployeeSchedule
+        {
+            Id = Guid.NewGuid(),
+            EmployeeId = employee.Id,
+            BranchId = branchId,
+            WorkDate = startVn.Date,
+            PlannedStartTime = startVn.TimeOfDay,
+            PlannedEndTime = plannedEndVn.TimeOfDay,
+            IsCheckInNextDay = plannedEndVn.Date > startVn.Date,
+            CheckInTime = startVn,
+            CheckOutTime = null,
+            OvertimeMinutes = 120,
+            Status = ScheduleStatus.InProgress
+        });
+
+        var result = await _service.CheckCashierShiftEligibilityAsync(branchId, userId, "EMPLOYEE");
+
+        Assert.True(result.IsAllowed);
+        Assert.True(result.CanOpenShift);
+        Assert.True(result.CanSell);
+        Assert.True(result.CanCloseShift);
+        Assert.Equal(120, result.ApprovedOvertimeMinutes);
+        Assert.NotNull(result.EffectiveEndAtVn);
+    }
+
+    [Fact]
+    public async Task CloseShiftAsync_SameBranchCheckedInPeerWithoutSales_SucceedsAndSyncsAllCheckedInShiftParticipants()
+    {
+        _shiftRepository.AutoProvideValidSchedule = false;
+        var branchId = _tenantContext.CurrentBranchId!.Value;
+        var anUserId = Guid.NewGuid();
+        var binhUserId = Guid.NewGuid();
+        var chiUserId = Guid.NewGuid();
+
+        var empAn = new Employee { Id = Guid.NewGuid(), UserId = anUserId.ToString(), FullName = "Nguyễn Văn An", Status = EmployeeStatus.Active };
+        var empBinh = new Employee { Id = Guid.NewGuid(), UserId = binhUserId.ToString(), FullName = "Trần Thị Bình", Status = EmployeeStatus.Active };
+        var empChi = new Employee { Id = Guid.NewGuid(), UserId = chiUserId.ToString(), FullName = "Lê Minh Chi", Status = EmployeeStatus.Active };
+        _shiftRepository.Employees.AddRange(new[] { empAn, empBinh, empChi });
+
+        var nowVn = DateTime.UtcNow.AddHours(7);
+        var checkInVn = nowVn.AddHours(-2);
+        foreach (var emp in new[] { empAn, empBinh, empChi })
+        {
+            _shiftRepository.Schedules.Add(new EmployeeSchedule
+            {
+                Id = Guid.NewGuid(),
+                EmployeeId = emp.Id,
+                Employee = emp,
+                BranchId = branchId,
+                WorkDate = nowVn.Date,
+                PlannedStartTime = TimeSpan.Zero,
+                PlannedEndTime = new TimeSpan(23, 59, 59),
+                CheckInTime = checkInVn,
+                Status = ScheduleStatus.InProgress
+            });
+        }
+
+        // An mở ca POS (chỉ có An trong ParticipantsJson ban đầu)
+        var shift = new ShiftZReport
+        {
+            Id = Guid.NewGuid(),
+            TenantId = _tenantContext.CurrentTenantId,
+            BranchId = branchId,
+            ShiftCode = "CA-SHARED-01",
+            ShiftName = "Ca Sáng",
+            CashierUserId = anUserId,
+            OpenedAtUtc = DateTime.UtcNow.AddHours(-2),
+            OpeningFloat = 1_000_000m,
+            ExpectedCash = 1_000_000m,
+            Status = ShiftState.Open,
+            ParticipantsJson = JsonSerializer.Serialize(new[]
+            {
+                new ShiftParticipantDto(Guid.NewGuid(), Guid.Empty, anUserId, empAn.FullName, empAn.FullName, DateTime.UtcNow.AddHours(-2), DateTime.UtcNow.AddHours(-2))
+            })
+        };
+        _shiftRepository.Shifts.Add(shift);
+
+        // Bình trực cùng ca (không bấm bán đơn nào) đứng ra đóng ca -> phải thành công & đồng bộ đủ cả An, Bình, Chi
+        _tenantContext.CurrentRole = "EMPLOYEE";
+        _tenantContext.CurrentUserId = binhUserId;
+
+        var closed = await _service.CloseShiftAsync(
+            shift.Id,
+            new CloseShiftRequest(1_000_000m, 1_000_000m, 0m),
+            binhUserId);
+
+        Assert.Equal(ShiftState.Closed, closed.Status);
+        Assert.Equal(binhUserId, closed.ClosedByUserId);
+        Assert.NotNull(closed.Participants);
+        Assert.Contains(closed.Participants!, p => p.UserId == anUserId);
+        Assert.Contains(closed.Participants!, p => p.UserId == binhUserId);
+        Assert.Contains(closed.Participants!, p => p.UserId == chiUserId);
     }
 }
 

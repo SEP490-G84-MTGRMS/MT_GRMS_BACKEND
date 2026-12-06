@@ -12,15 +12,13 @@ public static class CashbookSourceTypes
     public const string Reversal = "REVERSAL";
     public const string Adjustment = "ADJUSTMENT";
 
-    // --- Bán hàng POS & đặt trước ---
+    // --- Bán hàng POS ---
     public const string Pos = "POS";
     public const string PosSale = "POS_SALE";
-    public const string PreorderDeposit = "PREORDER_DEPOSIT";
-    public const string PreorderPickup = "PREORDER_PICKUP";
-    public const string PreorderCancelRefund = "PREORDER_CANCEL_REFUND";
     public const string ExchangeExtra = "EXCHANGE_EXTRA";
     public const string ReturnRefund = "RETURN_REFUND";
-    public const string BusinessDayClose = "BUSINESS_DAY_CLOSE";
+    /// <summary>Phiếu chi từ Két sắt khi Chủ cửa hàng thối lại tiền khách chuyển khoản thừa VietQR.</summary>
+    public const string OverpaymentRefund = "OVERPAYMENT_REFUND";
 
     // --- Công nợ khách hàng & nhà cung cấp ---
     public const string Debt = "DEBT";

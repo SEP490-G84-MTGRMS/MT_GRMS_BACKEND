@@ -65,17 +65,17 @@ public interface IOrderService
     Task<byte[]> GetOrderReceiptEscPosBytesAsync(Guid orderId, decimal? cashReceived = null, string? cashierName = null, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Hủy đơn hàng hoặc đơn đặt trước, tự động hoàn trả tồn kho về BranchStocks
+    /// Hủy hóa đơn chờ thanh toán (và đơn lịch sử được phép hủy), tự động hoàn trả tồn kho về BranchStocks.
     /// </summary>
     Task<OrderResponse> CancelOrderAsync(Guid orderId, CancelOrderRequest request, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Xử lý đổi / trả hàng chuẩn KiotViet: hoàn kho hàng trả, trừ kho FEFO hàng mới, bù trừ công nợ và dòng tiền
+    /// Xử lý đổi / trả hàng: hoàn kho hàng trả, trừ kho FEFO hàng mới, bù trừ công nợ và dòng tiền.
     /// </summary>
     Task<OrderResponse> ProcessReturnExchangeAsync(Guid orderId, ReturnExchangeRequest request, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Lấy thống kê tổng hợp số lượng đơn, doanh thu ca / ngày, tiền mặt vs QR, và đơn đặt trước
+    /// Lấy thống kê tổng hợp số lượng đơn và doanh thu Tiền mặt / Chuyển khoản theo chi nhánh, thời gian.
     /// </summary>
     Task<OrderSummaryResponse> GetOrderSummaryAsync(Guid? branchId, DateTime? fromDate, DateTime? toDate, CancellationToken cancellationToken = default);
 

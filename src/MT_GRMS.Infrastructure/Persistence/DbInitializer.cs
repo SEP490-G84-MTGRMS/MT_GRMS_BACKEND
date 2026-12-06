@@ -48,6 +48,7 @@ public static class DbInitializer
         await context.Database.ExecuteSqlRawAsync(Migrations.AddExpenseVoucherDueDate.UpSql);
         await context.Database.ExecuteSqlRawAsync(@"ALTER TABLE IF EXISTS ""Transfers"" ADD COLUMN IF NOT EXISTS ""RowVersion"" integer NOT NULL DEFAULT 1;");
         await ExecuteSqlSafeAsync(context, Migrations.MinimalTaxAndEInvoices.UpSql, logger);
+        await ExecuteSqlSafeAsync(context, Migrations.DropOrderAndShiftBusinessDate.UpSql, logger);
         await context.Database.ExecuteSqlRawAsync(Migrations.AddBranchConversionRulesAndNotifications.UpSql);
         await context.Database.ExecuteSqlRawAsync(Migrations.ScheduleFefoDiscounts.UpSql);
         await EnsureBranchProductsSchemaAsync(context, logger);
@@ -925,9 +926,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS ""IX_OutboxMessages_TenantId_IdempotencyKey""
                         ALTER TABLE IF EXISTS ""Orders"" ADD COLUMN IF NOT EXISTS ""VoucherDiscountAmount"" numeric(18,2) DEFAULT 0;
                         ALTER TABLE IF EXISTS ""Orders"" ADD COLUMN IF NOT EXISTS ""PointsRedeemed"" integer DEFAULT 0;
                         ALTER TABLE IF EXISTS ""Orders"" ADD COLUMN IF NOT EXISTS ""PointsDiscountAmount"" numeric(18,2) DEFAULT 0;
-                        ALTER TABLE IF EXISTS ""Orders"" ADD COLUMN IF NOT EXISTS ""BusinessDate"" date;
-                        UPDATE ""Orders"" SET ""BusinessDate"" = (""OrderDate"" + interval '7 hours' - interval '6 hours')::date WHERE ""BusinessDate"" IS NULL;
-                        ALTER TABLE IF EXISTS ""Orders"" ALTER COLUMN ""BusinessDate"" SET NOT NULL;
+                        ALTER TABLE IF EXISTS ""Orders"" DROP COLUMN IF EXISTS ""BusinessDate"";
                         ALTER TABLE IF EXISTS ""Orders"" DROP COLUMN IF EXISTS ""BusinessDayClosingId"";
                         ALTER TABLE IF EXISTS ""ShiftZReports"" DROP COLUMN IF EXISTS ""BusinessDayClosingId"";
                         DROP TABLE IF EXISTS ""BusinessDayClosings"" CASCADE;
@@ -969,15 +968,13 @@ CREATE UNIQUE INDEX IF NOT EXISTS ""IX_OutboxMessages_TenantId_IdempotencyKey""
                         ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""ClosingStartedAtUtc"" timestamp without time zone;
                         ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""ClosedByUserId"" uuid;
                         ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""ForceCloseReason"" text;
-                        ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""BusinessDate"" date;
+                        ALTER TABLE IF EXISTS ""ShiftZReports"" DROP COLUMN IF EXISTS ""BusinessDate"";
                         ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""TotalCashSales"" numeric(18,2) DEFAULT 0;
                         ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""SnapshotLocked"" boolean DEFAULT false;
                         ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""CashbookPostingStatus"" integer DEFAULT 1;
                         ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""DiscrepancyReason"" character varying(500);
                         ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""ClosingVersion"" bigint NOT NULL DEFAULT 1;
                         ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""DestinationFundId"" uuid;
-                        UPDATE ""ShiftZReports"" SET ""BusinessDate"" = (""OpenedAtUtc"" + interval '7 hours' - interval '6 hours')::date WHERE ""BusinessDate"" IS NULL;
-                        ALTER TABLE IF EXISTS ""ShiftZReports"" ALTER COLUMN ""BusinessDate"" SET NOT NULL;
                         ALTER TABLE IF EXISTS ""ShiftCashMovements"" DROP COLUMN IF EXISTS ""PostedCashbookEntryId"";
                         ALTER TABLE IF EXISTS ""ShiftCashMovements"" ADD COLUMN IF NOT EXISTS ""PostedAtUtc"" timestamp without time zone;
 
@@ -1347,6 +1344,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS ""IX_OutboxMessages_TenantId_IdempotencyKey""
                 {
                     await context.Database.ExecuteSqlRawAsync(Migrations.AddExpenseVoucherDueDate.UpSql);
                     await context.Database.ExecuteSqlRawAsync(Migrations.MinimalTaxAndEInvoices.UpSql);
+                    await context.Database.ExecuteSqlRawAsync(Migrations.DropOrderAndShiftBusinessDate.UpSql);
                     await context.Database.ExecuteSqlRawAsync(Migrations.AddBranchConversionRulesAndNotifications.UpSql);
                     await context.Database.ExecuteSqlRawAsync(Migrations.ScheduleFefoDiscounts.UpSql);
                     await context.Database.ExecuteSqlRawAsync(@"DROP TABLE IF EXISTS ""TenantMedia"";");
@@ -2725,7 +2723,6 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
                     OrderCode = $"DM-{tag}-HD-{index}-{day}",
                     OrderDate = soldAt,
                     CreatedAt = soldAt,
-                    BusinessDate = DateOnly.FromDateTime(soldAt.AddHours(7)),
                     TotalAmount = orderTotal,
                     FinalAmount = orderTotal,
                     Status = "Completed",

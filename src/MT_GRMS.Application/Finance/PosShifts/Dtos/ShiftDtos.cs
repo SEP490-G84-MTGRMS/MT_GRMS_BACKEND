@@ -216,7 +216,6 @@ public record ShiftDetailResponse(
     string? ForceCloseReason = null,
     IReadOnlyList<ShiftParticipantDto>? Participants = null,
     IReadOnlyList<ShiftCloseConfirmationDto>? CloseConfirmations = null,
-    DateOnly? BusinessDate = null,
     string? DiscrepancyReason = null,
     Guid? OpenedScheduleId = null,
     Guid? ClosedScheduleId = null,
@@ -255,7 +254,7 @@ public record ZReportResponse(
 );
 
 /// <summary>
-/// Kết quả kiểm tra tính đủ điều kiện trực ca của thu ngân để bán hàng POS (REQ-STRICT-SCHEDULE-VALIDATION)
+/// Kết quả kiểm tra điều kiện đứng ca POS của thu ngân (đối chiếu lịch HR, chấm công và OT đã duyệt).
 /// </summary>
 public record CashierShiftEligibilityDto(
     bool IsAllowed,
@@ -266,7 +265,19 @@ public record CashierShiftEligibilityDto(
     CashierShiftInfo? ActiveSchedule,
     bool IsFullTime = true,
     bool HasClosedShiftToday = false,
-    string? SalaryType = null
+    string? SalaryType = null,
+    // Có được phép mở ca POS mới hay không (null = tương thích ngược, fallback về IsAllowed)
+    bool? CanOpenShift = null,
+    // Có được phép tạo đơn / bán hàng trong ca hay không
+    bool? CanSell = null,
+    // Có được phép chốt/đóng ca hay không (vẫn true kể cả khi ca vừa quá giờ để NV bàn giao không bị kẹt)
+    bool? CanCloseShift = null,
+    // Mã lý do chặn cụ thể để FE hiển thị nút hành động phù hợp (NOT_CHECKED_IN, SHIFT_EXPIRED_NEED_OT, ALREADY_CHECKED_OUT, SHIFT_ON_LEAVE, NO_SCHEDULE, EMPLOYEE_NOT_FOUND)
+    string? ReasonCode = null,
+    // Mốc kết thúc ca hiệu lực theo giờ VN (UTC+7) = giờ kết ca dự kiến + OT đã duyệt + 15 phút gia hạn
+    DateTime? EffectiveEndAtVn = null,
+    // Tổng số phút OT đã được duyệt của lịch trực hiện tại
+    int ApprovedOvertimeMinutes = 0
 );
 
 public record CashierShiftInfo(

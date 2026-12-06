@@ -541,8 +541,8 @@ public class CashbookServiceTests
     [InlineData("EXPENSE")]
     [InlineData("SALARY")]
     [InlineData("SALARY_ADVANCE")]
-    [InlineData("PREORDER_DEPOSIT")]
-    [InlineData("BUSINESS_DAY_CLOSE")]
+    [InlineData("RETURN_REFUND")]
+    [InlineData("OVERPAYMENT_REFUND")]
     [InlineData("POS_SALE")]
     [InlineData("TAX_PAYMENT")]
     public async Task VoidTransactionAsync_NonManualSystemSources_ThrowsCannotVoidSystemEntry(string sourceType)
@@ -577,7 +577,7 @@ public class CashbookServiceTests
     }
 
     [Fact]
-    public async Task AutomaticClassification_MapsSalaryPreorderEodAndRefundCleanly_WithoutReviewRequired()
+    public async Task AutomaticClassification_MapsSalaryPosAndRefundCleanly_WithoutReviewRequired()
     {
         var till = new FinanceAccount
         {
@@ -597,19 +597,17 @@ public class CashbookServiceTests
             till.Id, FinanceAccountType.Till, 200_000m, "SALARY_ADVANCE", Guid.NewGuid(), "ADV-01", "Tạm ứng");
         var refundEntry = await _service.DisburseCashAsync(
             till.Id, FinanceAccountType.Till, 150_000m, "RETURN_REFUND", Guid.NewGuid(), "RET-01", "Hoàn tiền trả hàng");
-        var preorderEntry = await _service.ReceiveCashAsync(
-            till.Id, FinanceAccountType.Till, 300_000m, "PREORDER_DEPOSIT", Guid.NewGuid(), "PO-DEP-01", "Thu cọc");
-        var eodEntry = await _service.ReceiveCashAsync(
-            till.Id, FinanceAccountType.Till, 1_000_000m, "BUSINESS_DAY_CLOSE", Guid.NewGuid(), "EOD-01", "Chốt doanh thu ngày");
+        var overpaymentEntry = await _service.DisburseCashAsync(
+            till.Id, FinanceAccountType.Till, 50_000m, "OVERPAYMENT_REFUND", Guid.NewGuid(), "OVP-01", "Thối tiền thừa VietQR");
+        var posSaleEntry = await _service.ReceiveCashAsync(
+            till.Id, FinanceAccountType.Till, 1_000_000m, "POS_SALE", Guid.NewGuid(), "POS-01", "Bán hàng POS");
 
         Assert.True(salaryEntry.IsTaxApplicable);
-
         Assert.True(advanceEntry.IsTaxApplicable);
-
         Assert.False(refundEntry.IsTaxApplicable);
-
-        Assert.True(preorderEntry.IsTaxApplicable);
-
-        Assert.True(eodEntry.IsTaxApplicable);
+        Assert.False(overpaymentEntry.IsTaxApplicable);
+        Assert.Equal("OVERPAYMENT_REFUND", overpaymentEntry.CategoryCode);
+        Assert.Equal("Hoàn tiền thối thừa VietQR", overpaymentEntry.Category);
+        Assert.True(posSaleEntry.IsTaxApplicable);
     }
 }

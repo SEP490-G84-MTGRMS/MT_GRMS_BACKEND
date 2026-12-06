@@ -438,16 +438,24 @@ public class OrderRepository : GenericRepository<Order>, IOrderRepository
         int pageSize,
         CancellationToken cancellationToken = default)
     {
-        var query = BuildFilterQuery(branchId, customerId, paymentMethod, status, fromDate, toDate);
+        var safePageNumber = Math.Max(1, pageNumber);
+        var safePageSize = Math.Clamp(pageSize, 1, 500);
+
+        var query = BuildBaseFilterQuery(branchId, customerId, paymentMethod, status, fromDate, toDate)
+            .Include(o => o.Branch)
+            .Include(o => o.Customer)
+            .Include(o => o.Details)
+                .ThenInclude(d => d.Product)
+            .AsSplitQuery();
 
         return await query
             .OrderByDescending(o => o.OrderDate)
-            .Skip((pageNumber - 1) * pageSize)
-            .Take(pageSize)
+            .Skip((safePageNumber - 1) * safePageSize)
+            .Take(safePageSize)
             .ToListAsync(cancellationToken);
     }
 
-    /// <summary>Đếm tổng số hóa đơn thỏa mãn bộ lọc phục vụ phân trang.</summary>
+    /// <summary>Đếm tổng số hóa đơn thỏa mãn bộ lọc phục vụ phân trang (không tải các quan hệ thừa).</summary>
     public async Task<int> CountOrdersWithFilterAsync(
         Guid? branchId,
         Guid? customerId,
@@ -457,7 +465,7 @@ public class OrderRepository : GenericRepository<Order>, IOrderRepository
         DateTime? toDate,
         CancellationToken cancellationToken = default)
     {
-        var query = BuildFilterQuery(branchId, customerId, paymentMethod, status, fromDate, toDate);
+        var query = BuildBaseFilterQuery(branchId, customerId, paymentMethod, status, fromDate, toDate);
         return await query.CountAsync(cancellationToken);
     }
 
@@ -475,10 +483,12 @@ public class OrderRepository : GenericRepository<Order>, IOrderRepository
         return await query.OrderBy(s => s.Id).FirstOrDefaultAsync(cancellationToken);
     }
 
-    /// <summary>Lấy danh sách hóa đơn trong khoảng thời gian phục vụ thống kê tổng hợp doanh thu và chốt cuối ngày.</summary>
+    /// <summary>Lấy danh sách hóa đơn trong khoảng thời gian phục vụ thống kê tổng hợp doanh thu.</summary>
     public async Task<IReadOnlyList<Order>> GetAllOrdersForSummaryAsync(Guid? branchId, DateTime? fromDate, DateTime? toDate, CancellationToken cancellationToken = default)
     {
-        var query = _dbSet.Where(o => !o.IsDeleted).AsQueryable();
+        var query = _dbSet
+            .AsNoTracking()
+            .Where(o => !o.IsDeleted);
 
         if (branchId.HasValue && branchId.Value != Guid.Empty)
         {
@@ -498,7 +508,8 @@ public class OrderRepository : GenericRepository<Order>, IOrderRepository
         return await query.ToListAsync(cancellationToken);
     }
 
-    private IQueryable<Order> BuildFilterQuery(
+    /// <summary>Xây dựng truy vấn lọc hóa đơn chỉ đọc (AsNoTracking) trước khi gắn Include hoặc đếm phân trang.</summary>
+    private IQueryable<Order> BuildBaseFilterQuery(
         Guid? branchId,
         Guid? customerId,
         string? paymentMethod,
@@ -507,12 +518,8 @@ public class OrderRepository : GenericRepository<Order>, IOrderRepository
         DateTime? toDate)
     {
         var query = _dbSet
-            .Include(o => o.Branch)
-            .Include(o => o.Customer)
-            .Include(o => o.Details)
-                .ThenInclude(d => d.Product)
-            .Where(o => !o.IsDeleted)
-            .AsQueryable();
+            .AsNoTracking()
+            .Where(o => !o.IsDeleted);
 
         if (branchId.HasValue && branchId.Value != Guid.Empty)
         {
@@ -526,12 +533,14 @@ public class OrderRepository : GenericRepository<Order>, IOrderRepository
 
         if (!string.IsNullOrWhiteSpace(paymentMethod))
         {
-            query = query.Where(o => o.PaymentMethod.ToUpper() == paymentMethod.ToUpper());
+            var normalizedPaymentMethod = paymentMethod.Trim().ToUpper();
+            query = query.Where(o => o.PaymentMethod.ToUpper() == normalizedPaymentMethod);
         }
 
         if (!string.IsNullOrWhiteSpace(status))
         {
-            query = query.Where(o => o.Status.ToUpper() == status.ToUpper());
+            var normalizedStatus = status.Trim().ToUpper();
+            query = query.Where(o => o.Status.ToUpper() == normalizedStatus);
         }
 
         if (fromDate.HasValue)
