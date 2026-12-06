@@ -270,8 +270,6 @@ public class ProductsController : BaseApiController
         [FromQuery] bool previewOnly = false,
         [FromQuery] bool replaceDuplicateName = false,
         [FromQuery] bool replaceDuplicateBarcode = false,
-        [FromQuery] bool updateStock = false,
-        [FromQuery] bool updateCostPrice = false,
         [FromQuery] bool updateDescription = false,
         CancellationToken cancellationToken = default)
     {
@@ -295,8 +293,6 @@ public class ProductsController : BaseApiController
             var options = new InitialImportOptions(
                 ReplaceDuplicateName: replaceDuplicateName,
                 ReplaceDuplicateBarcode: replaceDuplicateBarcode,
-                UpdateStock: updateStock,
-                UpdateCostPrice: updateCostPrice,
                 UpdateDescription: updateDescription);
 
             await using var stream = file.OpenReadStream();

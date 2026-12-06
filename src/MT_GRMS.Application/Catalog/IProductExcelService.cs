@@ -17,8 +17,6 @@ public sealed record ProductExcelFileDto(
 public sealed record InitialImportOptions(
     bool ReplaceDuplicateName = false,
     bool ReplaceDuplicateBarcode = false,
-    bool UpdateStock = false,
-    bool UpdateCostPrice = false,
     bool UpdateDescription = false
 );
 

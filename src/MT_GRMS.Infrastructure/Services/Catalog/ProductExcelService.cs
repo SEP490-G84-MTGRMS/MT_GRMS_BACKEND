@@ -655,7 +655,7 @@ public class ProductExcelService : IProductExcelService
         batch.RowResults.Add(new InitialImportRowDto(
             rawRow.RowNumber, "UPDATE", parentCode, displayName, unitName,
             null, unitPrice, 0m, null, 0m,
-            $"Gắn ĐVT quy đổi: {unitName} × {conversionRate:0.###} vào {parentCode}"));
+            $"ĐVT quy đổi: {unitName} × {conversionRate:0.###} ({parentCode})"));
     }
 
     private static void ValidateAndAddProductRow(
@@ -699,7 +699,7 @@ public class ProductExcelService : IProductExcelService
             && !string.Equals(existingProduct.Name.Trim(), name, StringComparison.OrdinalIgnoreCase)
             && !options.ReplaceDuplicateName)
         {
-            errors.Add($"Trùng mã hàng/mã vạch ('{existingProduct.ProductCode}') nhưng khác tên hàng hóa ('{existingProduct.Name}' ≠ '{name}').");
+            errors.Add($"Trùng mã '{existingProduct.ProductCode}' nhưng khác tên.");
         }
 
         // 6. ĐVT cơ bản, Giá bán, Giá vốn
@@ -728,19 +728,26 @@ public class ProductExcelService : IProductExcelService
             errors.Add("Mô tả tối đa 2000 ký tự.");
         }
 
-        // 8. Tồn kho ban đầu & Hạn sử dụng
+        // 8. Tồn kho ban đầu & Hạn sử dụng (chỉ khởi tạo tồn cho sản phẩm mới; sản phẩm đã có luôn giữ nguyên tồn kho)
         StockValidationResult stockValidation = ValidateStockAndExpiry(
             rawRow.InitialStock, rawRow.ExpiryDate, hasBatches, existingProduct != null,
-            options.UpdateStock, headerMap.ContainsKey("ExpiryDate"), errors, warnings);
+            headerMap.ContainsKey("ExpiryDate"), errors, warnings);
 
-        // 9. Cảnh báo giá vốn
-        if (stockValidation.WillWriteStock && stockValidation.EffectiveStockQty > 0m && (!costPrice.HasValue || costPrice.Value <= 0m))
+        // 9. Cảnh báo giá vốn & tùy chọn bỏ qua mô tả
+        if (existingProduct == null && stockValidation.WillWriteStock && stockValidation.EffectiveStockQty > 0m && (!costPrice.HasValue || costPrice.Value <= 0m))
         {
-            warnings.Add("Chưa nhập Giá vốn (> 0); giá trị tồn kho sẽ chưa chính xác.");
+            warnings.Add("Chưa có Giá vốn (> 0).");
         }
-        if (costPrice.HasValue && costPrice.Value > 0m && sellingPrice > 0m && costPrice.Value > sellingPrice)
+        if (existingProduct == null && costPrice.HasValue && costPrice.Value > 0m && sellingPrice > 0m && costPrice.Value > sellingPrice)
         {
-            warnings.Add("Giá vốn lớn hơn Giá bán.");
+            warnings.Add("Giá vốn cao hơn Giá bán.");
+        }
+        if (existingProduct != null
+            && !options.UpdateDescription
+            && !string.IsNullOrWhiteSpace(rawRow.Description)
+            && !string.Equals(existingProduct.Description ?? string.Empty, rawRow.Description.Trim(), StringComparison.Ordinal))
+        {
+            warnings.Add("Không cập nhật Mô tả (đang chọn Không).");
         }
 
         decimal stockValue = Math.Round(stockValidation.EffectiveStockQty * (costPrice ?? 0m), 2);
@@ -775,7 +782,7 @@ public class ProductExcelService : IProductExcelService
             batch.TotalInitialStockValue += stockValue;
         }
 
-        batch.ProductOperations.Add(new ParsedInitialImportOp(
+        ParsedInitialImportOp productOp = new ParsedInitialImportOp(
             RowNumber: rawRow.RowNumber,
             ExistingProduct: existingProduct,
             RequestedCode: string.IsNullOrWhiteSpace(code) ? null : code,
@@ -791,7 +798,8 @@ public class ProductExcelService : IProductExcelService
             Description: description,
             HasInitialStockInput: stockValidation.WillWriteStock,
             InitialStock: stockValidation.EffectiveStockQty,
-            ExpiryDate: stockValidation.ExpiryDate));
+            ExpiryDate: stockValidation.ExpiryDate);
+        batch.ProductOperations.Add(productOp);
 
         string actionLabel = isUpdate ? "UPDATE" : "CREATE";
         string displayCode;
@@ -807,7 +815,7 @@ public class ProductExcelService : IProductExcelService
         {
             displayCode = code.ToUpperInvariant();
         }
-        string rowMessage = BuildPreviewRowMessage(isUpdate, stockValidation.WillWriteStock, stockValidation.EffectiveStockQty, baseUnit);
+        string rowMessage = BuildPreviewRowMessage(productOp, options);
 
         batch.RowResults.Add(new InitialImportRowDto(
             rawRow.RowNumber, actionLabel, displayCode, name, baseUnit,
@@ -882,7 +890,7 @@ public class ProductExcelService : IProductExcelService
             lookup.CategoryByKey.TryAdd(pendingCategory.CategoryCode, pendingCategory);
         }
 
-        warnings.Add($"Tự động tạo nhóm hàng mới: {pendingCategory.Name} ({pendingCategory.CategoryCode}).");
+        warnings.Add($"Tạo nhóm mới: {pendingCategory.Name} ({pendingCategory.CategoryCode}).");
         return pendingCategory;
     }
 
@@ -918,15 +926,24 @@ public class ProductExcelService : IProductExcelService
 
         if (lookup.BarcodeOwnerByValue.TryGetValue(trimmedBarcode, out Guid ownerId) && ownerId != existingProduct?.Id)
         {
+            lookup.ExistingById.TryGetValue(ownerId, out Product? barcodeOwner);
             if (options.ReplaceDuplicateBarcode
                 && existingProduct == null
-                && lookup.ExistingById.TryGetValue(ownerId, out Product? barcodeOwner))
+                && barcodeOwner != null)
             {
                 bool shouldReplaceCode = !string.IsNullOrWhiteSpace(requestedCode);
                 return new BarcodeResolutionResult(trimmedBarcode, barcodeOwner, shouldReplaceCode);
             }
 
-            errors.Add($"Mã vạch '{trimmedBarcode}' đã được dùng cho sản phẩm khác trong chi nhánh.");
+            if (existingProduct == null && barcodeOwner != null)
+            {
+                errors.Add($"Mã vạch '{trimmedBarcode}' đã được dùng cho '{barcodeOwner.ProductCode}'.");
+            }
+            else
+            {
+                string ownerCode = barcodeOwner?.ProductCode ?? "SP khác";
+                errors.Add($"Mã vạch '{trimmedBarcode}' đã được dùng cho '{ownerCode}'.");
+            }
         }
 
         return new BarcodeResolutionResult(trimmedBarcode, existingProduct, false);
@@ -997,7 +1014,6 @@ public class ProductExcelService : IProductExcelService
         string rawExpiry,
         bool hasBatches,
         bool isExistingProduct,
-        bool allowUpdateStock,
         bool fileHasExpiryColumn,
         List<string> errors,
         List<string> warnings)
@@ -1018,7 +1034,7 @@ public class ProductExcelService : IProductExcelService
             }
         }
 
-        bool willWriteStock = isExistingProduct ? (allowUpdateStock && hasStockInput) : hasStockInput;
+        bool willWriteStock = !isExistingProduct && hasStockInput;
         DateTime? expiryDate = null;
 
         if (!string.IsNullOrWhiteSpace(rawExpiry))
@@ -1040,7 +1056,7 @@ public class ProductExcelService : IProductExcelService
         {
             if (fileHasExpiryColumn)
             {
-                errors.Add("Sản phẩm quản lý theo lô & HSD phải nhập Hạn sử dụng khi thiết lập/ghi đè tồn kho.");
+                errors.Add("Sản phẩm quản lý theo lô & HSD phải nhập Hạn sử dụng khi thiết lập tồn kho ban đầu.");
             }
             else
             {
@@ -1053,26 +1069,76 @@ public class ProductExcelService : IProductExcelService
         return new StockValidationResult(willWriteStock, effectiveStockQty, expiryDate);
     }
 
-    private static string BuildPreviewRowMessage(
-        bool isUpdate,
-        bool willWriteStock,
-        decimal effectiveStockQty,
-        string baseUnit)
+    private static List<string> CollectOverwrittenFields(ParsedInitialImportOp op, InitialImportOptions options)
     {
-        if (isUpdate)
+        List<string> fields = new List<string>();
+        Product? existing = op.ExistingProduct;
+        if (existing == null)
         {
-            if (willWriteStock)
-            {
-                return $"Ghi đè thông tin + tồn kho ({effectiveStockQty:0.###} {baseUnit})";
-            }
-            return "Ghi đè thông tin & giá (giữ nguyên tồn)";
+            return fields;
         }
 
-        if (effectiveStockQty > 0m)
+        if (op.ReplaceProductCode && !string.IsNullOrWhiteSpace(op.RequestedCode))
         {
-            return $"Tạo mới + tồn ban đầu {effectiveStockQty:0.###} {baseUnit}";
+            string newCode = op.RequestedCode.Trim().ToUpperInvariant();
+            if (!string.Equals(existing.ProductCode, newCode, StringComparison.OrdinalIgnoreCase))
+            {
+                fields.Add($"Mã hàng ({existing.ProductCode} → {newCode})");
+            }
         }
-        return "Tạo sản phẩm mới";
+        if (options.ReplaceDuplicateName && !string.Equals(existing.Name.Trim(), op.Name, StringComparison.OrdinalIgnoreCase))
+        {
+            fields.Add("Tên hàng");
+        }
+        if (existing.CategoryId != op.CategoryId)
+        {
+            fields.Add("Nhóm hàng");
+        }
+        if (!string.Equals(existing.Barcode ?? string.Empty, op.Barcode ?? string.Empty, StringComparison.OrdinalIgnoreCase))
+        {
+            fields.Add("Mã vạch");
+        }
+        if (!string.Equals(existing.BaseUnit, op.BaseUnit, StringComparison.OrdinalIgnoreCase))
+        {
+            fields.Add("ĐVT");
+        }
+        if (existing.GetBaseSellingPrice() != op.SellingPrice)
+        {
+            fields.Add("Giá bán");
+        }
+        if (existing.HasBatches != op.HasBatches)
+        {
+            fields.Add("Quản lý lô-HSD");
+        }
+        if (existing.Status != op.Status)
+        {
+            fields.Add("Trạng thái");
+        }
+        if (options.UpdateDescription && !string.Equals(existing.Description ?? string.Empty, op.Description ?? string.Empty, StringComparison.Ordinal))
+        {
+            fields.Add("Mô tả");
+        }
+
+        return fields;
+    }
+
+    private static string BuildPreviewRowMessage(ParsedInitialImportOp op, InitialImportOptions options)
+    {
+        if (op.ExistingProduct != null)
+        {
+            List<string> overwrittenFields = CollectOverwrittenFields(op, options);
+            if (overwrittenFields.Count > 0)
+            {
+                return $"Ghi đè: {string.Join(", ", overwrittenFields)}";
+            }
+            return "Không có thay đổi";
+        }
+
+        if (op.InitialStock > 0m)
+        {
+            return $"Tạo mới · Tồn đầu: {op.InitialStock:0.###} {op.BaseUnit}";
+        }
+        return "Tạo mới";
     }
 
     private async Task SaveImportedBatchAsync(
@@ -1120,6 +1186,7 @@ public class ProductExcelService : IProductExcelService
 
         foreach (ParsedInitialImportOp op in batch.ProductOperations)
         {
+            List<string> overwrittenFields = CollectOverwrittenFields(op, options);
             SavedProductResult savedProduct;
             if (op.ExistingProduct == null)
             {
@@ -1145,9 +1212,22 @@ public class ProductExcelService : IProductExcelService
             int rowIndex = batch.RowResults.FindIndex(r => r.RowNumber == op.RowNumber);
             if (rowIndex >= 0)
             {
-                string finalMessage = op.ExistingProduct == null
-                    ? $"Đã tạo mới ({savedProduct.ProductCode})"
-                    : $"Đã ghi đè ({savedProduct.ProductCode})";
+                string finalMessage;
+                if (op.ExistingProduct == null)
+                {
+                    finalMessage = op.InitialStock > 0m
+                        ? $"Đã tạo ({savedProduct.ProductCode}) · Tồn: {op.InitialStock:0.###} {op.BaseUnit}"
+                        : $"Đã tạo ({savedProduct.ProductCode})";
+                }
+                else if (overwrittenFields.Count > 0)
+                {
+                    finalMessage = $"Đã ghi đè: {string.Join(", ", overwrittenFields)}";
+                }
+                else
+                {
+                    finalMessage = "Không có thay đổi";
+                }
+
                 batch.RowResults[rowIndex] = batch.RowResults[rowIndex] with
                 {
                     ProductCode = savedProduct.ProductCode,
@@ -1219,10 +1299,6 @@ public class ProductExcelService : IProductExcelService
         product.CategoryId = op.CategoryId;
         product.Barcode = op.Barcode;
         product.BaseUnit = op.BaseUnit;
-        if (options.UpdateCostPrice && op.CostPrice.HasValue)
-        {
-            product.CostPrice = op.CostPrice;
-        }
         product.Status = op.Status;
         if (options.UpdateDescription)
         {

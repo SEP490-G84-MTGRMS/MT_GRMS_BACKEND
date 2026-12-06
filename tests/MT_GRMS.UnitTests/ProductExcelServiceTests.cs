@@ -233,7 +233,7 @@ public class ProductExcelServiceTests
         ws.Cell(3, 9).Value = 30;
         ws.Cell(3, 10).Value = "2026-10-15";
 
-        // Row 4: UPDATE (ghi đè) SP000001 -> đổi giá bán 12000, ghi đè tồn lô 20261231 từ 20 -> 75
+        // Row 4: UPDATE (ghi đè) SP000001 -> đổi tên & giá bán 12000, giữ nguyên tồn kho cũ (20) & giá vốn cũ (8000)
         ws.Cell(4, 1).Value = "SP000001";
         ws.Cell(4, 2).Value = "Coca-Cola 320ml (Đã cập nhật)";
         ws.Cell(4, 3).Value = "DM001";
@@ -250,8 +250,6 @@ public class ProductExcelServiceTests
 
         var overwriteOpts = new InitialImportOptions(
             ReplaceDuplicateName: true,
-            UpdateStock: true,
-            UpdateCostPrice: true,
             UpdateDescription: true);
 
         // Preview: không ghi DB
@@ -261,7 +259,7 @@ public class ProductExcelServiceTests
         Assert.Equal(2, preview.CreateCount);
         Assert.Equal(1, preview.UpdateCount);
         Assert.Equal(0, preview.ErrorCount);
-        Assert.Equal(155m, preview.TotalInitialStockQty);
+        Assert.Equal(80m, preview.TotalInitialStockQty);
         Assert.Equal(1, await db.Products.CountAsync());
 
         // Commit
@@ -286,9 +284,9 @@ public class ProductExcelServiceTests
         var updatedCola = await db.Products.Include(p => p.Units).FirstAsync(p => p.Id == existingCola.Id);
         Assert.Equal("Coca-Cola 320ml (Đã cập nhật)", updatedCola.Name);
         Assert.Equal(12000m, updatedCola.GetBaseSellingPrice());
-        Assert.Equal(8500m, updatedCola.CostPrice);
+        Assert.Equal(8000m, updatedCola.CostPrice);
         var colaStock = await db.BranchStocks.SingleAsync(s => s.ProductId == existingCola.Id && s.BatchCode == "20261231");
-        Assert.Equal(75m, colaStock.QuantityOnHand);
+        Assert.Equal(20m, colaStock.QuantityOnHand);
 
         Assert.Empty(await db.GoodsReceipts.ToListAsync());
         Assert.Empty(await db.CashbookEntries.ToListAsync());
