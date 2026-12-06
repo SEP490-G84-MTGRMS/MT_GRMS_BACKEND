@@ -35,24 +35,3 @@ public class PayPayslipRequestValidator : AbstractValidator<PayPayslipRequest>
     }
 }
 
-public class BatchPayPayslipsRequestValidator : AbstractValidator<BatchPayPayslipsRequest>
-{
-    private static readonly string[] AllowedPaymentMethods = { "CASH", "VIETQR", "BANK_TRANSFER" };
-
-    public BatchPayPayslipsRequestValidator()
-    {
-        RuleFor(x => x.PayslipIds)
-            .NotNull().WithMessage("Danh sách phiếu lương không được null.")
-            .Must(ids => ids != null && ids.Count > 0)
-            .WithMessage("Phải chọn ít nhất 1 phiếu lương để thanh toán.");
-
-        RuleFor(x => x.PaymentMethod)
-            .NotEmpty().WithMessage("Phương thức thanh toán không được để trống.")
-            .Must(m => AllowedPaymentMethods.Contains(m.Trim().ToUpper()))
-            .WithMessage("Phương thức thanh toán phải là CASH, VIETQR hoặc BANK_TRANSFER.");
-
-        RuleFor(x => x.Note)
-            .MaximumLength(500).WithMessage("Ghi chú thanh toán không được vượt quá 500 ký tự.");
-    }
-}
-

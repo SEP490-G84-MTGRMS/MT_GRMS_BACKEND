@@ -375,39 +375,51 @@ public class PayslipService : IPayslipService
             throw new InvalidOperationException("Cashbook service is required to disburse a salary advance.");
         }
 
-        FinanceAccount disbursedAccount = await _cashbookService.ResolveDisbursementAccountAsync(
-            payslip.BranchId, method, request.CashbookAccountId, cancellationToken);
-        await _cashbookService.DisburseCashAsync(
-            disbursedAccount.Id,
-            disbursedAccount.AccountType,
-            request.Amount,
-            "SALARY_ADVANCE",
-            payslip.Id,
-            payslip.PayslipCode,
-            description,
+        await _unitOfWork.ExecuteInTransactionAsync(async token =>
+        {
+            FinanceAccount disbursedAccount = await _cashbookService.ResolveDisbursementAccountAsync(
+                payslip.BranchId, method, request.CashbookAccountId, token);
+            await _cashbookService.DisburseCashAsync(
+                disbursedAccount.Id,
+                disbursedAccount.AccountType,
+                request.Amount,
+                "SALARY_ADVANCE",
+                payslip.Id,
+                payslip.PayslipCode,
+                description,
+                token);
+
+            await RecordSalaryExpenseVoucherAsync(
+                payslip,
+                employee.FullName,
+                request.Amount,
+                method,
+                disbursedAccount,
+                paidAtUtc,
+                description,
+                token);
+
+            employee.DebtAmount += request.Amount;
+            _employeeRepository.Update(employee);
+
+            decimal earningsAfterInsuranceAndPenalty = Math.Max(0m, payslip.TotalEarnings - payslip.SocialInsurance - payslip.TotalPenalty);
+            payslip.AdvanceDeduction = Math.Min(employee.DebtAmount, earningsAfterInsuranceAndPenalty);
+            payslip.RemainingDebt = Math.Max(0m, employee.DebtAmount - payslip.AdvanceDeduction);
+            payslip.TotalDeductions = payslip.SocialInsurance + payslip.TotalPenalty + payslip.AdvanceDeduction;
+            payslip.NetSalary = Math.Max(0m, payslip.TotalEarnings - payslip.TotalDeductions);
+            _payslipRepository.Update(payslip);
+
+            await _unitOfWork.SaveChangesAsync(token);
+        }, cancellationToken);
+
+        await NotifyPayslipSafeAsync(
+            payslip.TenantId,
+            payslip.EmployeeId,
+            employee.UserId,
+            NotificationTypes.PayslipPaid,
+            "Đã chi tạm ứng lương",
+            $"Bạn đã được tạm ứng {request.Amount:N0}đ cho kỳ lương {payslip.PeriodMonth}.",
             cancellationToken);
-
-        await RecordSalaryExpenseVoucherAsync(
-            payslip,
-            employee.FullName,
-            request.Amount,
-            method,
-            disbursedAccount,
-            paidAtUtc,
-            description,
-            cancellationToken);
-
-        employee.DebtAmount += request.Amount;
-        _employeeRepository.Update(employee);
-
-        decimal earningsAfterInsuranceAndPenalty = Math.Max(0m, payslip.TotalEarnings - payslip.SocialInsurance - payslip.TotalPenalty);
-        payslip.AdvanceDeduction = Math.Min(employee.DebtAmount, earningsAfterInsuranceAndPenalty);
-        payslip.RemainingDebt = Math.Max(0m, employee.DebtAmount - payslip.AdvanceDeduction);
-        payslip.TotalDeductions = payslip.SocialInsurance + payslip.TotalPenalty + payslip.AdvanceDeduction;
-        payslip.NetSalary = Math.Max(0m, payslip.TotalEarnings - payslip.TotalDeductions);
-        _payslipRepository.Update(payslip);
-
-        await _unitOfWork.SaveChangesAsync(cancellationToken);
 
         return MapToResponse(payslip);
     }
@@ -442,84 +454,10 @@ public class PayslipService : IPayslipService
             description = request.Note.Trim();
         }
 
-        FinanceAccount? disbursedAccount = await DisbursePayslipCashbookAsync(
-            payslip, method, request.CashbookAccountId, paidAtVn, description, cancellationToken);
-
-        await RecordSalaryExpenseVoucherAsync(
-            payslip,
-            employeeName,
-            payslip.NetSalary,
-            method,
-            disbursedAccount,
-            paidAtUtc,
-            description,
-            cancellationToken);
-
-        await MarkPayslipAsPaidAsync(payslip, method, paidAtVn, request.Note, cancellationToken);
-
-        _payslipRepository.Update(payslip);
-        await _unitOfWork.SaveChangesAsync(cancellationToken);
-
-        await NotifyPayslipSafeAsync(
-            payslip.TenantId,
-            payslip.EmployeeId,
-            payslip.Employee?.UserId,
-            "PAYSLIP_PAID",
-            "Đã thanh toán lương",
-            $"Phiếu lương kỳ {payslip.PeriodMonth} số tiền {payslip.NetSalary:N0}đ đã được thanh toán ({payslip.CashbookVoucherCode}).",
-            cancellationToken);
-
-        return MapToResponse(payslip);
-    }
-
-    public async Task<BatchPayResultDto> BatchPayPayslipsAsync(
-        BatchPayPayslipsRequest request,
-        CancellationToken cancellationToken = default)
-    {
-        string method = request.PaymentMethod.Trim().ToUpper();
-        var successList = new List<string>();
-        var errors = new List<string>();
-        var paidPayslips = new List<Payslip>();
-
-        foreach (Guid id in request.PayslipIds)
+        await _unitOfWork.ExecuteInTransactionAsync(async token =>
         {
-            Payslip? payslip = await _payslipRepository.GetByIdAsync(id, cancellationToken);
-            if (payslip == null)
-            {
-                errors.Add($"Phiếu lương {id} không tồn tại.");
-                continue;
-            }
-
-            if (payslip.Status == PayslipStatus.Paid)
-            {
-                errors.Add($"Phiếu lương {payslip.PayslipCode} đã được thanh toán trước đó.");
-                continue;
-            }
-
-            ResolvePaymentTimes(request.PaidAt, out DateTime paidAtVn, out DateTime paidAtUtc);
-            string employeeName = payslip.Employee?.FullName ?? payslip.EmployeeId.ToString();
-
-            string description;
-            if (string.IsNullOrWhiteSpace(request.Note))
-            {
-                description = $"Chi trả lương kỳ {payslip.PeriodMonth} cho nhân viên {employeeName}";
-            }
-            else
-            {
-                description = request.Note.Trim();
-            }
-
-            FinanceAccount? disbursedAccount;
-            try
-            {
-                disbursedAccount = await DisbursePayslipCashbookAsync(
-                    payslip, method, request.CashbookAccountId, paidAtVn, description, cancellationToken);
-            }
-            catch (Exception ex)
-            {
-                errors.Add($"Phiếu lương {payslip.PayslipCode}: {ex.Message}");
-                continue;
-            }
+            FinanceAccount? disbursedAccount = await DisbursePayslipCashbookAsync(
+                payslip, method, request.CashbookAccountId, paidAtVn, description, token);
 
             await RecordSalaryExpenseVoucherAsync(
                 payslip,
@@ -529,36 +467,24 @@ public class PayslipService : IPayslipService
                 disbursedAccount,
                 paidAtUtc,
                 description,
-                cancellationToken);
+                token);
 
-            await MarkPayslipAsPaidAsync(payslip, method, paidAtVn, request.Note, cancellationToken);
+            await MarkPayslipAsPaidAsync(payslip, method, paidAtVn, request.Note, token);
 
             _payslipRepository.Update(payslip);
-            successList.Add(payslip.PayslipCode);
-            paidPayslips.Add(payslip);
-        }
+            await _unitOfWork.SaveChangesAsync(token);
+        }, cancellationToken);
 
-        await _unitOfWork.SaveChangesAsync(cancellationToken);
+        await NotifyPayslipSafeAsync(
+            payslip.TenantId,
+            payslip.EmployeeId,
+            payslip.Employee?.UserId,
+            NotificationTypes.PayslipPaid,
+            "Đã thanh toán lương",
+            $"Phiếu lương kỳ {payslip.PeriodMonth} số tiền {payslip.NetSalary:N0}đ đã được thanh toán ({payslip.CashbookVoucherCode}).",
+            cancellationToken);
 
-        foreach (Payslip paid in paidPayslips)
-        {
-            await NotifyPayslipSafeAsync(
-                paid.TenantId,
-                paid.EmployeeId,
-                paid.Employee?.UserId,
-                "PAYSLIP_PAID",
-                "Đã thanh toán lương",
-                $"Phiếu lương kỳ {paid.PeriodMonth} số tiền {paid.NetSalary:N0}đ đã được thanh toán ({paid.CashbookVoucherCode}).",
-                cancellationToken);
-        }
-
-        return new BatchPayResultDto(
-            TotalRequested: request.PayslipIds.Count,
-            SuccessCount: successList.Count,
-            FailedCount: errors.Count,
-            PaidPayslipCodes: successList,
-            Errors: errors
-        );
+        return MapToResponse(payslip);
     }
 
     public async Task<bool> DeletePayslipAsync(

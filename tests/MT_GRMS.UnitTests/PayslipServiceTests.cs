@@ -983,57 +983,6 @@ public class PayslipServiceTests
     }
 
     [Fact]
-    public async Task BatchPayPayslips_MultipleUnpaidPayslips_MarksAllPaidAndGeneratesCashbook()
-    {
-        // Arrange (REQ-PAY-04: Chi trả theo lô)
-        var (service, payslipRepo, empRepo, schedRepo, policyRepo, tenantContext, uow) = CreateService();
-        var branchId = Guid.NewGuid();
-
-        var p1 = new Payslip
-        {
-            Id = Guid.NewGuid(),
-            TenantId = "tenant_test_01",
-            BranchId = branchId,
-            EmployeeId = Guid.NewGuid(),
-            PayslipCode = "PL-202611-0001",
-            PeriodMonth = "2026-11",
-            NetSalary = 5_000_000m,
-            Status = PayslipStatus.Unpaid
-        };
-        var p2 = new Payslip
-        {
-            Id = Guid.NewGuid(),
-            TenantId = "tenant_test_01",
-            BranchId = branchId,
-            EmployeeId = Guid.NewGuid(),
-            PayslipCode = "PL-202611-0002",
-            PeriodMonth = "2026-11",
-            NetSalary = 6_000_000m,
-            Status = PayslipStatus.Unpaid
-        };
-        payslipRepo.Payslips.Add(p1);
-        payslipRepo.Payslips.Add(p2);
-
-        var request = new BatchPayPayslipsRequest(
-            PayslipIds: new List<Guid> { p1.Id, p2.Id },
-            PaymentMethod: "VIETQR",
-            Note: "Chi tra luong thang 11 qua VietQR"
-        );
-
-        // Act
-        var result = await service.BatchPayPayslipsAsync(request);
-
-        // Assert
-        Assert.Equal(2, result.TotalRequested);
-        Assert.Equal(2, result.SuccessCount);
-        Assert.Equal(0, result.FailedCount);
-        Assert.Equal(PayslipStatus.Paid, p1.Status);
-        Assert.Equal(PayslipStatus.Paid, p2.Status);
-        Assert.Equal(2, payslipRepo.CashbookEntries.Count);
-        Assert.True(uow.SaveChangesCalled);
-    }
-
-    [Fact]
     public async Task GenerateMonthlyPayroll_OnlyGeneratesForEmployeesWithSchedulesInPeriod()
     {
         // Arrange
@@ -1521,7 +1470,7 @@ public class PayslipServiceTests
     }
 
     [Fact]
-    public async Task PayPayslipAsync_And_BatchPay_ShouldWork()
+    public async Task PayPayslipAsync_ShouldWork()
     {
         var (service, payslipRepo, empRepo, _, _, _, _) = CreateService();
         var emp = new Employee { Id = Guid.NewGuid(), FullName = "Emp Pay", SalaryType = SalaryType.Monthly, DebtAmount = 1_000_000m };
@@ -1549,16 +1498,6 @@ public class PayslipServiceTests
 
         // Already paid
         await Assert.ThrowsAsync<BusinessException>(() => service.PayPayslipAsync(payslip.Id, payReq));
-
-        // Batch pay with a new unpaid payslip + already paid + non-existent
-        var unpaidBatch = new Payslip { Id = Guid.NewGuid(), PayslipCode = "PL-BATCH", EmployeeId = emp.Id, Status = PayslipStatus.Unpaid, NetSalary = 5_000_000m, Employee = emp };
-        payslipRepo.Payslips.Add(unpaidBatch);
-
-        var batchResp = await service.BatchPayPayslipsAsync(new BatchPayPayslipsRequest(new List<Guid> { unpaidBatch.Id, payslip.Id, Guid.NewGuid() }, "CASH"));
-        Assert.NotNull(batchResp);
-        Assert.Equal(1, batchResp.SuccessCount);
-        Assert.Equal(2, batchResp.FailedCount);
-        Assert.Equal(2, batchResp.Errors.Count);
     }
 
     [Fact]
@@ -1924,11 +1863,11 @@ public class PayslipServiceTests
     }
 
     [Fact]
-    public async Task PayPayslipBatchAsync_DisbursementFails_CollectsError()
+    public async Task PayPayslipAsync_WhenDisbursementFails_ThrowsAndDoesNotMarkPaid()
     {
-        var (service, payslipRepo, empRepo, cashbookMock, expenseMock) = CreateServiceWithCashbookAndExpense();
+        var (service, payslipRepo, empRepo, cashbookMock, _) = CreateServiceWithCashbookAndExpense();
         var branchId = Guid.NewGuid();
-        var emp = new Employee { Id = Guid.NewGuid(), BranchId = branchId, FullName = "Batch Fail Emp", SalaryType = SalaryType.Monthly };
+        var emp = new Employee { Id = Guid.NewGuid(), BranchId = branchId, FullName = "Pay Fail Emp", SalaryType = SalaryType.Monthly };
         empRepo.Employees.Add(emp);
 
         var payslip = new Payslip
@@ -1944,20 +1883,14 @@ public class PayslipServiceTests
         };
         payslipRepo.Payslips.Add(payslip);
 
-        // Make cashbook throw an exception
         cashbookMock
             .Setup(c => c.ResolveDisbursementAccountAsync(branchId, "VIETQR", It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
             .ThrowsAsync(new InvalidOperationException("Bank connection down"));
 
-        var response = await service.BatchPayPayslipsAsync(new BatchPayPayslipsRequest(
-            PayslipIds: new List<Guid> { payslip.Id },
-            PaymentMethod: "VIETQR",
-            Note: "Batch test"
-        ));
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            service.PayPayslipAsync(payslip.Id, new PayPayslipRequest("VIETQR", "Pay test")));
 
-        Assert.Equal(0, response.SuccessCount);
-        Assert.Single(response.Errors);
-        Assert.Contains("Bank connection down", response.Errors[0]);
+        Assert.Equal(PayslipStatus.Unpaid, payslip.Status);
     }
 
     [Fact]

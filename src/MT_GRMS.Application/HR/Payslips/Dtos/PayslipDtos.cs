@@ -24,14 +24,6 @@ public record SalaryAdvanceRequest(
     DateTime? PaidAt = null
 );
 
-public record BatchPayPayslipsRequest(
-    List<Guid> PayslipIds,
-    string PaymentMethod,
-    string? Note = null,
-    Guid? CashbookAccountId = null,
-    DateTime? PaidAt = null
-);
-
 public record PayslipQueryFilter(
     string? Keyword = null,
     string? PeriodMonth = null,
@@ -40,14 +32,6 @@ public record PayslipQueryFilter(
     int Page = 1,
     int PageSize = 20,
     Guid? EmployeeId = null
-);
-
-public record BatchPayResultDto(
-    int TotalRequested,
-    int SuccessCount,
-    int FailedCount,
-    IReadOnlyList<string> PaidPayslipCodes,
-    IReadOnlyList<string> Errors
 );
 
 public record PayslipSummaryDto(

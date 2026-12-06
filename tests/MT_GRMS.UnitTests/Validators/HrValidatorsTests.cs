@@ -228,15 +228,6 @@ public class HrValidatorsTests
         var payRes = payValidator.TestValidate(invalidPay);
         payRes.ShouldHaveValidationErrorFor(x => x.PaymentMethod);
         payRes.ShouldHaveValidationErrorFor(x => x.Note);
-
-        var batchValidator = new BatchPayPayslipsRequestValidator();
-        var validBatch = new BatchPayPayslipsRequest(new List<Guid> { Guid.NewGuid() }, "VIETQR", null);
-        batchValidator.TestValidate(validBatch).ShouldNotHaveAnyValidationErrors();
-
-        var invalidBatch = new BatchPayPayslipsRequest(new List<Guid>(), "UNKNOWN", null);
-        var batchRes = batchValidator.TestValidate(invalidBatch);
-        batchRes.ShouldHaveValidationErrorFor(x => x.PayslipIds);
-        batchRes.ShouldHaveValidationErrorFor(x => x.PaymentMethod);
     }
 
     [Fact]
