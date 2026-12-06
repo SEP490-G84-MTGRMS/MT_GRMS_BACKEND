@@ -183,7 +183,7 @@ public class PosSalesApiV1Tests
                 BankName = "MBBank",
                 AccountNumber = "0987654321",
                 AccountHolderName = "NGUYEN VAN A",
-                SepayConnectionStatus = "Connected",
+                SepayConnectionStatus = SepayConnectionStatus.Connected,
                 IsActive = true
             });
         repo.Setup(r => r.FindOrderByCodeAsync("HD001", It.IsAny<CancellationToken>()))

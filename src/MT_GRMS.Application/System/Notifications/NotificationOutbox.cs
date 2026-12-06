@@ -22,11 +22,12 @@ public static class BusinessNotificationTypes
     public const string TransferReceiveRequired = "TRANSFER_RECEIVE_REQUIRED";
     public const string TransferReceiptDiscrepancy = "TRANSFER_RECEIPT_DISCREPANCY";
     public const string ShiftDiscrepancy = "SHIFT_DISCREPANCY";
-    public const string TaxSnapshotFinalized = "TAX_SNAPSHOT_FINALIZED";
     public const string TaxPaymentRecorded = "TAX_PAYMENT_RECORDED";
 }
 
 public sealed record ExpenseReminderSource(Guid VoucherId, DateOnly DueDate);
+
+public sealed record TaxPeriodReminderSource(int Year, int Quarter);
 
 public sealed record BusinessNotification(
     string Type,
@@ -37,7 +38,7 @@ public sealed record BusinessNotification(
     string? StaffUrl = null,
     bool IncludeOwners = true,
     ExpenseReminderSource? ExpenseReminder = null,
-    Guid? TaxFilingSnapshotId = null);
+    TaxPeriodReminderSource? TaxFilingPeriod = null);
 
 public sealed class NotificationOutbox(IRepository<OutboxMessage> messages, IConfiguration? configuration = null)
 {

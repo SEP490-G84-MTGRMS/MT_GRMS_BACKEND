@@ -91,7 +91,6 @@ public class ExpenseService : IExpenseService
         ICashbookService cashbookService,
         ITenantContext tenantContext,
         IUnitOfWork unitOfWork,
-        Tax.ITaxPeriodLockGuard? taxPeriodLockGuard = null,
         ICloudinaryService? cloudinaryService = null,
         NotificationOutbox? notificationOutbox = null,
         IConfiguration? configuration = null)
@@ -100,7 +99,6 @@ public class ExpenseService : IExpenseService
         _cashbookService = cashbookService;
         _tenantContext = tenantContext;
         _unitOfWork = unitOfWork;
-        _ = taxPeriodLockGuard;
         _cloudinaryService = cloudinaryService;
         _notificationOutbox = notificationOutbox;
         _taxPolicy = Tax.TaxPolicy.Load(configuration);
@@ -717,11 +715,11 @@ public class ExpenseService : IExpenseService
                 var receiptCategoryCode = string.IsNullOrWhiteSpace(request.ReceiptCategoryCode)
                     ? "OWNER_DEPOSIT"
                     : request.ReceiptCategoryCode.Trim().ToUpperInvariant();
-                var taxTreatment = receiptCategoryCode switch
+                var isTaxApplicable = receiptCategoryCode switch
                 {
-                    "OFF_POS_SALE" => CashbookTaxTreatment.TaxableRevenue,
-                    "BANK_INTEREST" or "OWNER_DEPOSIT" or "INTERNAL_REIMBURSEMENT" => CashbookTaxTreatment.NonTaxableReceipt,
-                    _ => request.IsTaxDeductible ? CashbookTaxTreatment.TaxableRevenue : CashbookTaxTreatment.NonTaxableReceipt
+                    "OFF_POS_SALE" => true,
+                    "BANK_INTEREST" or "OWNER_DEPOSIT" or "INTERNAL_REIMBURSEMENT" => false,
+                    _ => request.IsTaxDeductible
                 };
 
                 if (voucher.PaymentSourceAccountId.HasValue)
@@ -734,7 +732,7 @@ public class ExpenseService : IExpenseService
                             $"[SePay Triage] {noteText}",
                             voucher.VoucherCode,
                             receiptCategoryCode,
-                            taxTreatment),
+                            isTaxApplicable),
                         token);
                 }
 
@@ -778,7 +776,7 @@ public class ExpenseService : IExpenseService
                                 $"[SePay Triage - Rút vốn] {noteText}",
                                 voucher.VoucherCode,
                                 "OWNER_DRAW",
-                                CashbookTaxTreatment.NonDeductibleExpense),
+                                false),
                             token);
                     }
                     else

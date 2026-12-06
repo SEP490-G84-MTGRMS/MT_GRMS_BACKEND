@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using MT_GRMS.Application.FinanceOverview;
 using MT_GRMS.Application.FinanceOverview.Dtos;
+using MT_GRMS.Domain.Constants;
 using MT_GRMS.Domain.Entities.Finance;
 using MT_GRMS.Domain.Enums;
 using MT_GRMS.Domain.Exceptions;
@@ -235,11 +236,11 @@ public sealed class FinanceOverviewRepository : IFinanceOverviewRepository
             transit);
     }
 
+    /// <summary>
+    /// Nhận diện giao dịch chuyển quỹ nội bộ qua SourceType chuẩn để không cộng vào thu/chi ngoài hệ thống.
+    /// </summary>
     private static bool IsInternalSource(CashbookEntry entry) =>
-        entry.FinancialNature == FinancialNature.InternalTransfer
-        || string.Equals(entry.SourceType, InternalTransferSource, StringComparison.OrdinalIgnoreCase)
-        || string.Equals(entry.SourceType, "CASH_DROP", StringComparison.OrdinalIgnoreCase)
-        || string.Equals(entry.SourceType, "BANK_DEPOSIT", StringComparison.OrdinalIgnoreCase);
+        CashbookSourceTypes.IsInternalTransfer(entry.SourceType);
 
     private static (decimal Opening, decimal CashIn, decimal CashOut, decimal InternalTransferNet, decimal Closing)
         CalculateFlow(

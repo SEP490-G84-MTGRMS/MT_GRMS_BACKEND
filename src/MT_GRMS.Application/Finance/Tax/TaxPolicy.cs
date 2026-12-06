@@ -218,7 +218,3 @@ public sealed record TaxPolicy(
         PitReductionEndYear = 2027
     };
 }
-
-public sealed record TaxMethodLock(int StartYear, int EndYear, TaxCalculationMethod Method, string Reason);
-
-public sealed record TaxSnapshotPolicy(TaxPolicy Rules, TaxMethodLock? MethodLock);

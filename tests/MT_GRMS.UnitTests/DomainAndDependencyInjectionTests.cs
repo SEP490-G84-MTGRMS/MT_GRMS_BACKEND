@@ -73,16 +73,17 @@ public class DomainAndDependencyInjectionTests
     [Fact]
     public void DomainEntities_PropertiesAndCalculations_ShouldWork()
     {
-        var paymentAccountId = Guid.NewGuid();
         var account = new FinanceAccount
         {
             BranchId = Guid.NewGuid(),
-            PaymentAccountId = paymentAccountId,
             AccountType = FinanceAccountType.Bank,
+            BankCode = "VCB",
+            AccountNumber = "0123456789",
             IsDefaultForVietQr = true,
             IsActive = true
         };
-        Assert.Equal(paymentAccountId, account.PaymentAccountId);
+        Assert.Equal("VCB", account.BankCode);
+        Assert.Equal("0123456789", account.AccountNumber);
         Assert.True(account.IsDefaultForVietQr);
         Assert.True(account.IsActive);
 

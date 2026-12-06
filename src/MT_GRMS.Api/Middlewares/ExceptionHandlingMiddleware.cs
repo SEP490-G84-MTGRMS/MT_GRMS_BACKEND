@@ -64,6 +64,24 @@ public class ExceptionHandlingMiddleware
                 _logger.LogWarning(businessEx, "Business exception occurred: {Message}", businessEx.Message);
                 break;
 
+            case Npgsql.NpgsqlException npgsqlEx:
+                statusCode = (int)HttpStatusCode.ServiceUnavailable;
+                apiResponse = ApiResponse<object>.Fail(
+                    "DATABASE_UNAVAILABLE",
+                    "Không thể kết nối cơ sở dữ liệu lúc này. Vui lòng thử lại sau ít phút.",
+                    statusCode);
+                _logger.LogError(npgsqlEx, "PostgreSQL connection/execution failure");
+                break;
+
+            case InvalidOperationException invEx when IsTransientDatabaseFailure(invEx):
+                statusCode = (int)HttpStatusCode.ServiceUnavailable;
+                apiResponse = ApiResponse<object>.Fail(
+                    "DATABASE_UNAVAILABLE",
+                    "Kết nối cơ sở dữ liệu tạm thời bị gián đoạn. Vui lòng thử lại sau ít phút.",
+                    statusCode);
+                _logger.LogError(invEx, "Transient EF Core database failure");
+                break;
+
             case InvalidOperationException invEx:
                 statusCode = (int)HttpStatusCode.UnprocessableEntity;
                 apiResponse = ApiResponse<object>.Fail("INVALID_OPERATION", invEx.Message, statusCode);
@@ -131,6 +149,11 @@ public class ExceptionHandlingMiddleware
                     var c when c != null && c.Contains("IX_Tenants", StringComparison.OrdinalIgnoreCase) => "Tên cửa hàng hoặc mã cửa hàng đã tồn tại.",
                     var c when c != null && c.Contains("IX_Branches", StringComparison.OrdinalIgnoreCase) => "Mã chi nhánh bị trùng lặp trong cửa hàng.",
                     var c when c != null && c.Contains("IX_Payslips", StringComparison.OrdinalIgnoreCase) => "Bảng lương kỳ này đang được khởi tạo hoặc mã phiếu lương bị trùng. Vui lòng tải lại trang và thử lại.",
+                    "UX_CashbookEntries_Tenant_EntryCode" => "Mã phiếu này đã tồn tại trong sổ quỹ. Vui lòng nhập mã khác hoặc để trống để hệ thống tự sinh.",
+                    "UX_CashbookEntries_OperationLeg" => "Giao dịch chuyển quỹ nội bộ này đã được ghi nhận trước đó.",
+                    "UX_EInvoices_Tenant_ReferenceCode" => "Mã tham chiếu hóa đơn điện tử này đã tồn tại trong cửa hàng.",
+                    "UX_EInvoices_Tenant_OrderId_Original" => "Đơn hàng này đã có hóa đơn điện tử gốc. Vui lòng xem lại hoặc lập hóa đơn điều chỉnh.",
+                    "UX_TaxPeriodFilings_Tenant_Year_Quarter" => "Trạng thái nộp tờ khai cho kỳ tính thuế này đã được ghi nhận trước đó.",
                     _ => "Dữ liệu bị trùng lặp trong hệ thống (vi phạm ràng buộc duy nhất)."
                 };
                 apiResponse = ApiResponse<object>.Fail("DUPLICATE_KEY", friendlyMsg, statusCode);
@@ -163,5 +186,17 @@ public class ExceptionHandlingMiddleware
         };
 
         await context.Response.WriteAsync(JsonSerializer.Serialize(apiResponse, options));
+    }
+
+    private static bool IsTransientDatabaseFailure(Exception exception)
+    {
+        for (var current = exception.InnerException; current != null; current = current.InnerException)
+        {
+            if (current is Npgsql.NpgsqlException or TimeoutException or System.Net.Sockets.SocketException)
+            {
+                return true;
+            }
+        }
+        return false;
     }
 }

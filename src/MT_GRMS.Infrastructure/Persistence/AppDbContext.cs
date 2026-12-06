@@ -20,7 +20,6 @@ namespace MT_GRMS.Infrastructure.Persistence;
 /// </summary>
 public partial class AppDbContext : DbContext
 {
-    public DbSet<TaxFilingConfirmation> TaxFilingConfirmations => Set<TaxFilingConfirmation>();
     private readonly ITenantContext? _tenantContext;
 
     public AppDbContext(DbContextOptions<AppDbContext> options)
@@ -88,8 +87,9 @@ public partial class AppDbContext : DbContext
     public virtual DbSet<IdempotencyRecord> IdempotencyRecords { get; set; } = null!;
 
     // 7. Customer Debt Module (FE-08) - Đã hợp nhất công nợ vào Customers
-    // 8. Household Tax Module (FE-19 TT 152/2025/TT-BTC)
-    public virtual DbSet<HouseholdTaxSnapshot> HouseholdTaxSnapshots { get; set; } = null!;
+    // 8. Household Tax & E-Invoice Module (Tối giản 3NF theo NĐ 141/2026, NĐ 68/2026, TT 152/2025, NĐ 70/2025)
+    public virtual DbSet<EInvoice> EInvoices { get; set; } = null!;
+    public virtual DbSet<TaxPeriodFiling> TaxPeriodFilings { get; set; } = null!;
 
     // 9. Phân hệ Nhân sự, Ca kíp & Tiền lương (4 bảng)
     public virtual DbSet<Employee> Employees { get; set; } = null!;
@@ -237,7 +237,7 @@ public partial class AppDbContext : DbContext
 
         foreach (var entry in ChangeTracker.Entries<ITenantEntity>())
         {
-            if (entry.Entity is CashbookEntry || entry.Entity is HouseholdTaxSnapshot)
+            if (entry.Entity is CashbookEntry)
             {
                 if (entry.State == EntityState.Deleted)
                 {
@@ -249,25 +249,17 @@ public partial class AppDbContext : DbContext
                 }
                 if (entry.State == EntityState.Modified)
                 {
-                    // Đối với HouseholdTaxSnapshot: Cho phép duy nhất thao tác chuyển trạng thái sang Superseded khi thực hiện điều chỉnh hồi tố.
-                    // Nghiêm cấm sửa đổi bất kỳ số liệu tài chính, doanh thu, thuế hoặc chữ ký số nào của bản ghi lịch sử.
-                    if (entry.Entity is HouseholdTaxSnapshot taxSnapshot && taxSnapshot.Status == MT_GRMS.Domain.Enums.TaxSnapshotStatus.Superseded)
-                    {
-                        var modifiedProps = entry.Properties
-                            .Where(p => p.IsModified && !Equals(p.OriginalValue, p.CurrentValue))
-                            .Select(p => p.Metadata.Name)
-                            .ToHashSet();
-                        modifiedProps.Remove(nameof(HouseholdTaxSnapshot.Status));
-                        modifiedProps.Remove(nameof(HouseholdTaxSnapshot.UpdatedAt));
-                        if (modifiedProps.Count > 0)
-                        {
-                            throw new InvalidOperationException($"Cấm chỉnh sửa số liệu tài chính của snapshot bất biến: {string.Join(", ", modifiedProps)}. Chỉ cho phép chuyển trạng thái sang Superseded.");
-                        }
-                    }
-                    else
-                    {
-                        throw new InvalidOperationException($"Cấm chỉnh sửa (Modified) thực thể sổ cái tài chính bất biến: {entry.Entity.GetType().Name}. Sổ cái chỉ hỗ trợ cơ chế append-only và điều chỉnh qua bút toán đảo.");
-                    }
+                    throw new InvalidOperationException($"Cấm chỉnh sửa (Modified) thực thể sổ cái tài chính bất biến: {entry.Entity.GetType().Name}. Sổ cái chỉ hỗ trợ cơ chế append-only và điều chỉnh qua bút toán đảo.");
+                }
+            }
+            else if (entry.Entity is EInvoice)
+            {
+                var origStatus = entry.Property(nameof(EInvoice.SubmissionStatus)).OriginalValue;
+                if (origStatus is MT_GRMS.Domain.Enums.EInvoiceSubmissionStatus submitted &&
+                    submitted == MT_GRMS.Domain.Enums.EInvoiceSubmissionStatus.Submitted &&
+                    (entry.State == EntityState.Deleted || entry.Entity.IsDeleted || entry.State == EntityState.Modified))
+                {
+                    throw new InvalidOperationException("Hóa đơn điện tử đã nộp không thể sửa hoặc xóa; mọi sai sót phải lập hóa đơn điều chỉnh.");
                 }
             }
 
@@ -296,6 +288,14 @@ public partial class AppDbContext : DbContext
                 {
                     addedAccount.RowVersion = Guid.NewGuid().ToByteArray();
                 }
+                else if (entry.Entity is EInvoice addedEInvoice && (addedEInvoice.RowVersion == null || addedEInvoice.RowVersion.Length == 0))
+                {
+                    addedEInvoice.RowVersion = Guid.NewGuid().ToByteArray();
+                }
+                else if (entry.Entity is TaxPeriodFiling addedFiling && (addedFiling.RowVersion == null || addedFiling.RowVersion.Length == 0))
+                {
+                    addedFiling.RowVersion = Guid.NewGuid().ToByteArray();
+                }
             }
             else if (entry.State == EntityState.Modified)
             {
@@ -315,6 +315,14 @@ public partial class AppDbContext : DbContext
                 else if (entry.Entity is FinanceAccount modifiedAccount)
                 {
                     modifiedAccount.RowVersion = Guid.NewGuid().ToByteArray();
+                }
+                else if (entry.Entity is EInvoice modifiedEInvoice)
+                {
+                    modifiedEInvoice.RowVersion = Guid.NewGuid().ToByteArray();
+                }
+                else if (entry.Entity is TaxPeriodFiling modifiedFiling)
+                {
+                    modifiedFiling.RowVersion = Guid.NewGuid().ToByteArray();
                 }
             }
         }

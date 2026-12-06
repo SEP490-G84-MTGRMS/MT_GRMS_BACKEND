@@ -35,7 +35,7 @@ public class CashbookDatabaseIntegrationTests
     }
 
     [Fact]
-    public async Task CashbookRepository_AddAndPersist_ShouldSaveWithAuditHashAndBalanceAfter()
+    public async Task CashbookRepository_AddAndPersist_ShouldSaveEntriesAndLockAccount()
     {
         using var context = CreateDbContext();
         var repo = new CashbookRepository(context);
@@ -43,48 +43,6 @@ public class CashbookDatabaseIntegrationTests
         var accountId = Guid.NewGuid();
         var branchId = Guid.NewGuid();
 
-        var entry1 = new CashbookEntry
-        {
-            EntryCode = "CB-001",
-            AccountId = accountId,
-            AccountType = FinanceAccountType.Till,
-            BranchId = branchId,
-            EntryType = CashbookEntryType.Receipt,
-            Amount = 500_000m,
-            BalanceAfter = 500_000m,
-            SourceType = "OPENING_FLOAT",
-            AuditHash = "HASH-001",
-            Description = "Tiền lẻ đầu ca",
-            OccurredAtUtc = DateTime.UtcNow
-        };
-
-        var entry2 = new CashbookEntry
-        {
-            EntryCode = "CB-002",
-            AccountId = accountId,
-            AccountType = FinanceAccountType.Till,
-            BranchId = branchId,
-            EntryType = CashbookEntryType.Receipt,
-            Amount = 200_000m,
-            BalanceAfter = 700_000m,
-            SourceType = "POS",
-            AuditHash = "HASH-002",
-            Description = "Bán hàng tiền mặt",
-            OccurredAtUtc = DateTime.UtcNow.AddMinutes(5)
-        };
-
-        await repo.AddAsync(entry1);
-        await repo.AddAsync(entry2);
-        await context.SaveChangesAsync();
-
-        var lastHash = await repo.GetLastAuditHashAsync(accountId);
-        Assert.Equal("HASH-002", lastHash);
-
-        // Genesis hash when no entries
-        var emptyHash = await repo.GetLastAuditHashAsync(Guid.NewGuid());
-        Assert.Equal("GENESIS_HASH", emptyHash);
-
-        // GetAccountWithLockAsync
         var account = new FinanceAccount
         {
             Id = accountId,
@@ -94,6 +52,39 @@ public class CashbookDatabaseIntegrationTests
             CurrentBalance = 700_000m
         };
         await context.FinanceAccounts.AddAsync(account);
+
+        var entry1 = new CashbookEntry
+        {
+            EntryCode = "CB-001",
+            AccountId = accountId,
+            BranchId = branchId,
+            EntryType = CashbookEntryType.Receipt,
+            Amount = 500_000m,
+            BalanceAfter = 500_000m,
+            SourceType = "OPENING_FLOAT",
+            CategoryCode = "OTHER",
+            ReferenceCode = "CB-001",
+            Description = "Tiền lẻ đầu ca",
+            OccurredAtUtc = DateTime.UtcNow
+        };
+
+        var entry2 = new CashbookEntry
+        {
+            EntryCode = "CB-002",
+            AccountId = accountId,
+            BranchId = branchId,
+            EntryType = CashbookEntryType.Receipt,
+            Amount = 200_000m,
+            BalanceAfter = 700_000m,
+            SourceType = "POS",
+            CategoryCode = "POS_SALE",
+            ReferenceCode = "CB-002",
+            Description = "Bán hàng tiền mặt",
+            OccurredAtUtc = DateTime.UtcNow.AddMinutes(5)
+        };
+
+        await repo.AddAsync(entry1);
+        await repo.AddAsync(entry2);
         await context.SaveChangesAsync();
 
         var lockedAccount = await repo.GetAccountWithLockAsync(accountId);
@@ -102,7 +93,7 @@ public class CashbookDatabaseIntegrationTests
 
         var entries = await repo.FindAsync(e => e.AccountId == accountId);
         Assert.Equal(2, entries.Count);
-        Assert.Equal(700_000m, entries.Last().BalanceAfter);
+        Assert.Equal(700_000m, entries.OrderBy(e => e.OccurredAtUtc).Last().BalanceAfter);
     }
 
     [Fact]

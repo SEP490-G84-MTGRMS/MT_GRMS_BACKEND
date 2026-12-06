@@ -5,8 +5,6 @@ using MT_GRMS.Application.Admin.Dtos;
 using MT_GRMS.Application.Admin.Validators;
 using MT_GRMS.Application.Branches.Dtos;
 using MT_GRMS.Application.Branches.Validators;
-using MT_GRMS.Application.Cashbook.Dtos;
-using MT_GRMS.Application.Cashbook.Validators;
 using MT_GRMS.Application.Inventory.Dtos;
 using MT_GRMS.Application.Inventory.Validators;
 using MT_GRMS.Domain.Enums;
@@ -241,9 +239,6 @@ public class AdminAndBranchValidatorsTests
     [Fact]
     public void EmptyValidators_ShouldExecuteSuccessfully()
     {
-        var cashbookValidator = new CashbookCreateRequestValidator();
-        var cashbookReq = new CashbookCreateRequest(Guid.NewGuid(), CashbookEntryType.Receipt, "Cat", 1000m, "REF01", "Desc");
-        cashbookValidator.TestValidate(cashbookReq).ShouldNotHaveAnyValidationErrors();
 
         var stockAdjValidator = new StockAdjustmentRequestValidator();
         var stockAdjReq = new StockAdjustmentRequest(Guid.NewGuid(), Guid.NewGuid(), null, 15m, "Reason");

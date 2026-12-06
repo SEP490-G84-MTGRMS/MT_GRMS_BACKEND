@@ -1,6 +1,5 @@
 using Microsoft.EntityFrameworkCore;
 using MT_GRMS.Application.Auth;
-using MT_GRMS.Application.Common.Services;
 using MT_GRMS.Domain.Entities.Catalog;
 using MT_GRMS.Domain.Entities.Finance;
 using MT_GRMS.Domain.Entities.HR;
@@ -46,7 +45,7 @@ public static class DbInitializer
         await context.Database.ExecuteSqlRawAsync(Migrations.AddOrderDetailStockAllocations.UpSql);
         await context.Database.ExecuteSqlRawAsync(Migrations.AddExpenseVoucherDueDate.UpSql);
         await context.Database.ExecuteSqlRawAsync(@"ALTER TABLE IF EXISTS ""Transfers"" ADD COLUMN IF NOT EXISTS ""RowVersion"" integer NOT NULL DEFAULT 1;");
-        await ExecuteSqlSafeAsync(context, Migrations.AddTaxFilingConfirmations.UpSql, logger);
+        await ExecuteSqlSafeAsync(context, Migrations.MinimalTaxAndEInvoices.UpSql, logger);
         await context.Database.ExecuteSqlRawAsync(Migrations.AddBranchConversionRulesAndNotifications.UpSql);
         await context.Database.ExecuteSqlRawAsync(Migrations.ScheduleFefoDiscounts.UpSql);
         await EnsureBranchProductsSchemaAsync(context, logger);
@@ -78,6 +77,7 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
 
         await EnsureMissingModelSchemaAsync(context, logger);
         await SyncMissingColumnsAsync(context, logger);
+        await ExecuteSqlSafeAsync(context, Migrations.SimplifyCashbookTaxToBool.UpSql, logger);
 
         // Nới lỏng NOT NULL trên các cột cũ của Suppliers chưa chạy migration xóa cột,
         // tránh lỗi 23502 khi INSERT Supplier mới (bao gồm nhập nhanh tại POS) mà vẫn bảo toàn dữ liệu cũ.
@@ -752,76 +752,6 @@ CREATE UNIQUE INDEX IF NOT EXISTS ""IX_OutboxMessages_TenantId_IdempotencyKey""
         }
     }
 
-    private static async Task EnsureHouseholdTaxSnapshotSchemaAsync(AppDbContext context, ILogger? logger = null)
-    {
-        if (!context.Database.IsRelational()) return;
-
-        try
-        {
-            // 1. Bổ sung các cột Status, RevisionNumber, SupersededSnapshotId, RectificationReason nếu chưa có
-            await ExecuteSqlSafeAsync(context, @"
-                ALTER TABLE IF EXISTS ""HouseholdTaxSnapshots"" ADD COLUMN IF NOT EXISTS ""Status"" integer NOT NULL DEFAULT 1;
-                ALTER TABLE IF EXISTS ""HouseholdTaxSnapshots"" ADD COLUMN IF NOT EXISTS ""RevisionNumber"" integer NOT NULL DEFAULT 0;
-                ALTER TABLE IF EXISTS ""HouseholdTaxSnapshots"" ADD COLUMN IF NOT EXISTS ""SupersededSnapshotId"" uuid NULL;
-                ALTER TABLE IF EXISTS ""HouseholdTaxSnapshots"" ADD COLUMN IF NOT EXISTS ""RectificationReason"" character varying(1000) NULL;
-            ", logger);
-
-            // 2. Cập nhật Status = 1 (Finalized) và RevisionNumber = 0 cho các bản ghi cũ
-            await ExecuteSqlSafeAsync(context, @"
-                UPDATE ""HouseholdTaxSnapshots"" SET ""Status"" = 1 WHERE ""Status"" = 0 OR ""Status"" IS NULL;
-                UPDATE ""HouseholdTaxSnapshots"" SET ""RevisionNumber"" = 0 WHERE ""RevisionNumber"" IS NULL;
-            ", logger);
-
-            // 3. Xóa các Unique Index cũ không lọc theo Status = 1 khiến thao tác Supersede bị vi phạm ràng buộc trùng lặp
-            await ExecuteSqlSafeAsync(context, @"
-DO $$
-DECLARE r RECORD;
-BEGIN
-    IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'HouseholdTaxSnapshots') THEN
-        FOR r IN (
-            SELECT indexname
-            FROM pg_indexes
-            WHERE tablename = 'HouseholdTaxSnapshots'
-              AND (
-                  indexname LIKE 'IX_HouseholdTaxSnapshots_TenantId_BranchId_PeriodType_Year%'
-                  OR indexname = 'UX_HouseholdTaxSnapshots_Tenant_Period_NullSafe'
-                  OR indexname = 'IX_HouseholdTaxSnapshots_Tenant_Period_Revision'
-              )
-        ) LOOP
-            EXECUTE 'DROP INDEX IF EXISTS ' || quote_ident(r.indexname);
-        END LOOP;
-    END IF;
-END $$;
-            ", logger);
-
-            // 4. Tạo Unique Index cho active snapshot duy nhất (Status = 1) và cho Revision
-            await ExecuteSqlSafeAsync(context, @"
-CREATE UNIQUE INDEX IF NOT EXISTS ""UX_HouseholdTaxSnapshots_ActiveFinalized_NullSafe""
-ON ""HouseholdTaxSnapshots"" (
-    ""TenantId"",
-    COALESCE(""BranchId"", '00000000-0000-0000-0000-000000000000'::uuid),
-    ""PeriodType"",
-    ""Year"",
-    ""PeriodNumber"")
-WHERE ""Status"" = 1;
-
-CREATE UNIQUE INDEX IF NOT EXISTS ""UX_HouseholdTaxSnapshots_Revision_NullSafe""
-ON ""HouseholdTaxSnapshots"" (
-    ""TenantId"",
-    COALESCE(""BranchId"", '00000000-0000-0000-0000-000000000000'::uuid),
-    ""PeriodType"",
-    ""Year"",
-    ""PeriodNumber"",
-    ""RevisionNumber"");
-            ", logger);
-
-            logger?.LogInformation("[MT-GRMS] Đã đồng bộ schema và partial unique index cho HouseholdTaxSnapshots phục vụ Supersede.");
-        }
-        catch (Exception ex)
-        {
-            throw new HouseholdTaxSnapshotSchemaException(ex);
-        }
-    }
 
     public static async Task InitializeAsync(AppDbContext context, ILogger? logger = null, bool seedSampleData = true)
     {
@@ -874,6 +804,22 @@ ON ""HouseholdTaxSnapshots"" (
 
         await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""OrderDetails"" DROP COLUMN IF EXISTS ""VatDiscountAmount"";", logger);
         await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""FinanceAccounts"" DROP COLUMN IF EXISTS ""ManagerUserId"";", logger);
+        await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""FinanceAccounts"" DROP COLUMN IF EXISTS ""SepayApiKeyEncrypted"";", logger);
+        await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""FinanceAccounts"" DROP COLUMN IF EXISTS ""SepayWebhookSecret"";", logger);
+        await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""FinanceAccounts"" DROP COLUMN IF EXISTS ""ActiveShiftId"";", logger);
+        await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""CashbookEntries"" DROP COLUMN IF EXISTS ""AuditHash"";", logger);
+        await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""CashbookEntries"" DROP COLUMN IF EXISTS ""AuditSchemaVersion"";", logger);
+        await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""CashbookEntries"" DROP COLUMN IF EXISTS ""FinancialNature"";", logger);
+        await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""CashbookEntries"" DROP COLUMN IF EXISTS ""TaxTreatmentReason"";", logger);
+        await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""CashbookEntries"" DROP COLUMN IF EXISTS ""AccountType"";", logger);
+        await ExecuteSqlSafeAsync(context, Migrations.SimplifyCashbookTaxToBool.UpSql, logger);
+        await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""CashbookEntries"" ADD COLUMN IF NOT EXISTS ""OperationId"" uuid NULL;", logger);
+        await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""CashbookEntries"" ADD COLUMN IF NOT EXISTS ""ShiftId"" uuid NULL;", logger);
+        await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""CashbookEntries"" ADD COLUMN IF NOT EXISTS ""CategoryName"" character varying(120) NULL;", logger);
+        await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""CashbookEntries"" ADD COLUMN IF NOT EXISTS ""CounterpartyType"" character varying(30) NULL;", logger);
+        await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""CashbookEntries"" ADD COLUMN IF NOT EXISTS ""CounterpartyName"" character varying(200) NULL;", logger);
+        await ExecuteSqlSafeAsync(context, @"CREATE INDEX IF NOT EXISTS ""IX_CashbookEntries_TenantId_ShiftId"" ON ""CashbookEntries"" (""TenantId"", ""ShiftId"") WHERE ""ShiftId"" IS NOT NULL;", logger);
+        await ExecuteSqlSafeAsync(context, @"CREATE UNIQUE INDEX IF NOT EXISTS ""UX_CashbookEntries_OperationLeg"" ON ""CashbookEntries"" (""TenantId"", ""OperationId"", ""EntryType"") WHERE ""OperationId"" IS NOT NULL AND NOT ""IsDeleted"";", logger);
         await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""WalletTransactions"" DROP COLUMN IF EXISTS ""TopupDetails"";", logger);
         await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""OutboxMessages"" DROP COLUMN IF EXISTS ""LockedUntilUtc"";", logger);
 
@@ -1095,7 +1041,8 @@ ON ""HouseholdTaxSnapshots"" (
                         ALTER TABLE IF EXISTS ""Orders"" ADD COLUMN IF NOT EXISTS ""PaymentAccountId"" uuid;
                         ALTER TABLE IF EXISTS ""PaymentTransactions"" ADD COLUMN IF NOT EXISTS ""BranchId"" uuid;
                         ALTER TABLE IF EXISTS ""PaymentTransactions"" ADD COLUMN IF NOT EXISTS ""PaymentAccountId"" uuid;
-                        ALTER TABLE IF EXISTS ""FinanceAccounts"" ADD COLUMN IF NOT EXISTS ""PaymentAccountId"" uuid;
+                        ALTER TABLE IF EXISTS ""FinanceAccounts"" DROP COLUMN IF EXISTS ""PaymentAccountId"";
+                        ALTER TABLE IF EXISTS ""FinanceAccounts"" DROP COLUMN IF EXISTS ""Currency"";
                         CREATE INDEX IF NOT EXISTS ""IX_Orders_PaymentAccountId"" ON ""Orders"" (""PaymentAccountId"");
                         CREATE INDEX IF NOT EXISTS ""IX_PaymentTransactions_TenantId_BranchId_TransactionDate""
                             ON ""PaymentTransactions"" (""TenantId"", ""BranchId"", ""TransactionDate"");
@@ -1433,11 +1380,9 @@ ON ""HouseholdTaxSnapshots"" (
                     await EnsureStocktakesSchemaAsync(context, logger);
                     await EnsureWeightRepackSchemaAsync(context, logger);
                     await EnsureMissingModelSchemaAsync(context, logger);
-                    await EnsureHouseholdTaxSnapshotSchemaAsync(context, logger);
                 }
                 catch (Exception ex)
                 {
-                    if (ex is HouseholdTaxSnapshotSchemaException) throw;
                     logger?.LogError(ex, "Lỗi khi chạy EnsureBranchColumnsAsync");
                 }
 
@@ -1445,7 +1390,7 @@ ON ""HouseholdTaxSnapshots"" (
                 try
                 {
                     await context.Database.ExecuteSqlRawAsync(Migrations.AddExpenseVoucherDueDate.UpSql);
-                    await context.Database.ExecuteSqlRawAsync(Migrations.AddTaxFilingConfirmations.UpSql);
+                    await context.Database.ExecuteSqlRawAsync(Migrations.MinimalTaxAndEInvoices.UpSql);
                     await context.Database.ExecuteSqlRawAsync(Migrations.AddBranchConversionRulesAndNotifications.UpSql);
                     await context.Database.ExecuteSqlRawAsync(Migrations.ScheduleFefoDiscounts.UpSql);
                     await context.Database.ExecuteSqlRawAsync(@"DROP TABLE IF EXISTS ""TenantMedia"";");
@@ -1507,8 +1452,7 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
         }
         catch (Exception ex)
         {
-            if (ex is HouseholdTaxSnapshotSchemaException ||
-                ex is InvalidOperationException && ex.Message.StartsWith("MERGE_SCHEMA_FAILED:", StringComparison.Ordinal))
+            if (ex is InvalidOperationException && ex.Message.StartsWith("MERGE_SCHEMA_FAILED:", StringComparison.Ordinal))
                 throw;
             logger?.LogWarning(ex, "Lỗi trong quá trình kiểm tra cấu trúc CSDL hoặc migrations (bỏ qua nếu bảng đã tồn tại).");
         }
@@ -1658,8 +1602,6 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
 
     private static async Task SeedDemoFinanceTaxAndPayrollAsync(AppDbContext db, CancellationToken ct)
     {
-        var applicationServices = db.GetService<IDbContextOptions>().FindExtension<CoreOptionsExtension>()?.ApplicationServiceProvider;
-        var hashService = applicationServices?.GetService(typeof(IAuditHashService)) as IAuditHashService;
         var today = DateTime.UtcNow.AddHours(7).Date;
         var currentMonthStart = new DateTime(today.Year, today.Month, 1);
         var prevMonthStart = currentMonthStart.AddMonths(-1);
@@ -1693,7 +1635,6 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
             var bankByBranch = new Dictionary<Guid, FinanceAccount>();
             var safeByBranch = new Dictionary<Guid, FinanceAccount>();
             var tillByBranch = new Dictionary<Guid, FinanceAccount>();
-            var lastHashByAccount = new Dictionary<Guid, string>();
 
             foreach (var (branch, bIdx) in branches.Select((b, i) => (b, i + 1)))
             {
@@ -1744,42 +1685,25 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
                 tillByBranch[branch.Id] = till;
                 safeByBranch[branch.Id] = safe;
                 bankByBranch[branch.Id] = bank;
-                lastHashByAccount[till.Id] = "GENESIS_HASH";
-                lastHashByAccount[safe.Id] = "GENESIS_HASH";
-                lastHashByAccount[bank.Id] = "GENESIS_HASH";
             }
 
             CashbookEntry AddCashbook(
                 FinanceAccount account, Guid branchId, DateTime utcTime, string entryCode,
                 CashbookEntryType type, decimal amount, string sourceType, string category,
-                FinancialNature nature, CashbookTaxTreatment treatment, string description,
+                FinancialNature nature, bool isTaxApplicable, string description,
                 string reference, Guid? sourceId = null)
             {
+                _ = nature;
                 account.CurrentBalance += type == CashbookEntryType.Receipt ? amount : -amount;
                 var occurredAt = AsDbTime(utcTime);
                 var entry = new CashbookEntry
                 {
-                    TenantId = tenantId,
-                    AccountId = account.Id,
-                    AccountType = account.AccountType,
-                    BranchId = branchId,
-                    EntryCode = entryCode,
-                    EntryType = type,
-                    Amount = amount,
-                    BalanceAfter = account.CurrentBalance,
-                    SourceType = sourceType,
-                    CategoryCode = category,
-                    FinancialNature = nature,
-                    TaxTreatment = treatment,
-                    SourceId = sourceId,
-                    Description = description,
-                    ReferenceCode = reference,
-                    OccurredAtUtc = occurredAt,
-                    CreatedAt = occurredAt
+                    TenantId = tenantId, AccountId = account.Id, BranchId = branchId,
+                    EntryCode = entryCode, EntryType = type, Amount = amount, BalanceAfter = account.CurrentBalance,
+                    SourceType = sourceType, CategoryCode = category, CategoryName = category, IsTaxApplicable = isTaxApplicable,
+                    SourceId = sourceId, Description = description, ReferenceCode = reference,
+                    OccurredAtUtc = occurredAt, CreatedAt = occurredAt
                 };
-                var prevHash = lastHashByAccount.GetValueOrDefault(account.Id, "GENESIS_HASH");
-                entry.AuditHash = hashService?.ComputeEntryHash(prevHash, entry) ?? string.Empty;
-                lastHashByAccount[account.Id] = entry.AuditHash;
                 db.CashbookEntries.Add(entry);
                 return entry;
             }
@@ -1816,7 +1740,7 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
                 AddCashbook(
                     account, branchId, utcTime, "CB-" + voucherCode, CashbookEntryType.Payment,
                     amount, "EXPENSE", "EXPENSE", FinancialNature.OperatingExpense,
-                    CashbookTaxTreatment.DeductibleExpense, description, voucherCode, voucher.Id);
+                    true, description, voucherCode, voucher.Id);
             }
 
             // 1. Nộp vốn lưu động đầu kỳ cho tất cả chi nhánh
@@ -1827,19 +1751,19 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
                     bankByBranch[branch.Id], branch.Id, openingTime.AddMinutes(bIdx),
                     bIdx == 1 ? openingBankCode : $"{openingBankCode}-{bIdx}",
                     CashbookEntryType.Receipt, 220_000_000m, "MANUAL", "OWNER_DEPOSIT",
-                    FinancialNature.OwnerDeposit, CashbookTaxTreatment.NonTaxableReceipt,
+                    FinancialNature.OwnerDeposit, false,
                     $"Chủ hộ nộp vốn lưu động đầu kỳ vào TK ngân hàng CN{bIdx}", $"GV-{tag}-B{bIdx}");
                 AddCashbook(
                     safeByBranch[branch.Id], branch.Id, openingTime.AddMinutes(10 + bIdx),
                     $"DM-{tag}-VON-SAFE-{bIdx}",
                     CashbookEntryType.Receipt, 45_000_000m, "MANUAL", "OWNER_DEPOSIT",
-                    FinancialNature.OwnerDeposit, CashbookTaxTreatment.NonTaxableReceipt,
+                    FinancialNature.OwnerDeposit, false,
                     $"Nộp quỹ tiền mặt dự phòng đầu kỳ két sắt CN{bIdx}", $"GV-{tag}-S{bIdx}");
                 AddCashbook(
                     tillByBranch[branch.Id], branch.Id, openingTime.AddMinutes(20 + bIdx),
                     $"DM-{tag}-VON-TILL-{bIdx}",
                     CashbookEntryType.Receipt, 5_000_000m, "SHIFT_OPENING_FLOAT", "SHIFT_OPENING_FLOAT",
-                    FinancialNature.InternalTransfer, CashbookTaxTreatment.InternalTransfer,
+                    FinancialNature.InternalTransfer, false,
                     $"Tiền lẻ đầu ca tại quầy thu ngân CN{bIdx}", $"CA-{tag}-{bIdx}");
             }
 
@@ -1875,14 +1799,14 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
                     AddCashbook(
                         bank, branch.Id, mStart.AddDays(dSale1 - 1).AddHours(3),
                         prefix + "-THU-SI1", CashbookEntryType.Receipt, batch1,
-                        "MANUAL", "OFF_POS_SALE", FinancialNature.OtherIncome, CashbookTaxTreatment.TaxableRevenue,
+                        "MANUAL", "OFF_POS_SALE", FinancialNature.OtherIncome, true,
                         $"Thu tiền giao hàng tạp hóa hợp đồng đại lý đợt 1 ({mStart:MM/yyyy}) - CN{bIdx}",
                         $"HD-SI1-{mStart:yyyyMM}-{bIdx}");
 
                     AddCashbook(
                         bank, branch.Id, mStart.AddDays(dSale2 - 1).AddHours(4),
                         prefix + "-THU-SI2", CashbookEntryType.Receipt, batch2,
-                        "MANUAL", "OFF_POS_SALE", FinancialNature.OtherIncome, CashbookTaxTreatment.TaxableRevenue,
+                        "MANUAL", "OFF_POS_SALE", FinancialNature.OtherIncome, true,
                         $"Thu tiền cung ứng nhu yếu phẩm bếp ăn & tạp hóa đợt 2 ({mStart:MM/yyyy}) - CN{bIdx}",
                         $"HD-SI2-{mStart:yyyyMM}-{bIdx}");
 
@@ -1924,7 +1848,7 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
             AddCashbook(
                 bankByBranch[hqBranch.Id], hqBranch.Id, prevMonthStart.AddDays(25).AddHours(8),
                 $"DM-{tag}-RUTVON", CashbookEntryType.Payment, 20_000_000m,
-                "MANUAL", "OWNER_DRAW", FinancialNature.OwnerDraw, CashbookTaxTreatment.NonDeductibleExpense,
+                "MANUAL", "OWNER_DRAW", FinancialNature.OwnerDraw, false,
                 "Chủ hộ rút lợi nhuận phục vụ chi tiêu gia đình", $"RV-{tag}-01");
 
             // 3. Ghi nhận toàn bộ hóa đơn bán hàng POS (Orders) vào Sổ Quỹ Thu Chi
@@ -1941,7 +1865,7 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
                 AddCashbook(
                     targetAcc, order.BranchId, order.CreatedAt,
                     "CB-" + order.OrderCode, CashbookEntryType.Receipt, order.FinalAmount,
-                    "POS", "POS", FinancialNature.OtherIncome, CashbookTaxTreatment.TaxableRevenue,
+                    "POS", "POS", FinancialNature.OtherIncome, true,
                     $"Thu tiền hóa đơn bán lẻ POS #{order.OrderCode} ({(isBank ? "Chuyển khoản VietQR" : "Tiền mặt")})",
                     order.OrderCode, order.Id);
             }
@@ -2061,7 +1985,7 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
                         var cbEntry = AddCashbook(
                             bank, emp.BranchId, payTime, salaryVoucherCode,
                             CashbookEntryType.Payment, netSalary, "SALARY", "SALARY",
-                            FinancialNature.OperatingExpense, CashbookTaxTreatment.DeductibleExpense,
+                            FinancialNature.OperatingExpense, true,
                             salaryDesc, payslipCode, payslipId);
                         salaryCashbookId = cbEntry.Id;
 

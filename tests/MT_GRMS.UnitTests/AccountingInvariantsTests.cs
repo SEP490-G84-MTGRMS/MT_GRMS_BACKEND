@@ -4,7 +4,6 @@ using MT_GRMS.Domain.Common;
 using MT_GRMS.Application.Cashbook;
 using MT_GRMS.Application.Cashbook.Dtos;
 using MT_GRMS.Application.Common;
-using MT_GRMS.Application.Common.Services;
 using MT_GRMS.Application.Expenses;
 using MT_GRMS.Application.Expenses.Dtos;
 using MT_GRMS.Domain.Entities.Finance;
@@ -75,12 +74,6 @@ public class AccountingInvariantsTests
         public Task<ShiftZReport?> GetLastClosedShiftByTillIdAsync(Guid tillId, CancellationToken ct = default) =>
             Task.FromResult(Shifts.Where(s => s.TillId == tillId && s.Status == ShiftState.Closed).OrderByDescending(s => s.ClosedAtUtc).FirstOrDefault());
 
-        public Task<string> GetLastAuditHashAsync(Guid accountId, CancellationToken ct = default)
-        {
-            var last = Entries.Where(e => e.AccountId == accountId).OrderByDescending(e => e.OccurredAtUtc).FirstOrDefault();
-            return Task.FromResult(last?.AuditHash ?? "GENESIS");
-        }
-
         public Task AddAsync(CashbookEntry entity, CancellationToken cancellationToken = default)
         {
             if (entity.Id == Guid.Empty) entity.Id = Guid.NewGuid();
@@ -122,47 +115,36 @@ public class AccountingInvariantsTests
         public void Delete(T entity) => Items.Remove(entity);
     }
 
-    private static IAuditHashService CreateRealAuditHashService(string secretKey = "MT_GRMS_AUDIT_HASH_SECURE_HMAC_KEY_TEST_2026")
-    {
-        var inMemorySettings = new Dictionary<string, string?>
-        {
-            ["AuditHash:SecretKey"] = secretKey
-        };
-        var configuration = new ConfigurationBuilder()
-            .AddInMemoryCollection(inMemorySettings)
-            .Build();
-        return new AuditHashService(configuration);
-    }
-
     [Fact]
-    public async Task INV_01_TillAndSafeBalances_ShouldNeverBeNegative()
+    public async Task INV_01_SafeAndBankBalances_ShouldNeverBeNegativeOnManualPayment()
     {
         var cashbookRepo = new FakeCashbookRepository();
         var accountRepo = new FakeGenericRepository<FinanceAccount>();
         var shiftRepo = new FakeGenericRepository<ShiftZReport>();
-        var hashService = CreateRealAuditHashService();
         var tenantContext = new FakeTenantContext();
         var uow = new FakeUnitOfWork();
 
-        var tillAccount = new FinanceAccount
+        var safeAccount = new FinanceAccount
         {
             Id = Guid.NewGuid(),
-            AccountName = "Két Quầy 1",
-            AccountType = FinanceAccountType.Till,
+            AccountName = "Két Sắt Chi Nhánh",
+            AccountType = FinanceAccountType.Safe,
             CurrentBalance = 100_000m,
             IsActive = true
         };
-        cashbookRepo.Accounts.Add(tillAccount);
-        accountRepo.Items.Add(tillAccount);
+        cashbookRepo.Accounts.Add(safeAccount);
+        accountRepo.Items.Add(safeAccount);
 
-        var service = new CashbookService(cashbookRepo, accountRepo, shiftRepo, hashService, tenantContext, uow);
+        var service = new CashbookService(cashbookRepo, accountRepo, tenantContext, uow);
 
-        var request = new CreatePaymentRequest(tillAccount.Id, 150_000m, "Chi mua đá", "Chi quá tiền két", null);
+        var request = new CreatePaymentRequest(
+            safeAccount.Id, 150_000m, "Chi mua đá", "Chi quá tiền két", null,
+            IsTaxApplicable: false);
 
         // Poka-yoke GBR-CSH-03: Thao tác chi vượt số dư tiền mặt phải bị chặn
         var ex = await Assert.ThrowsAsync<BusinessException>(() => service.CreatePaymentAsync(request));
         Assert.Equal("INSUFFICIENT_FUNDS", ex.ErrorCode);
-        Assert.Equal(100_000m, tillAccount.CurrentBalance);
+        Assert.Equal(100_000m, safeAccount.CurrentBalance);
     }
 
     [Fact]
@@ -171,7 +153,6 @@ public class AccountingInvariantsTests
         var cashbookRepo = new FakeCashbookRepository();
         var accountRepo = new FakeGenericRepository<FinanceAccount>();
         var shiftRepo = new FakeGenericRepository<ShiftZReport>();
-        var hashService = CreateRealAuditHashService();
         var tenantContext = new FakeTenantContext();
         var uow = new FakeUnitOfWork();
 
@@ -182,13 +163,13 @@ public class AccountingInvariantsTests
         cashbookRepo.Accounts.AddRange(new[] { till, safe, bank });
         accountRepo.Items.AddRange(new[] { till, safe, bank });
 
-        var service = new CashbookService(cashbookRepo, accountRepo, shiftRepo, hashService, tenantContext, uow);
-        var summary = await service.GetSummaryAsync();
+        var service = new CashbookService(cashbookRepo, accountRepo, tenantContext, uow);
+        var accounts = await service.GetAccountsAsync();
 
-        Assert.Equal(67_000_000m, summary.TotalClosingBalance);
-        Assert.Equal(2_000_000m, summary.TotalCashInDrawers);
-        Assert.Equal(15_000_000m, summary.TotalSafeDepositBalance);
-        Assert.Equal(50_000_000m, summary.TotalBankDeposits);
+        Assert.Equal(67_000_000m, accounts.Sum(a => a.CurrentBalance));
+        Assert.Equal(2_000_000m, accounts.Where(a => a.AccountType == "CASH" && !a.IsSafeDeposit).Sum(a => a.CurrentBalance));
+        Assert.Equal(15_000_000m, accounts.Where(a => a.IsSafeDeposit).Sum(a => a.CurrentBalance));
+        Assert.Equal(50_000_000m, accounts.Where(a => a.AccountType == "BANK").Sum(a => a.CurrentBalance));
     }
 
     [Fact]
@@ -197,25 +178,24 @@ public class AccountingInvariantsTests
         var cashbookRepo = new FakeCashbookRepository();
         var accountRepo = new FakeGenericRepository<FinanceAccount>();
         var shiftRepo = new FakeGenericRepository<ShiftZReport>();
-        var hashService = CreateRealAuditHashService();
         var tenantContext = new FakeTenantContext();
         var uow = new FakeUnitOfWork();
 
-        var till = new FinanceAccount { Id = Guid.NewGuid(), AccountType = FinanceAccountType.Till, CurrentBalance = 5_000_000m, IsActive = true };
-        var safe = new FinanceAccount { Id = Guid.NewGuid(), AccountType = FinanceAccountType.Safe, CurrentBalance = 10_000_000m, IsActive = true };
+        var safe = new FinanceAccount { Id = Guid.NewGuid(), AccountType = FinanceAccountType.Safe, CurrentBalance = 5_000_000m, IsActive = true };
+        var bank = new FinanceAccount { Id = Guid.NewGuid(), AccountType = FinanceAccountType.Bank, CurrentBalance = 10_000_000m, IsActive = true };
 
-        cashbookRepo.Accounts.AddRange(new[] { till, safe });
-        accountRepo.Items.AddRange(new[] { till, safe });
+        cashbookRepo.Accounts.AddRange(new[] { safe, bank });
+        accountRepo.Items.AddRange(new[] { safe, bank });
 
-        var service = new CashbookService(cashbookRepo, accountRepo, shiftRepo, hashService, tenantContext, uow);
+        var service = new CashbookService(cashbookRepo, accountRepo, tenantContext, uow);
 
         var transferAmount = 2_000_000m;
-        var transferReq = new TransferFundRequest(till.Id, safe.Id, transferAmount, "Chuyển két thu ngân sang két sắt");
+        var transferReq = new TransferFundRequest(safe.Id, bank.Id, transferAmount, "Nộp tiền két sắt vào ngân hàng");
         var result = await service.TransferFundsAsync(transferReq);
 
-        Assert.Equal(3_000_000m, till.CurrentBalance);
-        Assert.Equal(12_000_000m, safe.CurrentBalance);
-        Assert.Equal(15_000_000m, till.CurrentBalance + safe.CurrentBalance);
+        Assert.Equal(3_000_000m, safe.CurrentBalance);
+        Assert.Equal(12_000_000m, bank.CurrentBalance);
+        Assert.Equal(15_000_000m, safe.CurrentBalance + bank.CurrentBalance);
         Assert.Equal("Payment", result.Payment.EntryType);
         Assert.Equal("Receipt", result.Receipt.EntryType);
     }
@@ -308,29 +288,27 @@ public class AccountingInvariantsTests
         var cashbookRepo = new FakeCashbookRepository();
         var accountRepo = new FakeGenericRepository<FinanceAccount>();
         var shiftRepo = new FakeGenericRepository<ShiftZReport>();
-        var hashService = CreateRealAuditHashService();
         var tenantContext = new FakeTenantContext();
         var uow = new FakeUnitOfWork();
 
-        var till = new FinanceAccount { Id = Guid.NewGuid(), AccountType = FinanceAccountType.Till, CurrentBalance = 1_000_000m, IsActive = true };
-        cashbookRepo.Accounts.Add(till);
-        accountRepo.Items.Add(till);
+        var safe = new FinanceAccount { Id = Guid.NewGuid(), AccountType = FinanceAccountType.Safe, CurrentBalance = 1_000_000m, IsActive = true };
+        cashbookRepo.Accounts.Add(safe);
+        accountRepo.Items.Add(safe);
 
         var originalEntry = new CashbookEntry
         {
             Id = Guid.NewGuid(),
-            AccountId = till.Id,
-            AccountType = FinanceAccountType.Till,
+            AccountId = safe.Id,
+            Account = safe,
             EntryType = CashbookEntryType.Receipt,
             Amount = 200_000m,
             BalanceAfter = 1_000_000m,
             EntryCode = "CB-ORIG",
-            SourceType = "MANUAL",
-            AuditHash = "HASH-1"
+            SourceType = "MANUAL"
         };
         cashbookRepo.Entries.Add(originalEntry);
 
-        var service = new CashbookService(cashbookRepo, accountRepo, shiftRepo, hashService, tenantContext, uow);
+        var service = new CashbookService(cashbookRepo, accountRepo, tenantContext, uow);
 
         var voidReq = new VoidEntryRequest("Thu nhầm tiền của khách");
         var compResult = await service.VoidTransactionAsync(originalEntry.Id, voidReq);
@@ -339,74 +317,31 @@ public class AccountingInvariantsTests
         Assert.Equal(200_000m, compResult.Amount);
         Assert.Equal("COMPENSATING", compResult.SourceType);
         Assert.Equal(originalEntry.Id, compResult.SourceId);
-        Assert.Equal(800_000m, till.CurrentBalance);
+        Assert.Equal(originalEntry.Id, cashbookRepo.Entries.Single(e => e.Id == compResult.Id).ReversedEntryId);
+        Assert.Equal(800_000m, safe.CurrentBalance);
     }
 
     [Fact]
-    public void INV_10_AuditHashChaining_ShouldVerifyRealSha256HmacAndDetectTampering()
+    public async Task INV_10_PairedTransferAndReversal_PreservesOperationIdAndReversedEntryId()
     {
-        var hashService = CreateRealAuditHashService("TEST_SECRET_KEY_AUDIT_HASH_64_CHARS_LONG_FOR_HMAC_SECURITY_2026");
-        var accountId = Guid.NewGuid();
-        var now = DateTime.UtcNow;
+        var cashbookRepo = new FakeCashbookRepository();
+        var accountRepo = new FakeGenericRepository<FinanceAccount>();
+        var shiftRepo = new FakeGenericRepository<ShiftZReport>();
+        var tenantContext = new FakeTenantContext();
+        var uow = new FakeUnitOfWork();
 
-        var entry1 = new CashbookEntry
-        {
-            TenantId = "tenant-inv-01",
-            AccountId = accountId,
-            AccountType = FinanceAccountType.Till,
-            EntryType = CashbookEntryType.Receipt,
-            Amount = 100_000m,
-            BalanceAfter = 100_000m,
-            SourceType = "MANUAL",
-            OccurredAtUtc = now
-        };
-        var hash1 = hashService.ComputeEntryHash("GENESIS", entry1);
-        entry1.AuditHash = hash1;
+        var safe = new FinanceAccount { Id = Guid.NewGuid(), AccountType = FinanceAccountType.Safe, CurrentBalance = 5_000_000m, IsActive = true };
+        var bank = new FinanceAccount { Id = Guid.NewGuid(), AccountType = FinanceAccountType.Bank, CurrentBalance = 1_000_000m, IsActive = true };
+        cashbookRepo.Accounts.AddRange(new[] { safe, bank });
+        accountRepo.Items.AddRange(new[] { safe, bank });
 
-        var entry2 = new CashbookEntry
-        {
-            TenantId = "tenant-inv-01",
-            AccountId = accountId,
-            AccountType = FinanceAccountType.Till,
-            EntryType = CashbookEntryType.Payment,
-            Amount = 40_000m,
-            BalanceAfter = 60_000m,
-            SourceType = "MANUAL",
-            OccurredAtUtc = now.AddMinutes(5)
-        };
-        var hash2 = hashService.ComputeEntryHash(hash1, entry2);
-        entry2.AuditHash = hash2;
+        var service = new CashbookService(cashbookRepo, accountRepo, tenantContext, uow);
+        var transfer = await service.TransferFundsAsync(new TransferFundRequest(safe.Id, bank.Id, 500_000m, "Chuyển ngân hàng"));
 
-        // 1. Kiểm thử định dạng SHA-256 HMAC (64 ký tự hex)
-        Assert.Equal(64, hash1.Length);
-        Assert.Equal(64, hash2.Length);
-        Assert.NotEqual(hash1, hash2);
-
-        // 2. Xác thực tính toàn vẹn của chuỗi băm hợp lệ
-        Assert.True(hashService.VerifyEntryHash("GENESIS", entry1));
-        Assert.True(hashService.VerifyEntryHash(hash1, entry2));
-
-        // 3. Phát hiện gian lận: Thay đổi số tiền giao dịch đã ghi sổ
-        var tamperedEntry = new CashbookEntry
-        {
-            TenantId = entry1.TenantId,
-            AccountId = entry1.AccountId,
-            AccountType = entry1.AccountType,
-            EntryType = entry1.EntryType,
-            Amount = 999_999m, // Bị sửa số tiền trái phép
-            BalanceAfter = entry1.BalanceAfter,
-            SourceType = entry1.SourceType,
-            OccurredAtUtc = entry1.OccurredAtUtc,
-            AuditHash = entry1.AuditHash
-        };
-        Assert.False(hashService.VerifyEntryHash("GENESIS", tamperedEntry), "Hệ thống phải phát hiện giả mạo khi nội dung giao dịch bị sửa đổi.");
-
-        // 4. Phân loại thuế là một phần của bằng chứng bất biến ở audit schema v2.
-        entry1.TaxTreatment = CashbookTaxTreatment.TaxableRevenue;
-        Assert.False(hashService.VerifyEntryHash("GENESIS", entry1), "Hệ thống phải phát hiện khi cách xử lý thuế bị sửa sau ghi sổ.");
-
-        // 5. Phát hiện gian lận: Giả mạo chuỗi liên kết (Previous Hash bị sai)
-        Assert.False(hashService.VerifyEntryHash("TAMPERED_PREV_HASH", entry2), "Hệ thống phải phát hiện chuỗi bị đứt gãy nếu hash trước đó bị thay đổi.");
+        Assert.NotNull(transfer.Payment.OperationId);
+        Assert.Equal(transfer.Payment.OperationId, transfer.Receipt.OperationId);
+        Assert.False(transfer.Payment.IsTaxApplicable);
+        Assert.False(transfer.Receipt.IsTaxApplicable);
     }
 
     [Fact]

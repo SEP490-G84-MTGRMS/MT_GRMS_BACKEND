@@ -91,12 +91,9 @@ public class ExpenseServiceTests
             }
 
             DisbursedAmount += amount;
-            return Task.FromResult(new CashbookEntryResponse(Guid.NewGuid(), "CB-01", accountId, accountType.ToString(), null, "Payment", amount, 100_000m, sourceType, sourceId, referenceCode, "HASH-01", description, DateTime.UtcNow));
+            return Task.FromResult(new CashbookEntryResponse(Guid.NewGuid(), "CB-01", accountId, accountType.ToString(), null, "Payment", amount, 100_000m, sourceType, sourceId, referenceCode, description, DateTime.UtcNow));
         }
 
-        public Task<ShiftResponse> OpenShiftAsync(OpenShiftRequest request, CancellationToken ct = default) => throw new NotImplementedException();
-        public Task<ShiftResponse> CloseShiftZReportAsync(CloseShiftRequest request, CancellationToken ct = default) => throw new NotImplementedException();
-        public Task<bool> ProcessCashDropAsync(CashDropRequest request, CancellationToken ct = default) => throw new NotImplementedException();
         public decimal ReceivedAmount { get; private set; }
         public string? LastReceivedReferenceCode { get; private set; }
         public int ManualReceiptCalls { get; private set; }
@@ -109,7 +106,7 @@ public class ExpenseServiceTests
             ManualReceiptCalls++;
             LastManualReceiptCategoryCode = request.CategoryCode;
             ReceivedAmount += request.Amount;
-            return Task.FromResult(new CashbookEntryResponse(Guid.NewGuid(), "CB-MREC", request.AccountId, "Bank", null, "Receipt", request.Amount, request.Amount, "MANUAL", null, request.ReferenceCode ?? "", "", request.Description ?? "", DateTime.UtcNow));
+            return Task.FromResult(new CashbookEntryResponse(Guid.NewGuid(), "CB-MREC", request.AccountId, "Bank", null, "Receipt", request.Amount, request.Amount, "MANUAL", null, request.ReferenceCode ?? "", request.Description ?? "", DateTime.UtcNow));
         }
 
         public Task<CashbookEntryResponse> CreatePaymentAsync(CreatePaymentRequest request, CancellationToken ct = default)
@@ -117,14 +114,14 @@ public class ExpenseServiceTests
             ManualPaymentCalls++;
             LastManualPaymentCategoryCode = request.CategoryCode;
             DisbursedAmount += request.Amount;
-            return Task.FromResult(new CashbookEntryResponse(Guid.NewGuid(), "CB-MPAY", request.AccountId, "Bank", null, "Payment", request.Amount, 0m, "MANUAL", null, request.ReferenceCode ?? "", "", request.Description ?? "", DateTime.UtcNow));
+            return Task.FromResult(new CashbookEntryResponse(Guid.NewGuid(), "CB-MPAY", request.AccountId, "Bank", null, "Payment", request.Amount, 0m, "MANUAL", null, request.ReferenceCode ?? "", request.Description ?? "", DateTime.UtcNow));
         }
 
         public Task<CashbookEntryResponse> ReceiveCashAsync(Guid accountId, FinanceAccountType accountType, decimal amount, string sourceType, Guid? sourceId, string referenceCode, string description, CancellationToken ct = default)
         {
             ReceivedAmount += amount;
             LastReceivedReferenceCode = referenceCode;
-            return Task.FromResult(new CashbookEntryResponse(Guid.NewGuid(), "CB-REC-01", accountId, accountType.ToString(), null, "Receipt", amount, 500_000m, sourceType, sourceId, referenceCode, "HASH-REC-01", description, DateTime.UtcNow));
+            return Task.FromResult(new CashbookEntryResponse(Guid.NewGuid(), "CB-REC-01", accountId, accountType.ToString(), null, "Receipt", amount, 500_000m, sourceType, sourceId, referenceCode, description, DateTime.UtcNow));
         }
         public Task<List<CashbookEntryResponse>> GetEntriesAsync(Guid? accountId, Guid? branchId, DateTime? fromDate, DateTime? toDate, int page = 1, int pageSize = 50, CashbookEntryType? entryType = null, string? sourceType = null, string? keyword = null, CancellationToken ct = default) => throw new NotImplementedException();
         public Task<FinanceAccount> GetOrCreateTillAsync(Guid branchId, string tillName, CancellationToken ct = default) => throw new NotImplementedException();

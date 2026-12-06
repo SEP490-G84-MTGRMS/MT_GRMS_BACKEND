@@ -2,43 +2,11 @@ using MT_GRMS.Domain.Enums;
 
 namespace MT_GRMS.Application.Cashbook.Dtos;
 
-public record OpenShiftRequest(
-    Guid TillId,
-    decimal CountedFloat,
-    string? Notes
-);
-
-public record CloseShiftRequest(
-    Guid ShiftId,
-    decimal ActualCashCounted,
-    decimal RetainedFloatAmount,
-    string? Notes
-);
-
-public record CashDropRequest(
-    Guid ShiftId,
-    decimal Amount,
-    Guid ManagerUserId,
-    string? Notes
-);
-
-public record ShiftResponse(
-    Guid Id,
-    Guid TillId,
-    Guid CashierUserId,
-    decimal OpeningFloat,
-    decimal TotalCashIn,
-    decimal TotalCashOut,
-    decimal ExpectedCash,
-    decimal? ActualCashCounted,
-    decimal? Discrepancy,
-    decimal RetainedFloatAmount,
-    decimal DroppedToSafeAmount,
-    string Status,
-    DateTime OpenedAtUtc,
-    DateTime? ClosedAtUtc
-);
-
+/// <summary>
+/// DTO trả về cho một dòng Sổ quỹ (CashbookEntries).
+/// Backend chủ động ghép sẵn AccountType, AccountName (từ FinanceAccounts) và CreatedByName (từ Users)
+/// để Frontend hiển thị trực tiếp, không phải gọi thêm API hay tự "JOIN" bằng Map trên trình duyệt.
+/// </summary>
 public record CashbookEntryResponse(
     Guid Id,
     string EntryCode,
@@ -51,23 +19,21 @@ public record CashbookEntryResponse(
     string SourceType,
     Guid? SourceId,
     string ReferenceCode,
-    string AuditHash,
     string Description,
     DateTime OccurredAtUtc,
-    string CategoryCode = "REVIEW_REQUIRED",
-    FinancialNature FinancialNature = FinancialNature.Suspense,
-    CashbookTaxTreatment TaxTreatment = CashbookTaxTreatment.ReviewRequired,
-    string? TaxTreatmentReason = null,
-    bool IsVoided = false
+    string CategoryCode = "OTHER",
+    bool IsTaxApplicable = false,
+    bool IsVoided = false,
+    Guid? OperationId = null,
+    Guid? ShiftId = null,
+    string? Category = null,
+    string? CounterpartyType = null,
+    string? CounterpartyName = null,
+    string? AccountName = null,
+    string? CreatedByName = null,
+    Guid? ReversedEntryId = null
 );
-public record CashbookCreateRequest(
-    Guid BranchId,
-    CashbookEntryType Type,
-    string Category,
-    decimal Amount,
-    string ReferenceCode,
-    string Description
-);
+
 public record CashAccountResponse(
     Guid Id,
     Guid? BranchId,
@@ -77,25 +43,52 @@ public record CashAccountResponse(
     string? BankName,
     string? AccountNumber,
     decimal CurrentBalance,
-    decimal InitialBalance,
     bool IsActive,
-    string Currency,
     bool IsSafeDeposit,
     string? BankCode = null,
     string? AccountHolderName = null,
     bool IsDefaultForVietQr = false
 );
 
-public record CashbookSummaryResponse(
-    decimal TotalOpeningBalance,
-    decimal TotalReceipts,
-    decimal TotalPayments,
-    decimal TotalClosingBalance,
-    decimal TotalCashInDrawers,
-    decimal TotalBankDeposits,
-    decimal TotalSafeDepositBalance
+/// <summary>
+/// Bộ tham số truy vấn danh sách bút toán Sổ quỹ (dùng chung cho Controller [FromQuery] và Service).
+/// </summary>
+public sealed record CashbookEntryQuery(
+    Guid? AccountId = null,
+    Guid? BranchId = null,
+    DateTime? FromDate = null,
+    DateTime? ToDate = null,
+    CashbookEntryType? EntryType = null,
+    string? SourceType = null,
+    string? Keyword = null,
+    int Page = 1,
+    int PageSize = 50,
+    string? Status = null,
+    string? Counterparty = null,
+    string? FundType = null,
+    string? AccountingMode = null
 );
 
+/// <summary>
+/// Lớp cơ sở chung cho yêu cầu lập Phiếu thu / Phiếu chi thủ công (chỉ từ Két sắt Safe hoặc Ngân hàng Bank).
+/// </summary>
+public record CreateManualVoucherRequest(
+    Guid AccountId,
+    decimal Amount,
+    string Category,
+    string? Description,
+    string? ReferenceCode,
+    string CategoryCode,
+    bool IsTaxApplicable = false,
+    string? EntryCode = null,
+    DateTime? OccurredAtUtc = null,
+    string? CounterpartyType = null,
+    string? CounterpartyName = null
+);
+
+/// <summary>
+/// Request lập Phiếu thu thủ công (chỉ cho phép vào Két sắt Safe hoặc Ngân hàng Bank).
+/// </summary>
 public record CreateReceiptRequest(
     Guid AccountId,
     decimal Amount,
@@ -103,12 +96,18 @@ public record CreateReceiptRequest(
     string? Description,
     string? ReferenceCode,
     string CategoryCode = "OTHER_INCOME",
-    CashbookTaxTreatment? TaxTreatment = null,
-    string? TaxTreatmentReason = null
-);
+    bool IsTaxApplicable = false,
+    string? EntryCode = null,
+    DateTime? OccurredAtUtc = null,
+    string? CounterpartyType = null,
+    string? CounterpartyName = null
+) : CreateManualVoucherRequest(
+    AccountId, Amount, Category, Description, ReferenceCode, CategoryCode,
+    IsTaxApplicable, EntryCode, OccurredAtUtc, CounterpartyType, CounterpartyName);
 
-public record OwnerSafeDepositRequest(Guid BranchId, decimal Amount, string? Note);
-
+/// <summary>
+/// Request lập Phiếu chi thủ công (chi dịch vụ cố định, nộp thuế, chi khác từ Két sắt Safe hoặc Ngân hàng Bank).
+/// </summary>
 public record CreatePaymentRequest(
     Guid AccountId,
     decimal Amount,
@@ -116,28 +115,14 @@ public record CreatePaymentRequest(
     string? Description,
     string? ReferenceCode,
     string CategoryCode = "OTHER_PAYMENT",
-    CashbookTaxTreatment? TaxTreatment = null,
-    string? TaxTreatmentReason = null
-);
-
-/// <summary>
-/// Records an MT-GRMS cashbook payment as tax-payment evidence. It is not an eTax/treasury settlement assertion.
-/// </summary>
-public record RecordTaxPaymentRequest(
-    Guid SourceAccountId,
-    decimal Amount,
-    string BeneficiaryName,
-    string PaymentReference,
-    string? EvidenceAttachmentUrl,
-    Guid? HouseholdTaxSnapshotId,
-    string? Note
-);
-
-public record TaxPaymentResponse(
-    Guid VoucherId,
-    Guid? HouseholdTaxSnapshotId,
-    CashbookEntryResponse Entry
-);
+    bool IsTaxApplicable = false,
+    string? EntryCode = null,
+    DateTime? OccurredAtUtc = null,
+    string? CounterpartyType = null,
+    string? CounterpartyName = null
+) : CreateManualVoucherRequest(
+    AccountId, Amount, Category, Description, ReferenceCode, CategoryCode,
+    IsTaxApplicable, EntryCode, OccurredAtUtc, CounterpartyType, CounterpartyName);
 
 public record TransferFundRequest(
     Guid FromAccountId,

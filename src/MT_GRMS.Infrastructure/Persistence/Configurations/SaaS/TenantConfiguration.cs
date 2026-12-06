@@ -17,6 +17,10 @@ public class TenantConfiguration : IEntityTypeConfiguration<Tenant>
         builder.Property(x => x.Subdomain).HasMaxLength(100).IsRequired();
         builder.Property(x => x.Code).HasMaxLength(30).IsRequired();
         builder.Property(x => x.TaxCode).HasMaxLength(50);
+        builder.Property(x => x.TaxAuthorityName).HasMaxLength(200);
+        builder.Property(x => x.TaxSignerName).HasMaxLength(150);
+        builder.Property(x => x.DefaultInvoiceSymbol).HasMaxLength(10);
+        builder.Property(x => x.TaxApprovedDate);
         builder.Property(x => x.Hotline).HasMaxLength(20);
         builder.Property(x => x.Address).HasMaxLength(255);
         builder.Property(x => x.City).HasMaxLength(100);

@@ -5,219 +5,105 @@ using MT_GRMS.Application.Common;
 using MT_GRMS.Application.Tax;
 using MT_GRMS.Application.Tax.Dtos;
 using MT_GRMS.Domain.Constants;
-using MT_GRMS.Domain.Enums;
 
 namespace MT_GRMS.Api.Controllers;
 
+/// <summary>
+/// API phân hệ Thuế Hộ kinh doanh tối giản (chuẩn NĐ 141/2026, NĐ 68/2026 &amp; TT 152/2025).
+/// mọi số liệu tính động từ Orders + CashbookEntries + EInvoices điều chỉnh.
+/// </summary>
 [Route("api/tax/household")]
 [Authorize(Roles = SystemRoles.StoreOwner)]
-public class HouseholdTaxController : BaseApiController
+public sealed class HouseholdTaxController : BaseApiController
 {
     private readonly IHouseholdTaxService _taxService;
+    private readonly ITaxExportService _exportService;
 
-    public HouseholdTaxController(IHouseholdTaxService taxService)
+    public HouseholdTaxController(IHouseholdTaxService taxService, ITaxExportService exportService)
     {
         _taxService = taxService;
+        _exportService = exportService;
+    }
+
+    [HttpGet("profile")]
+    public async Task<ActionResult<ApiResponse<TaxProfileResponse>>> GetProfile(CancellationToken ct)
+    {
+        var result = await _taxService.GetTaxProfileAsync(ct);
+        return Ok(ApiResponse<TaxProfileResponse>.Ok(result));
+    }
+
+    [HttpPut("profile")]
+    [RequireIdempotency]
+    public async Task<ActionResult<ApiResponse<TaxProfileResponse>>> UpdateProfile(
+        [FromBody] UpdateTaxProfileRequest request,
+        CancellationToken ct)
+    {
+        var result = await _taxService.UpdateTaxProfileAsync(request, ct);
+        return Ok(ApiResponse<TaxProfileResponse>.Ok(result, "Cập nhật hồ sơ thuế thành công."));
     }
 
     [HttpGet("summary")]
-    public async Task<ActionResult<ApiResponse<HouseholdTaxSummaryDto>>> GetSummary(
+    public async Task<ActionResult<ApiResponse<HouseholdTaxSummaryResponse>>> GetSummary(
         [FromQuery] int? year,
-        [FromQuery] TaxPeriodType? periodType,
-        [FromQuery] int? periodNumber,
-        [FromQuery] Guid? branchId,
-        [FromQuery] TaxCalculationMethod? method,
-        [FromQuery] TaxCalculationMethod? calculationMethod,
-        [FromQuery] string? tier2Method,
-        [FromQuery] bool? applyVatReduction,
-        [FromQuery] decimal? vatReductionPercentage,
-        [FromQuery] decimal? customVatRate,
-        [FromQuery] decimal? customPitRate,
-        CancellationToken ct = default,
-        [FromQuery] bool? applyPitReduction = null)
-    {
-        var filter = new HouseholdTaxFilterDto
-        {
-            Year = year ?? DateTime.UtcNow.Year,
-            PeriodType = periodType ?? TaxPeriodType.Quarter,
-            PeriodNumber = periodNumber ?? 1,
-            BranchId = branchId,
-            CalculationMethod = calculationMethod ?? method ?? TaxCalculationMethod.RevenuePercentage,
-            Tier2Method = tier2Method ?? "REVENUE_EXCESS",
-            ApplyVatReduction2026 = applyVatReduction ?? false,
-            VatReductionPercentage = vatReductionPercentage,
-            ApplyPitReduction = applyPitReduction,
-            CustomVatRate = customVatRate,
-            CustomPitRate = customPitRate
-        };
-
-        var result = await _taxService.GetTaxSummaryAsync(filter, ct);
-        return Ok(ApiResponse<HouseholdTaxSummaryDto>.Ok(result));
-    }
-
-    [HttpGet("books")]
-    public async Task<ActionResult<ApiResponse<List<AccountingBookEntryDto>>>> GetBookDetails(
-        [FromQuery] int? year,
-        [FromQuery] TaxPeriodType? periodType,
-        [FromQuery] int? periodNumber,
-        [FromQuery] Guid? branchId,
-        [FromQuery] AccountingBookType? bookType,
         CancellationToken ct)
     {
-        var y = year ?? DateTime.UtcNow.Year;
-        var pType = periodType ?? TaxPeriodType.Quarter;
-        var pNum = periodNumber ?? 1;
-
-        var result = await _taxService.GetBookDetailsAsync(y, pType, pNum, branchId, bookType, ct);
-        return Ok(ApiResponse<List<AccountingBookEntryDto>>.Ok(result));
+        var result = await _taxService.GetTaxSummaryAsync(year ?? DateTime.UtcNow.Year, ct);
+        return Ok(ApiResponse<HouseholdTaxSummaryResponse>.Ok(result));
     }
 
-    [HttpGet("declarations/01-cnkd/preview")]
-    public async Task<ActionResult<ApiResponse<HouseholdTaxDeclarationPreviewDto>>> PreviewDeclaration(
-        [FromQuery] int? year,
-        [FromQuery] TaxPeriodType? periodType,
-        [FromQuery] int? periodNumber,
-        [FromQuery] Guid? branchId,
-        [FromQuery] TaxCalculationMethod? method,
-        [FromQuery] TaxCalculationMethod? calculationMethod,
-        [FromQuery] string? tier2Method,
-        [FromQuery] bool? applyVatReduction,
-        [FromQuery] decimal? vatReductionPercentage,
-        [FromQuery] decimal? customVatRate,
-        [FromQuery] decimal? customPitRate,
-        CancellationToken ct = default,
-        [FromQuery] bool? applyPitReduction = null)
+    [HttpGet("revenue-book")]
+    public async Task<ActionResult<ApiResponse<PagedResult<TaxRevenueBookRowDto>>>> GetRevenueBook(
+        [FromQuery] TaxRevenueBookQuery query,
+        CancellationToken ct)
     {
-        var filter = new HouseholdTaxFilterDto
-        {
-            Year = year ?? DateTime.UtcNow.Year,
-            PeriodType = periodType ?? TaxPeriodType.Quarter,
-            PeriodNumber = periodNumber ?? 1,
-            BranchId = branchId,
-            CalculationMethod = calculationMethod ?? method ?? TaxCalculationMethod.RevenuePercentage,
-            Tier2Method = tier2Method ?? "REVENUE_EXCESS",
-            ApplyVatReduction2026 = applyVatReduction ?? false,
-            VatReductionPercentage = vatReductionPercentage,
-            ApplyPitReduction = applyPitReduction,
-            CustomVatRate = customVatRate,
-            CustomPitRate = customPitRate
-        };
-
-        var result = await _taxService.GetDeclarationPreviewAsync(filter, ct);
-        return Ok(ApiResponse<HouseholdTaxDeclarationPreviewDto>.Ok(result));
+        var normalized = query.Year == 0 ? query with { Year = DateTime.UtcNow.Year } : query;
+        var result = await _taxService.GetRevenueBookPageAsync(normalized, ct);
+        return Ok(ApiResponse<PagedResult<TaxRevenueBookRowDto>>.Ok(result));
     }
 
-    [HttpGet("snapshots/{id:guid}/declaration-xml")]
-    public async Task<IActionResult> ExportDeclarationXml([FromRoute] Guid id, CancellationToken ct)
-    {
-        var result = await _taxService.ExportDeclarationXmlAsync(id, ct);
-        return File(result.Content, "application/xml; charset=utf-8", result.FileName);
-    }
-
-    [HttpPost("snapshots")]
+    [HttpPost("orders/{orderId:guid}/exclude")]
     [RequireIdempotency]
-    public async Task<ActionResult<ApiResponse<HouseholdTaxSnapshotDto>>> CreateSnapshot(
-        [FromBody] CreateTaxSnapshotRequest request,
+    public async Task<ActionResult<ApiResponse<object>>> ExcludeOrder(
+        [FromRoute] Guid orderId,
+        [FromBody] ExcludeOrderFromTaxRequest request,
         CancellationToken ct)
     {
-        var userId = User?.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value
-            ?? User?.FindFirst("sub")?.Value
-            ?? User?.FindFirst("id")?.Value;
-
-        var finalizedBy = User?.Identity?.Name
-            ?? User?.FindFirst(System.Security.Claims.ClaimTypes.Name)?.Value
-            ?? User?.FindFirst("username")?.Value;
-
-        if (string.IsNullOrEmpty(userId) || string.IsNullOrEmpty(finalizedBy))
-        {
-            return Unauthorized(ApiResponse<HouseholdTaxSnapshotDto>.Fail("UNAUTHORIZED", "Không xác định được danh tính người dùng thực hiện chốt kỳ tính thuế."));
-        }
-
-        var result = await _taxService.FinalizeTaxSnapshotAsync(request, finalizedBy, userId, ct);
-        return Ok(ApiResponse<HouseholdTaxSnapshotDto>.Ok(result, "Chốt kỳ tính thuế thành công."));
+        await _taxService.ExcludeOrderFromTaxAsync(orderId, request, ct);
+        return Ok(ApiResponse<object>.Ok(new { OrderId = orderId }, "Đã loại trừ đơn hàng nội bộ khỏi sổ doanh thu thuế."));
     }
 
-    [HttpGet("snapshots")]
-    public async Task<ActionResult<ApiResponse<List<HouseholdTaxSnapshotDto>>>> GetSnapshots(
-        [FromQuery] int? year,
-        [FromQuery] Guid? branchId,
+    [HttpPost("orders/{orderId:guid}/restore")]
+    [RequireIdempotency]
+    public async Task<ActionResult<ApiResponse<object>>> RestoreOrder(
+        [FromRoute] Guid orderId,
         CancellationToken ct)
     {
-        var result = await _taxService.GetSnapshotsAsync(year, branchId, ct);
-        return Ok(ApiResponse<List<HouseholdTaxSnapshotDto>>.Ok(result));
+        await _taxService.RestoreOrderToTaxAsync(orderId, ct);
+        return Ok(ApiResponse<object>.Ok(new { OrderId = orderId }, "Đã khôi phục đơn hàng vào sổ doanh thu thuế."));
     }
 
-    [HttpGet("snapshots/{id:guid}")]
-    public async Task<ActionResult<ApiResponse<HouseholdTaxSnapshotDto>>> GetSnapshotById(
-        [FromRoute] Guid id,
+    [HttpPut("period-filings")]
+    [RequireIdempotency]
+    public async Task<ActionResult<ApiResponse<TaxPeriodFilingDto>>> UpdatePeriodFiling(
+        [FromBody] UpdatePeriodFilingStatusRequest request,
         CancellationToken ct)
     {
-        var result = await _taxService.GetSnapshotByIdAsync(id, ct);
-        if (result == null)
-        {
-            return NotFound(ApiResponse<HouseholdTaxSnapshotDto>.Fail("SNAPSHOT_NOT_FOUND", "Không tìm thấy snapshot kỳ tính thuế."));
-        }
-
-        return Ok(ApiResponse<HouseholdTaxSnapshotDto>.Ok(result));
-    }
-
-    [HttpGet("snapshots/{id:guid}/verify-integrity")]
-    public async Task<ActionResult<ApiResponse<object>>> VerifyIntegrity(
-        [FromRoute] Guid id,
-        CancellationToken ct)
-    {
-        var isValid = await _taxService.VerifySnapshotIntegrityAsync(id, ct);
-        return Ok(ApiResponse<object>.Ok(new { SnapshotId = id, IsIntegrityValid = isValid }, isValid ? "Chữ ký số hợp lệ, dữ liệu toàn vẹn." : "Cảnh báo: Dữ liệu snapshot có dấu hiệu bị can thiệp trái phép!"));
+        var result = await _taxService.UpdatePeriodFilingStatusAsync(request, ct);
+        return Ok(ApiResponse<TaxPeriodFilingDto>.Ok(result, "Đã cập nhật trạng thái nộp tờ khai kỳ tính thuế."));
     }
 
     [HttpGet("export-excel")]
     public async Task<IActionResult> ExportExcel(
         [FromQuery] int? year,
-        [FromQuery] TaxPeriodType? periodType,
-        [FromQuery] int? periodNumber,
-        [FromQuery] Guid? branchId,
-        [FromQuery] AccountingBookType? bookType,
-        [FromQuery] TaxCalculationMethod? method,
-        [FromQuery] TaxCalculationMethod? calculationMethod,
-        [FromQuery] string? tier2Method,
-        [FromQuery] bool? applyVatReduction,
-        [FromQuery] decimal? vatReductionPercentage,
-        [FromServices] ITaxExportService exportService,
-        CancellationToken ct = default,
-        [FromQuery] decimal? customVatRate = null,
-        [FromQuery] decimal? customPitRate = null,
-        [FromQuery] bool? applyPitReduction = null)
+        [FromQuery] int? quarter,
+        CancellationToken ct)
     {
-        var effectivePeriodType = periodType ?? TaxPeriodType.Quarter;
-        var effectivePeriodNumber = effectivePeriodType == TaxPeriodType.Year ? 1 : (periodNumber ?? 1);
-        var filter = new HouseholdTaxFilterDto
-        {
-            Year = year ?? DateTime.UtcNow.Year,
-            PeriodType = effectivePeriodType,
-            PeriodNumber = effectivePeriodNumber,
-            BranchId = branchId,
-            BookType = bookType,
-            CalculationMethod = calculationMethod ?? method ?? TaxCalculationMethod.RevenuePercentage,
-            Tier2Method = tier2Method ?? "REVENUE_EXCESS",
-            ApplyVatReduction2026 = applyVatReduction ?? false,
-            VatReductionPercentage = vatReductionPercentage,
-            ApplyPitReduction = applyPitReduction,
-            CustomVatRate = customVatRate,
-            CustomPitRate = customPitRate
-        };
-
-        var bytes = await exportService.ExportTaxSummaryToExcelAsync(filter, bookType, ct);
-        var pCode = filter.PeriodType switch
-        {
-            TaxPeriodType.Quarter => $"Q{filter.PeriodNumber}",
-            TaxPeriodType.Year => "NAM",
-            _ => $"T{filter.PeriodNumber}",
-        };
-        var bookSuffix = bookType.HasValue ? $"_{bookType.Value}" : "_Full152";
-        var fileName = $"BaoCaoThue_{filter.Year}_{pCode}{bookSuffix}.xlsx";
-
-        return File(bytes, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", fileName);
+        var effectiveYear = year ?? DateTime.UtcNow.Year;
+        var bytes = await _exportService.ExportTaxReportExcelAsync(effectiveYear, quarter, ct);
+        var suffix = quarter.HasValue ? $"Q{quarter.Value}" : "CaNam";
+        return File(
+            bytes,
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            $"BaoCaoThue_{effectiveYear}_{suffix}.xlsx");
     }
 }
-
-

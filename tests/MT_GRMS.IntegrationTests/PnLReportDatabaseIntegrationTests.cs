@@ -136,11 +136,12 @@ public class PnLReportDatabaseIntegrationTests
     }
 
     [Fact]
-    public async Task PnLReport_And_S2cHkd_ShouldBe100PercentIdentical_InSamePeriod()
+    public async Task PnLReport_And_MinimalTax_ShouldBe100PercentIdentical_InSamePeriod()
     {
         using var context = CreateDbContext();
+        var tenantCtx = new FakeTenantContext();
         var pnlRepo = new PnLReportRepository(context);
-        var taxRepo = new HouseholdTaxRepository(context);
+        var taxRepo = new HouseholdTaxRepository(context, tenantCtx);
 
         var branchId = Guid.NewGuid();
         var prodId = Guid.NewGuid();
@@ -178,6 +179,7 @@ public class PnLReportDatabaseIntegrationTests
             ActualPrice = 34_000m,
             CostPriceAtSale = 25_000m // FEFO Cost = 2,500,000
         });
+        context.Branches.Add(new Domain.Entities.SaaS.Branch { Id = branchId, TenantId = tenantCtx.CurrentTenantId, BranchCode = "CN1", Name = "CN1", IsActive = true });
         context.Orders.Add(order);
 
         // Operating expense voucher: 500,000 VND
@@ -216,16 +218,14 @@ public class PnLReportDatabaseIntegrationTests
         var pnlNetRev = pnlRev.GrossRevenue - pnlRev.Discounts - pnlRev.SalesReturns;
         var pnlTotalOpex = pnlExpenses.Sum(x => x.Amount);
 
-        // 2. Query FE-19 S2c-HKD
-        var (taxGross, taxDisc, taxRet) = await taxRepo.GetPeriodRevenueAsync(fromUtc, toUtc.AddSeconds(1), branchId);
-        var (taxCogs, _) = await taxRepo.GetPeriodCogsAsync(fromUtc, toUtc.AddSeconds(1), branchId);
-        var taxOpex = await taxRepo.GetPeriodOpexAsync(fromUtc, toUtc, branchId);
-        var taxNetRev = taxGross - taxDisc - taxRet;
+        // 2. Query Minimal Tax source revenue
+        var taxSource = await taxRepo.GetAnnualTaxSourceDataAsync(2026);
+        var taxNetRev = taxSource.Orders.Sum(o => o.GrossAmount - o.DiscountAmount - o.ReturnAmount);
 
-        // Assert 100% reconciliation between FE-10 and FE-19 S2c-HKD
+        // Assert 100% revenue reconciliation between PnL and Minimal Tax
         Assert.Equal(taxNetRev, pnlNetRev);       // 3,500,000 - 100,000 - 350,000 = 3,050,000
-        Assert.Equal(taxCogs, pnlCogs.TotalCogs); // 2,500,000 - 250,000 (return COGS) = 2,250,000
-        Assert.Equal(taxOpex, pnlTotalOpex);      // 500,000 (Owner draw excluded)
+        Assert.Equal(2_250_000m, pnlCogs.TotalCogs); // 2,500,000 - 250,000 (return COGS) = 2,250,000
+        Assert.Equal(500_000m, pnlTotalOpex);      // 500,000 (Owner draw excluded)
     }
 
     [Fact]

@@ -714,6 +714,8 @@ public class HrBranchCoverageTests
             .ReturnsAsync((1500000m, 800000m, 5));
         shiftRepo.Setup(r => r.GetPendingMovementsAsync(It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new List<ShiftCashMovement>());
+        shiftRepo.Setup(r => r.GetUnrefundedOverpaymentOrderCodesAsync(shiftId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Array.Empty<string>());
 
         cashbookService.Setup(c => c.GetEntriesAsync(It.IsAny<Guid?>(), It.IsAny<Guid?>(), It.IsAny<DateTime?>(), It.IsAny<DateTime?>(), It.IsAny<int>(), It.IsAny<int>(), It.IsAny<CashbookEntryType?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new List<CashbookEntryResponse>());
@@ -849,7 +851,7 @@ public class HrBranchCoverageTests
         cashbookService.Setup(c => c.ResolveDisbursementAccountAsync(It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new FinanceAccount { Id = Guid.NewGuid(), AccountType = FinanceAccountType.Safe });
         cashbookService.Setup(c => c.DisburseCashAsync(It.IsAny<Guid>(), It.IsAny<FinanceAccountType>(), It.IsAny<decimal>(), It.IsAny<string>(), It.IsAny<Guid?>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new CashbookEntryResponse(Guid.NewGuid(), "PC-2026-001", Guid.NewGuid(), "Safe", null, "Expense", 2000000m, 2000000m, "SALARY_ADVANCE", payslip.Id, "REF", "TX", "Chi ung luong", DateTime.UtcNow));
+            .ReturnsAsync(new CashbookEntryResponse(Guid.NewGuid(), "PC-2026-001", Guid.NewGuid(), "Safe", null, "Expense", 2000000m, 2000000m, "SALARY_ADVANCE", payslip.Id, "REF", "Chi ung luong", DateTime.UtcNow));
 
         var req = new SalaryAdvanceRequest(2000000m, "CASH", "Chi ung luong som");
         var res = await service.AdvanceSalaryAsync(payslipId, req);

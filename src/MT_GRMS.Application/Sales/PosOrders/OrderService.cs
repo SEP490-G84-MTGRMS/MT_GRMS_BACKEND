@@ -37,6 +37,7 @@ public class OrderService : IOrderService
     private readonly ITenantContext? _tenantContext;
     private readonly Notifications.NotificationOutbox? _notificationOutbox;
     private readonly IStocktakeRepository? _stocktakeRepository;
+    private readonly Tax.ITaxPeriodLockGuard? _taxPeriodLockGuard;
     private readonly Tax.TaxPolicy _taxPolicy;
 
     public OrderService(
@@ -64,7 +65,7 @@ public class OrderService : IOrderService
         _promotionRepository = promotionRepository;
         _tenantContext = tenantContext;
         _shiftService = shiftService;
-        _ = taxPeriodLockGuard;
+        _taxPeriodLockGuard = taxPeriodLockGuard;
         _ = notificationService;
         _notificationOutbox = notificationOutbox;
         _stocktakeRepository = stocktakeRepository;
@@ -1835,6 +1836,15 @@ public class OrderService : IOrderService
         if (order.Status == "Cancelled")
         {
             throw new InvalidOperationException($"Đơn hàng '{order.OrderCode}' đã bị hủy trước đó.");
+        }
+
+        // T1: Chặn hủy đơn hàng thuộc kỳ thuế đã đánh dấu Đã nộp (mọi điều chỉnh phát sinh qua HĐĐT điều chỉnh)
+        if (_taxPeriodLockGuard != null)
+        {
+            await _taxPeriodLockGuard.ValidateTaxPeriodUnlockedAsync(
+                order.OrderDate,
+                "hủy đơn hàng",
+                cancellationToken);
         }
 
         if (_tenantContext != null)

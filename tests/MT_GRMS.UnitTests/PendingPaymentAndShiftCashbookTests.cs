@@ -13,7 +13,6 @@ using Moq;
 using MT_GRMS.Api.Controllers;
 using MT_GRMS.Application.Cashbook;
 using MT_GRMS.Application.Common;
-using MT_GRMS.Application.Common.Services;
 using MT_GRMS.Application.PosOrders;
 using MT_GRMS.Application.PosOrders.Dtos;
 using MT_GRMS.Application.PosShifts;
@@ -86,25 +85,11 @@ public class PendingPaymentAndShiftCashbookTests
         public Task<FinanceAccount?> GetAccountWithLockAsync(Guid accountId, CancellationToken ct = default) =>
             Task.FromResult(AccountRepo.Items.FirstOrDefault(a => a.Id == accountId));
 
-        public Task<string> GetLastAuditHashAsync(Guid accountId, CancellationToken ct = default)
-        {
-            var last = Items.Where(e => e.AccountId == accountId).OrderByDescending(e => e.OccurredAtUtc).FirstOrDefault();
-            return Task.FromResult(last?.AuditHash ?? "GENESIS_HASH");
-        }
-
         public Task<ShiftZReport?> GetActiveShiftByTillIdAsync(Guid tillId, CancellationToken ct = default) =>
             Task.FromResult(Shifts.FirstOrDefault(s => s.TillId == tillId && s.Status == ShiftState.Open));
 
         public Task<ShiftZReport?> GetLastClosedShiftByTillIdAsync(Guid tillId, CancellationToken ct = default) =>
             Task.FromResult(Shifts.Where(s => s.TillId == tillId && s.Status == ShiftState.Closed).OrderByDescending(s => s.ClosedAtUtc).FirstOrDefault());
-    }
-
-    private sealed class TestAuditHashService : IAuditHashService
-    {
-        public string ComputeEntryHash(string prevHash, CashbookEntry entry) =>
-            $"H-{entry.AccountId:N}-{entry.Amount}-{entry.BalanceAfter}";
-
-        public bool VerifyEntryHash(string prevHash, CashbookEntry entry) => true;
     }
 
     private sealed class FixedTimeProvider(DateTimeOffset now) : TimeProvider
@@ -366,8 +351,6 @@ public class PendingPaymentAndShiftCashbookTests
         var cashbookService = new CashbookService(
             cashbookRepo,
             cashbookRepo.AccountRepo,
-            new TestGenericRepo<ShiftZReport>(),
-            new TestAuditHashService(),
             tenant,
             uow);
 
@@ -415,8 +398,8 @@ public class PendingPaymentAndShiftCashbookTests
         Assert.Equal(910_000m, safe.CurrentBalance);
         Assert.Equal(CashbookPostingStatus.Posted, shift1.CashbookPostingStatus);
 
-        // Verify all expected entries posted and none fell into ReviewRequired
-        Assert.DoesNotContain(cashbookRepo.Items, e => e.TaxTreatment == CashbookTaxTreatment.ReviewRequired);
+        // Verify all expected entries posted with valid categories (none fell into fallback OTHER)
+        Assert.DoesNotContain(cashbookRepo.Items, e => e.CategoryCode == "OTHER");
         Assert.Contains(cashbookRepo.Items, e => e.AccountId == till.Id && e.SourceType == "SHIFT_OPENING_FLOAT" && e.Amount == 500_000m);
         Assert.Contains(cashbookRepo.Items, e => e.AccountId == till.Id && e.SourceType == "POS_SALE" && e.Amount == 1_000_000m);
         Assert.Contains(cashbookRepo.Items, e => e.AccountId == till.Id && e.SourceType == "SHIFT_CASH_IN" && e.Amount == 100_000m);
@@ -479,8 +462,6 @@ public class PendingPaymentAndShiftCashbookTests
         var cashbookService = new CashbookService(
             cashbookRepo,
             cashbookRepo.AccountRepo,
-            new TestGenericRepo<ShiftZReport>(),
-            new TestAuditHashService(),
             tenant,
             uow);
 

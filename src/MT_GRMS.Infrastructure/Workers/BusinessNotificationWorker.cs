@@ -177,10 +177,10 @@ public sealed class BusinessNotificationWorker(
             return await ExpenseReminderWorker.OpenExpenses(db).AnyAsync(voucher => voucher.TenantId == tenantId
                 && voucher.Id == reminder.VoucherId && voucher.DueDate == reminder.DueDate, ct);
 
-        if (payload.TaxFilingSnapshotId is Guid snapshotId)
-            return await db.HouseholdTaxSnapshots.IgnoreQueryFilters().AnyAsync(row => row.TenantId == tenantId
-                && row.Id == snapshotId && !row.IsDeleted && row.Status == TaxSnapshotStatus.Finalized
-                && !db.TaxFilingConfirmations.Any(receipt => receipt.TenantId == tenantId && receipt.SnapshotId == snapshotId), ct);
+        if (payload.TaxFilingPeriod is { } period)
+            return !await db.TaxPeriodFilings.IgnoreQueryFilters().AnyAsync(row => row.TenantId == tenantId
+                && !row.IsDeleted && row.Year == period.Year && row.Quarter == period.Quarter
+                && row.Status == TaxFilingStatus.Submitted, ct);
 
         return true;
     }

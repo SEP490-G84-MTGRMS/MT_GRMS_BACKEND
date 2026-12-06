@@ -1,3 +1,4 @@
+using MT_GRMS.Domain.Constants;
 using MT_GRMS.Domain.Entities.Finance;
 using MT_GRMS.Domain.Enums;
 
@@ -25,8 +26,14 @@ internal static class ShiftCashbookPoster
             .ThenBy(m => m.Id)
             .ToList();
 
+        // Các khoản nạp tiền vào két quầy giữa ca từ Sổ quỹ đã cộng trực tiếp vào Till (PostedAtUtc != null),
+        // còn các phiếu CASH_DRAW từ Quản lý ca POS mới cộng vế Safe nên vẫn cần ShiftCashbookPoster ghi vế trừ Till bên dưới.
+        var prePostedIn = recordedMovements
+            .Where(m => m.MovementType == CashMovementType.IN && m.PostedAtUtc.HasValue)
+            .Sum(m => m.Amount);
+
         var cashDeposits = recordedMovements
-            .Where(m => m.MovementType == CashMovementType.IN)
+            .Where(m => m.MovementType == CashMovementType.IN && !m.PostedAtUtc.HasValue)
             .ToList();
         var expenses = recordedMovements
             .Where(m => m.MovementType == CashMovementType.OUT && m.Category == CashMovementCategory.EXPENSE)
@@ -60,6 +67,7 @@ internal static class ShiftCashbookPoster
                     expenses,
                     returnRefunds,
                     cashDraws,
+                    prePostedIn,
                     actualCashCounted,
                     cancellationToken);
             }
@@ -74,7 +82,7 @@ internal static class ShiftCashbookPoster
                     safe.Id,
                     FinanceAccountType.Safe,
                     shift.DroppedToSafeAmount,
-                    "CASH_DROP",
+                    CashbookSourceTypes.CashDrop,
                     shift.Id,
                     $"HANDOVER-{shift.Id:N}",
                     $"Nhận tiền bàn giao cuối ca '{shift.ShiftCode}'",
@@ -91,20 +99,21 @@ internal static class ShiftCashbookPoster
         IReadOnlyList<ShiftCashMovement> expenses,
         IReadOnlyList<ShiftCashMovement> returnRefunds,
         IReadOnlyList<ShiftCashMovement> cashDraws,
+        decimal prePostedIn,
         decimal actualCashCounted,
         CancellationToken cancellationToken)
     {
         var runningBalance = till.CurrentBalance;
 
-        // 1. Đồng bộ tiền đầu ca với số dư hiện có của Két quầy (tránh cộng trùng nếu ca trước đã để lại đúng số tiền)
-        var openingDelta = shift.OpeningFloat - runningBalance;
+        // 1. Đồng bộ tiền đầu ca cộng phần nạp thêm vào két quầy đã ghi sổ trước (prePostedIn) với số dư Két quầy
+        var openingDelta = (shift.OpeningFloat + prePostedIn) - runningBalance;
         if (openingDelta > 0.005m)
         {
             await cashbookService.ReceiveCashAsync(
                 till.Id,
                 FinanceAccountType.Till,
                 openingDelta,
-                "SHIFT_OPENING_FLOAT",
+                CashbookSourceTypes.ShiftOpeningFloat,
                 shift.Id,
                 $"OPEN-{shift.ShiftCode}",
                 $"Tiền đầu ca '{shift.ShiftCode}' tại két quầy",
@@ -120,7 +129,7 @@ internal static class ShiftCashbookPoster
                     till.Id,
                     FinanceAccountType.Till,
                     decrease,
-                    "ADJUSTMENT",
+                    CashbookSourceTypes.Adjustment,
                     shift.Id,
                     $"OPEN-ADJ-{shift.ShiftCode}",
                     $"Điều chỉnh chênh lệch tiền đầu ca '{shift.ShiftCode}'",
@@ -136,7 +145,7 @@ internal static class ShiftCashbookPoster
                 till.Id,
                 FinanceAccountType.Till,
                 shift.TotalCashSales,
-                "POS_SALE",
+                CashbookSourceTypes.PosSale,
                 shift.Id,
                 shift.ShiftCode,
                 $"Doanh thu tiền mặt ca '{shift.ShiftCode}'",
@@ -151,7 +160,7 @@ internal static class ShiftCashbookPoster
                 till.Id,
                 FinanceAccountType.Till,
                 movement.Amount,
-                "SHIFT_CASH_IN",
+                CashbookSourceTypes.ShiftCashIn,
                 movement.Id,
                 $"SHIFT-IN-{movement.Id:N}",
                 $"Nạp tiền vào két ca '{shift.ShiftCode}': {movement.Reason}",
@@ -173,7 +182,7 @@ internal static class ShiftCashbookPoster
                 till.Id,
                 FinanceAccountType.Till,
                 tillDiff,
-                "ADJUSTMENT",
+                CashbookSourceTypes.Adjustment,
                 shift.Id,
                 $"ADJ-{shift.ShiftCode}",
                 $"Chênh lệch thừa két cuối ca '{shift.ShiftCode}'",
@@ -189,7 +198,7 @@ internal static class ShiftCashbookPoster
                 till.Id,
                 FinanceAccountType.Till,
                 movement.Amount,
-                "SHIFT_EXPENSE",
+                CashbookSourceTypes.ShiftExpense,
                 movement.Id,
                 $"SHIFT-EXP-{movement.Id:N}",
                 $"Chi trong ca '{shift.ShiftCode}': {movement.Reason}",
@@ -205,7 +214,7 @@ internal static class ShiftCashbookPoster
                 till.Id,
                 FinanceAccountType.Till,
                 movement.Amount,
-                "RETURN_REFUND",
+                CashbookSourceTypes.ReturnRefund,
                 movement.Id,
                 $"SHIFT-REF-{movement.Id:N}",
                 $"Hoàn tiền đổi/trả ca '{shift.ShiftCode}': {movement.Reason}",
@@ -221,7 +230,7 @@ internal static class ShiftCashbookPoster
                 till.Id,
                 FinanceAccountType.Till,
                 movement.Amount,
-                "CASH_DROP",
+                CashbookSourceTypes.CashDrop,
                 movement.Id,
                 $"DROP-OUT-{movement.Id:N}",
                 $"Rút két nộp chủ ca '{shift.ShiftCode}': {movement.Reason}",
@@ -239,7 +248,7 @@ internal static class ShiftCashbookPoster
                     till.Id,
                     FinanceAccountType.Till,
                     shortage,
-                    "ADJUSTMENT",
+                    CashbookSourceTypes.Adjustment,
                     shift.Id,
                     $"ADJ-{shift.ShiftCode}",
                     $"Chênh lệch thiếu két cuối ca '{shift.ShiftCode}'",
@@ -255,7 +264,7 @@ internal static class ShiftCashbookPoster
                 till.Id,
                 FinanceAccountType.Till,
                 shift.DroppedToSafeAmount,
-                "CASH_DROP",
+                CashbookSourceTypes.CashDrop,
                 shift.Id,
                 $"HANDOVER-OUT-{shift.Id:N}",
                 $"Bàn giao tiền cuối ca '{shift.ShiftCode}' sang Két sắt",

@@ -113,6 +113,9 @@ public class Order : ITenantEntity
     [MaxLength(1000)]
     public string? Note { get; set; }
 
+    [MaxLength(300)]
+    public string? TaxExcludeReason { get; set; }
+
     /// <summary>ID chương trình khuyến mãi cấp đơn đã áp dụng.</summary>
     public Guid? AppliedPromotionId { get; set; }
 

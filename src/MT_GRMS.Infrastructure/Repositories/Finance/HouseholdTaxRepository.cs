@@ -1,671 +1,536 @@
 using Microsoft.EntityFrameworkCore;
+using MT_GRMS.Application.Common;
 using MT_GRMS.Application.Tax;
 using MT_GRMS.Application.Tax.Dtos;
+using MT_GRMS.Domain.Constants;
 using MT_GRMS.Domain.Entities.Finance;
+using MT_GRMS.Domain.Entities.SaaS;
+using MT_GRMS.Domain.Entities.Sales;
 using MT_GRMS.Domain.Enums;
 using MT_GRMS.Infrastructure.Persistence;
 
 namespace MT_GRMS.Infrastructure.Repositories;
 
-public partial class HouseholdTaxRepository : IHouseholdTaxRepository
+/// <summary>
+/// Repository truy vấn nguồn dữ liệu tính thuế HKD (100% từ bảng có sẵn + EInvoices/TaxPeriodFilings, 0 tham chiếu ExpenseVouchers).
+/// </summary>
+public sealed class HouseholdTaxRepository : IHouseholdTaxRepository
 {
     private readonly AppDbContext _context;
+    private readonly ITenantContext _tenantContext;
 
-    public HouseholdTaxRepository(AppDbContext context)
+    public HouseholdTaxRepository(AppDbContext context, ITenantContext tenantContext)
     {
         _context = context;
+        _tenantContext = tenantContext;
     }
 
-    public async Task<HouseholdTaxpayerProfileDto> GetTaxpayerProfileAsync(
-        Guid? branchId,
-        CancellationToken cancellationToken = default)
+    public async Task<Tenant?> GetCurrentTenantAsync(CancellationToken cancellationToken = default)
     {
-        var branchQuery = _context.Branches
-            .AsNoTracking()
-            .Include(b => b.Tenant)
-            .Where(b => b.IsActive);
+        var tenantId = _tenantContext.CurrentTenantId;
+        if (string.IsNullOrWhiteSpace(tenantId)) return null;
 
-        var branch = branchId.HasValue
-            ? await branchQuery.FirstOrDefaultAsync(b => b.Id == branchId.Value, cancellationToken)
-            : await branchQuery.OrderByDescending(b => b.IsHeadquarter).ThenBy(b => b.CreatedAt).FirstOrDefaultAsync(cancellationToken);
-
-        var tenant = branch?.Tenant;
-        return new HouseholdTaxpayerProfileDto
-        {
-            TaxpayerName = tenant?.Name ?? string.Empty,
-            TaxCode = tenant?.TaxCode ?? string.Empty,
-            BusinessLocation = branch?.Address ?? tenant?.Address ?? string.Empty,
-            PhoneNumber = branch?.Phone ?? tenant?.Hotline ?? string.Empty,
-            TaxAuthorityName = string.Empty
-        };
+        return await _context.Tenants
+            .FirstOrDefaultAsync(t => t.Id == tenantId && !t.IsDeleted, cancellationToken);
     }
 
-    public async Task<decimal> GetAnnualAccumulatedRevenueAsync(int year, DateTime upToDateUtc, CancellationToken cancellationToken = default)
+    public async Task<Branch?> GetPrimaryActiveBranchAsync(CancellationToken cancellationToken = default)
     {
-        var vnTz = HouseholdTaxService.GetVietnamTimeZone();
-        var startOfYearVn = new DateTime(year, 1, 1, 0, 0, 0, DateTimeKind.Unspecified);
-        var startOfYearUtc = TimeZoneInfo.ConvertTimeToUtc(startOfYearVn, vnTz);
-
-        var annualOrderQuery = _context.Orders
+        return await _context.Branches
             .AsNoTracking()
-            .Where(o => o.CreatedAt >= startOfYearUtc && o.CreatedAt < upToDateUtc &&
+            .Where(b => b.IsActive && !b.IsDeleted)
+            .OrderByDescending(b => b.IsHeadquarter)
+            .ThenBy(b => b.CreatedAt)
+            .FirstOrDefaultAsync(cancellationToken);
+    }
+
+    public async Task<AnnualTaxSourceData> GetAnnualTaxSourceDataAsync(int year, CancellationToken cancellationToken = default)
+    {
+        var (fromUtc, toUtc) = GetYearBoundsUtc(year);
+        var branchMap = await _context.Branches
+            .AsNoTracking()
+            .Where(b => b.IsActive && !b.IsDeleted)
+            .ToDictionaryAsync(b => b.Id, b => (b.BranchCode, b.Name), cancellationToken);
+        var activeBranchIds = branchMap.Keys.ToHashSet();
+
+        // 1. Lấy các đơn hàng POS hợp lệ trong năm (loại đơn hủy, loại đơn nội bộ, chỉ lấy chi nhánh bán hàng hoạt động)
+        var orderHeaders = await _context.Orders
+            .AsNoTracking()
+            .Where(o => o.OrderDate >= fromUtc && o.OrderDate < toUtc &&
+                        o.Status != "Cancelled" &&
                         (o.PaymentStatus == "PAID" || o.PaymentStatus == "Paid" || o.PaymentStatus == "DEBT" || o.PaymentStatus == "Debt") &&
-                        o.Status != "Cancelled");
-
-        var orderGross = await annualOrderQuery.SumAsync(o => (decimal?)o.TotalAmount, cancellationToken) ?? 0m;
-        var orderDiscounts = await annualOrderQuery.SumAsync(o => (decimal?)o.DiscountAmount, cancellationToken) ?? 0m;
-
-        var annualReturnRows = await _context.Orders
-            .AsNoTracking()
-            .Where(o => o.CreatedAt >= startOfYearUtc && o.CreatedAt < upToDateUtc &&
-                        o.Status != "Cancelled" &&
-                        o.ReturnedAmount > 0m)
-            .Select(o => new { o.OrderCode, o.Note, o.ReturnedAmount })
-            .ToListAsync(cancellationToken);
-
-        var annualReturnedOrderCodes = annualReturnRows
-            .Select(o => o.OrderCode)
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
-
-        decimal returns = 0m;
-        foreach (var ro in annualReturnRows)
-        {
-            var originCode = CogsCalculationHelper.ExtractExchangeOriginOrderCode(
-                new Domain.Entities.Sales.Order { OrderCode = ro.OrderCode, Note = ro.Note });
-            if (!string.IsNullOrEmpty(originCode) && annualReturnedOrderCodes.Contains(originCode))
+                        o.TaxExcludeReason == null &&
+                        activeBranchIds.Contains(o.BranchId))
+            .Select(o => new
             {
-                continue;
-            }
-            returns += ro.ReturnedAmount;
-        }
-
-        // Manual off-POS revenue is not represented by an Order. Include only
-        // entries explicitly classified by the backend and net compensating
-        // payments so a voided receipt cannot inflate taxable revenue.
-        var manualTaxableReceipts = await _context.CashbookEntries
-            .Where(e => e.OccurredAtUtc >= startOfYearUtc && e.OccurredAtUtc < upToDateUtc &&
-                        (e.SourceType == "MANUAL" || e.SourceType == "COMPENSATING") &&
-                        e.TaxTreatment == CashbookTaxTreatment.TaxableRevenue)
-            .SumAsync(e => (decimal?)(e.EntryType == CashbookEntryType.Receipt ? e.Amount : -e.Amount), cancellationToken) ?? 0m;
-
-        var netRevenue = orderGross - orderDiscounts - returns + manualTaxableReceipts;
-        return netRevenue;
-    }
-
-    public async Task<(decimal GrossRevenue, decimal DiscountAmount, decimal ReturnAmount)> GetPeriodRevenueAsync(
-        DateTime fromDateUtc,
-        DateTime toDateUtc,
-        Guid? branchId,
-        CancellationToken cancellationToken = default)
-    {
-        var orderQuery = _context.Orders.AsQueryable();
-        if (branchId.HasValue)
-        {
-            orderQuery = orderQuery.Where(o => o.BranchId == branchId.Value);
-        }
-
-        orderQuery = orderQuery.Where(o => o.CreatedAt >= fromDateUtc && o.CreatedAt < toDateUtc && (o.PaymentStatus == "PAID" || o.PaymentStatus == "Paid" || o.PaymentStatus == "DEBT" || o.PaymentStatus == "Debt") && o.Status != "Cancelled");
-
-        var gross = await orderQuery.SumAsync(o => (decimal?)o.TotalAmount, cancellationToken) ?? 0m;
-        var discounts = await orderQuery.SumAsync(o => (decimal?)o.DiscountAmount, cancellationToken) ?? 0m;
-
-        var returnQuery = _context.Orders.AsNoTracking().AsQueryable();
-        if (branchId.HasValue)
-        {
-            returnQuery = returnQuery.Where(o => o.BranchId == branchId.Value);
-        }
-
-        var returnRows = await returnQuery
-            .Where(o => o.CreatedAt >= fromDateUtc && o.CreatedAt < toDateUtc &&
-                        o.Status != "Cancelled" &&
-                        o.ReturnedAmount > 0m)
-            .Select(o => new { o.OrderCode, o.Note, o.ReturnedAmount })
-            .ToListAsync(cancellationToken);
-
-        var periodReturnedOrderCodes = returnRows
-            .Select(o => o.OrderCode)
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
-
-        decimal returns = 0m;
-        foreach (var ro in returnRows)
-        {
-            var originCode = CogsCalculationHelper.ExtractExchangeOriginOrderCode(
-                new Domain.Entities.Sales.Order { OrderCode = ro.OrderCode, Note = ro.Note });
-            if (!string.IsNullOrEmpty(originCode) && periodReturnedOrderCodes.Contains(originCode))
-            {
-                continue;
-            }
-            returns += ro.ReturnedAmount;
-        }
-
-        var manualRevenueQuery = _context.CashbookEntries.Where(e =>
-            e.OccurredAtUtc >= fromDateUtc && e.OccurredAtUtc < toDateUtc &&
-            (e.SourceType == "MANUAL" || e.SourceType == "COMPENSATING") &&
-            e.TaxTreatment == CashbookTaxTreatment.TaxableRevenue);
-        if (branchId.HasValue)
-        {
-            manualRevenueQuery = manualRevenueQuery.Where(e => e.BranchId == branchId.Value);
-        }
-        var manualTaxableRevenue = await manualRevenueQuery
-            .SumAsync(e => (decimal?)(e.EntryType == CashbookEntryType.Receipt ? e.Amount : -e.Amount), cancellationToken) ?? 0m;
-
-        return (gross + manualTaxableRevenue, discounts, returns);
-    }
-
-    private const decimal DefaultCashlessExpenseThreshold = 5_000_000m;
-
-    private static bool IsCapitalOrEquityCategory(string? category)
-    {
-        var lower = (category ?? string.Empty).ToLowerInvariant();
-        return lower.Contains("capital") ||
-               lower.Contains("equity") ||
-               lower.Contains("vốn") ||
-               lower.Contains("rút vốn");
-    }
-
-    private static bool IsOwnerOrFamilySalary(string? category, string? note)
-    {
-        var text = $"{category} {note}".ToLowerInvariant();
-        if (text.Contains("bảo hiểm bắt buộc") || text.Contains("bhxh bắt buộc"))
-        {
-            return false;
-        }
-
-        return text.Contains("lương chủ hộ") ||
-               text.Contains("tiền lương chủ hộ") ||
-               text.Contains("tiền công chủ hộ") ||
-               text.Contains("thù lao chủ hộ") ||
-               text.Contains("lương thành viên hộ") ||
-               text.Contains("owner salary");
-    }
-
-    public async Task<decimal> GetPeriodOpexAsync(
-        DateTime fromDateUtc,
-        DateTime toDateUtc,
-        Guid? branchId,
-        CancellationToken cancellationToken = default)
-    {
-        var voucherQuery = _context.ExpenseVouchers.AsNoTracking().Where(v =>
-            v.ExpenseDate >= fromDateUtc &&
-            v.ExpenseDate < toDateUtc &&
-            (v.Status == ExpenseVoucherStatus.Paid || v.Status == ExpenseVoucherStatus.Approved) &&
-            v.Nature == FinancialNature.OperatingExpense &&
-            v.IsTaxDeductible);
-
-        if (branchId.HasValue)
-        {
-            voucherQuery = voucherQuery.Where(v => v.BranchId == branchId.Value);
-        }
-
-        var rawVouchers = await voucherQuery.ToListAsync(cancellationToken);
-        // Điều 6 NĐ 68/2026: Loại rút vốn, loại lương chủ hộ/thành viên hộ, loại chi tiền mặt >= 5 triệu (bắt buộc chuyển khoản)
-        var voucherExpenses = rawVouchers
-            .Where(v => !IsCapitalOrEquityCategory(v.Category) &&
-                        !IsOwnerOrFamilySalary(v.Category, v.Note) &&
-                        (v.Amount < DefaultCashlessExpenseThreshold || v.PaymentSourceType == FinanceAccountType.Bank))
-            .Sum(v => v.Amount);
-
-        var manualExpenseQuery = _context.CashbookEntries.AsNoTracking().Where(e =>
-            e.OccurredAtUtc >= fromDateUtc && e.OccurredAtUtc < toDateUtc &&
-            (e.SourceType == "MANUAL" || e.SourceType == "COMPENSATING") &&
-            e.TaxTreatment == CashbookTaxTreatment.DeductibleExpense);
-        if (branchId.HasValue)
-        {
-            manualExpenseQuery = manualExpenseQuery.Where(e => e.BranchId == branchId.Value);
-        }
-
-        var rawManualEntries = await manualExpenseQuery.ToListAsync(cancellationToken);
-        var manualDeductibleExpenses = rawManualEntries
-            .Where(e => !IsOwnerOrFamilySalary(e.CategoryCode, e.Description) &&
-                        (e.EntryType != CashbookEntryType.Payment ||
-                         e.Amount < DefaultCashlessExpenseThreshold ||
-                         e.AccountType == FinanceAccountType.Bank))
-            .Sum(e => e.EntryType == CashbookEntryType.Payment ? e.Amount : -e.Amount);
-
-        return Math.Max(0m, voucherExpenses + manualDeductibleExpenses);
-    }
-
-    public async Task<TaxExpenseComplianceSummaryDto> GetExpenseComplianceSummaryAsync(
-        DateTime fromDateUtc,
-        DateTime toDateUtc,
-        Guid? branchId,
-        decimal cashlessThreshold = DefaultCashlessExpenseThreshold,
-        CancellationToken cancellationToken = default)
-    {
-        var summary = new TaxExpenseComplianceSummaryDto();
-
-        var voucherQuery = _context.ExpenseVouchers.AsNoTracking().Where(v =>
-            v.ExpenseDate >= fromDateUtc &&
-            v.ExpenseDate < toDateUtc &&
-            (v.Status == ExpenseVoucherStatus.Paid || v.Status == ExpenseVoucherStatus.Approved) &&
-            v.Nature == FinancialNature.OperatingExpense &&
-            v.IsTaxDeductible);
-        if (branchId.HasValue)
-        {
-            voucherQuery = voucherQuery.Where(v => v.BranchId == branchId.Value);
-        }
-
-        var vouchers = await voucherQuery.ToListAsync(cancellationToken);
-        foreach (var v in vouchers.Where(v => !IsCapitalOrEquityCategory(v.Category)))
-        {
-            if (IsOwnerOrFamilySalary(v.Category, v.Note))
-            {
-                summary.ExcludedOwnerSalaryAmount += v.Amount;
-                summary.ExcludedOwnerSalaryCount++;
-            }
-            else if (v.Amount >= cashlessThreshold && v.PaymentSourceType != FinanceAccountType.Bank)
-            {
-                summary.ExcludedCashExpensesAmount += v.Amount;
-                summary.ExcludedCashExpensesCount++;
-            }
-        }
-
-        var manualQuery = _context.CashbookEntries.AsNoTracking().Where(e =>
-            e.OccurredAtUtc >= fromDateUtc &&
-            e.OccurredAtUtc < toDateUtc &&
-            (e.SourceType == "MANUAL" || e.SourceType == "COMPENSATING") &&
-            e.TaxTreatment == CashbookTaxTreatment.DeductibleExpense &&
-            e.EntryType == CashbookEntryType.Payment);
-        if (branchId.HasValue)
-        {
-            manualQuery = manualQuery.Where(e => e.BranchId == branchId.Value);
-        }
-
-        var manualPayments = await manualQuery.ToListAsync(cancellationToken);
-        foreach (var e in manualPayments)
-        {
-            if (IsOwnerOrFamilySalary(e.CategoryCode, e.Description))
-            {
-                summary.ExcludedOwnerSalaryAmount += e.Amount;
-                summary.ExcludedOwnerSalaryCount++;
-            }
-            else if (e.Amount >= cashlessThreshold && e.AccountType != FinanceAccountType.Bank)
-            {
-                summary.ExcludedCashExpensesAmount += e.Amount;
-                summary.ExcludedCashExpensesCount++;
-            }
-        }
-
-        // Kiểm soát Phiếu nhập kho (GoodsReceipts): cảnh báo phiếu hoàn tất trả tiền mặt >= 5 triệu hoặc thiếu số hóa đơn đầu vào
-        var receiptQuery = _context.GoodsReceipts
-            .AsNoTracking()
-            .Where(g => !g.IsDeleted &&
-                        g.Status == "COMPLETED" &&
-                        g.CreatedAt >= fromDateUtc &&
-                        g.CreatedAt < toDateUtc);
-        if (branchId.HasValue)
-        {
-            receiptQuery = receiptQuery.Where(g => g.BranchId == branchId.Value);
-        }
-
-        var receipts = await receiptQuery
-            .OrderByDescending(g => g.CreatedAt)
-            .Select(g => new
-            {
-                g.Id,
-                g.Code,
-                CompletedAtUtc = g.CreatedAt,
-                SupplierName = g.Supplier != null ? g.Supplier.Name : null,
-                g.GrandTotal,
-                g.PaidAmount,
-                g.PaymentMethod,
-                g.InvoiceNo
+                o.Id,
+                o.BranchId,
+                o.OrderDate,
+                o.TotalAmount,
+                o.DiscountAmount,
+                o.ReturnedAmount,
+                o.FinalAmount
             })
             .ToListAsync(cancellationToken);
-        foreach (var g in receipts)
+
+        var orderIds = orderHeaders.Select(o => o.Id).ToList();
+        var vatSplitByOrder = await LoadOrderVatSplitMapAsync(orderIds, cancellationToken);
+
+        var orders = orderHeaders.Select(o =>
         {
-            var effectiveCashAmount = g.PaidAmount > 0m ? g.PaidAmount : g.GrandTotal;
-            var isCashOverThreshold = effectiveCashAmount >= cashlessThreshold
-                && string.Equals(g.PaymentMethod, "CASH", StringComparison.OrdinalIgnoreCase);
-            var isMissingInvoice = string.IsNullOrWhiteSpace(g.InvoiceNo);
+            var b = branchMap.GetValueOrDefault(o.BranchId, (string.Empty, string.Empty));
+            var gross = o.TotalAmount;
+            var discount = o.DiscountAmount;
+            var returned = o.ReturnedAmount;
+            var net = Math.Max(0m, gross - discount - returned);
+            var (taxable, nonTaxable) = SplitVatAmounts(net, vatSplitByOrder.GetValueOrDefault(o.Id));
 
-            if (!isCashOverThreshold && !isMissingInvoice) continue;
+            return new TaxOrderRevenueRow(
+                o.Id, o.BranchId, b.Item1, b.Item2, o.OrderDate,
+                gross, discount, returned, taxable, nonTaxable);
+        }).ToList();
 
-            var reasons = new List<string>();
-            if (isCashOverThreshold)
-                reasons.Add($"Thanh toán tiền mặt ≥ {cashlessThreshold:N0}đ (Điều 6 NĐ 68/2026 yêu cầu không dùng tiền mặt)");
-            if (isMissingInvoice)
-                reasons.Add("Thiếu số hóa đơn đầu vào (InvoiceNo)");
+        // 2. Lấy thu ngoài POS & chi nộp thuế từ Sổ quỹ — loại bỏ đối xứng mọi cặp (Entry, ReversedEntry) đã đảo
+        var voidedEntryIds = await LoadVoidedCashbookEntryIdsAsync(cancellationToken);
 
-            summary.RiskyGoodsReceipts.Add(new RiskyGoodsReceiptDto
-            {
-                Id = g.Id,
-                Code = g.Code,
-                CompletedAtUtc = g.CompletedAtUtc,
-                SupplierName = g.SupplierName ?? "Nhà cung cấp",
-                GrandTotal = g.GrandTotal,
-                PaymentMethod = g.PaymentMethod,
-                InvoiceNo = g.InvoiceNo,
-                RiskReason = $"{string.Join("; ", reasons)} (cảnh báo tuân thủ — chưa tự động loại khỏi COGS, cần bổ sung chứng từ trước khi quyết toán)"
-            });
-        }
-
-        return summary;
-    }
-
-    public Task<decimal> GetPeriodDeductibleExpensesAsync(
-        DateTime fromDateUtc,
-        DateTime toDateUtc,
-        Guid? branchId,
-        CancellationToken cancellationToken = default)
-    {
-        return GetPeriodOpexAsync(fromDateUtc, toDateUtc, branchId, cancellationToken);
-    }
-
-    public async Task<List<ExpenseVoucher>> GetDeductibleExpenseVouchersAsync(
-        DateTime fromDateUtc,
-        DateTime toDateUtc,
-        Guid? branchId,
-        CancellationToken cancellationToken = default)
-    {
-        var query = _context.ExpenseVouchers.AsNoTracking().Where(v =>
-            v.ExpenseDate >= fromDateUtc &&
-            v.ExpenseDate < toDateUtc &&
-            v.Nature == FinancialNature.OperatingExpense &&
-            v.IsTaxDeductible &&
-            (v.Status == ExpenseVoucherStatus.Paid || v.Status == ExpenseVoucherStatus.Approved));
-
-        if (branchId.HasValue)
-        {
-            query = query.Where(v => v.BranchId == branchId.Value);
-        }
-
-        var vouchers = await query.OrderBy(v => v.ExpenseDate).ToListAsync(cancellationToken);
-        return vouchers
-            .Where(v => !IsCapitalOrEquityCategory(v.Category) &&
-                        !IsOwnerOrFamilySalary(v.Category, v.Note) &&
-                        (v.Amount < DefaultCashlessExpenseThreshold || v.PaymentSourceType == FinanceAccountType.Bank))
-            .ToList();
-    }
-
-    public async Task<(decimal TotalCogs, bool IsEstimated)> GetPeriodCogsAsync(
-        DateTime fromDateUtc,
-        DateTime toDateUtc,
-        Guid? branchId,
-        CancellationToken cancellationToken = default)
-    {
-        var (documentedCogs, hasMissingCostItems, _) = await GetPeriodCogsDetailedAsync(fromDateUtc, toDateUtc, branchId, cancellationToken);
-        return (documentedCogs, hasMissingCostItems);
-    }
-
-    public async Task<(decimal DocumentedCogs, bool HasMissingCostItems, decimal EstimatedMissingCogsWarning)> GetPeriodCogsDetailedAsync(
-        DateTime fromDateUtc,
-        DateTime toDateUtc,
-        Guid? branchId,
-        CancellationToken cancellationToken = default)
-    {
-        var orderQuery = _context.Orders.Include(o => o.Details).AsQueryable();
-        if (branchId.HasValue)
-        {
-            orderQuery = orderQuery.Where(o => o.BranchId == branchId.Value);
-        }
-        orderQuery = orderQuery.Where(o => o.CreatedAt >= fromDateUtc && o.CreatedAt < toDateUtc && (o.PaymentStatus == "PAID" || o.PaymentStatus == "Paid" || o.PaymentStatus == "DEBT" || o.PaymentStatus == "Debt") && o.Status != "Cancelled");
-
-        var orders = await orderQuery.ToListAsync(cancellationToken);
-        if (orders.Count == 0)
-        {
-            return (0m, false, 0m);
-        }
-
-        // Lấy danh sách Product IDs từ các orders
-        var productIds = orders.SelectMany(o => o.Items).Select(i => i.ProductId).Distinct().ToList();
-        var productCostDict = await _context.Products
+        var rawReceipts = await _context.CashbookEntries
             .AsNoTracking()
-            .Where(p => productIds.Contains(p.Id))
-            .Select(p => new { p.Id, CostPrice = p.CostPrice ?? 0m })
-            .ToDictionaryAsync(p => p.Id, p => p.CostPrice, cancellationToken);
+            .Where(e => e.OccurredAtUtc >= fromUtc && e.OccurredAtUtc < toUtc &&
+                        e.SourceType == CashbookSourceTypes.Manual &&
+                        e.EntryType == CashbookEntryType.Receipt &&
+                        e.IsTaxApplicable &&
+                        !voidedEntryIds.Contains(e.Id))
+            .Select(e => new { e.Id, e.BranchId, e.OccurredAtUtc, e.Amount })
+            .ToListAsync(cancellationToken);
 
-        decimal documentedCogs = 0m;
-        decimal returnCogs = 0m;
-        decimal orphanReturns = 0m;
-        decimal estimatedMissingCogsWarning = 0m;
-        int totalItemsCount = 0;
-        int itemsWithRealCost = 0;
+        var receipts = rawReceipts
+            .Where(e => !e.BranchId.HasValue || activeBranchIds.Contains(e.BranchId.Value))
+            .Select(e =>
+            {
+                var b = e.BranchId.HasValue ? branchMap.GetValueOrDefault(e.BranchId.Value, (string.Empty, string.Empty)) : (string.Empty, "Toàn hệ thống");
+                return new TaxCashbookReceiptRow(e.Id, e.BranchId, b.Item1, b.Item2, e.OccurredAtUtc, e.Amount);
+            })
+            .ToList();
 
-        var orderCodeSet = orders.Select(o => o.OrderCode).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        // Phương án 2A: Tổng chi nộp thuế thực tế từ Sổ quỹ (TAX_PAYMENT, trừ các cặp đã đảo)
+        var totalTaxPaid = await _context.CashbookEntries
+            .AsNoTracking()
+            .Where(e => e.OccurredAtUtc >= fromUtc && e.OccurredAtUtc < toUtc &&
+                        e.SourceType == CashbookSourceTypes.Manual &&
+                        e.EntryType == CashbookEntryType.Payment &&
+                        e.CategoryCode == CashbookSourceTypes.TaxPayment &&
+                        !voidedEntryIds.Contains(e.Id))
+            .SumAsync(e => (decimal?)e.Amount, cancellationToken) ?? 0m;
 
-        foreach (var order in orders)
+        // 3. Lấy hóa đơn điều chỉnh đã nộp (PA1: chỉ chứng từ đã phát hành chính thức mới cộng vào Tờ khai)
+        var startYearDate = new DateOnly(year, 1, 1);
+        var endYearDate = new DateOnly(year + 1, 1, 1);
+
+        var adjustmentsRaw = await _context.EInvoices
+            .AsNoTracking()
+            .Where(e => e.Nature == EInvoiceNature.Adjusted &&
+                        e.SubmissionStatus == EInvoiceSubmissionStatus.Submitted &&
+                        e.OriginalInvoiceId.HasValue &&
+                        e.OriginalInvoice != null &&
+                        !e.OriginalInvoice.IsDeleted &&
+                        e.OriginalInvoice.InvoiceDate >= startYearDate &&
+                        e.OriginalInvoice.InvoiceDate < endYearDate &&
+                        e.AdjustmentType.HasValue &&
+                        activeBranchIds.Contains(e.BranchId))
+            .Select(e => new
+            {
+                e.Id,
+                e.BranchId,
+                OriginDate = e.OriginalInvoice!.InvoiceDate,
+                AdjustmentType = e.AdjustmentType!.Value,
+                e.Amount,
+                e.VatTaxable
+            })
+            .ToListAsync(cancellationToken);
+
+        var adjustments = adjustmentsRaw.Select(a =>
         {
-            decimal orderDocumentedCogs = 0m;
-            decimal orderExplicitRetCogs = 0m;
-            bool hasExplicitReturn = false;
+            var b = branchMap.GetValueOrDefault(a.BranchId, (string.Empty, string.Empty));
+            return new TaxAdjustmentInvoiceRow(a.Id, a.BranchId, b.Item1, b.Item2, a.OriginDate, a.AdjustmentType, a.Amount, a.VatTaxable);
+        }).ToList();
 
-            foreach (var item in order.Items)
-            {
-                totalItemsCount++;
-                var catalogCost = productCostDict.GetValueOrDefault(item.ProductId, 0m);
-                var (itemCost, itemHasCost) = CogsCalculationHelper.ResolveEffectiveLineUnitCost(item, catalogCost);
+        // 4. Trạng thái nộp kỳ trong bảng TaxPeriodFilings
+        var filings = await GetPeriodFilingsByYearAsync(year, cancellationToken);
 
-                if (itemHasCost)
-                {
-                    itemsWithRealCost++;
-                    orderDocumentedCogs += item.Quantity * itemCost;
-                }
-                else
-                {
-                    // Điều 6 NĐ 68/2026: KHÔNG đưa giá vốn ước tính 70% vào chi phí được trừ;
-                    // chỉ ghi nhận vào cảnh báo nội bộ để chủ hộ bổ sung chứng từ/giá vốn.
-                    estimatedMissingCogsWarning += Math.Round(item.Quantity * item.UnitPrice * 0.70m, 0, MidpointRounding.AwayFromZero);
-                }
-
-                // Phương án B: trừ giá vốn đích danh theo đúng lô & số lượng thực trả (StockAllocationsJson.ReturnedBase)
-                if (CogsCalculationHelper.TryCalculateExplicitLineReturn(
-                    item,
-                    catalogCost,
-                    null,
-                    out _,
-                    out var lineRetCogs,
-                    out _))
-                {
-                    hasExplicitReturn = true;
-                    orderExplicitRetCogs += lineRetCogs;
-                }
-            }
-
-            documentedCogs += orderDocumentedCogs;
-
-            if (hasExplicitReturn)
-            {
-                returnCogs += Math.Min(orderDocumentedCogs, orderExplicitRetCogs);
-            }
-            else if (order.ReturnedAmount > 0m)
-            {
-                var originCode = CogsCalculationHelper.ExtractExchangeOriginOrderCode(order);
-                if (!string.IsNullOrEmpty(originCode) && orderCodeSet.Contains(originCode))
-                {
-                    continue;
-                }
-
-                var orderPostDiscountRev = Math.Max(0m, order.TotalAmount - order.DiscountAmount);
-                if (orderPostDiscountRev > 0m)
-                {
-                    returnCogs += CogsCalculationHelper.CalculateFallbackReturnCogs(order.ReturnedAmount, orderPostDiscountRev, orderDocumentedCogs);
-                }
-                else
-                {
-                    orphanReturns += order.ReturnedAmount;
-                }
-            }
-        }
-
-        // Fallback cho đơn trả hàng phát sinh từ đơn gốc ở kỳ trước (mẫu số là doanh thu sau chiết khấu)
-        var totalPostDiscountRevenue = orders.Sum(o => Math.Max(0m, o.TotalAmount - o.DiscountAmount));
-        if (orphanReturns > 0m && totalPostDiscountRevenue > 0m && documentedCogs > 0m)
-        {
-            returnCogs += CogsCalculationHelper.CalculateFallbackReturnCogs(orphanReturns, totalPostDiscountRevenue, documentedCogs);
-        }
-
-        var finalCogs = Math.Max(0m, documentedCogs - returnCogs);
-        var hasMissingCostItems = totalItemsCount > 0 && itemsWithRealCost < totalItemsCount;
-        return (finalCogs, hasMissingCostItems, estimatedMissingCogsWarning);
+        return new AnnualTaxSourceData(orders, receipts, adjustments, totalTaxPaid, filings);
     }
 
-    public async Task<HouseholdTaxSnapshot?> GetSnapshotAsync(
-        int year,
-        TaxPeriodType periodType,
-        int periodNumber,
-        Guid? branchId,
+    public async Task<PagedResult<TaxRevenueBookRowDto>> GetRevenueBookPageAsync(
+        TaxRevenueBookQuery query,
         CancellationToken cancellationToken = default)
     {
-        var query = _context.HouseholdTaxSnapshots
-            .Where(s =>
-                s.Year == year &&
-                s.PeriodType == periodType &&
-                s.PeriodNumber == periodNumber &&
-                s.Status != TaxSnapshotStatus.Superseded);
+        var page = Math.Max(1, query.Page);
+        var pageSize = Math.Clamp(query.PageSize, 1, 200);
+        var (fromUtc, toUtc) = query.Quarter.HasValue
+            ? GetQuarterBoundsUtc(query.Year, query.Quarter.Value)
+            : GetYearBoundsUtc(query.Year);
+        var fromDateOnly = HouseholdTaxService.ConvertToVietnamDate(fromUtc);
+        var toDateOnly = HouseholdTaxService.ConvertToVietnamDate(toUtc);
+        var keyword = query.Keyword?.Trim().ToLower();
 
-        if (branchId.HasValue)
+        // 1. Truy vấn phần Đơn POS đẩy filter + Skip/Take xuống SQL
+        var ordersQuery = _context.Orders
+            .AsNoTracking()
+            .Where(o => o.OrderDate >= fromUtc && o.OrderDate < toUtc &&
+                        o.Status != "Cancelled" &&
+                        (o.PaymentStatus == "PAID" || o.PaymentStatus == "Paid" || o.PaymentStatus == "DEBT" || o.PaymentStatus == "Debt") &&
+                        o.Branch != null && !o.Branch.IsDeleted && o.Branch.IsActive);
+
+        if (query.BranchId.HasValue)
+            ordersQuery = ordersQuery.Where(o => o.BranchId == query.BranchId.Value);
+        if (!query.IncludeExcluded)
+            ordersQuery = ordersQuery.Where(o => o.TaxExcludeReason == null);
+        if (!string.IsNullOrWhiteSpace(keyword))
+            ordersQuery = ordersQuery.Where(o => o.OrderCode.ToLower().Contains(keyword) ||
+                                                 (o.Note != null && o.Note.ToLower().Contains(keyword)));
+
+        // 2. Truy vấn thu ngoài POS từ Sổ quỹ (chỉ lấy chi nhánh bán hàng hoạt động giống Tờ khai)
+        var activeBranchIds = await _context.Branches
+            .AsNoTracking()
+            .Where(b => b.IsActive && !b.IsDeleted)
+            .Select(b => b.Id)
+            .ToListAsync(cancellationToken);
+
+        var voidedIds = await LoadVoidedCashbookEntryIdsAsync(cancellationToken);
+        var receiptsQuery = _context.CashbookEntries
+            .AsNoTracking()
+            .Where(e => e.OccurredAtUtc >= fromUtc && e.OccurredAtUtc < toUtc &&
+                        e.SourceType == CashbookSourceTypes.Manual &&
+                        e.EntryType == CashbookEntryType.Receipt &&
+                        e.IsTaxApplicable &&
+                        (!e.BranchId.HasValue || activeBranchIds.Contains(e.BranchId.Value)) &&
+                        !voidedIds.Contains(e.Id));
+
+        if (query.BranchId.HasValue)
+            receiptsQuery = receiptsQuery.Where(e => e.BranchId == query.BranchId.Value);
+        if (!string.IsNullOrWhiteSpace(keyword))
+            receiptsQuery = receiptsQuery.Where(e => e.EntryCode.ToLower().Contains(keyword) ||
+                                                     e.Description.ToLower().Contains(keyword));
+
+        // 3. Truy vấn HĐĐT điều chỉnh đã nộp thuộc kỳ gốc (PA1 + đồng bộ chi nhánh hoạt động)
+        var adjustmentsQuery = _context.EInvoices
+            .AsNoTracking()
+            .Where(e => e.Nature == EInvoiceNature.Adjusted &&
+                        e.SubmissionStatus == EInvoiceSubmissionStatus.Submitted &&
+                        e.OriginalInvoiceId.HasValue &&
+                        e.OriginalInvoice != null &&
+                        !e.OriginalInvoice.IsDeleted &&
+                        e.OriginalInvoice.InvoiceDate >= fromDateOnly &&
+                        e.OriginalInvoice.InvoiceDate < toDateOnly &&
+                        activeBranchIds.Contains(e.BranchId));
+
+        if (query.BranchId.HasValue)
+            adjustmentsQuery = adjustmentsQuery.Where(e => e.BranchId == query.BranchId.Value);
+        if (!string.IsNullOrWhiteSpace(keyword))
+            adjustmentsQuery = adjustmentsQuery.Where(e => e.ReferenceCode.ToLower().Contains(keyword) ||
+                                                           (e.AdjustmentReason != null && e.AdjustmentReason.ToLower().Contains(keyword)));
+
+        var ordersCount = await ordersQuery.CountAsync(cancellationToken);
+        var receiptsCount = await receiptsQuery.CountAsync(cancellationToken);
+        var adjCount = await adjustmentsQuery.CountAsync(cancellationToken);
+        var totalItems = ordersCount + receiptsCount + adjCount;
+
+        // Cắt trang tuần tự qua 3 nguồn ngay tại SQL (Orders -> CashbookReceipts -> Adjustments)
+        var offset = (page - 1) * pageSize;
+        var remaining = pageSize;
+        var rows = new List<TaxRevenueBookRowDto>(pageSize);
+
+        if (offset < ordersCount && remaining > 0)
         {
-            query = query.Where(s => s.BranchId == branchId.Value || s.BranchId == null)
-                         .OrderByDescending(s => s.BranchId.HasValue)
-                         .ThenByDescending(s => s.RevisionNumber);
+            var takeOrders = Math.Min(remaining, ordersCount - offset);
+            var orderSlice = await ordersQuery
+                .OrderByDescending(o => o.OrderDate)
+                .Skip(offset)
+                .Take(takeOrders)
+                .Select(o => new
+                {
+                    o.Id,
+                    o.OrderCode,
+                    o.OrderDate,
+                    o.BranchId,
+                    o.TotalAmount,
+                    o.DiscountAmount,
+                    o.ReturnedAmount,
+                    o.PaymentMethod,
+                    o.TaxExcludeReason
+                })
+                .ToListAsync(cancellationToken);
+
+            var sliceIds = orderSlice.Select(x => x.Id).ToList();
+            var sliceBranchIds = orderSlice.Select(x => x.BranchId).Distinct().ToList();
+            var branchNames = await _context.Branches.AsNoTracking()
+                .Where(b => sliceBranchIds.Contains(b.Id))
+                .ToDictionaryAsync(b => b.Id, b => b.Name, cancellationToken);
+            var vatMap = await LoadOrderVatSplitMapAsync(sliceIds, cancellationToken);
+            var eInvRows = await _context.EInvoices.AsNoTracking()
+                .Where(e => e.OrderId.HasValue && sliceIds.Contains(e.OrderId.Value) && e.Nature == EInvoiceNature.Original)
+                .Select(e => new { OrderId = e.OrderId!.Value, e.Id, e.ReferenceCode, e.SubmissionStatus })
+                .ToListAsync(cancellationToken);
+            var eInvMap = eInvRows
+                .GroupBy(x => x.OrderId)
+                .ToDictionary(g => g.Key, g => g.OrderByDescending(x => x.SubmissionStatus == EInvoiceSubmissionStatus.Submitted).First());
+
+            foreach (var o in orderSlice)
+            {
+                var net = Math.Max(0m, o.TotalAmount - o.DiscountAmount - o.ReturnedAmount);
+                var (vatTaxable, vatNonTaxable) = SplitVatAmounts(net, vatMap.GetValueOrDefault(o.Id));
+                eInvMap.TryGetValue(o.Id, out var inv);
+
+                rows.Add(new TaxRevenueBookRowDto(
+                    SourceKind: "POS_ORDER",
+                    SourceId: o.Id,
+                    DocumentCode: o.OrderCode,
+                    DocumentDate: HouseholdTaxService.ConvertToVietnamDate(o.OrderDate),
+                    Description: "Bán hàng hóa lẻ tại quầy",
+                    BranchId: o.BranchId,
+                    BranchName: branchNames.GetValueOrDefault(o.BranchId),
+                    GrossAmount: o.TotalAmount,
+                    DiscountAmount: o.DiscountAmount,
+                    ReturnAmount: o.ReturnedAmount,
+                    NetAmount: net,
+                    VatTaxableAmount: vatTaxable,
+                    VatNonTaxableAmount: vatNonTaxable,
+                    PaymentMethod: EInvoiceService.NormalizePaymentMethod(o.PaymentMethod),
+                    IsExcluded: !string.IsNullOrWhiteSpace(o.TaxExcludeReason),
+                    ExcludeReason: o.TaxExcludeReason,
+                    EInvoiceId: inv?.Id,
+                    EInvoiceReferenceCode: inv?.ReferenceCode,
+                    EInvoiceStatus: inv?.SubmissionStatus));
+            }
+
+            remaining -= orderSlice.Count;
+            offset = 0;
         }
         else
         {
-            // Tenant-wide: Ưu tiên bản ghi toàn hộ (BranchId == null), fallback về bản ghi theo chi nhánh nếu có
-            query = query.OrderBy(s => s.BranchId.HasValue)
-                         .ThenByDescending(s => s.RevisionNumber);
+            offset = Math.Max(0, offset - ordersCount);
         }
 
-        return await query.FirstOrDefaultAsync(cancellationToken);
-    }
-
-    public async Task<HouseholdTaxSnapshot?> GetSnapshotByIdAsync(Guid id, CancellationToken cancellationToken = default)
-    {
-        return await _context.HouseholdTaxSnapshots
-            .FirstOrDefaultAsync(s => s.Id == id, cancellationToken);
-    }
-
-    public Task<HouseholdTaxSnapshot?> GetSnapshotForUpdateAsync(Guid id, CancellationToken cancellationToken = default)
-    {
-        if (!_context.Database.IsNpgsql()) return GetSnapshotByIdAsync(id, cancellationToken);
-
-        return _context.HouseholdTaxSnapshots
-            .FromSqlInterpolated($"SELECT * FROM \"HouseholdTaxSnapshots\" WHERE \"Id\" = {id} FOR UPDATE")
-            .AsNoTracking()
-            .SingleOrDefaultAsync(cancellationToken);
-    }
-
-    public async Task<List<HouseholdTaxSnapshot>> GetSnapshotsAsync(int? year, Guid? branchId, CancellationToken cancellationToken = default)
-    {
-        var query = _context.HouseholdTaxSnapshots.AsQueryable();
-
-        if (year.HasValue)
+        if (offset < receiptsCount && remaining > 0)
         {
-            query = query.Where(s => s.Year == year.Value);
-        }
+            var takeReceipts = Math.Min(remaining, receiptsCount - offset);
+            var receiptSlice = await receiptsQuery
+                .OrderByDescending(e => e.OccurredAtUtc)
+                .Skip(offset)
+                .Take(takeReceipts)
+                .Select(e => new
+                {
+                    e.Id,
+                    e.EntryCode,
+                    e.OccurredAtUtc,
+                    e.BranchId,
+                    e.Description,
+                    e.Amount,
+                    AccountType = e.Account != null ? e.Account.AccountType : FinanceAccountType.Safe
+                })
+                .ToListAsync(cancellationToken);
 
-        if (branchId.HasValue)
-        {
-            query = query.Where(s => s.BranchId == branchId.Value || s.BranchId == null);
-        }
+            var sliceBranchIds = receiptSlice.Where(x => x.BranchId.HasValue).Select(x => x.BranchId!.Value).Distinct().ToList();
+            var branchNames = sliceBranchIds.Count == 0
+                ? new Dictionary<Guid, string>()
+                : await _context.Branches.AsNoTracking()
+                    .Where(b => sliceBranchIds.Contains(b.Id))
+                    .ToDictionaryAsync(b => b.Id, b => b.Name, cancellationToken);
 
-        return await query
-            .OrderByDescending(s => s.Year)
-            .ThenByDescending(s => s.PeriodNumber)
-            .ThenByDescending(s => s.RevisionNumber)
-            .ToListAsync(cancellationToken);
-    }
-
-    public async Task<HouseholdTaxSnapshot> AddSnapshotAsync(HouseholdTaxSnapshot snapshot, CancellationToken cancellationToken = default)
-    {
-        try
-        {
-            _context.HouseholdTaxSnapshots.Add(snapshot);
-            await _context.SaveChangesAsync(cancellationToken);
-            return snapshot;
-        }
-        catch (DbUpdateException ex) when (ex.InnerException is Npgsql.PostgresException { SqlState: "23505" } ||
-                                           ex.GetBaseException() is Npgsql.PostgresException { SqlState: "23505" })
-        {
-            // Bắt ngoại lệ vi phạm Unique Index khi có race condition (chốt kỳ song song)
-            throw new MT_GRMS.Domain.Exceptions.BusinessException("TAX_PERIOD_LOCKED", $"Kỳ tính thuế {snapshot.PeriodType} {snapshot.PeriodNumber}/{snapshot.Year} đã được chốt và khóa sổ.");
-        }
-    }
-
-    public async Task UpdateSnapshotAsync(HouseholdTaxSnapshot snapshot, CancellationToken cancellationToken = default)
-    {
-        var entry = _context.Entry(snapshot);
-        if (entry.State == EntityState.Detached)
-        {
-            _context.HouseholdTaxSnapshots.Attach(snapshot);
-        }
-        entry.Property(s => s.Status).IsModified = true;
-        await _context.SaveChangesAsync(cancellationToken);
-    }
-
-    public async Task<(decimal ReducedVatRevenue, decimal StandardVatRevenue)> GetPeriodRevenueSplitAsync(
-        DateTime fromDateUtc,
-        DateTime toDateUtc,
-        Guid? branchId,
-        CancellationToken cancellationToken = default)
-    {
-        var itemQuery = _context.OrderDetails
-            .Where(d =>
-                d.Order != null &&
-                d.Order.CreatedAt >= fromDateUtc &&
-                d.Order.CreatedAt <= toDateUtc &&
-                (d.Order.PaymentStatus == "PAID" || d.Order.PaymentStatus == "Paid" || d.Order.PaymentStatus == "DEBT" || d.Order.PaymentStatus == "Debt") &&
-                d.Order.Status != "Cancelled");
-
-        if (branchId.HasValue)
-        {
-            itemQuery = itemQuery.Where(d => d.Order!.BranchId == branchId.Value);
-        }
-
-        // Ưu tiên tỷ lệ thuế đã áp dụng tại thời điểm bán (d.AppliedVatRate > 0)
-        // Fallback về cờ sản phẩm chỉ áp dụng khi AppliedVatRate == 0 (dữ liệu cũ trước migration)
-        var grossReduced = await itemQuery
-            .Where(d => d.AppliedVatRate == 0.008m || (d.AppliedVatRate == 0m && d.Product != null && d.Product.EligibleForVatReduction))
-            .SumAsync(d => (decimal?)(d.Qty * d.UnitPrice), cancellationToken) ?? 0m;
-
-        var grossStandard = await itemQuery
-            .Where(d => (d.AppliedVatRate > 0m && d.AppliedVatRate != 0.008m) || (d.AppliedVatRate == 0m && (d.Product == null || !d.Product.EligibleForVatReduction)))
-            .SumAsync(d => (decimal?)(d.Qty * d.UnitPrice), cancellationToken) ?? 0m;
-
-        var grossTotal = grossReduced + grossStandard;
-
-        // Phân bổ chiết khấu + trả hàng theo tỷ lệ gross
-        // Giả định: Chiết khấu và hàng trả lại phân bổ đều theo tỷ lệ gross
-        var (gross, discount, returns) = await GetPeriodRevenueAsync(fromDateUtc, toDateUtc, branchId, cancellationToken);
-        var netTotal = gross - discount - returns;
-
-        if (grossTotal <= 0)
-        {
-            // Nếu kỳ này không phát sinh bán hàng (chỉ có trả hàng hoặc gross = 0)
-            // Phân bổ phần âm trả hàng theo tỷ lệ doanh thu bán hàng cả năm YTD
-            var vnTz = HouseholdTaxService.GetVietnamTimeZone();
-            var startOfYearVn = new DateTime(fromDateUtc.Year, 1, 1, 0, 0, 0, DateTimeKind.Unspecified);
-            var startOfYearUtc = TimeZoneInfo.ConvertTimeToUtc(startOfYearVn, vnTz);
-
-            var ytdReduced = await _context.OrderDetails
-                .Where(d => d.Order != null && d.Order.CreatedAt >= startOfYearUtc && d.Order.CreatedAt < toDateUtc && (d.Order.PaymentStatus == "PAID" || d.Order.PaymentStatus == "Paid" || d.Order.PaymentStatus == "DEBT" || d.Order.PaymentStatus == "Debt") && d.Order.Status != "Cancelled")
-                .Where(d => d.AppliedVatRate == 0.008m || (d.AppliedVatRate == 0m && d.Product != null && d.Product.EligibleForVatReduction))
-                .SumAsync(d => (decimal?)(d.Qty * d.UnitPrice), cancellationToken) ?? 0m;
-
-            var ytdStandard = await _context.OrderDetails
-                .Where(d => d.Order != null && d.Order.CreatedAt >= startOfYearUtc && d.Order.CreatedAt < toDateUtc && (d.Order.PaymentStatus == "PAID" || d.Order.PaymentStatus == "Paid" || d.Order.PaymentStatus == "DEBT" || d.Order.PaymentStatus == "Debt") && d.Order.Status != "Cancelled")
-                .Where(d => (d.AppliedVatRate > 0m && d.AppliedVatRate != 0.008m) || (d.AppliedVatRate == 0m && (d.Product == null || !d.Product.EligibleForVatReduction)))
-                .SumAsync(d => (decimal?)(d.Qty * d.UnitPrice), cancellationToken) ?? 0m;
-
-            var ytdGrossTotal = ytdReduced + ytdStandard;
-            if (ytdGrossTotal > 0)
+            foreach (var r in receiptSlice)
             {
-                var ytdRatioReduced = ytdReduced / ytdGrossTotal;
-                var splitReduced = Math.Round(netTotal * ytdRatioReduced, 0, MidpointRounding.AwayFromZero);
-                return (splitReduced, netTotal - splitReduced);
+                rows.Add(new TaxRevenueBookRowDto(
+                    SourceKind: "CASHBOOK_RECEIPT",
+                    SourceId: r.Id,
+                    DocumentCode: r.EntryCode,
+                    DocumentDate: HouseholdTaxService.ConvertToVietnamDate(r.OccurredAtUtc),
+                    Description: r.Description,
+                    BranchId: r.BranchId,
+                    BranchName: r.BranchId.HasValue ? branchNames.GetValueOrDefault(r.BranchId.Value) : "Toàn hệ thống",
+                    GrossAmount: r.Amount,
+                    DiscountAmount: 0m,
+                    ReturnAmount: 0m,
+                    NetAmount: r.Amount,
+                    VatTaxableAmount: r.Amount,
+                    VatNonTaxableAmount: 0m,
+                    PaymentMethod: r.AccountType == FinanceAccountType.Bank ? "CK" : "TM",
+                    IsExcluded: false,
+                    ExcludeReason: null,
+                    EInvoiceId: null,
+                    EInvoiceReferenceCode: null,
+                    EInvoiceStatus: null));
             }
 
-            // Fallback thận trọng khi cả YTD Gross cũng = 0 (ví dụ đầu năm chỉ có khách trả hàng của năm ngoái):
-            // Gán toàn bộ số âm vào nhóm 0.8% (netTotal, 0m) theo nguyên tắc thận trọng (giảm trừ thuế ít hơn, không ước tính thiếu thuế)
-            return (netTotal, 0m);
+            remaining -= receiptSlice.Count;
+            offset = 0;
+        }
+        else
+        {
+            offset = Math.Max(0, offset - receiptsCount);
         }
 
-        var ratioReduced = grossReduced / grossTotal;
-        var reduced = Math.Round(netTotal * ratioReduced, 0, MidpointRounding.AwayFromZero);
-        var standard = netTotal - reduced;
+        if (offset < adjCount && remaining > 0)
+        {
+            var adjSlice = await adjustmentsQuery
+                .OrderByDescending(e => e.InvoiceDate)
+                .Skip(offset)
+                .Take(remaining)
+                .Select(e => new
+                {
+                    e.Id,
+                    e.ReferenceCode,
+                    e.InvoiceDate,
+                    e.BranchId,
+                    e.AdjustmentType,
+                    e.AdjustmentReason,
+                    e.Amount,
+                    e.VatTaxable,
+                    e.PaymentMethod,
+                    e.SubmissionStatus
+                })
+                .ToListAsync(cancellationToken);
 
-        return (reduced, standard);
+            var sliceBranchIds = adjSlice.Select(x => x.BranchId).Distinct().ToList();
+            var branchNames = sliceBranchIds.Count == 0
+                ? new Dictionary<Guid, string>()
+                : await _context.Branches.AsNoTracking()
+                    .Where(b => sliceBranchIds.Contains(b.Id))
+                    .ToDictionaryAsync(b => b.Id, b => b.Name, cancellationToken);
+
+            foreach (var a in adjSlice)
+            {
+                var signedDelta = a.AdjustmentType switch
+                {
+                    EInvoiceAdjustmentType.Increase => a.Amount,
+                    EInvoiceAdjustmentType.Decrease => -a.Amount,
+                    _ => 0m
+                };
+
+                rows.Add(new TaxRevenueBookRowDto(
+                    SourceKind: "EINVOICE_ADJUSTMENT",
+                    SourceId: a.Id,
+                    DocumentCode: a.ReferenceCode,
+                    DocumentDate: a.InvoiceDate,
+                    Description: a.AdjustmentReason ?? "Điều chỉnh hóa đơn điện tử",
+                    BranchId: a.BranchId,
+                    BranchName: branchNames.GetValueOrDefault(a.BranchId),
+                    GrossAmount: signedDelta,
+                    DiscountAmount: 0m,
+                    ReturnAmount: 0m,
+                    NetAmount: signedDelta,
+                    VatTaxableAmount: a.VatTaxable ? signedDelta : 0m,
+                    VatNonTaxableAmount: a.VatTaxable ? 0m : signedDelta,
+                    PaymentMethod: a.PaymentMethod,
+                    IsExcluded: false,
+                    ExcludeReason: null,
+                    EInvoiceId: a.Id,
+                    EInvoiceReferenceCode: a.ReferenceCode,
+                    EInvoiceStatus: a.SubmissionStatus));
+            }
+        }
+
+        return new PagedResult<TaxRevenueBookRowDto>
+        {
+            Items = rows,
+            Page = page,
+            PageSize = pageSize,
+            TotalItems = totalItems
+        };
     }
 
+    public Task<Order?> GetOrderByIdForUpdateAsync(Guid orderId, CancellationToken cancellationToken = default)
+        => _context.Orders.FirstOrDefaultAsync(o => o.Id == orderId && !o.IsDeleted, cancellationToken);
+
+    public Task<TaxPeriodFiling?> GetPeriodFilingAsync(int year, int quarter, CancellationToken cancellationToken = default)
+        => _context.TaxPeriodFilings.FirstOrDefaultAsync(f => f.Year == year && f.Quarter == quarter && !f.IsDeleted, cancellationToken);
+
+    public async Task AddPeriodFilingAsync(TaxPeriodFiling filing, CancellationToken cancellationToken = default)
+        => await _context.TaxPeriodFilings.AddAsync(filing, cancellationToken);
+
+    public async Task<IReadOnlyList<TaxPeriodFiling>> GetPeriodFilingsByYearAsync(int year, CancellationToken cancellationToken = default)
+        => await _context.TaxPeriodFilings.AsNoTracking()
+            .Where(f => f.Year == year && !f.IsDeleted)
+            .OrderBy(f => f.Quarter)
+            .ToListAsync(cancellationToken);
+
+    private async Task<HashSet<Guid>> LoadVoidedCashbookEntryIdsAsync(CancellationToken cancellationToken)
+    {
+        var voidedList = await _context.CashbookEntries
+            .AsNoTracking()
+            .Where(r => r.SourceType == CashbookSourceTypes.Compensating ||
+                        r.SourceType == CashbookSourceTypes.Reversal ||
+                        r.SourceType == CashbookSourceTypes.ExpenseReversal)
+            .Select(r => r.ReversedEntryId ?? r.SourceId)
+            .Where(id => id.HasValue)
+            .Select(id => id!.Value)
+            .ToListAsync(cancellationToken);
+
+        return voidedList.ToHashSet();
+    }
+
+    private async Task<Dictionary<Guid, (decimal TaxableRaw, decimal NonTaxableRaw)>> LoadOrderVatSplitMapAsync(
+        IReadOnlyCollection<Guid> orderIds,
+        CancellationToken cancellationToken)
+    {
+        if (orderIds.Count == 0) return new();
+
+        var grouped = await _context.OrderDetails
+            .AsNoTracking()
+            .Where(d => orderIds.Contains(d.OrderId) && !d.IsDeleted)
+            .GroupBy(d => new { d.OrderId, IsVat = d.AppliedVatRate > 0m })
+            .Select(g => new
+            {
+                g.Key.OrderId,
+                g.Key.IsVat,
+                Total = g.Sum(d => (d.UnitPrice * d.Qty) - d.DiscountAmount)
+            })
+            .ToListAsync(cancellationToken);
+
+        var map = new Dictionary<Guid, (decimal TaxableRaw, decimal NonTaxableRaw)>();
+        foreach (var row in grouped)
+        {
+            var cur = map.GetValueOrDefault(row.OrderId);
+            if (row.IsVat)
+                map[row.OrderId] = (cur.TaxableRaw + Math.Max(0m, row.Total), cur.NonTaxableRaw);
+            else
+                map[row.OrderId] = (cur.TaxableRaw, cur.NonTaxableRaw + Math.Max(0m, row.Total));
+        }
+
+        return map;
+    }
+
+    private static (decimal Taxable, decimal NonTaxable) SplitVatAmounts(
+        decimal netOrderAmount,
+        (decimal TaxableRaw, decimal NonTaxableRaw) split)
+    {
+        var rawSum = split.TaxableRaw + split.NonTaxableRaw;
+        if (rawSum <= 0m)
+        {
+            // Đơn không có chi tiết mặt hàng -> mặc định hàng bán lẻ thông thường chịu 1% GTGT
+            return (netOrderAmount, 0m);
+        }
+
+        var taxable = Math.Round(netOrderAmount * (split.TaxableRaw / rawSum), 0, MidpointRounding.AwayFromZero);
+        var nonTaxable = Math.Max(0m, netOrderAmount - taxable);
+        return (taxable, nonTaxable);
+    }
+
+    private static (DateTime FromUtc, DateTime ToUtc) GetYearBoundsUtc(int year)
+    {
+        var tz = HouseholdTaxService.GetVietnamTimeZone();
+        var startVn = new DateTime(year, 1, 1, 0, 0, 0, DateTimeKind.Unspecified);
+        var endVn = new DateTime(year + 1, 1, 1, 0, 0, 0, DateTimeKind.Unspecified);
+        return (TimeZoneInfo.ConvertTimeToUtc(startVn, tz), TimeZoneInfo.ConvertTimeToUtc(endVn, tz));
+    }
+
+    private static (DateTime FromUtc, DateTime ToUtc) GetQuarterBoundsUtc(int year, int quarter)
+    {
+        var tz = HouseholdTaxService.GetVietnamTimeZone();
+        var startMonth = ((quarter - 1) * 3) + 1;
+        var startVn = new DateTime(year, startMonth, 1, 0, 0, 0, DateTimeKind.Unspecified);
+        var endVn = quarter == 4
+            ? new DateTime(year + 1, 1, 1, 0, 0, 0, DateTimeKind.Unspecified)
+            : new DateTime(year, startMonth + 3, 1, 0, 0, 0, DateTimeKind.Unspecified);
+        return (TimeZoneInfo.ConvertTimeToUtc(startVn, tz), TimeZoneInfo.ConvertTimeToUtc(endVn, tz));
+    }
 }

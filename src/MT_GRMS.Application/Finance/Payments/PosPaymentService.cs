@@ -7,6 +7,7 @@ using MT_GRMS.Application.Finance.Payments.Dtos;
 using MT_GRMS.Domain.Entities.Finance;
 using MT_GRMS.Domain.Entities.SaaS;
 using MT_GRMS.Domain.Entities.Sales;
+using MT_GRMS.Domain.Enums;
 using MT_GRMS.Domain.Exceptions;
 
 namespace MT_GRMS.Application.Finance.Payments;
@@ -103,7 +104,7 @@ public class PosPaymentService : IPosPaymentService
 
         var isSepayAuto = tenant != null
             && tenant.IsSepayEnabled
-            && string.Equals(bank.SepayConnectionStatus, "Connected", StringComparison.OrdinalIgnoreCase);
+            && bank.SepayConnectionStatus == SepayConnectionStatus.Connected;
 
         string verificationMode;
         if (isSepayAuto)

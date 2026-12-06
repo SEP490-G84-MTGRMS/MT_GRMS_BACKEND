@@ -12,7 +12,6 @@ using MT_GRMS.Application.Cashbook;
 using MT_GRMS.Application.Cashbook.Dtos;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Application.Common.Interfaces;
-using MT_GRMS.Application.Common.Services;
 using MT_GRMS.Application.Expenses;
 using MT_GRMS.Application.Expenses.Dtos;
 using MT_GRMS.Application.HR.Employees;
@@ -111,12 +110,6 @@ public class DeepBranchCoverageSuite4Tests
         public Task<ShiftZReport?> GetLastClosedShiftByTillIdAsync(Guid tillId, CancellationToken ct = default)
             => Task.FromResult(Shifts.Where(s => s.TillId == tillId && s.Status == ShiftState.Closed).OrderByDescending(s => s.ClosedAtUtc).FirstOrDefault());
 
-        public Task<string> GetLastAuditHashAsync(Guid accountId, CancellationToken ct = default)
-        {
-            var last = Entries.Where(e => e.AccountId == accountId).OrderByDescending(e => e.CreatedAt).FirstOrDefault();
-            return Task.FromResult(last?.AuditHash ?? "GENESIS");
-        }
-
         public Task<CashbookEntry?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default)
             => Task.FromResult(Entries.FirstOrDefault(x => x.Id == id && !x.IsDeleted));
 
@@ -157,22 +150,8 @@ public class DeepBranchCoverageSuite4Tests
         var cashbookRepo = new FakeCashbookRepository();
         var accountRepo = new FakeRepository<FinanceAccount>();
         var shiftRepo = new FakeRepository<ShiftZReport>();
-        var hashServiceMock = new Mock<IAuditHashService>();
-        hashServiceMock.Setup(h => h.ComputeEntryHash(It.IsAny<string>(), It.IsAny<CashbookEntry>())).Returns("valid_hash");
 
-        var service = new CashbookService(cashbookRepo, accountRepo, shiftRepo, hashServiceMock.Object, tenantContext, uow);
-
-        // 1. CloseShiftZReportAsync: shift already closed -> SHIFT_ALREADY_CLOSED
-        var closedShift = new ShiftZReport { Id = Guid.NewGuid(), Status = ShiftState.Closed };
-        shiftRepo.Items.Add(closedShift);
-        var closeEx = await Assert.ThrowsAsync<BusinessException>(() =>
-            service.CloseShiftZReportAsync(new CloseShiftRequest(closedShift.Id, 100000m, 0m, "Chốt ca")));
-        Assert.Equal("SHIFT_ALREADY_CLOSED", closeEx.ErrorCode);
-
-        // 2. ProcessCashDropAsync: Amount <= 0 -> INVALID_AMOUNT
-        var dropEx = await Assert.ThrowsAsync<BusinessException>(() =>
-            service.ProcessCashDropAsync(new CashDropRequest(Guid.NewGuid(), 0m, Guid.NewGuid(), "Drop")));
-        Assert.Equal("INVALID_AMOUNT", dropEx.ErrorCode);
+        var service = new CashbookService(cashbookRepo, accountRepo, tenantContext, uow);
 
         var transferEx = await Assert.ThrowsAsync<BusinessException>(() =>
             service.TransferFundsAsync(new TransferFundRequest(Guid.NewGuid(), Guid.NewGuid(), -5000m, "Nop")));
@@ -188,24 +167,29 @@ public class DeepBranchCoverageSuite4Tests
             service.CreatePaymentAsync(new CreatePaymentRequest(Guid.NewGuid(), 0m, "Chi", "Ly do", null)));
         Assert.Equal("INVALID_AMOUNT", payEx.ErrorCode);
 
-        // 6. CreatePaymentAsync: Till with ActiveShiftId updates shift.TotalCashOut += amount
-        var activeShift = new ShiftZReport { Id = Guid.NewGuid(), Status = ShiftState.Open, TotalCashOut = 50000m };
-        shiftRepo.Items.Add(activeShift);
+        // 6. CreatePaymentAsync: Safe account deducts balance properly (Till manual voucher is blocked)
         var tillAcc = new FinanceAccount
         {
             Id = Guid.NewGuid(),
             AccountType = FinanceAccountType.Till,
-            ActiveShiftId = activeShift.Id,
             CurrentBalance = 500000m,
             TenantId = tenantContext.CurrentTenantId,
             IsActive = true
         };
-        cashbookRepo.Accounts.Add(tillAcc);
-        accountRepo.Items.Add(tillAcc);
+        var safeAcc = new FinanceAccount
+        {
+            Id = Guid.NewGuid(),
+            AccountType = FinanceAccountType.Safe,
+            CurrentBalance = 500000m,
+            TenantId = tenantContext.CurrentTenantId,
+            IsActive = true
+        };
+        cashbookRepo.Accounts.AddRange(new[] { tillAcc, safeAcc });
+        accountRepo.Items.AddRange(new[] { tillAcc, safeAcc });
 
-        var paymentRes = await service.CreatePaymentAsync(new CreatePaymentRequest(tillAcc.Id, 100000m, "Chi vat", "Mua da", null, TaxTreatment: CashbookTaxTreatment.NonDeductibleExpense));
+        var paymentRes = await service.CreatePaymentAsync(new CreatePaymentRequest(safeAcc.Id, 100000m, "Chi vat", "Mua da", null, IsTaxApplicable: false));
         Assert.NotNull(paymentRes);
-        Assert.Equal(150000m, activeShift.TotalCashOut);
+        Assert.Equal(400000m, safeAcc.CurrentBalance);
 
         // 7. ResolveDisbursementAccountAsync branches:
         // Account deleted / inactive -> NotFoundException
@@ -259,19 +243,7 @@ public class DeepBranchCoverageSuite4Tests
         Assert.True(resolvedBank.IsActive);
 
         // 9. ResolveAccountTypeAsync: account not found -> NotFoundException
-        await Assert.ThrowsAsync<NotFoundException>(() => service.CreateReceiptAsync(new CreateReceiptRequest(Guid.NewGuid(), 1000m, "OTHER", "Desc", "REF01", TaxTreatment: CashbookTaxTreatment.TaxableRevenue)));
-
-        // 10. VerifyChainIntegrityAsync: entry hash verification fails -> returns false
-        hashServiceMock.Setup(h => h.VerifyEntryHash(It.IsAny<string>(), It.IsAny<CashbookEntry>())).Returns(false);
-        cashbookRepo.Entries.Add(new CashbookEntry
-        {
-            Id = Guid.NewGuid(),
-            AccountId = bankAcc.Id,
-            CreatedAt = DateTime.UtcNow,
-            AuditHash = "bad_hash"
-        });
-        var isChainValid = await service.VerifyChainIntegrityAsync(bankAcc.Id);
-        Assert.False(isChainValid);
+        await Assert.ThrowsAsync<NotFoundException>(() => service.CreateReceiptAsync(new CreateReceiptRequest(Guid.NewGuid(), 1000m, "OTHER", "Desc", "REF01", IsTaxApplicable: true)));
     }
 
     // =========================================================================

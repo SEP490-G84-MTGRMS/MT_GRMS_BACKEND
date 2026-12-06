@@ -365,7 +365,7 @@ public class PayslipServiceTests
         cashbook.Setup(x => x.DisburseCashAsync(It.IsAny<Guid>(), It.IsAny<FinanceAccountType>(), It.IsAny<decimal>(), It.IsAny<string>(), It.IsAny<Guid?>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync((Guid accountId, FinanceAccountType accountType, decimal amount, string sourceType, Guid? sourceId, string referenceCode, string description, CancellationToken _) =>
             {
-                var entry = new CashbookEntryResponse(Guid.NewGuid(), $"PC-{payslipRepo.CashbookEntries.Count + 1}", accountId, accountType.ToString(), null, "Payment", amount, 0m, sourceType, sourceId, referenceCode, "", description, DateTime.UtcNow);
+                var entry = new CashbookEntryResponse(Guid.NewGuid(), $"PC-{payslipRepo.CashbookEntries.Count + 1}", accountId, accountType.ToString(), null, "Payment", amount, 0m, sourceType, sourceId, referenceCode, description, DateTime.UtcNow);
                 payslipRepo.CashbookEntries.Add(entry);
                 return entry;
             });
@@ -1652,7 +1652,6 @@ public class PayslipServiceTests
                 "SALARY",
                 null,
                 "PL-BANK-01",
-                null,
                 "Chi lương",
                 DateTime.UtcNow));
 
@@ -1731,7 +1730,7 @@ public class PayslipServiceTests
                 It.IsAny<string>(),
                 It.IsAny<CancellationToken>()))
             .ReturnsAsync(new CashbookEntryResponse(
-                Guid.NewGuid(), "PC-01", account.Id, "Acc", branchId, "Payment", 3_000_000m, 10_000_000m, "SALARY", null, "REF", null, "Desc", DateTime.UtcNow));
+                Guid.NewGuid(), "PC-01", account.Id, "Acc", branchId, "Payment", 3_000_000m, 10_000_000m, "SALARY", null, "REF", "Desc", DateTime.UtcNow));
 
         var payslip = new Payslip
         {

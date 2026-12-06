@@ -11,13 +11,16 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Moq;
 using MT_GRMS.Api.Controllers;
+using MT_GRMS.Api.Services;
 using MT_GRMS.Application.Common;
+using MT_GRMS.Application.Finance.FinanceAccounts;
 using MT_GRMS.Domain.Constants;
 using MT_GRMS.Domain.Entities.Finance;
 using MT_GRMS.Domain.Entities.SaaS;
 using MT_GRMS.Domain.Enums;
 using MT_GRMS.Infrastructure.Persistence;
 using MT_GRMS.Infrastructure.Repositories;
+using MT_GRMS.Infrastructure.Services;
 using Xunit;
 
 namespace MT_GRMS.UnitTests.Controllers;
@@ -42,23 +45,33 @@ public class FinanceAccountsControllerTests
         return new AppDbContext(options, _mockTenant.Object);
     }
 
-    private FinanceAccountsController CreateController(AppDbContext db)
+    private static FinanceAccountsController BuildController(
+        AppDbContext db,
+        IHttpClientFactory? httpClientFactory = null,
+        IDataProtectionProvider? dataProtectionProvider = null,
+        IConfiguration? configuration = null,
+        ITenantContext? tenantContext = null)
     {
-        var httpClientFactory = new Mock<IHttpClientFactory>();
-        var dataProtection = DataProtectionProvider.Create("MT_GRMS.UnitTests");
-        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>()).Build();
+        var gateway = new SepayGatewayAdapter(
+            httpClientFactory ?? Mock.Of<IHttpClientFactory>(),
+            dataProtectionProvider ?? DataProtectionProvider.Create("MT_GRMS.UnitTests"),
+            configuration ?? new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>()).Build());
 
-        return new FinanceAccountsController(db, httpClientFactory.Object, dataProtection, config, _mockTenant.Object)
+        var service = new FinanceAccountService(db, gateway, tenantContext);
+        return new FinanceAccountsController(service, tenantContext)
         {
             ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
         };
     }
 
+    private FinanceAccountsController CreateController(AppDbContext db) =>
+        BuildController(db, tenantContext: _mockTenant.Object);
+
     [Theory]
-    [InlineData("NotConfigured")]
-    [InlineData("Error")]
-    [InlineData("")]
-    public async Task SetStatus_ActivatingBankAccountWithoutSepayConnected_ActivatesManualModeAndBindsBranch(string sepayStatus)
+    [InlineData(SepayConnectionStatus.NotConfigured)]
+    [InlineData(SepayConnectionStatus.Error)]
+    [InlineData(SepayConnectionStatus.Paused)]
+    public async Task SetStatus_ActivatingBankAccountWithoutSepayConnected_ActivatesManualModeAndBindsBranch(SepayConnectionStatus sepayStatus)
     {
         using var db = CreateDbContext();
         var branchId = Guid.NewGuid();
@@ -108,7 +121,7 @@ public class FinanceAccountsControllerTests
             BankCode = "MB",
             AccountNumber = "0123456789",
             AccountHolderName = "NGUYEN VAN A",
-            SepayConnectionStatus = "Connected",
+            SepayConnectionStatus = SepayConnectionStatus.Connected,
             IsActive = false
         };
         db.FinanceAccounts.Add(account);
@@ -161,6 +174,7 @@ public class FinanceAccountsControllerTests
 
 
 
+
     private static (AppDbContext Db, TenantContext Tenant, Guid BranchId) CreateSeededContext()
     {
         var tenant = new TenantContext();
@@ -195,8 +209,7 @@ public class FinanceAccountsControllerTests
     {
         var (db, tenant, branchId) = CreateSeededContext();
         await using var _ = db;
-        var controller = new FinanceAccountsController(db, Mock.Of<IHttpClientFactory>(),
-            new EphemeralDataProtectionProvider(), new ConfigurationBuilder().Build(), tenant);
+        var controller = BuildController(db, tenantContext: tenant);
 
         // 1. Tạo TK ngân hàng ở chế độ VietQR thủ công -> kích hoạt ngay & gắn cho chi nhánh
         var manualRequest = new SaveFinanceAccountRequest("Ngân hàng VietQR thủ công", "Bank", branchId,
@@ -243,7 +256,7 @@ public class FinanceAccountsControllerTests
             BankCode = "MB",
             AccountNumber = "0999888777",
             AccountHolderName = "NGUYEN VAN A",
-            SepayConnectionStatus = "Connected",
+            SepayConnectionStatus = SepayConnectionStatus.Connected,
             SepayLastVerifiedAtUtc = verifiedAt,
             IsActive = true,
             IsDefaultForVietQr = true
@@ -254,15 +267,14 @@ public class FinanceAccountsControllerTests
         await db.SaveChangesAsync();
 
         var httpFactory = CreateMockHttpClientFactory(System.Net.HttpStatusCode.OK, "{\"bankaccounts\":[{\"account_number\":\"0999888777\"}]}");
-        var controller = new FinanceAccountsController(db, httpFactory,
-            dataProtection, new ConfigurationBuilder().Build(), tenant);
+        var controller = BuildController(db, httpFactory, dataProtection, tenantContext: tenant);
         var result = await controller.DisconnectSepay(bank.Id, CancellationToken.None);
 
         Assert.IsType<OkObjectResult>(result.Result);
         var refreshedBank = await db.FinanceAccounts.FindAsync(bank.Id);
         var refreshedBranch = await db.Branches.FindAsync(branchId);
         var refreshedTenant = await db.Tenants.FindAsync(tenant.CurrentTenantId);
-        Assert.Equal("Paused", refreshedBank!.SepayConnectionStatus);
+        Assert.Equal(SepayConnectionStatus.Paused, refreshedBank!.SepayConnectionStatus);
         Assert.Equal(verifiedAt, refreshedBank.SepayLastVerifiedAtUtc);
         Assert.True(refreshedBank.IsActive);
         Assert.Equal(bank.Id, refreshedBranch!.CurrentBankFinanceAccountId);
@@ -272,7 +284,7 @@ public class FinanceAccountsControllerTests
         // 1-click bật lại SePay xác minh live với SePay trước khi cho Connected
         var resumeResult = await controller.ResumeSepay(bank.Id, CancellationToken.None);
         Assert.IsType<OkObjectResult>(resumeResult.Result);
-        Assert.Equal("Connected", (await db.FinanceAccounts.FindAsync(bank.Id))!.SepayConnectionStatus);
+        Assert.Equal(SepayConnectionStatus.Connected, (await db.FinanceAccounts.FindAsync(bank.Id))!.SepayConnectionStatus);
         Assert.True((await db.Tenants.FindAsync(tenant.CurrentTenantId))!.IsSepayEnabled);
     }
 
@@ -284,8 +296,7 @@ public class FinanceAccountsControllerTests
     {
         var (db, tenant, branchId) = CreateSeededContext();
         await using var _ = db;
-        var controller = new FinanceAccountsController(db, Mock.Of<IHttpClientFactory>(),
-            new EphemeralDataProtectionProvider(), new ConfigurationBuilder().Build(), tenant);
+        var controller = BuildController(db, tenantContext: tenant);
 
         var request = new SaveFinanceAccountRequest("TK Sai", "Bank", branchId,
             "VCB", "Vietcombank", invalidAccountNumber, "NGUYEN VAN A", true, true);
@@ -311,8 +322,7 @@ public class FinanceAccountsControllerTests
         });
         await db.SaveChangesAsync();
 
-        var controller = new FinanceAccountsController(db, Mock.Of<IHttpClientFactory>(),
-            new EphemeralDataProtectionProvider(), new ConfigurationBuilder().Build(), tenant);
+        var controller = BuildController(db, tenantContext: tenant);
 
         var firstResp = await controller.Create(
             new SaveFinanceAccountRequest("TK CN A", "Bank", branchAId, "VCB", "Vietcombank", "0123 456 789", "NGUYEN VAN A", true, true),
@@ -333,8 +343,7 @@ public class FinanceAccountsControllerTests
     {
         var (db, tenant, branchId) = CreateSeededContext();
         await using var _ = db;
-        var controller = new FinanceAccountsController(db, Mock.Of<IHttpClientFactory>(),
-            new EphemeralDataProtectionProvider(), new ConfigurationBuilder().Build(), tenant);
+        var controller = BuildController(db, tenantContext: tenant);
 
         var tillRequest = new SaveFinanceAccountRequest("Két quầy 1", "Till", branchId,
             "VCB", "Vietcombank", "999999", "OWNER", true, true);
@@ -346,8 +355,16 @@ public class FinanceAccountsControllerTests
         Assert.Null(created.AccountHolderName);
         Assert.False(created.IsDefaultForVietQr);
 
-        var savedTill = await db.FinanceAccounts.SingleAsync(x => x.Id == created.Id);
-        savedTill.ActiveShiftId = Guid.NewGuid();
+        db.ShiftZReports.Add(new ShiftZReport
+        {
+            Id = Guid.NewGuid(),
+            TenantId = tenant.CurrentTenantId,
+            BranchId = branchId,
+            TillId = created.Id,
+            CashierUserId = Guid.NewGuid(),
+            ShiftCode = "CA-OPEN-TEST",
+            Status = ShiftState.Open
+        });
         await db.SaveChangesAsync();
 
         var secondTillResp = await controller.Create(
@@ -376,7 +393,7 @@ public class FinanceAccountsControllerTests
             AccountNumber = "0123456789",
             AccountHolderName = "CHU CUA HANG",
             IsActive = true,
-            SepayConnectionStatus = "Connected"
+            SepayConnectionStatus = SepayConnectionStatus.Connected
         };
         db.FinanceAccounts.Add(bankAccount);
         var branch = await db.Branches.FirstAsync(b => b.Id == branchId);
@@ -384,19 +401,16 @@ public class FinanceAccountsControllerTests
         await db.SaveChangesAsync();
 
         tenant.SetRole(SystemRoles.Staff);
-        var controller = new FinanceAccountsController(db, Mock.Of<IHttpClientFactory>(),
-            new EphemeralDataProtectionProvider(), new ConfigurationBuilder().Build(), tenant)
+        var controller = BuildController(db, tenantContext: tenant);
+        controller.ControllerContext = new ControllerContext
         {
-            ControllerContext = new ControllerContext
+            HttpContext = new DefaultHttpContext
             {
-                HttpContext = new DefaultHttpContext
+                User = new ClaimsPrincipal(new ClaimsIdentity(new[]
                 {
-                    User = new ClaimsPrincipal(new ClaimsIdentity(new[]
-                    {
-                        new Claim(ClaimTypes.Role, SystemRoles.Staff),
-                        new Claim("branchId", branchId.ToString())
-                    }, "Test"))
-                }
+                    new Claim(ClaimTypes.Role, SystemRoles.Staff),
+                    new Claim("branchId", branchId.ToString())
+                }, "Test"))
             }
         };
 
@@ -414,8 +428,7 @@ public class FinanceAccountsControllerTests
     {
         var (db, tenant, branchId) = CreateSeededContext();
         await using var _ = db;
-        var controller = new FinanceAccountsController(db, Mock.Of<IHttpClientFactory>(),
-            new EphemeralDataProtectionProvider(), new ConfigurationBuilder().Build(), tenant);
+        var controller = BuildController(db, tenantContext: tenant);
 
         var tpbResp = await controller.Create(
             new SaveFinanceAccountRequest("TK TPBank", "Bank", branchId, "TPB", "TPBank", "0912345678", "NGUYEN VAN A", true, true),
@@ -436,8 +449,7 @@ public class FinanceAccountsControllerTests
     {
         var (db, tenant, branchId) = CreateSeededContext();
         await using var _ = db;
-        var controller = new FinanceAccountsController(db, Mock.Of<IHttpClientFactory>(),
-            new EphemeralDataProtectionProvider(), new ConfigurationBuilder().Build(), tenant);
+        var controller = BuildController(db, tenantContext: tenant);
 
         var createdResp = await controller.Create(
             new SaveFinanceAccountRequest("TK Nhầm", "Bank", branchId, "TPB", "TPBank", "00000809637", "NGUYEN LONG NHAT", true, true),
@@ -462,7 +474,6 @@ public class FinanceAccountsControllerTests
             Id = Guid.NewGuid(),
             TenantId = tenant.CurrentTenantId,
             AccountId = created.Id,
-            AccountType = FinanceAccountType.Bank,
             BranchId = branchId,
             EntryCode = "CB-001",
             EntryType = CashbookEntryType.Receipt,
@@ -513,21 +524,20 @@ public class FinanceAccountsControllerTests
             BankName = "MBBank",
             AccountNumber = "0999888777",
             AccountHolderName = "NGUYEN VAN A",
-            SepayConnectionStatus = "Paused",
+            SepayConnectionStatus = SepayConnectionStatus.Paused,
             IsActive = true
         };
         db.FinanceAccounts.Add(bank);
         await db.SaveChangesAsync();
 
         var httpFactory = CreateMockHttpClientFactory(System.Net.HttpStatusCode.Unauthorized, "{\"error\":\"invalid_token\"}");
-        var controller = new FinanceAccountsController(db, httpFactory,
-            dataProtection, new ConfigurationBuilder().Build(), tenant);
+        var controller = BuildController(db, httpFactory, dataProtection, tenantContext: tenant);
 
         var resumeResp = await controller.ResumeSepay(bank.Id, CancellationToken.None);
         var badReq = Assert.IsType<BadRequestObjectResult>(resumeResp.Result);
         var body = Assert.IsType<ApiResponse<bool>>(badReq.Value);
         Assert.Equal("SEPAY_VERIFICATION_FAILED", body.ErrorCode);
-        Assert.Equal("Error", (await db.FinanceAccounts.FindAsync(bank.Id))!.SepayConnectionStatus);
+        Assert.Equal(SepayConnectionStatus.Error, (await db.FinanceAccounts.FindAsync(bank.Id))!.SepayConnectionStatus);
         Assert.False((await db.Tenants.FindAsync(tenant.CurrentTenantId))!.IsSepayEnabled);
     }
 

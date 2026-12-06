@@ -72,6 +72,7 @@ builder.Services.AddInfrastructureServices(builder.Configuration, allowInMemory:
 builder.Services.AddHealthChecks().AddCheck<DatabaseReadinessCheck>("database", timeout: TimeSpan.FromSeconds(5));
 builder.Services.AddSignalR();
 builder.Services.AddScoped<MT_GRMS.Application.Notifications.INotificationRealtimeDispatcher, MT_GRMS.Api.Hubs.SignalRNotificationDispatcher>();
+builder.Services.AddScoped<MT_GRMS.Application.Finance.FinanceAccounts.ISepayGateway, MT_GRMS.Api.Services.SepayGatewayAdapter>();
 
 // 5. Cấu hình CORS (cho phép frontend gọi API từ localhost bất kỳ port nào)
 builder.Services.AddCors(options =>
@@ -216,7 +217,7 @@ if (!skipDbInit)
                 : "Database schema sync completed in {0} ms (sample seed skipped).",
             startupInitializationTimer.ElapsedMilliseconds);
     }
-    catch (Exception ex) when (ex is not WalletTopupSchemaMigrationException && ex is not HouseholdTaxSnapshotSchemaException && !seedDemoOnly && !app.Environment.IsProduction())
+    catch (Exception ex) when (ex is not WalletTopupSchemaMigrationException && !seedDemoOnly && !app.Environment.IsProduction())
     {
         logger.LogError(ex, "Lỗi khi tự động áp dụng schema hoặc nạp dữ liệu mẫu vào CSDL sau {ElapsedMilliseconds} ms.", startupInitializationTimer.ElapsedMilliseconds);
     }
