@@ -31,6 +31,7 @@ public class GoodsReceiptRepository : IGoodsReceiptRepository
             .Include(g => g.Supplier)
             .Include(g => g.Lines.Where(l => !l.IsDeleted))
                 .ThenInclude(l => l.Product)
+                    .ThenInclude(p => p!.Units.Where(u => !u.IsDeleted))
             .FirstOrDefaultAsync(g => g.Id == id && !g.IsDeleted, ct);
 
     /// <summary>Truy vấn danh sách phiếu nhập có phân trang và lọc theo chi nhánh/NCC/trạng thái/ngày/từ khóa.</summary>

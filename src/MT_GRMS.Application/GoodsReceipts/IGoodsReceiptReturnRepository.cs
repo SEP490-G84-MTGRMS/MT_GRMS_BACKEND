@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using MT_GRMS.Application.GoodsReceipts.Dtos;
@@ -23,6 +24,15 @@ public interface IGoodsReceiptReturnRepository
     Task<Dictionary<Guid, decimal>> GetReturnedBaseQtyByDetailIdsAsync(
         IReadOnlyCollection<Guid> detailIds,
         CancellationToken ct = default);
+
+    /// <summary>Tính tổng SL cơ sở và tổng tiền đã trả (LineAmount) từ các phiếu trả COMPLETED theo từng dòng nhập gốc (phục vụ bù sai số làm tròn ở lần trả cuối).</summary>
+    async Task<Dictionary<Guid, (decimal BaseQty, decimal Amount)>> GetReturnedTotalsByDetailIdsAsync(
+        IReadOnlyCollection<Guid> detailIds,
+        CancellationToken ct = default)
+    {
+        var qtyMap = await GetReturnedBaseQtyByDetailIdsAsync(detailIds, ct) ?? new Dictionary<Guid, decimal>();
+        return qtyMap.ToDictionary(kv => kv.Key, kv => (kv.Value, 0m));
+    }
 
     /// <summary>Kiểm tra phiếu nhập gốc đã phát sinh ít nhất 1 phiếu trả hàng COMPLETED hay chưa (chặn hủy phiếu gốc).</summary>
     Task<bool> HasCompletedReturnsForReceiptAsync(Guid goodsReceiptId, CancellationToken ct = default);

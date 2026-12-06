@@ -592,13 +592,30 @@ public class PnLReportRepository : IPnLReportRepository
 
         var discrepancyTransfers = await transferQuery.ToListAsync(ct);
 
-        if (completedStocktakes.Count == 0 && discrepancyTransfers.Count == 0)
+        // Include chênh lệch xuất trả hàng nhập (InventoryOutValue - LineAmount) từ các phiếu trả hàng COMPLETED.
+        var returnQuery = _context.GoodsReceiptReturns
+            .AsNoTracking()
+            .Include(r => r.Lines)
+            .Where(r => !r.IsDeleted &&
+                        r.Status == "COMPLETED" &&
+                        r.CreatedAt >= fromDate &&
+                        r.CreatedAt <= toDate);
+
+        if (branchId.HasValue)
+        {
+            returnQuery = returnQuery.Where(r => r.BranchId == branchId.Value);
+        }
+
+        var completedReturns = await returnQuery.ToListAsync(ct);
+
+        if (approvedStocktakes.Count == 0 && discrepancyTransfers.Count == 0 && completedReturns.Count == 0)
         {
             return 0m;
         }
 
         var allStocktakeLines = completedStocktakes.SelectMany(s => s.Lines).Where(l => !l.IsDeleted).ToList();
         var allTransferLines = discrepancyTransfers.SelectMany(t => t.Details).Where(l => !l.IsDeleted).ToList();
+        var allReturnLines = completedReturns.SelectMany(r => r.Lines).Where(l => !l.IsDeleted).ToList();
 
         var missingCostProductIds = allStocktakeLines
             .Where(l => l.UnitCost <= 0m)
@@ -634,6 +651,12 @@ public class PnLReportRepository : IPnLReportRepository
                 ? line.UnitPrice
                 : productCostDict.GetValueOrDefault(line.ProductId, 0m);
             totalLoss += inTransitLossQty * unitCost;
+        }
+
+        foreach (var line in allReturnLines)
+        {
+            var inventoryOutValue = Math.Round(line.ReturnQty * line.ConversionRate * line.UnitCost, 2, MidpointRounding.AwayFromZero);
+            totalLoss += inventoryOutValue - line.LineAmount;
         }
 
         return Math.Round(totalLoss, 0, MidpointRounding.AwayFromZero);
