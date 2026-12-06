@@ -397,13 +397,16 @@ public partial class CashbookService : ICashbookService
             return new EntryClassification(source, "Chuyển quỹ nội bộ", false);
         if (source == CashbookSourceTypes.TaxPayment)
             return new EntryClassification(CashbookSourceTypes.TaxPayment, "Nộp thuế nhà nước", false);
-        if (source is CashbookSourceTypes.Pos or CashbookSourceTypes.PosSale or CashbookSourceTypes.PreorderDeposit or CashbookSourceTypes.PreorderPickup or CashbookSourceTypes.ExchangeExtra or CashbookSourceTypes.BusinessDayClose)
+        if (source is CashbookSourceTypes.Pos or CashbookSourceTypes.PosSale or CashbookSourceTypes.ExchangeExtra)
             return new EntryClassification(source, "Doanh thu bán hàng POS", true);
         if (source is CashbookSourceTypes.Debt or CashbookSourceTypes.DebtRepayment)
             return new EntryClassification("DEBT_COLLECTION", "Thu nợ khách hàng", false);
         if (source is CashbookSourceTypes.SupplierPayment or CashbookSourceTypes.ApPayment)
             return new EntryClassification(CashbookSourceTypes.SupplierPayment, "Thanh toán công nợ NCC", false);
-        if (source is CashbookSourceTypes.ReturnRefund or CashbookSourceTypes.PreorderCancelRefund or CashbookSourceTypes.Adjustment)
+        // Chi thối tiền khách chuyển thừa VietQR (không phải doanh thu chịu thuế)
+        if (source == CashbookSourceTypes.OverpaymentRefund)
+            return new EntryClassification(source, "Hoàn tiền thối thừa VietQR", false);
+        if (source is CashbookSourceTypes.ReturnRefund or CashbookSourceTypes.Adjustment)
             return new EntryClassification(source, "Hoàn tiền / Điều chỉnh kiểm kê", false);
         if (source == CashbookSourceTypes.ShiftExpense)
             return new EntryClassification(source, "Chi yêu cầu trong ca POS", false);

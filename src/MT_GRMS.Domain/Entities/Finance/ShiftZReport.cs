@@ -55,9 +55,6 @@ public class ShiftZReport : ITenantEntity
     /// <summary>Thời điểm chốt ca hoàn tất (UTC).</summary>
     public DateTime? ClosedAtUtc { get; set; }
 
-    /// <summary>Ngày nghiệp vụ kinh doanh của ca làm việc.</summary>
-    public DateOnly BusinessDate { get; set; }
-
     /// <summary>Số tiền đầu ca kỳ vọng nhận từ ca trước (PrevShift.RetainedFloatAmount).</summary>
     public decimal OpeningFloatExpected { get; set; } = 0.00m;
 

@@ -413,7 +413,7 @@ public class PosOrderServiceExtendedTests
 
 
     [Fact]
-    public async Task ProcessReturnExchangeAsync_SetsValidBusinessDateAndRecordsReturnedAmountOnlyOnDtOrder()
+    public async Task ProcessReturnExchangeAsync_RecordsReturnedAmountOnlyOnDtOrder()
     {
         _tenantContextMock.Setup(t => t.CurrentRole).Returns("STORE_OWNER");
         _uowMock.Setup(u => u.ExecuteInTransactionAsync(
@@ -486,9 +486,7 @@ public class PosOrderServiceExtendedTests
         await service.ProcessReturnExchangeAsync(originalOrderId, req);
 
         Assert.NotNull(capturedExchangeOrder);
-        Assert.NotEqual(default, capturedExchangeOrder!.BusinessDate);
-        Assert.True(capturedExchangeOrder.BusinessDate.Year >= 2026);
-        Assert.Equal(10000m, capturedExchangeOrder.ReturnedAmount);
+        Assert.Equal(10000m, capturedExchangeOrder!.ReturnedAmount);
         Assert.Equal(0m, originalOrder.ReturnedAmount);
         Assert.Contains("[HÀNG TRẢ:", capturedExchangeOrder.Note);
         Assert.Contains("[LÝ DO: Khách đổi ý]", capturedExchangeOrder.Note);

@@ -119,26 +119,15 @@ public class ShiftRepository : GenericRepository<ShiftZReport>, IShiftRepository
         return (cashSales, bankRevenue, count);
     }
 
-    /// <summary>Lấy danh sách mã hóa đơn thuộc ca này có tiền chuyển thừa VietQR nhưng chưa thối lại khách.</summary>
-    public async Task<IReadOnlyList<string>> GetUnrefundedOverpaymentOrderCodesAsync(
-        Guid shiftId,
-        CancellationToken cancellationToken = default)
-    {
-        return await _context.Orders
-            .AsNoTracking()
-            .Where(o => o.ShiftId == shiftId && o.Status != "Cancelled" && o.OverpaidAmount > 0m && !o.OverpaidRefunded)
-            .Select(o => o.OrderCode)
-            .ToListAsync(cancellationToken);
-    }
-
     public async Task<string> GenerateNextShiftCodeAsync(Guid branchId, CancellationToken cancellationToken = default)
     {
-        var today = DateTime.UtcNow.Date;
-        var tomorrow = today.AddDays(1);
-        var datePrefix = today.ToString("yyyyMMdd");
+        var vnNow = DateTime.UtcNow.AddHours(7);
+        var vnTodayStartUtc = DateTime.SpecifyKind(vnNow.Date.AddHours(-7), DateTimeKind.Utc);
+        var vnTomorrowStartUtc = vnTodayStartUtc.AddDays(1);
+        var datePrefix = vnNow.ToString("yyyyMMdd");
 
         var countToday = await _context.ShiftZReports
-            .CountAsync(s => s.OpenedAtUtc >= today && s.OpenedAtUtc < tomorrow, cancellationToken);
+            .CountAsync(s => s.OpenedAtUtc >= vnTodayStartUtc && s.OpenedAtUtc < vnTomorrowStartUtc, cancellationToken);
 
         return $"CA-{datePrefix}-{(countToday + 1):D2}";
     }

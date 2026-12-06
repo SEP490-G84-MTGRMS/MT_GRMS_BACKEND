@@ -201,6 +201,7 @@ public record OrderItemCreateDto(
     Guid? BatchId = null
 );
 
+/// <summary>Thông tin hóa đơn trả ra cho màn POS, Quản lý hóa đơn và Chi tiết đơn hàng.</summary>
 public record OrderResponse(
     Guid Id,
     string OrderCode,
@@ -244,6 +245,7 @@ public record OrderResponse(
     public Guid StoreId => BranchId;
 }
 
+/// <summary>Chi tiết từng dòng mặt hàng trong hóa đơn bán lẻ.</summary>
 public record OrderItemResponse(
     Guid Id,
     Guid ProductId,
@@ -266,16 +268,29 @@ public record OrderItemResponse(
     decimal ConversionRate = 1m
 );
 
-public record OrderStockAllocationDto(Guid BranchStockId, string? BatchCode, decimal QuantityBase, decimal ReturnedBase = 0m, decimal CostPerBase = 0m, bool IsManualSelection = false);
+/// <summary>Phân bổ xuất kho theo từng lô FEFO và số lượng đã trả lại trên lô đó (theo ĐVT cơ sở).</summary>
+public record OrderStockAllocationDto(
+    Guid BranchStockId,
+    string? BatchCode,
+    decimal QuantityBase,
+    decimal ReturnedBase = 0m,
+    decimal CostPerBase = 0m,
+    bool IsManualSelection = false
+);
 
+/// <summary>Bộ lọc truy vấn danh sách hóa đơn bán lẻ có phân trang.</summary>
 public record OrderFilterRequest(
     Guid? BranchId = null,
     Guid? CustomerId = null,
+    [MaxLength(30)]
     string? PaymentMethod = null,
+    [MaxLength(30)]
     string? Status = null,
     DateTime? FromDate = null,
     DateTime? ToDate = null,
+    [Range(1, int.MaxValue)]
     int PageNumber = 1,
+    [Range(1, 500)]
     int PageSize = 20
 );
 
@@ -300,25 +315,36 @@ public record CancelOrderRequest(
     string? UserRole = null
 );
 
+/// <summary>Yêu cầu xử lý Đổi / Trả hàng cho một hóa đơn đã hoàn thành.</summary>
 public record ReturnExchangeRequest(
     List<ReturnItemDto> ReturnedItems,
     List<OrderItemCreateDto> NewItems,
+    [Required(ErrorMessage = "Phương thức bù trừ là bắt buộc.")]
+    [MaxLength(30)]
     string SettlementMethod = "CASH",
+    [MaxLength(100)]
     string? Reason = null,
+    [MaxLength(500, ErrorMessage = "Ghi chú đổi/trả hàng tối đa 500 ký tự.")]
     string? Note = null,
+    [MaxLength(20)]
     string? CashFundSource = null
 );
 
+/// <summary>Chi tiết một dòng hàng khách trả lại trong yêu cầu Đổi/Trả.</summary>
 public record ReturnItemDto(
     Guid ProductId,
+    [Range(0.001, double.MaxValue, ErrorMessage = "Số lượng trả phải lớn hơn 0.")]
     decimal Quantity,
+    [Range(0, double.MaxValue, ErrorMessage = "Đơn giá hàng trả không được âm.")]
     decimal UnitPrice,
+    [MaxLength(30)]
     string? Condition = "Restock",
     Guid? OrderDetailId = null,
     bool IsGift = false,
     Guid? BatchId = null
 );
 
+/// <summary>Số liệu tổng hợp số lượng hóa đơn và doanh thu theo phương thức thanh toán.</summary>
 public record OrderSummaryResponse(
     int TotalOrders,
     decimal TotalRevenue,

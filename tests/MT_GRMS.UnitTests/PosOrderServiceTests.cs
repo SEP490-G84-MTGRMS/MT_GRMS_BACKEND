@@ -2348,6 +2348,59 @@ public class PosOrderServiceTests
     }
 
     [Fact]
+    public async Task ProcessReturnExchange_ShiftWithZeroOpeningFloatAndLiveCashSales_AllowsRefundAndUpdatesExpectedCash()
+    {
+        var originalOrder = await CreateSampleCompletedOrderAsync(haoHaoQty: 2m);
+        var shiftId = Guid.NewGuid();
+        var shift = new ShiftZReport
+        {
+            Id = shiftId,
+            BranchId = _branchId,
+            Status = ShiftState.Open,
+            OpeningFloat = 0m,
+            ExpectedCash = 0m,
+            TotalCashIn = 0m,
+            TotalCashOut = 0m
+        };
+
+        var mockShiftRepo = new Moq.Mock<IShiftRepository>();
+        mockShiftRepo.Setup(r => r.GetActiveShiftAsync(_branchId, Moq.It.IsAny<Guid?>(), Moq.It.IsAny<CancellationToken>()))
+            .ReturnsAsync(shift);
+        mockShiftRepo.Setup(r => r.GetShiftSalesMetricsAsync(shiftId, Moq.It.IsAny<CancellationToken>()))
+            .ReturnsAsync((50000m, 0m, 1));
+        mockShiftRepo.Setup(r => r.AddCashMovementAsync(Moq.It.IsAny<ShiftCashMovement>(), Moq.It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+
+        var mockTenant = new Moq.Mock<ITenantContext>();
+        mockTenant.Setup(t => t.CurrentTenantId).Returns("tenant-01");
+        mockTenant.Setup(t => t.CurrentRole).Returns("STAFF");
+        mockTenant.Setup(t => t.CurrentBranchId).Returns(_branchId);
+
+        var cashierOrderService = new OrderService(
+            _orderRepo,
+            _uow,
+            _printService,
+            null,
+            new OrderCreateRequestValidator(),
+            mockShiftRepo.Object,
+            null,
+            mockTenant.Object);
+
+        var refundReq = new ReturnExchangeRequest(
+            ReturnedItems: new List<ReturnItemDto> { new(_prodHaoHaoId, 1m, 5000m) },
+            NewItems: new List<OrderItemCreateDto>(),
+            SettlementMethod: "CASH",
+            Reason: "DEFECTIVE"
+        );
+
+        var res = await cashierOrderService.ProcessReturnExchangeAsync(originalOrder.Id, refundReq);
+
+        Assert.Equal(5000m, res.ChangeAmount);
+        Assert.Equal(5000m, shift.TotalCashOut);
+        Assert.Equal(45000m, shift.ExpectedCash);
+    }
+
+    [Fact]
     public async Task ProcessReturnExchange_PreOrderCompleted_BlocksRefundUnlessDefectiveReason()
     {
         _tenantContext.SetRole("STORE_OWNER");

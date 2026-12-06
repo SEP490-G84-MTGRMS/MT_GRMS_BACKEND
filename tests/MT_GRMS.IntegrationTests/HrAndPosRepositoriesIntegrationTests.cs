@@ -701,7 +701,7 @@ public class HrAndPosRepositoriesIntegrationTests
                 FinalAmount = 50000m,
                 Status = "COMPLETED",
                 OrderDate = DateTime.UtcNow,
-                Items = new List<OrderDetail>
+                Details = new List<OrderDetail>
                 {
                     new OrderDetail
                     {
@@ -718,7 +718,7 @@ public class HrAndPosRepositoriesIntegrationTests
 
             var orderDetails = await repo.GetOrderWithDetailsAsync(order.Id);
             Assert.NotNull(orderDetails);
-            Assert.NotEmpty(orderDetails!.Items);
+            Assert.NotEmpty(orderDetails!.Details);
 
             var filteredOrders = await repo.GetOrdersWithFilterAsync(branch.Id, null, null, null, null, null, 1, 10);
             Assert.NotEmpty(filteredOrders);

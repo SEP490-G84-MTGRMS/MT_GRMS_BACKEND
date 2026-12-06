@@ -63,7 +63,6 @@ public class ShiftZReportConfiguration : IEntityTypeConfiguration<ShiftZReport>
         builder.HasIndex(s => new { s.TenantId, s.BranchId, s.Status });
         builder.HasIndex(s => new { s.TenantId, s.TillId, s.Status });
         builder.HasIndex(s => new { s.TenantId, s.ShiftCode });
-        builder.HasIndex(s => new { s.TenantId, s.BranchId, s.BusinessDate });
         builder.HasIndex(s => new { s.TenantId, s.BranchId })
             .HasDatabaseName("IX_ShiftZReports_OneActiveShiftPerBranch")
             .IsUnique()

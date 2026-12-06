@@ -4,7 +4,6 @@ using System.Text.Json;
 using MT_GRMS.Domain.Common;
 using MT_GRMS.Domain.Entities.Finance;
 using MT_GRMS.Domain.Entities.SaaS;
-using MT_GRMS.Domain.Enums;
 
 namespace MT_GRMS.Domain.Entities.Sales;
 
@@ -43,10 +42,6 @@ public class Order : ITenantEntity
 
     /// <summary>Thời điểm tạo đơn hàng (UTC).</summary>
     public DateTime OrderDate { get; set; } = DateTime.UtcNow;
-
-    /// <summary>Ngày kinh doanh của chi nhánh (dùng để tổng hợp doanh thu cuối ngày).</summary>
-    public DateOnly BusinessDate { get; set; }
-
 
     /// <summary>Tổng tiền hàng trước khi áp giảm giá cấp đơn.</summary>
     [Range(0, double.MaxValue)]
@@ -154,44 +149,6 @@ public class Order : ITenantEntity
 
     /// <summary>Cờ xóa mềm.</summary>
     public bool IsDeleted { get; set; } = false;
-
-    // ── Aliases tương thích ngược (không ánh xạ cột DB) ────────────────────────
-    [NotMapped]
-    public Guid StoreId { get => BranchId; set => BranchId = value; }
-
-    [NotMapped]
-    public decimal SubTotal { get => TotalAmount; set => TotalAmount = value; }
-
-    [NotMapped]
-    public PaymentMethod PaymentMethodEnum
-    {
-        get
-        {
-            if (Enum.TryParse<PaymentMethod>(PaymentMethod, true, out var parsed))
-            {
-                return parsed;
-            }
-            return Enums.PaymentMethod.Cash;
-        }
-        set => PaymentMethod = value.ToString().ToUpperInvariant();
-    }
-
-    [NotMapped]
-    public PaymentStatus PaymentStatusEnum
-    {
-        get
-        {
-            if (Enum.TryParse<PaymentStatus>(PaymentStatus, true, out var parsed))
-            {
-                return parsed;
-            }
-            return Enums.PaymentStatus.Paid;
-        }
-        set => PaymentStatus = value.ToString().ToUpperInvariant();
-    }
-
-    [NotMapped]
-    public ICollection<OrderDetail> Items { get => Details; set => Details = value; }
 
     // ── Khóa ngoại & Navigation ────────────────────────────────────────────────
     /// <summary>Chi nhánh phát sinh đơn hàng.</summary>
