@@ -269,7 +269,6 @@ namespace MT_GRMS.Infrastructure.Persistence.Migrations
 
                     b.ToTable("ProductComponents", (string)null);
                 });
-
             modelBuilder.Entity("MT_GRMS.Domain.Entities.Catalog.ProductUnit", b =>
                 {
                     b.Property<Guid>("Id")
@@ -332,130 +331,6 @@ namespace MT_GRMS.Infrastructure.Persistence.Migrations
                     b.HasIndex("ProductId");
 
                     b.ToTable("ProductUnits", (string)null);
-                });
-
-            modelBuilder.Entity("MT_GRMS.Domain.Entities.Finance.BusinessDayClosing", b =>
-                {
-                    b.Property<Guid>("Id")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("uuid");
-
-                    b.Property<Guid>("BranchId")
-                        .HasColumnType("uuid");
-
-                    b.Property<DateOnly>("BusinessDate")
-                        .HasColumnType("date");
-
-                    b.Property<TimeSpan>("BusinessDayStartTime")
-                        .HasColumnType("interval");
-
-                    b.Property<DateTime?>("ClosedAtUtc")
-                        .HasColumnType("timestamp without time zone");
-
-                    b.Property<Guid>("ClosedByUserId")
-                        .HasColumnType("uuid");
-
-                    b.Property<DateTime>("CreatedAt")
-                        .HasColumnType("timestamp without time zone");
-
-                    b.Property<Guid?>("CreatedBy")
-                        .HasColumnType("uuid");
-
-                    b.Property<bool>("IsActive")
-                        .HasColumnType("boolean");
-
-                    b.Property<bool>("IsDeleted")
-                        .HasColumnType("boolean");
-
-                    b.Property<string>("Note")
-                        .HasMaxLength(500)
-                        .HasColumnType("character varying(500)");
-
-                    b.Property<decimal>("OwnerShiftlessBankSales")
-                        .HasColumnType("decimal(18,2)");
-
-                    b.Property<decimal>("OwnerShiftlessCashSales")
-                        .HasColumnType("decimal(18,2)");
-
-                    b.Property<string>("PreviewToken")
-                        .IsRequired()
-                        .HasMaxLength(128)
-                        .HasColumnType("character varying(128)");
-
-                    b.Property<string>("ReferenceCode")
-                        .IsRequired()
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
-
-                    b.Property<string>("ReopenReason")
-                        .HasMaxLength(500)
-                        .HasColumnType("character varying(500)");
-
-                    b.Property<DateTime?>("ReopenedAtUtc")
-                        .HasColumnType("timestamp without time zone");
-
-                    b.Property<Guid?>("ReopenedByUserId")
-                        .HasColumnType("uuid");
-
-                    b.Property<int>("Status")
-                        .HasColumnType("integer");
-
-                    b.Property<Guid?>("SupersedesClosingId")
-                        .HasColumnType("uuid");
-
-                    b.Property<string>("TenantId")
-                        .IsRequired()
-                        .HasMaxLength(50)
-                        .HasColumnType("character varying(50)");
-
-                    b.Property<decimal>("TotalBankSales")
-                        .HasColumnType("decimal(18,2)");
-
-                    b.Property<decimal>("TotalCashIn")
-                        .HasColumnType("decimal(18,2)");
-
-                    b.Property<decimal>("TotalCashOut")
-                        .HasColumnType("decimal(18,2)");
-
-                    b.Property<decimal>("TotalCashSales")
-                        .HasColumnType("decimal(18,2)");
-
-                    b.Property<decimal>("TotalDiscrepancy")
-                        .HasColumnType("decimal(18,2)");
-
-                    b.Property<decimal>("TotalDroppedToSafe")
-                        .HasColumnType("decimal(18,2)");
-
-                    b.Property<int>("TotalOrders")
-                        .HasColumnType("integer");
-
-                    b.Property<decimal>("TotalRetainedFloat")
-                        .HasColumnType("decimal(18,2)");
-
-                    b.Property<int>("TotalShifts")
-                        .HasColumnType("integer");
-
-                    b.Property<DateTime?>("UpdatedAt")
-                        .HasColumnType("timestamp without time zone");
-
-                    b.Property<int>("Version")
-                        .HasColumnType("integer");
-
-                    b.HasKey("Id");
-
-                    b.HasIndex("SupersedesClosingId");
-
-                    b.HasIndex("TenantId", "ReferenceCode")
-                        .IsUnique();
-
-                    b.HasIndex("TenantId", "BranchId", "BusinessDate", "IsActive")
-                        .IsUnique()
-                        .HasFilter("\"IsActive\" = TRUE");
-
-                    b.HasIndex("TenantId", "BranchId", "BusinessDate", "Version")
-                        .IsUnique();
-
-                    b.ToTable("BusinessDayClosings", (string)null);
                 });
 
             modelBuilder.Entity("MT_GRMS.Domain.Entities.Finance.CashbookEntry", b =>
@@ -1123,8 +998,6 @@ namespace MT_GRMS.Infrastructure.Persistence.Migrations
                     b.Property<DateOnly>("BusinessDate")
                         .HasColumnType("date");
 
-                    b.Property<Guid?>("BusinessDayClosingId")
-                        .HasColumnType("uuid");
 
                     b.Property<int>("CashbookPostingStatus")
                         .HasColumnType("integer");
@@ -4167,8 +4040,6 @@ namespace MT_GRMS.Infrastructure.Persistence.Migrations
                     b.Property<DateOnly>("BusinessDate")
                         .HasColumnType("date");
 
-                    b.Property<Guid?>("BusinessDayClosingId")
-                        .HasColumnType("uuid");
 
                     b.Property<string>("CashierName")
                         .HasMaxLength(150)
@@ -5190,7 +5061,6 @@ namespace MT_GRMS.Infrastructure.Persistence.Migrations
 
                     b.Navigation("ParentProduct");
                 });
-
             modelBuilder.Entity("MT_GRMS.Domain.Entities.Catalog.ProductUnit", b =>
                 {
                     b.HasOne("MT_GRMS.Domain.Entities.Catalog.Product", "Product")
@@ -5200,16 +5070,6 @@ namespace MT_GRMS.Infrastructure.Persistence.Migrations
                         .IsRequired();
 
                     b.Navigation("Product");
-                });
-
-            modelBuilder.Entity("MT_GRMS.Domain.Entities.Finance.BusinessDayClosing", b =>
-                {
-                    b.HasOne("MT_GRMS.Domain.Entities.Finance.BusinessDayClosing", "SupersedesClosing")
-                        .WithMany()
-                        .HasForeignKey("SupersedesClosingId")
-                        .OnDelete(DeleteBehavior.Restrict);
-
-                    b.Navigation("SupersedesClosing");
                 });
 
             modelBuilder.Entity("MT_GRMS.Domain.Entities.Finance.ExpenseVoucher", b =>

@@ -12,10 +12,13 @@ using MT_GRMS.Application.Common;
 using MT_GRMS.Application.Inventory;
 using MT_GRMS.Application.PosOrders.Dtos;
 using MT_GRMS.Application.Stocktakes;
+using MT_GRMS.Domain.Common;
 using MT_GRMS.Domain.Entities.Catalog;
+using MT_GRMS.Domain.Entities.GoodsReceipts;
 using MT_GRMS.Domain.Entities.Inventory;
 using MT_GRMS.Domain.Entities.Finance;
 using MT_GRMS.Domain.Entities.Sales;
+using MT_GRMS.Domain.Entities.Supplier;
 using MT_GRMS.Domain.Enums;
 using MT_GRMS.Domain.Exceptions;
 
@@ -32,13 +35,9 @@ public class OrderService : IOrderService
     private readonly PosShifts.IShiftService? _shiftService;
     private readonly Promotions.IPromotionRepository? _promotionRepository;
     private readonly ITenantContext? _tenantContext;
-    private readonly Notifications.INotificationService? _notificationService;
     private readonly Notifications.NotificationOutbox? _notificationOutbox;
     private readonly IStocktakeRepository? _stocktakeRepository;
     private readonly Tax.TaxPolicy _taxPolicy;
-
-    private static readonly Guid DefaultTillId = Guid.Parse("01a19664-6210-7b12-a9eb-6fa16ca5b9db");
-    private static readonly Guid DefaultBankId = Guid.Parse("01a19664-6741-7f3d-9be7-cb4c7b876559");
 
     public OrderService(
         IOrderRepository orderRepository,
@@ -66,7 +65,7 @@ public class OrderService : IOrderService
         _tenantContext = tenantContext;
         _shiftService = shiftService;
         _ = taxPeriodLockGuard;
-        _notificationService = notificationService;
+        _ = notificationService;
         _notificationOutbox = notificationOutbox;
         _stocktakeRepository = stocktakeRepository;
         _taxPolicy = Tax.TaxPolicy.Load(configuration);
@@ -87,16 +86,707 @@ public class OrderService : IOrderService
         return baseRate;
     }
 
-    public OrderService(
-        IOrderRepository orderRepository,
-        IUnitOfWork unitOfWork,
-        IThermalPrintService thermalPrintService,
-        IValidator<OrderCreateRequest>? validator)
-        : this(orderRepository, unitOfWork, thermalPrintService, null, validator, null, null, null, null, null, null)
+    /// <summary>Chạy thao tác ghi trong transaction Serializable (fallback an toàn khi unit test mock IUnitOfWork).</summary>
+    private async Task<T> RunInTransactionIfSupportedAsync<T>(
+        Func<CancellationToken, Task<T>> action,
+        CancellationToken cancellationToken,
+        System.Data.IsolationLevel isolationLevel = System.Data.IsolationLevel.Serializable)
     {
+        var executed = false;
+        var result = await _unitOfWork.ExecuteInTransactionAsync(async ct =>
+        {
+            executed = true;
+            return await action(ct);
+        }, cancellationToken, isolationLevel);
+
+        if (executed)
+        {
+            return result;
+        }
+
+        return await action(cancellationToken);
     }
 
-    public async Task<OrderResponse> CreateOrderAsync(OrderCreateRequest request, CancellationToken cancellationToken = default)
+    /// <summary>Xác định chi nhánh hợp lệ cho thao tác POS theo vai trò người dùng hiện tại.</summary>
+    private Guid ResolvePosBranchId(Guid? requestedBranchId)
+    {
+        var rawBranchId = requestedBranchId ?? Guid.Empty;
+        Guid resolved;
+        if (_tenantContext != null)
+        {
+            resolved = BranchScopeGuard.ResolveRequiredBranchId(_tenantContext, rawBranchId);
+        }
+        else
+        {
+            resolved = rawBranchId;
+        }
+
+        if (resolved == Guid.Empty)
+        {
+            throw new BusinessException("BRANCH_REQUIRED", "Vui lòng chọn chi nhánh để bán hàng.");
+        }
+
+        return resolved;
+    }
+
+    /// <summary>Lấy danh mục sản phẩm đang bán tại quầy POS trực tiếp từ Products, ProductUnits và BranchStocks.</summary>
+    public async Task<PagedResult<PosProductDto>> GetPosProductsAsync(
+        PosProductQueryFilter filter,
+        CancellationToken cancellationToken = default)
+    {
+        var branchId = ResolvePosBranchId(filter.BranchId);
+        var branch = await _orderRepository.GetBranchByIdAsync(branchId, cancellationToken);
+        if (branch == null)
+        {
+            throw new NotFoundException($"Chi nhánh với ID '{branchId}' không tồn tại.");
+        }
+
+        var pageIndex = filter.PageIndex < 1 ? 1 : filter.PageIndex;
+        var pageSize = filter.PageSize < 1 ? 1 : filter.PageSize;
+        if (pageSize > 500)
+        {
+            pageSize = 500;
+        }
+
+        var (products, stocks, totalCount) = await _orderRepository.GetPosProductsPagedAsync(
+            branchId,
+            filter.SearchTerm,
+            pageIndex,
+            pageSize,
+            cancellationToken);
+
+        var stocksByProduct = stocks
+            .GroupBy(s => s.ProductId)
+            .ToDictionary(g => g.Key, g => (IReadOnlyList<BranchStock>)g.ToList());
+
+        var today = BranchStockAvailability.StoreToday;
+        var utcNow = DateTime.UtcNow;
+        var items = new List<PosProductDto>(products.Count);
+
+        foreach (var product in products)
+        {
+            IReadOnlyList<BranchStock> productStocks;
+            if (!stocksByProduct.TryGetValue(product.Id, out productStocks!))
+            {
+                productStocks = Array.Empty<BranchStock>();
+            }
+
+            items.Add(MapPosProductDto(product, productStocks, today, utcNow, matchedUnitId: null));
+        }
+
+        return new PagedResult<PosProductDto>
+        {
+            Items = items,
+            Page = pageIndex,
+            PageSize = pageSize,
+            TotalItems = totalCount
+        };
+    }
+
+    /// <summary>Tra cứu 1 sản phẩm đang bán tại chi nhánh theo Barcode/SKU của Product hoặc Barcode của ProductUnit.</summary>
+    public async Task<PosProductDto> GetPosProductByBarcodeAsync(
+        Guid? branchId,
+        string barcode,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(barcode))
+        {
+            throw new BusinessException("VALIDATION_ERROR", "Vui lòng nhập mã vạch hoặc mã sản phẩm.");
+        }
+
+        var effectiveBranchId = ResolvePosBranchId(branchId);
+        var trimmed = barcode.Trim();
+        var (product, stocks) = await _orderRepository.GetPosProductByBarcodeAsync(
+            effectiveBranchId,
+            trimmed,
+            cancellationToken);
+
+        if (product == null)
+        {
+            throw new NotFoundException($"Không tìm thấy sản phẩm với mã '{trimmed}' tại chi nhánh hiện tại.");
+        }
+
+        // Xác định xem mã vạch quét được có thuộc ĐVT quy đổi (ProductUnit) hay không
+        Guid? matchedUnitId = null;
+        if (product.Units != null)
+        {
+            foreach (var unit in product.Units)
+            {
+                if (unit.IsDeleted || string.IsNullOrWhiteSpace(unit.Barcode))
+                {
+                    continue;
+                }
+
+                if (string.Equals(unit.Barcode.Trim(), trimmed, StringComparison.OrdinalIgnoreCase))
+                {
+                    matchedUnitId = unit.Id;
+                    break;
+                }
+            }
+        }
+
+        return MapPosProductDto(product, stocks, BranchStockAvailability.StoreToday, DateTime.UtcNow, matchedUnitId);
+    }
+
+    /// <summary>
+    /// Thêm nhanh sản phẩm mới ngay tại quầy POS kèm tạo lô tồn kho ban đầu (BranchStocks) để bán ngay mà không bán âm.
+    /// </summary>
+    public Task<PosProductDto> QuickCreatePosProductAsync(
+        QuickCreatePosProductRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        return RunInTransactionIfSupportedAsync(
+            ct => ExecuteQuickCreatePosProductCoreAsync(request, ct),
+            cancellationToken);
+    }
+
+    private async Task<PosProductDto> ExecuteQuickCreatePosProductCoreAsync(
+        QuickCreatePosProductRequest request,
+        CancellationToken cancellationToken)
+    {
+        if (request == null)
+        {
+            throw new BusinessException("VALIDATION_ERROR", "Dữ liệu thêm nhanh sản phẩm không được để trống.");
+        }
+
+        var trimmedName = (request.Name ?? string.Empty).Trim();
+        if (string.IsNullOrWhiteSpace(trimmedName))
+        {
+            throw new BusinessException("VALIDATION_ERROR", "Vui lòng nhập tên sản phẩm.");
+        }
+
+        if (request.SellingPrice < 0m)
+        {
+            throw new BusinessException("VALIDATION_ERROR", "Giá bán không được âm.");
+        }
+
+        if (request.CostPrice < 0m)
+        {
+            throw new BusinessException("VALIDATION_ERROR", "Giá vốn không được âm.");
+        }
+
+        if (request.InitialStock < 0m)
+        {
+            throw new BusinessException("VALIDATION_ERROR", "Số lượng tồn kho ban đầu không được âm.");
+        }
+
+        if (!request.SellRawByWeight && request.InitialStock % 1m != 0m)
+        {
+            throw new BusinessException("VALIDATION_ERROR", "Sản phẩm không bán số lẻ phải nhập số lượng tồn ban đầu là số nguyên.");
+        }
+
+        var effectiveBranchId = ResolvePosBranchId(request.BranchId);
+        var branch = await _orderRepository.GetBranchByIdAsync(effectiveBranchId, cancellationToken);
+        if (branch == null)
+        {
+            throw new NotFoundException($"Không tìm thấy chi nhánh với ID '{effectiveBranchId}'.");
+        }
+
+        var tenantId = !string.IsNullOrWhiteSpace(branch.TenantId)
+            ? branch.TenantId
+            : (_tenantContext?.CurrentTenantId ?? string.Empty);
+
+        var trimmedUnit = string.IsNullOrWhiteSpace(request.BaseUnit) ? "Cái" : request.BaseUnit.Trim();
+        var sku = string.IsNullOrWhiteSpace(request.Sku)
+            ? $"SP{DateTime.UtcNow:yyMMddHHmmss}{Random.Shared.Next(10, 99)}"
+            : request.Sku.Trim().ToUpperInvariant();
+        var barcode = string.IsNullOrWhiteSpace(request.Barcode) ? sku : request.Barcode.Trim();
+
+        var (codeExists, barcodeExists) = await _orderRepository.ExistsProductCodeOrBarcodeInBranchAsync(
+            effectiveBranchId,
+            sku,
+            barcode,
+            cancellationToken);
+        if (codeExists)
+        {
+            throw new BusinessException("DUPLICATE_CODE", $"Mã hàng '{sku}' đã tồn tại tại chi nhánh này.");
+        }
+        if (barcodeExists)
+        {
+            throw new BusinessException("DUPLICATE_BARCODE", $"Mã vạch '{barcode}' đã tồn tại tại chi nhánh này.");
+        }
+
+        var category = await _orderRepository.GetOrCreateDefaultCategoryAsync(tenantId, request.CategoryId, cancellationToken);
+
+        var productId = Guid.NewGuid();
+        var utcNow = DateTime.UtcNow;
+        var product = new Product
+        {
+            Id = productId,
+            TenantId = tenantId,
+            BranchId = effectiveBranchId,
+            CategoryId = category.Id,
+            Category = category,
+            ProductCode = sku,
+            Barcode = barcode,
+            Name = trimmedName,
+            BaseUnit = trimmedUnit,
+            CostPrice = request.CostPrice,
+            ProductType = "STANDARD",
+            Status = ProductStatus.Active,
+            HasBatches = request.HasBatches,
+            IsRawMaterial = false,
+            SellRawByWeight = request.SellRawByWeight,
+            TaxCategory = "STANDARD_1PCT",
+            CreatedAt = utcNow,
+            UpdatedAt = utcNow
+        };
+
+        var baseUnitEntity = new ProductUnit(
+            productId,
+            trimmedUnit,
+            1.00m,
+            request.SellingPrice,
+            barcode,
+            isBaseUnit: true,
+            isPurchaseUnit: true)
+        {
+            TenantId = tenantId,
+            CreatedAt = utcNow
+        };
+        product.Units.Add(baseUnitEntity);
+
+        BranchStock? initialStock = null;
+        var stocks = new List<BranchStock>();
+        if (request.InitialStock > 0m)
+        {
+            var initialStockId = Uuid7.NewGuid();
+            var (normalizedExpiry, batchCode) = BranchStockAvailability.ResolveLotIdentity(
+                request.HasBatches,
+                request.ExpiryDate,
+                initialStockId);
+
+            initialStock = new BranchStock
+            {
+                Id = initialStockId,
+                TenantId = tenantId,
+                BranchId = effectiveBranchId,
+                ProductId = productId,
+                BatchCode = batchCode,
+                ExpiryDate = normalizedExpiry,
+                QuantityOnHand = request.InitialStock,
+                CreatedAt = utcNow,
+                UpdatedAt = utcNow
+            };
+            stocks.Add(initialStock);
+        }
+
+        await _orderRepository.AddQuickProductWithStockAsync(product, initialStock, cancellationToken);
+        if (initialStock != null)
+        {
+            var quickCost = product.CostPrice ?? request.CostPrice;
+            await CreateQuickGoodsReceiptIfPossibleAsync(
+                tenantId,
+                effectiveBranchId,
+                product,
+                initialStock,
+                request.InitialStock,
+                quickCost,
+                "Phiếu nhập nhanh khi thêm mới hàng hóa tại quầy POS",
+                cancellationToken);
+        }
+        await _unitOfWork.SaveChangesAsync(cancellationToken);
+
+        return MapPosProductDto(product, stocks, BranchStockAvailability.StoreToday, utcNow, matchedUnitId: null);
+    }
+
+    /// <summary>
+    /// Nhập kho nhanh ngay tại quầy POS cho sản phẩm đã có (tự lấy giá vốn từ Products.CostPrice nếu không truyền),
+    /// tự sinh chứng từ phiếu nhập GoodsReceipt và tăng lô BranchStocks để bán ngay mà không bán âm.
+    /// </summary>
+    public Task<PosProductDto> QuickStockInPosProductAsync(
+        Guid productId,
+        QuickStockInPosProductRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        return RunInTransactionIfSupportedAsync(
+            ct => ExecuteQuickStockInPosProductCoreAsync(productId, request, ct),
+            cancellationToken);
+    }
+
+    private async Task<PosProductDto> ExecuteQuickStockInPosProductCoreAsync(
+        Guid productId,
+        QuickStockInPosProductRequest request,
+        CancellationToken cancellationToken)
+    {
+        if (request == null || request.Quantity <= 0m)
+        {
+            throw new BusinessException("VALIDATION_ERROR", "Số lượng nhập nhanh phải lớn hơn 0.");
+        }
+
+        var effectiveBranchId = ResolvePosBranchId(request.BranchId);
+        var branch = await _orderRepository.GetBranchByIdAsync(effectiveBranchId, cancellationToken);
+        if (branch == null)
+        {
+            throw new NotFoundException($"Không tìm thấy chi nhánh với ID '{effectiveBranchId}'.");
+        }
+
+        var productsMap = await _orderRepository.GetProductsByIdsAsync(new[] { productId }, cancellationToken);
+        if (!productsMap.TryGetValue(productId, out var product))
+        {
+            throw new NotFoundException($"Không tìm thấy sản phẩm với ID '{productId}'.");
+        }
+
+        if (product.BranchId != effectiveBranchId || product.Status != ProductStatus.Active)
+        {
+            throw new BusinessException("PRODUCT_NOT_IN_BRANCH", $"Sản phẩm '{product.Name}' không thuộc danh mục đang bán của chi nhánh này.");
+        }
+
+        if (product.IsRawMaterial)
+        {
+            throw new BusinessException("PRODUCT_RAW_MATERIAL_NOT_FOR_SALE", $"Sản phẩm '{product.Name}' là nguyên liệu chế biến, không nhập bán lẻ trực tiếp tại POS.");
+        }
+
+        if (!product.SellRawByWeight && request.Quantity % 1m != 0m)
+        {
+            throw new BusinessException("VALIDATION_ERROR", $"Sản phẩm '{product.Name}' không bán số lẻ, vui lòng nhập số lượng nguyên.");
+        }
+
+        // Ưu tiên lấy giá vốn từ Products.CostPrice nếu người dùng không nhập giá mới
+        decimal resolvedCost;
+        if (request.CostPrice.HasValue)
+        {
+            resolvedCost = request.CostPrice.Value;
+        }
+        else
+        {
+            resolvedCost = product.CostPrice ?? 0m;
+        }
+
+        var existingStocks = await _orderRepository.GetBranchStocksForProductFefoAsync(effectiveBranchId, productId, cancellationToken);
+        var prevQty = SumRawSellable(existingStocks);
+
+        var tenantId = !string.IsNullOrWhiteSpace(branch.TenantId)
+            ? branch.TenantId
+            : (_tenantContext?.CurrentTenantId ?? string.Empty);
+        var utcNow = DateTime.UtcNow;
+
+        var candidateStockId = Uuid7.NewGuid();
+        var (normalizedExpiry, batchCode) = BranchStockAvailability.ResolveLotIdentity(
+            product.HasBatches,
+            request.ExpiryDate,
+            candidateStockId);
+
+        // Tuân thủ UX_BranchStocks_UniqueLot: cộng dồn nếu lô (BranchId, ProductId, ExpiryDate) đã tồn tại
+        var targetStock = await _orderRepository.FindBranchStockByLotAsync(
+            effectiveBranchId,
+            productId,
+            normalizedExpiry,
+            cancellationToken);
+        var isNewStock = false;
+        if (targetStock != null)
+        {
+            targetStock.QuantityOnHand += request.Quantity;
+            targetStock.UpdatedAt = utcNow;
+        }
+        else
+        {
+            targetStock = new BranchStock
+            {
+                Id = candidateStockId,
+                TenantId = tenantId,
+                BranchId = effectiveBranchId,
+                ProductId = productId,
+                BatchCode = batchCode,
+                ExpiryDate = normalizedExpiry,
+                QuantityOnHand = request.Quantity,
+                CreatedAt = utcNow,
+                UpdatedAt = utcNow
+            };
+            await _orderRepository.AddBranchStockAsync(targetStock, cancellationToken);
+            isNewStock = true;
+        }
+
+        // Cập nhật lại giá vốn bình quân gia quyền vào Products.CostPrice nếu nhập giá mới khác giá cũ
+        if (resolvedCost > 0m)
+        {
+            var oldCost = product.CostPrice ?? 0m;
+            if (prevQty > 0m && oldCost > 0m && oldCost != resolvedCost)
+            {
+                product.CostPrice = Math.Round(((prevQty * oldCost) + (request.Quantity * resolvedCost)) / (prevQty + request.Quantity), 2);
+            }
+            else if (oldCost <= 0m || request.CostPrice.HasValue)
+            {
+                product.CostPrice = Math.Round(resolvedCost, 2);
+            }
+            product.UpdatedAt = utcNow;
+        }
+
+        var note = string.IsNullOrWhiteSpace(request.Note)
+            ? "Phiếu nhập nhanh tồn kho tại quầy POS"
+            : $"Phiếu nhập nhanh tại quầy POS: {request.Note.Trim()}";
+
+        await CreateQuickGoodsReceiptIfPossibleAsync(
+            tenantId,
+            effectiveBranchId,
+            product,
+            targetStock,
+            request.Quantity,
+            resolvedCost,
+            note,
+            cancellationToken);
+
+        await _unitOfWork.SaveChangesAsync(cancellationToken);
+
+        var allStocks = new List<BranchStock>(existingStocks);
+        if (isNewStock || !allStocks.Any(s => s.Id == targetStock.Id))
+        {
+            allStocks.Add(targetStock);
+        }
+        return MapPosProductDto(product, allStocks, BranchStockAvailability.StoreToday, utcNow, matchedUnitId: null);
+    }
+
+    /// <summary>Tự động tạo chứng từ phiếu nhập kho nhanh (GoodsReceipts + GoodsReceiptDetails) gắn vào lô vừa nhập.</summary>
+    private async Task CreateQuickGoodsReceiptIfPossibleAsync(
+        string tenantId,
+        Guid branchId,
+        Product product,
+        BranchStock stock,
+        decimal quantity,
+        decimal unitCost,
+        string note,
+        CancellationToken cancellationToken)
+    {
+        var receiverUserId = await _orderRepository.ResolveValidReceiverUserIdAsync(
+            tenantId,
+            _tenantContext?.CurrentUserId,
+            cancellationToken);
+        if (string.IsNullOrWhiteSpace(receiverUserId))
+        {
+            return;
+        }
+
+        var supplier = await _orderRepository.GetOrCreateQuickReceiptSupplierAsync(tenantId, branchId, cancellationToken);
+        var utcNow = DateTime.UtcNow;
+        var lineAmount = Math.Round(quantity * unitCost, 2);
+        var baseUnitEntity = product.Units?.FirstOrDefault(u => u.IsBaseUnit && !u.IsDeleted);
+
+        var receiptId = Uuid7.NewGuid();
+        var creatorId = _tenantContext != null && _tenantContext.CurrentUserId != Guid.Empty ? _tenantContext.CurrentUserId : (Guid?)null;
+        var receipt = new GoodsReceipt
+        {
+            Id = receiptId,
+            TenantId = tenantId,
+            Code = $"GRN-QUICK-{utcNow:yyMMddHHmmss}{Random.Shared.Next(10, 99)}",
+            SupplierId = supplier.Id,
+            BranchId = branchId,
+            Status = "COMPLETED",
+            SubTotal = lineAmount,
+            DiscountAmount = 0m,
+            SupplierExpenseAmount = 0m,
+            GrandTotal = lineAmount,
+            PaidAmount = 0m,
+            PaymentMethod = null,
+            Note = note,
+            CreatedBy = creatorId,
+            CreatedAt = utcNow,
+            UpdatedAt = utcNow,
+            Lines = new List<GoodsReceiptDetail>
+            {
+                new()
+                {
+                    Id = Uuid7.NewGuid(),
+                    TenantId = tenantId,
+                    GoodsReceiptId = receiptId,
+                    ProductId = product.Id,
+                    UnitId = baseUnitEntity?.Id,
+                    UnitName = product.BaseUnit,
+                    ConversionRate = 1.0000m,
+                    ReceivedQty = quantity,
+                    UnitPrice = unitCost,
+                    DiscountAmount = 0m,
+                    LineAmount = lineAmount,
+                    PurchaseUnitCost = unitCost,
+                    BatchCode = stock.BatchCode,
+                    ExpiryDate = stock.ExpiryDate,
+                    BranchStockId = stock.Id,
+                    Note = note,
+                    CreatedBy = creatorId,
+                    CreatedAt = utcNow
+                }
+            }
+        };
+
+        await _orderRepository.AddQuickGoodsReceiptAsync(receipt, cancellationToken);
+    }
+
+    /// <summary>
+    /// Gợi ý thông tin sản phẩm mẫu (tên, ảnh, ĐVT, giá bán) từ chi nhánh khác trong gian hàng khi quét mã vạch chưa có tại quầy.
+    /// </summary>
+    public async Task<PosBarcodeSuggestionDto?> SuggestProductByBarcodeAsync(
+        Guid? branchId,
+        string barcode,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(barcode))
+        {
+            return null;
+        }
+
+        ResolvePosBranchId(branchId);
+        var template = await _orderRepository.FindProductTemplateByBarcodeInTenantAsync(barcode.Trim(), cancellationToken);
+        if (template == null)
+        {
+            return null;
+        }
+
+        string? imageUrl = null;
+        if (template.ImageUrls != null && template.ImageUrls.Count > 0)
+        {
+            imageUrl = template.ImageUrls[0];
+        }
+
+        return new PosBarcodeSuggestionDto(
+            Barcode: template.Barcode ?? barcode.Trim(),
+            Name: template.Name,
+            BaseUnit: template.BaseUnit,
+            SellingPrice: template.GetBaseSellingPrice(),
+            CostPrice: template.CostPrice ?? 0m,
+            ImageUrl: imageUrl,
+            HasBatches: template.HasBatches,
+            SellRawByWeight: template.SellRawByWeight,
+            CategoryId: template.CategoryId,
+            CategoryName: template.Category?.Name
+        );
+    }
+
+    /// <summary>Ánh xạ Product + ProductUnits + BranchStocks sang PosProductDto hiển thị trên màn POS.</summary>
+    private static PosProductDto MapPosProductDto(
+        Product product,
+        IReadOnlyList<BranchStock> productStocks,
+        DateTime storeToday,
+        DateTime utcNow,
+        Guid? matchedUnitId)
+    {
+        var activeUnits = new List<ProductUnit>();
+        if (product.Units != null)
+        {
+            foreach (var u in product.Units)
+            {
+                if (!u.IsDeleted)
+                {
+                    activeUnits.Add(u);
+                }
+            }
+        }
+
+        ProductUnit? baseUnitEntity = activeUnits.FirstOrDefault(u => u.IsBaseUnit);
+        var basePrice = product.GetBaseSellingPrice();
+        var unitDtos = new List<PosProductUnitDto>();
+
+        if (baseUnitEntity != null)
+        {
+            unitDtos.Add(new PosProductUnitDto(
+                UnitId: baseUnitEntity.Id,
+                UnitName: string.IsNullOrWhiteSpace(baseUnitEntity.UnitName) ? product.BaseUnit : baseUnitEntity.UnitName,
+                ConversionRate: 1m,
+                Price: baseUnitEntity.Price,
+                Barcode: string.IsNullOrWhiteSpace(baseUnitEntity.Barcode) ? product.Barcode : baseUnitEntity.Barcode,
+                IsBaseUnit: true,
+                IsPurchaseUnit: baseUnitEntity.IsPurchaseUnit
+            ));
+        }
+        else
+        {
+            unitDtos.Add(new PosProductUnitDto(
+                UnitId: Guid.Empty,
+                UnitName: product.BaseUnit,
+                ConversionRate: 1m,
+                Price: basePrice,
+                Barcode: product.Barcode,
+                IsBaseUnit: true,
+                IsPurchaseUnit: true
+            ));
+        }
+
+        foreach (var unit in activeUnits.Where(u => !u.IsBaseUnit).OrderBy(u => u.ConversionRate).ThenBy(u => u.UnitName))
+        {
+            unitDtos.Add(new PosProductUnitDto(
+                UnitId: unit.Id,
+                UnitName: unit.UnitName,
+                ConversionRate: unit.ConversionRate > 0m ? unit.ConversionRate : 1m,
+                Price: unit.Price,
+                Barcode: unit.Barcode,
+                IsBaseUnit: false,
+                IsPurchaseUnit: unit.IsPurchaseUnit
+            ));
+        }
+
+        // Tính tổng tồn kho bán được và chọn lô FEFO đầu tiên từ BranchStocks (giá vốn lấy thống nhất từ Product.CostPrice)
+        decimal sellableQuantity = 0m;
+        BranchStock? earliestSellableLot = null;
+
+        var orderedLots = productStocks
+            .OrderBy(bs => bs.ExpiryDate ?? DateTime.MaxValue)
+            .ThenBy(bs => bs.CreatedAt);
+
+        foreach (var lot in orderedLots)
+        {
+            var available = BranchStockAvailability.GetSellableAvailable(lot, storeToday);
+            sellableQuantity += available;
+
+            if (earliestSellableLot == null && available > 0m)
+            {
+                earliestSellableLot = lot;
+            }
+        }
+
+        decimal fefoDiscountPercent = 0m;
+        if (earliestSellableLot != null && FefoDiscountWindow.IsEffective(earliestSellableLot, utcNow))
+        {
+            fefoDiscountPercent = earliestSellableLot.FefoDiscountPercent;
+        }
+
+        decimal resolvedCostPrice = product.CostPrice ?? 0m;
+
+        string categoryName;
+        if (product.Category != null && !string.IsNullOrWhiteSpace(product.Category.Name))
+        {
+            categoryName = product.Category.Name;
+        }
+        else
+        {
+            categoryName = "Chưa phân loại";
+        }
+
+        string? imageUrl = null;
+        if (product.ImageUrls != null && product.ImageUrls.Count > 0)
+        {
+            imageUrl = product.ImageUrls[0];
+        }
+
+        return new PosProductDto(
+            Id: product.Id,
+            BranchId: product.BranchId,
+            Sku: product.ProductCode,
+            Barcode: product.Barcode ?? string.Empty,
+            Name: product.Name,
+            CategoryId: product.CategoryId,
+            CategoryName: categoryName,
+            BaseUnit: product.BaseUnit,
+            BasePrice: basePrice,
+            CostPrice: resolvedCostPrice,
+            QuantityOnHand: sellableQuantity,
+            HasBatches: product.HasBatches,
+            FefoDiscountPercent: fefoDiscountPercent,
+            ImageUrl: imageUrl,
+            UnitPrices: unitDtos,
+            SellRawByWeight: product.SellRawByWeight,
+            MatchedUnitId: matchedUnitId,
+            NearestExpiryDate: earliestSellableLot?.ExpiryDate,
+            NearestBatchCode: earliestSellableLot?.BatchCode
+        );
+    }
+
+    /// <summary>Tạo đơn hàng bán lẻ POS trong transaction Serializable để khóa tồn kho FEFO an toàn.</summary>
+    public Task<OrderResponse> CreateOrderAsync(OrderCreateRequest request, CancellationToken cancellationToken = default)
+    {
+        return RunInTransactionIfSupportedAsync(
+            ct => ExecuteCreateOrderCoreAsync(request, ct),
+            cancellationToken);
+    }
+
+    private async Task<OrderResponse> ExecuteCreateOrderCoreAsync(OrderCreateRequest request, CancellationToken cancellationToken)
     {
         if (_validator != null)
         {
@@ -259,13 +949,28 @@ public class OrderService : IOrderService
             }
         }
 
-        // REQ-BRANCH-SCOPE-02: Chặn sản phẩm bán không thuộc danh mục Active của chi nhánh
+        // REQ-BRANCH-SCOPE-02: Chặn nguyên liệu chế biến, sản phẩm không thuộc chi nhánh và số lẻ không hợp lệ
         foreach (var item in request.Items.Where(i => !i.IsGift))
         {
             var prod = products[item.ProductId];
+            if (prod.IsRawMaterial)
+            {
+                throw new BusinessException(
+                    "PRODUCT_RAW_MATERIAL_NOT_FOR_SALE",
+                    $"Sản phẩm '{prod.Name}' là nguyên liệu chế biến, không được phép bán trực tiếp tại quầy POS.");
+            }
+
             if (prod.BranchId != branchId || prod.Status != ProductStatus.Active)
             {
                 throw new BusinessException("PRODUCT_NOT_IN_BRANCH", $"Sản phẩm '{prod.Name}' chưa được kích hoạt hoặc không thuộc danh mục bán của chi nhánh.");
+            }
+
+            var isFractionalQty = item.Quantity % 1m != 0m;
+            if (isFractionalQty && !prod.SellRawByWeight)
+            {
+                throw new BusinessException(
+                    "FRACTIONAL_QUANTITY_NOT_ALLOWED",
+                    $"Sản phẩm '{prod.Name}' chỉ bán theo số nguyên, không hỗ trợ bán số lẻ ({item.Quantity:0.###}).");
             }
         }
 
@@ -339,14 +1044,14 @@ public class OrderService : IOrderService
                 throw new BusinessException("BATCH_EXPIRED", $"Lô {selectedStock.BatchCode} đã hết hạn và không được phép bán.");
 
             var required = item.Quantity * GetConversionRate(item);
-            var available = BranchStockAvailability.GetSellableAvailable(selectedStock, packagedWeight: 0m);
+            var available = BranchStockAvailability.GetSellableAvailable(selectedStock);
             if (available < required)
                 throw new BusinessException("BATCH_INSUFFICIENT_STOCK", $"Lô {selectedStock.BatchCode} không đủ tồn khả dụng (còn {available:0.##}, cần {required:0.##}).");
 
             selectedStock.QuantityOnHand -= required;
             selectedStock.UpdatedAt = DateTime.UtcNow;
-            var selectedCost = products[item.ProductId].CostPrice ?? 0m;
-            allocationsByItem[itemIndex] = new List<OrderStockAllocationDto> { new(selectedStock.Id, selectedStock.BatchCode, required, CostPerBase: selectedCost, IsManualSelection: true) };
+            var selectedUnitCost = products[item.ProductId].CostPrice ?? 0m;
+            allocationsByItem[itemIndex] = new List<OrderStockAllocationDto> { new(selectedStock.Id, selectedStock.BatchCode, required, CostPerBase: selectedUnitCost, IsManualSelection: true) };
         }
 
         for (var itemIndex = 0; itemIndex < request.Items.Count; itemIndex++)
@@ -420,7 +1125,7 @@ public class OrderService : IOrderService
                     continue;
                 }
 
-                var giftAllocations = DeductSellableFefo(giftStocks, actualGiftQty * rate, prod.Name, "xuất quà", throwIfInsufficient: false, costPerBase: prod.CostPrice ?? 0m);
+                var giftAllocations = DeductSellableFefo(giftStocks, actualGiftQty * rate, prod.Name, "xuất quà", throwIfInsufficient: false);
 
                 var refGiftValue = resolvedUnitPrice * actualGiftQty;
                 giftEquivalenceTotal += refGiftValue;
@@ -442,7 +1147,7 @@ public class OrderService : IOrderService
                     UnitPrice = resolvedUnitPrice,
                     DiscountAmount = refGiftValue,
                     ActualPrice = 0m,
-                    CostPriceAtSale = CalculateAllocatedUnitCost(giftAllocations, prod.CostPrice, giftConvRate),
+                    CostPriceAtSale = (prod.CostPrice ?? 0m) * giftConvRate,
                     IsGift = true,
                     StockAllocationsJson = JsonSerializer.Serialize(giftAllocations),
                     AppliedVatRate = ResolveEffectiveProductVatRate(prod.VatRate, DateTime.UtcNow, _taxPolicy),
@@ -553,18 +1258,122 @@ public class OrderService : IOrderService
             }
         }
 
-        // 6. Xử lý phương thức thanh toán & Bán nợ
+        // 6. Xử lý phương thức thanh toán: Tiền mặt, VietQR/Chuyển khoản, Bán nợ (toàn phần / trả trước 1 phần) và Thanh toán kết hợp (MIXED)
         string paymentMethodUpper = string.IsNullOrWhiteSpace(request.PaymentMethod) ? "CASH" : request.PaymentMethod.Trim().ToUpperInvariant();
         decimal cashTendered = request.CashTendered ?? finalAmount;
+        decimal cashAllocated = 0m;
+        decimal bankAllocated = 0m;
+        decimal debtAllocated = 0m;
         decimal changeAmount = 0m;
         string paymentStatus = "PAID";
+        string? paymentSplitsJson = null;
 
         bool isWalkIn = customer == null
             || string.Equals(customer.CustomerCode, "KHACHLE", StringComparison.OrdinalIgnoreCase)
             || string.Equals(customer.Name?.Trim(), "Khách lẻ", StringComparison.OrdinalIgnoreCase)
             || string.Equals(customer.Name?.Trim(), "Khách hàng lẻ", StringComparison.OrdinalIgnoreCase);
 
-        if (paymentMethodUpper == "CREDIT" || paymentMethodUpper == "DEBT")
+        if (paymentMethodUpper == "MIXED")
+        {
+            if (request.PaymentSplits == null || request.PaymentSplits.Count == 0)
+            {
+                throw new BusinessException("INVALID_PAYMENT_SPLITS", "Thanh toán kết hợp bắt buộc phải có danh sách phân bổ số tiền theo từng phương thức.");
+            }
+
+            decimal rawCash = 0m;
+            decimal rawBank = 0m;
+            decimal rawCredit = 0m;
+
+            foreach (var split in request.PaymentSplits)
+            {
+                if (split.Amount <= 0m)
+                {
+                    throw new BusinessException("INVALID_PAYMENT_SPLITS", "Số tiền của từng phương thức thanh toán kết hợp phải lớn hơn 0.");
+                }
+
+                var normalizedMethod = OrderPaymentSplitHelper.NormalizeSplitMethod(split.Method);
+                if (normalizedMethod == "CASH")
+                {
+                    rawCash += split.Amount;
+                }
+                else if (normalizedMethod == "BANK")
+                {
+                    rawBank += split.Amount;
+                }
+                else if (normalizedMethod == "CREDIT")
+                {
+                    rawCredit += split.Amount;
+                }
+                else
+                {
+                    throw new BusinessException("INVALID_PAYMENT_SPLITS", $"Phương thức thanh toán thành phần '{split.Method}' không hợp lệ (chỉ hỗ trợ CASH, BANK, CREDIT).");
+                }
+            }
+
+            if (rawCredit > 0m)
+            {
+                if (customer == null)
+                {
+                    throw new InvalidOperationException("Bán nợ (ghi sổ) bắt buộc phải chọn thông tin khách hàng.");
+                }
+                if (isWalkIn)
+                {
+                    throw new BusinessException("WALKIN_DEBT_NOT_ALLOWED", "Không thể bán nợ (ghi sổ) cho khách lẻ (KHACHLE).");
+                }
+                var roleUpper = (_tenantContext?.CurrentRole ?? string.Empty).Trim().ToUpperInvariant();
+                if (roleUpper != "STORE_OWNER")
+                {
+                    throw new UnauthorizedAccessException("Chỉ Chủ cửa hàng mới có quyền bán nợ / ghi nợ đơn hàng.");
+                }
+            }
+
+            if (rawBank + rawCredit > finalAmount)
+            {
+                throw new BusinessException("SPLIT_EXCEEDS_TOTAL", "Tổng tiền Chuyển khoản + Ghi nợ không được vượt quá số tiền khách cần trả.");
+            }
+
+            if (rawCash + rawBank + rawCredit < finalAmount)
+            {
+                throw new BusinessException(
+                    "SPLIT_INSUFFICIENT",
+                    $"Tổng số tiền phân bổ ({rawCash + rawBank + rawCredit:#,##0} đ) chưa đủ số tiền khách cần trả ({finalAmount:#,##0} đ).");
+            }
+
+            bankAllocated = rawBank;
+            debtAllocated = rawCredit;
+            cashAllocated = Math.Max(0m, finalAmount - bankAllocated - debtAllocated);
+            cashTendered = Math.Max(request.CashTendered ?? 0m, rawCash);
+            changeAmount = Math.Max(0m, cashTendered - cashAllocated);
+
+            var normalizedSplits = new List<OrderPaymentSplitEntry>();
+            if (cashAllocated > 0m)
+            {
+                normalizedSplits.Add(new OrderPaymentSplitEntry("CASH", cashAllocated));
+            }
+            if (bankAllocated > 0m)
+            {
+                normalizedSplits.Add(new OrderPaymentSplitEntry("BANK", bankAllocated));
+            }
+            if (debtAllocated > 0m)
+            {
+                normalizedSplits.Add(new OrderPaymentSplitEntry("CREDIT", debtAllocated));
+            }
+            paymentSplitsJson = OrderPaymentSplitHelper.SerializeSplits(normalizedSplits);
+
+            if (request.IsPendingPayment && bankAllocated > 0m)
+            {
+                paymentStatus = "PENDING_PAYMENT";
+            }
+            else if (debtAllocated > 0m)
+            {
+                paymentStatus = (cashAllocated > 0m || bankAllocated > 0m) ? "PARTIALLY_PAID" : "DEBT";
+            }
+            else
+            {
+                paymentStatus = "PAID";
+            }
+        }
+        else if (paymentMethodUpper == "CREDIT" || paymentMethodUpper == "DEBT")
         {
             if (customer == null)
             {
@@ -578,14 +1387,34 @@ public class OrderService : IOrderService
 
             var roleUpper = (_tenantContext?.CurrentRole ?? string.Empty).Trim().ToUpperInvariant();
             if (roleUpper != "STORE_OWNER")
+            {
                 throw new UnauthorizedAccessException("Chỉ Chủ cửa hàng mới có quyền bán nợ / ghi nợ đơn hàng.");
+            }
 
-            paymentStatus = "DEBT";
-            cashTendered = 0m;
+            decimal prepaidCash = Math.Max(0m, request.CashTendered ?? 0m);
+            if (prepaidCash >= finalAmount && finalAmount > 0m)
+            {
+                throw new BusinessException("CREDIT_PREPAID_COVERS_TOTAL", "Tiền khách trả trước đã đủ tổng hóa đơn. Vui lòng chọn phương thức Tiền mặt thay vì Ghi nợ.");
+            }
+
+            cashAllocated = prepaidCash;
+            debtAllocated = Math.Max(0m, finalAmount - prepaidCash);
+            cashTendered = prepaidCash;
             changeAmount = 0m;
-            customer.TotalDebt += finalAmount;
-            customer.LastDebtIncurredAtUtc = DateTime.UtcNow;
-            customer.UpdatedAt = DateTime.UtcNow;
+
+            if (prepaidCash > 0m)
+            {
+                paymentStatus = "PARTIALLY_PAID";
+                paymentSplitsJson = OrderPaymentSplitHelper.SerializeSplits(new[]
+                {
+                    new OrderPaymentSplitEntry("CASH", prepaidCash),
+                    new OrderPaymentSplitEntry("CREDIT", debtAllocated)
+                });
+            }
+            else
+            {
+                paymentStatus = "DEBT";
+            }
         }
         else if (paymentMethodUpper == "CASH")
         {
@@ -593,20 +1422,31 @@ public class OrderService : IOrderService
             {
                 throw new InvalidOperationException($"Tiền khách đưa ({cashTendered:#,##0} đ) không đủ để thanh toán tổng tiền ({finalAmount:#,##0} đ).");
             }
+            cashAllocated = finalAmount;
             changeAmount = cashTendered - finalAmount;
             paymentStatus = "PAID";
         }
         else
         {
             // VIETQR / BANK_TRANSFER / BANK / CARD
+            bankAllocated = finalAmount;
             cashTendered = finalAmount;
             changeAmount = 0m;
             paymentStatus = request.IsPendingPayment ? "PENDING_PAYMENT" : "PAID";
         }
 
-        if (request.IsPendingPayment && paymentMethodUpper != "CREDIT" && paymentMethodUpper != "DEBT")
+        bool isWaitingForBankQr = request.IsPendingPayment && bankAllocated > 0m;
+        if (isWaitingForBankQr)
         {
             paymentStatus = "PENDING_PAYMENT";
+        }
+
+        // Chỉ cộng công nợ ngay khi đơn hoàn tất luôn (nếu đang chờ quét VietQR sẽ cộng khi xác nhận thanh toán / webhook)
+        if (!isWaitingForBankQr && debtAllocated > 0m && customer != null)
+        {
+            customer.TotalDebt += debtAllocated;
+            customer.LastDebtIncurredAtUtc = DateTime.UtcNow;
+            customer.UpdatedAt = DateTime.UtcNow;
         }
 
         // 7. Tích điểm thưởng cho khách hàng (Khách lẻ KHÔNG tích điểm, tuân thủ cấu hình LoyaltySetting)
@@ -721,16 +1561,35 @@ public class OrderService : IOrderService
             : combinedPromoSummary;
 
         string orderCode = $"HD{DateTime.UtcNow:yyMMddHHmmss}{Random.Shared.Next(100, 999)}";
-        var orderBusinessDate = await ResolveBusinessDateAsync(branchId, activeShift, cancellationToken);
-        if (_shiftRepository != null && await _shiftRepository.IsBusinessDayClosedAsync(branchId, orderBusinessDate, cancellationToken))
-        {
-            throw new BusinessException(
-                "BUSINESS_DAY_CLOSED",
-                $"Ngày nghiệp vụ {orderBusinessDate:dd/MM/yyyy} đã khóa sổ cuối ngày. Không thể tạo hóa đơn mới.");
-        }
-        var requiresBankAccount = request.IsPendingPayment && paymentMethodUpper is "VIETQR" or "TRANSFER" or "BANK";
+        var orderBusinessDate = await ResolveBusinessDateAsync(branchId, shiftId.HasValue ? activeShift : null, cancellationToken);
+        var requiresBankAccount = isWaitingForBankQr;
         if (requiresBankAccount && !branch.CurrentBankFinanceAccountId.HasValue)
+        {
             throw new BusinessException("BANK_ACCOUNT_NOT_CONFIGURED", "Chi nhánh chưa chọn tài khoản ngân hàng nhận chuyển khoản.");
+        }
+
+        decimal initialDepositAmount;
+        if (isWaitingForBankQr)
+        {
+            initialDepositAmount = 0m;
+        }
+        else if (paymentMethodUpper == "CASH")
+        {
+            initialDepositAmount = cashTendered;
+        }
+        else if (paymentMethodUpper == "CREDIT" || paymentMethodUpper == "DEBT")
+        {
+            initialDepositAmount = cashAllocated;
+        }
+        else if (paymentMethodUpper == "MIXED")
+        {
+            initialDepositAmount = cashAllocated + bankAllocated;
+        }
+        else
+        {
+            initialDepositAmount = finalAmount;
+        }
+
         var order = new Order
         {
             Id = Guid.NewGuid(),
@@ -748,10 +1607,11 @@ public class OrderService : IOrderService
             TotalAmount = totalAmount,
             DiscountAmount = totalDiscount,
             FinalAmount = finalAmount,
-            DepositAmount = request.IsPendingPayment ? 0m : ((paymentMethodUpper == "CASH") ? cashTendered : (paymentMethodUpper == "CREDIT" ? 0m : finalAmount)),
+            DepositAmount = initialDepositAmount,
             PaymentMethod = paymentMethodUpper,
+            PaymentSplitsJson = paymentSplitsJson,
             PaymentStatus = paymentStatus,
-            Status = request.IsPendingPayment ? "PendingPayment" : "Completed",
+            Status = isWaitingForBankQr ? "PendingPayment" : "Completed",
             Note = request.Note,
             AppliedPromotionId = effectiveAppliedPromoId,
             AppliedPromotionSummary = effectivePromoSummary,
@@ -772,16 +1632,24 @@ public class OrderService : IOrderService
             d.OrderId = order.Id;
         }
 
-        // Tự động cộng tiền mặt vào Két sắt chi nhánh nếu Chủ cửa hàng bán trực tiếp không mở ca (Realtime cash into safe)
-        bool isShiftlessOwnerCash = !shiftId.HasValue && string.Equals(paymentMethodUpper, "CASH", StringComparison.OrdinalIgnoreCase) && finalAmount > 0m && !request.IsPendingPayment;
+        // Tự động cộng đúng phần tiền mặt thực thu vào Két sắt chi nhánh nếu Chủ cửa hàng bán trực tiếp không mở ca
+        bool isShiftlessOwnerCash = !shiftId.HasValue && cashAllocated > 0m && !isWaitingForBankQr;
         if (isShiftlessOwnerCash)
         {
             order.Note = string.IsNullOrWhiteSpace(order.Note) ? "[ĐÃ VÀO KÉT SẮT]" : $"{order.Note} [ĐÃ VÀO KÉT SẮT]";
         }
 
+        bool isImmediateBank = bankAllocated > 0m && !isWaitingForBankQr && _cashbookService != null;
+        if (isImmediateBank)
+        {
+            order.Note = string.IsNullOrWhiteSpace(order.Note) ? "[ĐÃ VÀO NGÂN HÀNG]" : $"{order.Note} [ĐÃ VÀO NGÂN HÀNG]";
+        }
+
         await _orderRepository.AddAsync(order, cancellationToken);
-        if (paymentStatus == "DEBT" && customer != null && _notificationOutbox != null)
-            await _notificationOutbox.EnqueueDebtThresholdAsync(customer, order.Id, finalAmount, cancellationToken);
+        if (!isWaitingForBankQr && debtAllocated > 0m && customer != null && _notificationOutbox != null)
+        {
+            await _notificationOutbox.EnqueueDebtThresholdAsync(customer, order.Id, debtAllocated, cancellationToken);
+        }
 
         await _unitOfWork.SaveChangesAsync(cancellationToken);
 
@@ -791,11 +1659,36 @@ public class OrderService : IOrderService
             await _cashbookService.ReceiveCashAsync(
                 safe.Id,
                 FinanceAccountType.Safe,
-                finalAmount,
+                cashAllocated,
                 "POS_SALE",
                 order.Id,
                 order.OrderCode,
                 $"Thu tiền mặt đơn bán lẻ '{order.OrderCode}' (Chủ cửa hàng)",
+                cancellationToken
+            );
+        }
+
+        if (isImmediateBank && _cashbookService != null)
+        {
+            Guid bankAccountId;
+            if (branch.CurrentBankFinanceAccountId.HasValue)
+            {
+                bankAccountId = branch.CurrentBankFinanceAccountId.Value;
+            }
+            else
+            {
+                var bankAcc = await _cashbookService.GetOrCreateBankAccountAsync(branchId, ct: cancellationToken);
+                bankAccountId = bankAcc.Id;
+            }
+
+            await _cashbookService.ReceiveCashAsync(
+                bankAccountId,
+                FinanceAccountType.Bank,
+                bankAllocated,
+                "POS_SALE",
+                order.Id,
+                order.OrderCode,
+                $"Thu chuyển khoản đơn '{order.OrderCode}'",
                 cancellationToken
             );
         }
@@ -834,6 +1727,7 @@ public class OrderService : IOrderService
         return MapToOrderResponse(order, cashTendered, changeAmount, giftStockWarning);
     }
 
+    /// <summary>Lấy chi tiết 1 hóa đơn theo ID và ánh xạ sang OrderResponse.</summary>
     public async Task<OrderResponse?> GetOrderByIdAsync(Guid id, CancellationToken cancellationToken = default)
     {
         var order = await _orderRepository.GetOrderWithDetailsAsync(id, cancellationToken);
@@ -844,6 +1738,7 @@ public class OrderService : IOrderService
         return MapToOrderResponse(order, cash, change);
     }
 
+    /// <summary>Lấy danh sách hóa đơn có phân trang và bộ lọc.</summary>
     public async Task<(IReadOnlyList<OrderResponse> Items, int TotalCount)> GetOrdersAsync(OrderFilterRequest filter, CancellationToken cancellationToken = default)
     {
         var orders = await _orderRepository.GetOrdersWithFilterAsync(
@@ -876,6 +1771,7 @@ public class OrderService : IOrderService
         return (responses, totalCount);
     }
 
+    /// <summary>Lấy danh sách hóa đơn rút gọn theo chi nhánh, khách hàng hoặc khoảng ngày.</summary>
     public async Task<List<OrderResponse>> GetOrdersAsync(Guid? branchId = null, Guid? customerId = null, DateTime? fromDate = null, DateTime? toDate = null, CancellationToken cancellationToken = default)
     {
         var (items, _) = await GetOrdersAsync(new OrderFilterRequest
@@ -889,6 +1785,7 @@ public class OrderService : IOrderService
         return items.ToList();
     }
 
+    /// <summary>Gửi lệnh in hóa đơn nhiệt POS-58 trực tiếp qua Windows Print Spooler.</summary>
     public async Task<bool> PrintOrderInvoiceAsync(Guid orderId, PrintOrderRequest? printRequest = null, CancellationToken cancellationToken = default)
     {
         var order = await _orderRepository.GetOrderWithDetailsAsync(orderId, cancellationToken);
@@ -904,6 +1801,7 @@ public class OrderService : IOrderService
         return _thermalPrintService.PrintOrderInvoice(order, printer, cash, change, printRequest?.CashierName);
     }
 
+    /// <summary>Sinh mảng byte ESC/POS cho hóa đơn nhiệt POS-58.</summary>
     public async Task<byte[]> GetOrderReceiptEscPosBytesAsync(Guid orderId, decimal? cashReceived = null, string? cashierName = null, CancellationToken cancellationToken = default)
     {
         var order = await _orderRepository.GetOrderWithDetailsAsync(orderId, cancellationToken);
@@ -918,745 +1816,17 @@ public class OrderService : IOrderService
         return _thermalPrintService.BuildEscPosReceipt(order, cash, change, cashierName);
     }
 
-    public async Task<OrderResponse> CreatePreOrderAsync(PreOrderCreateRequest request, CancellationToken cancellationToken = default)
+    public Task<OrderResponse> CancelOrderAsync(Guid orderId, CancelOrderRequest request, CancellationToken cancellationToken = default)
     {
-        if (request == null)
-        {
-            throw new ValidationException("Dữ liệu đơn đặt trước không được để trống.");
-        }
-
-        if (!string.IsNullOrWhiteSpace(request.VoucherCode))
-        {
-            throw new ValidationException("Đơn đặt trước không hỗ trợ áp dụng mã giảm giá (Voucher) dùng 1 lần.");
-        }
-
-        if (request.BranchId == Guid.Empty)
-        {
-            throw new InvalidOperationException("Chi nhánh (BranchId) không được để trống.");
-        }
-
-        if (request.Items == null || request.Items.Count == 0)
-        {
-            throw new ValidationException("Đơn đặt trước phải có ít nhất một mặt hàng.");
-        }
-
-        if (!request.Items.Any(i => !i.IsGift))
-        {
-            throw new ValidationException("Đơn đặt trước phải có ít nhất một mặt hàng mua (không phải quà tặng).");
-        }
-
-        if (request.CustomerId == Guid.Empty)
-        {
-            throw new InvalidOperationException("Đơn đặt trước bắt buộc phải có thông tin khách hàng định danh.");
-        }
-
-        if (_tenantContext != null)
-        {
-            var role = (_tenantContext.CurrentRole ?? string.Empty).Trim().ToUpperInvariant();
-            if (role is "ADMIN")
-            {
-                throw new UnauthorizedAccessException("Quản trị viên hệ thống không được phép thực hiện giao dịch của cửa hàng.");
-            }
-        }
-
-        if (request.BranchId == Guid.Empty)
-        {
-            throw new ValidationException("Chi nhánh (BranchId) là bắt buộc.");
-        }
-
-        if (_tenantContext != null)
-        {
-            var role = (_tenantContext.CurrentRole ?? string.Empty).Trim().ToUpperInvariant();
-            if (role is "STAFF" or "EMPLOYEE" or "CASHIER")
-            {
-                if (!_tenantContext.CurrentBranchId.HasValue || _tenantContext.CurrentBranchId.Value == Guid.Empty ||
-                    _tenantContext.CurrentBranchId.Value != request.BranchId)
-                {
-                    throw new UnauthorizedAccessException("Không có quyền thao tác tại chi nhánh khác.");
-                }
-            }
-        }
-
-        if (request.ExpectedPickupDate == default ||
-            (request.ExpectedPickupDate.Kind == DateTimeKind.Utc && request.ExpectedPickupDate <= DateTime.UtcNow.AddMinutes(-1)) ||
-            (request.ExpectedPickupDate.Kind == DateTimeKind.Local && request.ExpectedPickupDate.ToUniversalTime() <= DateTime.UtcNow.AddMinutes(-1)) ||
-            (request.ExpectedPickupDate.Kind == DateTimeKind.Unspecified && request.ExpectedPickupDate <= DateTime.UtcNow.AddHours(-14)))
-        {
-            throw new InvalidOperationException("Thời gian hẹn nhận hàng phải sau thời điểm hiện tại.");
-        }
-
-        if (string.IsNullOrWhiteSpace(request.PaymentMethod))
-        {
-            throw new InvalidOperationException("Phương thức thu cọc không được để trống.");
-        }
-
-        string preOrderPaymentMethod = request.PaymentMethod.Trim().ToUpperInvariant();
-        if (preOrderPaymentMethod is not ("CASH" or "VIETQR" or "TRANSFER" or "BANK"))
-        {
-            throw new InvalidOperationException($"Phương thức thanh toán '{request.PaymentMethod}' không được hỗ trợ cho đơn đặt trước.");
-        }
-
-        if (request.Note != null && request.Note.Trim().Length > 500)
-        {
-            throw new InvalidOperationException("Ghi chú đơn đặt trước tối đa 500 ký tự.");
-        }
-
-        if (request.DiscountAmount.HasValue && request.DiscountAmount.Value < 0)
-        {
-            throw new InvalidOperationException("Chiết khấu đơn đặt trước không được âm.");
-        }
-
-        if (request.DepositAmount < 0)
-        {
-            throw new InvalidOperationException("Tiền đặt cọc không được là số âm.");
-        }
-
-        var branch = await _orderRepository.GetBranchByIdAsync(request.BranchId, cancellationToken);
-        if (branch == null)
-        {
-            throw new InvalidOperationException($"Chi nhánh với ID '{request.BranchId}' không tồn tại.");
-        }
-
-        if (_tenantContext != null && !string.IsNullOrWhiteSpace(_tenantContext.CurrentTenantId))
-        {
-            if (!string.Equals(branch.TenantId, _tenantContext.CurrentTenantId, StringComparison.Ordinal))
-            {
-                throw new UnauthorizedAccessException("Chi nhánh không thuộc cửa hàng hiện tại.");
-            }
-        }
-
-        var customer = await _orderRepository.GetCustomerByIdAsync(request.CustomerId, cancellationToken);
-        if (customer == null)
-        {
-            throw new InvalidOperationException($"Khách hàng với ID '{request.CustomerId}' không tồn tại.");
-        }
-
-        bool isWalkInCustomer = string.Equals(customer.CustomerCode, "KHACHLE", StringComparison.OrdinalIgnoreCase)
-            || string.Equals(customer.Name?.Trim(), "Khách lẻ", StringComparison.OrdinalIgnoreCase)
-            || string.Equals(customer.Name?.Trim(), "Khách hàng lẻ", StringComparison.OrdinalIgnoreCase);
-        if (isWalkInCustomer)
-        {
-            throw new InvalidOperationException("Đơn đặt trước bắt buộc phải chọn khách hàng định danh (không áp dụng cho Khách lẻ).");
-        }
-
-        var productIds = request.Items.Select(i => i.ProductId).Distinct().ToList();
-        var products = await _orderRepository.GetProductsByIdsAsync(productIds, cancellationToken);
-
-        foreach (var item in request.Items)
-        {
-            if (item.ProductId == Guid.Empty)
-            {
-                throw new InvalidOperationException("Mã sản phẩm không được để trống.");
-            }
-            if (item.Quantity <= 0)
-            {
-                throw new InvalidOperationException("Số lượng sản phẩm đặt trước phải lớn hơn 0.");
-            }
-            if (item.UnitPrice < 0)
-            {
-                throw new InvalidOperationException("Đơn giá sản phẩm đặt trước không được âm.");
-            }
-            if (item.DiscountAmount.HasValue && item.DiscountAmount.Value < 0)
-            {
-                throw new InvalidOperationException("Giảm giá sản phẩm không được âm.");
-            }
-            if (item.ConversionRate < 0)
-            {
-                throw new InvalidOperationException("Hệ số quy đổi đơn vị sản phẩm không hợp lệ.");
-            }
-            if (!products.TryGetValue(item.ProductId, out _))
-            {
-                throw new InvalidOperationException($"Sản phẩm với ID '{item.ProductId}' không tồn tại.");
-            }
-        }
-
-        // REQ-BRANCH-SCOPE-02: Chặn sản phẩm đặt trước không thuộc danh mục Active của chi nhánh
-        foreach (var item in request.Items.Where(i => !i.IsGift))
-        {
-            var prod = products[item.ProductId];
-            if (prod.BranchId != request.BranchId || prod.Status != ProductStatus.Active)
-            {
-                throw new BusinessException("PRODUCT_NOT_IN_BRANCH", $"Sản phẩm '{prod.Name}' chưa được kích hoạt hoặc không thuộc danh mục bán của chi nhánh.");
-            }
-        }
-
-        decimal ResolvePreOrderConversionRate(OrderItemCreateDto item)
-        {
-            if (item.ConversionRate > 0 && item.ConversionRate != 1.00m)
-            {
-                return item.ConversionRate;
-            }
-            var prod = products[item.ProductId];
-            if (item.UnitId.HasValue && item.UnitId.Value != Guid.Empty)
-            {
-                var matchedUnit = prod.Units?.FirstOrDefault(u => u.Id == item.UnitId.Value && !u.IsDeleted);
-                if (matchedUnit != null && matchedUnit.ConversionRate > 0)
-                {
-                    return matchedUnit.ConversionRate;
-                }
-            }
-            if (!string.IsNullOrWhiteSpace(item.UnitName) && prod.Units != null)
-            {
-                var matchedByName = prod.Units.FirstOrDefault(u => string.Equals(u.UnitName, item.UnitName, StringComparison.OrdinalIgnoreCase) && !u.IsDeleted);
-                if (matchedByName != null && matchedByName.ConversionRate > 0)
-                {
-                    return matchedByName.ConversionRate;
-                }
-            }
-            return item.ConversionRate > 0 ? item.ConversionRate : 1.00m;
-        }
-
-        string ResolvePreOrderUnitName(OrderItemCreateDto item, Product prod)
-        {
-            if (!string.IsNullOrWhiteSpace(item.UnitName)) return item.UnitName;
-            if (item.UnitId.HasValue && item.UnitId.Value != Guid.Empty)
-            {
-                var matchedUnit = prod.Units?.FirstOrDefault(u => u.Id == item.UnitId.Value && !u.IsDeleted);
-                if (!string.IsNullOrWhiteSpace(matchedUnit?.UnitName)) return matchedUnit.UnitName;
-            }
-            return prod.BaseUnit ?? "Cái";
-        }
-
-        Order? createdOrder = null;
-        string? createdGiftWarning = null;
-
-        await _unitOfWork.ExecuteInTransactionAsync(async ct =>
-        {
-            var stockCache = new Dictionary<Guid, IReadOnlyList<Domain.Entities.Inventory.BranchStock>>();
-            async Task<IReadOnlyList<Domain.Entities.Inventory.BranchStock>> GetPreOrderStocksCachedAsync(Guid productId)
-            {
-                if (!stockCache.TryGetValue(productId, out var stocks))
-                {
-                    stocks = await _orderRepository.GetBranchStocksForProductFefoAsync(request.BranchId, productId, ct);
-                    stockCache[productId] = stocks;
-                }
-                return stocks;
-            }
-
-            // 1. Trừ/giữ tồn kho FEFO ưu tiên hàng mua trả tiền trước (!IsGift) theo tổng số lượng cơ sở quy đổi
-            var preOrderAllocationsByItem = new Dictionary<int, List<OrderStockAllocationDto>>();
-            for (var itemIndex = 0; itemIndex < request.Items.Count; itemIndex++)
-            {
-                var item = request.Items[itemIndex];
-                if (item.IsGift) continue;
-                var rate = ResolvePreOrderConversionRate(item);
-                var baseQty = item.Quantity * rate;
-                var pId = item.ProductId;
-                var prod = products[pId];
-
-                var branchStocks = await GetPreOrderStocksCachedAsync(pId);
-                preOrderAllocationsByItem[itemIndex] = DeductSellableFefo(branchStocks, baseQty, prod.Name, "giữ đặt trước", costPerBase: prod.CostPrice ?? 0m);
-            }
-
-            // 2. Tạo chi tiết đơn hàng (OrderDetails) độc lập theo từng dòng request.Items
-            var orderDetails = new List<OrderDetail>();
-            decimal totalAmount = 0m;
-            decimal itemDiscountTotal = 0m;
-            decimal giftEquivalenceTotal = 0m;
-            var giftWarnings = new List<string>();
-            int lineNumber = 1;
-
-            for (var itemIndex = 0; itemIndex < request.Items.Count; itemIndex++)
-            {
-                var item = request.Items[itemIndex];
-                var prod = products[item.ProductId];
-                var rate = ResolvePreOrderConversionRate(item);
-                var unitName = ResolvePreOrderUnitName(item, prod);
-
-                decimal resolvedUnitPrice;
-                if (item.UnitId.HasValue && item.UnitId.Value != Guid.Empty)
-                {
-                    var matchedUnit = prod.Units?.FirstOrDefault(u => u.Id == item.UnitId.Value && !u.IsDeleted);
-                    if (matchedUnit != null && matchedUnit.Price > 0)
-                    {
-                        resolvedUnitPrice = matchedUnit.Price;
-                    }
-                    else
-                    {
-                        resolvedUnitPrice = prod.GetBaseSellingPrice() * rate;
-                    }
-                }
-                else
-                {
-                    resolvedUnitPrice = prod.GetBaseSellingPrice();
-                }
-
-                if (item.IsGift)
-                {
-                    var hasActiveProduct = prod.BranchId == request.BranchId && prod.Status == ProductStatus.Active;
-                    if (!hasActiveProduct)
-                    {
-                        giftWarnings.Add($"Quà tặng '{prod.Name}' chưa được kích hoạt tại chi nhánh nên tạm thời không áp dụng");
-                        continue;
-                    }
-
-                    var giftStocks = await GetPreOrderStocksCachedAsync(item.ProductId);
-                    var remainingBaseStock = SumRawSellable(giftStocks);
-                    var availableGiftUnits = Math.Floor(remainingBaseStock / rate);
-                    var actualGiftQty = Math.Min(item.Quantity, Math.Max(0m, availableGiftUnits));
-
-                    if (actualGiftQty < item.Quantity)
-                    {
-                        giftWarnings.Add(actualGiftQty <= 0m
-                            ? $"Quà tặng '{prod.Name}' tạm hết tồn kho để giữ cho đơn đặt trước (0/{item.Quantity:0.##})"
-                            : $"Quà tặng '{prod.Name}' chỉ giữ được {actualGiftQty:0.##}/{item.Quantity:0.##} do giới hạn tồn kho");
-                    }
-
-                    if (actualGiftQty <= 0m) continue;
-
-                    var giftAllocations = DeductSellableFefo(giftStocks, actualGiftQty * rate, prod.Name, "giữ quà đặt trước", throwIfInsufficient: false, costPerBase: prod.CostPrice ?? 0m);
-
-                    var refGiftValue = resolvedUnitPrice * actualGiftQty;
-                    giftEquivalenceTotal += refGiftValue;
-
-                    orderDetails.Add(new OrderDetail
-                    {
-                        Id = Guid.NewGuid(),
-                        ProductId = item.ProductId,
-                        PromotionId = item.PromotionId ?? request.AppliedPromotionId,
-                        LineNumber = lineNumber++,
-                        ProductName = !string.IsNullOrWhiteSpace(item.ProductName) ? item.ProductName : prod.Name,
-                        Qty = actualGiftQty,
-                        UnitPrice = resolvedUnitPrice,
-                        DiscountAmount = refGiftValue,
-                        ActualPrice = 0m,
-                        CostPriceAtSale = CalculateAllocatedUnitCost(giftAllocations, prod.CostPrice, rate),
-                        IsGift = true,
-                        StockAllocationsJson = JsonSerializer.Serialize(giftAllocations),
-                        AppliedVatRate = ResolveEffectiveProductVatRate(prod.VatRate, DateTime.UtcNow, _taxPolicy),
-                        VatAmount = 0m,
-                        ProductUnitId = item.UnitId,
-                        UnitName = unitName,
-                        ConversionRate = rate,
-                        Product = prod
-                    });
-                    continue;
-                }
-
-                decimal effectiveUnitPrice;
-                if (item.UnitId.HasValue && item.UnitId.Value != Guid.Empty)
-                {
-                    effectiveUnitPrice = (item.UnitPrice > 0 && item.UnitPrice != prod.GetBaseSellingPrice()) ? item.UnitPrice : resolvedUnitPrice;
-                }
-                else
-                {
-                    effectiveUnitPrice = item.UnitPrice > 0 ? item.UnitPrice : resolvedUnitPrice;
-                }
-
-                decimal lineTotal = item.Quantity * effectiveUnitPrice;
-                decimal itemDiscount = item.DiscountAmount ?? 0m;
-                decimal actualPrice = item.Quantity > 0 ? Math.Max(0, (lineTotal - itemDiscount) / item.Quantity) : effectiveUnitPrice;
-                decimal vatRate = ResolveEffectiveProductVatRate(prod.VatRate, DateTime.UtcNow, _taxPolicy);
-                decimal vatAmount = (actualPrice * item.Quantity) * vatRate;
-
-                totalAmount += lineTotal;
-                itemDiscountTotal += itemDiscount;
-
-                orderDetails.Add(new OrderDetail
-                {
-                    Id = Guid.NewGuid(),
-                    ProductId = item.ProductId,
-                    PromotionId = item.PromotionId,
-                    LineNumber = lineNumber++,
-                    ProductName = !string.IsNullOrWhiteSpace(item.ProductName) ? item.ProductName : prod.Name,
-                    Qty = item.Quantity,
-                    UnitPrice = effectiveUnitPrice,
-                    DiscountAmount = itemDiscount,
-                    ActualPrice = actualPrice,
-                    CostPriceAtSale = CalculateAllocatedUnitCost(preOrderAllocationsByItem[itemIndex], prod.CostPrice, rate),
-                    IsGift = false,
-                    StockAllocationsJson = JsonSerializer.Serialize(preOrderAllocationsByItem[itemIndex]),
-                    AppliedVatRate = vatRate,
-                    VatAmount = vatAmount,
-                    ProductUnitId = item.UnitId,
-                    UnitName = unitName,
-                    ConversionRate = rate,
-                    Product = prod
-                });
-            }
-
-            decimal orderDiscount = Math.Clamp(request.DiscountAmount ?? 0m, 0m, Math.Max(0m, totalAmount - itemDiscountTotal));
-            decimal totalDiscount = Math.Min(totalAmount, itemDiscountTotal + orderDiscount);
-            decimal finalAmount = Math.Max(0, totalAmount - totalDiscount);
-            string? giftStockWarning = giftWarnings.Count > 0 ? string.Join("; ", giftWarnings) : null;
-
-            if (request.DepositAmount < 0)
-            {
-                throw new InvalidOperationException("Tiền đặt cọc không được là số âm.");
-            }
-
-            if (request.DepositAmount > finalAmount)
-            {
-                throw new InvalidOperationException($"Tiền đặt cọc ({request.DepositAmount:N0} đ) không được lớn hơn tổng giá trị đơn hàng ({finalAmount:N0} đ).");
-            }
-
-            decimal minDeposit = Math.Round(finalAmount * 0.10m, 2);
-            if (request.DepositAmount < minDeposit)
-            {
-                throw new InvalidOperationException($"Tiền đặt cọc tối thiểu phải bằng 10% tổng giá trị đơn hàng (Tối thiểu: {minDeposit:N0} đ, Thực tế: {request.DepositAmount:N0} đ).");
-            }
-
-            bool isOwnerPreOrder = IsOwnerCaller();
-            Guid? preOrderShiftId = request.ShiftId ?? (!isOwnerPreOrder && _shiftRepository != null
-                ? (await _shiftRepository.GetActiveShiftAsync(request.BranchId, cancellationToken: cancellationToken))?.Id
-                : null);
-            var preOrderShift = preOrderShiftId.HasValue && _shiftRepository != null
-                ? await _shiftRepository.GetByIdAsync(preOrderShiftId.Value, cancellationToken)
-                : null;
-
-            string? preOrderCashierName = !string.IsNullOrWhiteSpace(request.CashierName)
-                ? request.CashierName.Trim()
-                : (_tenantContext?.CurrentRole == "STORE_OWNER" ? "Chủ cửa hàng" : "Thu ngân POS");
-
-            bool hadPreOrderGiftRequest = request.Items.Any(i => i.IsGift);
-            bool hasDeliveredPreOrderGift = orderDetails.Any(d => d.IsGift);
-            Guid? effectivePromoId = (hadPreOrderGiftRequest && !hasDeliveredPreOrderGift && orderDiscount <= 0m)
-                ? null
-                : request.AppliedPromotionId;
-            string? effectivePromoSummary = (hadPreOrderGiftRequest && !hasDeliveredPreOrderGift && orderDiscount <= 0m)
-                ? null
-                : (!string.IsNullOrWhiteSpace(request.AppliedPromotionSummary) ? request.AppliedPromotionSummary.Trim() : null);
-            if (effectivePromoSummary != null && effectivePromoSummary.Length > 300)
-            {
-                effectivePromoSummary = effectivePromoSummary.Substring(0, 300);
-            }
-
-            var preOrderBusinessDate = await ResolveBusinessDateAsync(request.BranchId, preOrderShift, cancellationToken);
-            if (_shiftRepository != null && await _shiftRepository.IsBusinessDayClosedAsync(request.BranchId, preOrderBusinessDate, cancellationToken))
-            {
-                throw new BusinessException(
-                    "BUSINESS_DAY_CLOSED",
-                    $"Ngày nghiệp vụ {preOrderBusinessDate:dd/MM/yyyy} đã khóa sổ cuối ngày. Không thể tạo đơn đặt trước mới.");
-            }
-            var order = new Order
-            {
-                Id = Guid.NewGuid(),
-                TenantId = branch.TenantId ?? (_tenantContext?.CurrentTenantId ?? string.Empty),
-                BranchId = request.BranchId,
-                CustomerId = request.CustomerId,
-                ShiftId = preOrderShiftId,
-                OrderCode = "PO" + DateTime.UtcNow.ToString("yyMMddHHmmssfff"),
-                CashierName = preOrderCashierName,
-                CreatedBy = _tenantContext != null && _tenantContext.CurrentUserId != Guid.Empty ? _tenantContext.CurrentUserId : null,
-                OrderDate = DateTime.UtcNow,
-                BusinessDate = preOrderBusinessDate,
-                TotalAmount = totalAmount,
-                DiscountAmount = totalDiscount,
-                FinalAmount = finalAmount,
-                DepositAmount = request.DepositAmount,
-                PaymentMethod = preOrderPaymentMethod,
-                PaymentStatus = request.DepositAmount >= finalAmount ? "PAID" : "PARTIALLY_PAID",
-                Status = "PendingPickup",
-                ExpectedPickupDate = request.ExpectedPickupDate.Kind == DateTimeKind.Utc
-                    ? request.ExpectedPickupDate
-                    : request.ExpectedPickupDate.Kind == DateTimeKind.Local
-                        ? request.ExpectedPickupDate.ToUniversalTime()
-                        : DateTime.SpecifyKind(request.ExpectedPickupDate.AddHours(-7), DateTimeKind.Utc),
-                Note = string.IsNullOrWhiteSpace(request.Note)
-                    ? $"Hẹn nhận: {request.ExpectedPickupDate:dd/MM/yyyy HH:mm}"
-                    : $"Hẹn nhận: {request.ExpectedPickupDate:dd/MM/yyyy HH:mm}. {request.Note.Trim()}",
-                AppliedPromotionId = effectivePromoId,
-                AppliedPromotionSummary = effectivePromoSummary,
-                PromotionDiscountAmount = orderDiscount,
-                Details = orderDetails,
-                Branch = branch,
-                Customer = customer
-            };
-
-            foreach (var d in orderDetails)
-            {
-                d.OrderId = order.Id;
-            }
-
-            bool isShiftlessOwnerDeposit = isOwnerPreOrder && !preOrderShiftId.HasValue && request.DepositAmount > 0 && string.Equals(preOrderPaymentMethod, "CASH", StringComparison.OrdinalIgnoreCase);
-            if (isShiftlessOwnerDeposit)
-            {
-                order.Note = string.IsNullOrWhiteSpace(order.Note) ? "[ĐÃ VÀO KÉT SẮT]" : $"{order.Note} [ĐÃ VÀO KÉT SẮT]";
-            }
-
-            await _orderRepository.AddAsync(order, cancellationToken);
-            await _unitOfWork.SaveChangesAsync(cancellationToken);
-
-            if (isShiftlessOwnerDeposit && _cashbookService != null)
-            {
-                var safe = await _cashbookService.GetOrCreateSafeAsync(request.BranchId, cancellationToken);
-                await _cashbookService.ReceiveCashAsync(
-                    safe.Id,
-                    FinanceAccountType.Safe,
-                    request.DepositAmount,
-                    "PREORDER_DEPOSIT",
-                    order.Id,
-                    order.OrderCode,
-                    $"Thu tiền đặt cọc đơn đặt trước '{order.OrderCode}' (Chủ cửa hàng)",
-                    cancellationToken
-                );
-            }
-
-            if (_promotionRepository != null && order.AppliedPromotionId.HasValue)
-            {
-                await _promotionRepository.RecordPromotionUsageAsync(
-                    order.AppliedPromotionId,
-                    orderDiscount + giftEquivalenceTotal,
-                    null,
-                    0m,
-                    order.TenantId,
-                    ct
-                );
-            }
-
-            createdOrder = order;
-            createdGiftWarning = giftStockWarning;
-        }, cancellationToken);
-
-        if (_notificationService != null && createdOrder != null)
-        {
-            try
-            {
-                await _notificationService.NotifyTenantOwnersAsync(
-                    createdOrder.TenantId,
-                    "PREORDER_CREATED",
-                    $"🟠 Đơn đặt trước mới ({createdOrder.OrderCode})",
-                    $"Đơn đặt hàng {createdOrder.OrderCode} hẹn nhận hàng lúc {request.ExpectedPickupDate:dd/MM/yyyy HH:mm} (Chi nhánh: {branch.Name}). Vui lòng chuẩn bị và giữ tồn kho.",
-                    $"/pos",
-                    cancellationToken);
-            }
-            catch
-            {
-                // Không gián đoạn luồng tạo đơn đặt trước
-            }
-        }
-
-        return MapToOrderResponse(createdOrder!, request.DepositAmount, 0m, createdGiftWarning);
+        return RunInTransactionIfSupportedAsync(
+            ct => ExecuteCancelOrderCoreAsync(orderId, request, ct),
+            cancellationToken);
     }
 
-    public async Task<OrderResponse> FulfillPreOrderAsync(Guid orderId, PreOrderFulfillRequest request, CancellationToken cancellationToken = default)
+    private async Task<OrderResponse> ExecuteCancelOrderCoreAsync(Guid orderId, CancelOrderRequest request, CancellationToken cancellationToken)
     {
-        if (_tenantContext != null)
-        {
-            var role = (_tenantContext.CurrentRole ?? string.Empty).Trim().ToUpperInvariant();
-            if (role is "ADMIN")
-            {
-                throw new UnauthorizedAccessException("Quản trị viên hệ thống không được phép thực hiện giao dịch của cửa hàng.");
-            }
-        }
-
-        if (request == null)
-        {
-            throw new InvalidOperationException("Dữ liệu bàn giao đơn đặt trước không hợp lệ.");
-        }
-
-        if (string.IsNullOrWhiteSpace(request.PaymentMethod))
-        {
-            throw new InvalidOperationException("Phương thức thanh toán bàn giao không được để trống.");
-        }
-
-        string fulfillPaymentMethod = request.PaymentMethod.Trim().ToUpperInvariant();
-        if (fulfillPaymentMethod is not ("CASH" or "VIETQR" or "TRANSFER" or "BANK"))
-        {
-            throw new InvalidOperationException($"Phương thức thanh toán '{request.PaymentMethod}' không được hỗ trợ khi bàn giao đơn đặt trước.");
-        }
-
-        if (request.Note != null && request.Note.Trim().Length > 500)
-        {
-            throw new InvalidOperationException("Ghi chú xuất hàng tối đa 500 ký tự.");
-        }
-
-        if (request.AmountPaid < 0)
-        {
-            throw new InvalidOperationException("Số tiền khách trả không được âm.");
-        }
-
-        var order = await _orderRepository.GetOrderWithDetailsAsync(orderId, cancellationToken);
-        if (order == null)
-        {
-            throw new InvalidOperationException($"Không tìm thấy đơn hàng với ID '{orderId}'.");
-        }
-
-        if (_tenantContext != null)
-        {
-            var role = (_tenantContext.CurrentRole ?? string.Empty).Trim().ToUpperInvariant();
-            if (role is "STAFF" or "EMPLOYEE" or "CASHIER")
-            {
-                if (!_tenantContext.CurrentBranchId.HasValue || _tenantContext.CurrentBranchId.Value == Guid.Empty ||
-                    _tenantContext.CurrentBranchId.Value != order.BranchId)
-                {
-                    throw new UnauthorizedAccessException("Không có quyền thao tác tại chi nhánh khác.");
-                }
-            }
-        }
-
-        if (order.Status != "PendingPickup")
-        {
-            throw new InvalidOperationException($"Đơn hàng '{order.OrderCode}' không ở trạng thái Chờ nhận hàng (trạng thái hiện tại: {order.Status}).");
-        }
-
-        Domain.Entities.Finance.ShiftZReport? fulfillShift = null;
-        if (_shiftRepository != null)
-        {
-            if (request.ShiftId.HasValue && request.ShiftId.Value != Guid.Empty)
-            {
-                fulfillShift = await _shiftRepository.GetByIdAsync(request.ShiftId.Value, cancellationToken);
-            }
-            else if (!IsOwnerCaller())
-            {
-                fulfillShift = await _shiftRepository.GetActiveShiftAsync(order.BranchId, cancellationToken: cancellationToken);
-            }
-        }
-
-        var fulfillBusinessDate = await ResolveBusinessDateAsync(order.BranchId, fulfillShift, cancellationToken);
-        if (_shiftRepository != null && await _shiftRepository.IsBusinessDayClosedAsync(order.BranchId, fulfillBusinessDate, cancellationToken))
-        {
-            throw new BusinessException(
-                "BUSINESS_DAY_CLOSED",
-                $"Ngày nghiệp vụ {fulfillBusinessDate:dd/MM/yyyy} đã khóa sổ cuối ngày. Không thể bàn giao đơn đặt trước.");
-        }
-
-        // Đơn đặt trước đã trừ thẳng QuantityOnHand khi tạo đơn; khi bàn giao chỉ kiểm tra lại lô còn tồn tại và chốt giá vốn.
-        foreach (var detail in order.Details.Where(d => !string.IsNullOrWhiteSpace(d.StockAllocationsJson)))
-        {
-            var detailAllocations = ReadAllocations(detail);
-            foreach (var allocation in detailAllocations)
-            {
-                _ = await _orderRepository.GetBranchStockByIdAsync(order.BranchId, detail.ProductId, allocation.BranchStockId, cancellationToken)
-                    ?? throw new BusinessException("PREORDER_BATCH_NOT_FOUND", "Lô đã giữ cho đơn đặt trước không còn tồn tại.");
-            }
-
-            if (detailAllocations.Count > 0)
-            {
-                var convRate = detail.ConversionRate > 0m ? detail.ConversionRate : 1m;
-                var fulfilledCost = CalculateAllocatedUnitCost(detailAllocations, detail.Product?.CostPrice, convRate);
-                if (fulfilledCost > 0m)
-                {
-                    detail.CostPriceAtSale = fulfilledCost;
-                }
-            }
-        }
-
-        decimal remainingAmount = Math.Max(0, order.FinalAmount - order.DepositAmount);
-        if (request.AmountPaid < remainingAmount)
-        {
-            throw new InvalidOperationException($"Số tiền khách trả ({request.AmountPaid:N0} đ) không đủ để thanh toán phần còn lại của đơn hàng ({remainingAmount:N0} đ).");
-        }
-
-        string? fulfillingCashierName = !string.IsNullOrWhiteSpace(request.CashierName)
-            ? request.CashierName.Trim()
-            : (_tenantContext?.CurrentRole == "STORE_OWNER" ? "Chủ cửa hàng" : "Thu ngân POS");
-
-        order.Status = "Completed";
-        order.PaymentStatus = "PAID";
-        order.PaymentMethod = fulfillPaymentMethod;
-        order.DepositAmount = order.FinalAmount;
-        order.FulfilledByCashierName = fulfillingCashierName;
-        order.FulfilledAtUtc = DateTime.UtcNow;
-        if (!string.IsNullOrWhiteSpace(request.Note))
-        {
-            order.Note = $"{order.Note} | Xuất hàng: {request.Note}".Trim();
-        }
-
-        // Tự động ghi nhận khoản thu phần còn lại (tách Két sắt chi nhánh nếu Chủ cửa hàng giao hàng không mở ca)
-        bool isOwnerOrAdminFulfill = IsOwnerCaller();
-        if (remainingAmount > 0)
-        {
-            if (isOwnerOrAdminFulfill && !request.ShiftId.HasValue)
-            {
-                if (_cashbookService != null && string.Equals(request.PaymentMethod, "CASH", StringComparison.OrdinalIgnoreCase))
-                {
-                    var safe = await _cashbookService.GetOrCreateSafeAsync(order.BranchId, cancellationToken);
-                    await _cashbookService.ReceiveCashAsync(
-                        safe.Id,
-                        FinanceAccountType.Safe,
-                        remainingAmount,
-                        "PREORDER_PICKUP",
-                        order.Id,
-                        order.OrderCode,
-                        $"Thu tiền còn lại giao hàng đơn đặt trước '{order.OrderCode}' (Chủ cửa hàng)",
-                        cancellationToken
-                    );
-                }
-            }
-            else if (_shiftRepository != null)
-            {
-                var activeShift = fulfillShift
-                    ?? (request.ShiftId.HasValue && request.ShiftId.Value != Guid.Empty
-                        ? await _shiftRepository.GetByIdAsync(request.ShiftId.Value, cancellationToken)
-                        : await _shiftRepository.GetActiveShiftAsync(order.BranchId, cancellationToken: cancellationToken));
-
-                if (activeShift != null)
-                {
-                    if (string.Equals(request.PaymentMethod, "CASH", StringComparison.OrdinalIgnoreCase))
-                    {
-                        var movement = new ShiftCashMovement
-                        {
-                            Id = Guid.NewGuid(),
-                            TenantId = order.TenantId,
-                            ShiftId = activeShift.Id,
-                            MovementType = CashMovementType.IN,
-                            Category = CashMovementCategory.PREORDER_PICKUP,
-                            Amount = remainingAmount,
-                            Reason = $"Thu tiền còn lại giao hàng đơn đặt trước '{order.OrderCode}'",
-                            CreatedByName = fulfillingCashierName,
-                            OccurredAtUtc = DateTime.UtcNow,
-                            Status = CashMovementStatus.Recorded,
-                            IsConfirmedByOwner = true
-                        };
-                        await _shiftRepository.AddCashMovementAsync(movement, cancellationToken);
-                        activeShift.TotalCashIn += remainingAmount;
-                        activeShift.ExpectedCash += remainingAmount;
-                    }
-                    else
-                    {
-                        activeShift.TotalBankRevenue += remainingAmount;
-                    }
-                }
-            }
-        }
-
-        // Tích điểm thưởng cho khách hàng (Khách lẻ KHÔNG tích điểm, tuân thủ cấu hình LoyaltySetting)
-        if (order.CustomerId.HasValue && order.CustomerId.Value != Guid.Empty)
-        {
-            var customer = await _orderRepository.GetCustomerByIdAsync(order.CustomerId.Value, cancellationToken);
-            bool isWalkInCust = customer == null
-                || string.Equals(customer.CustomerCode, "KHACHLE", StringComparison.OrdinalIgnoreCase)
-                || string.Equals(customer.Name?.Trim(), "Khách lẻ", StringComparison.OrdinalIgnoreCase)
-                || string.Equals(customer.Name?.Trim(), "Khách hàng lẻ", StringComparison.OrdinalIgnoreCase);
-
-            if (!isWalkInCust && customer != null)
-            {
-                decimal earningRate = 10000m;
-                int earningPoints = 1;
-                bool isLoyaltyEnabled = true;
-                if (_promotionRepository != null)
-                {
-                    var loyaltySetting = await _promotionRepository.GetLoyaltySettingAsync(customer.TenantId, cancellationToken);
-                    if (loyaltySetting != null)
-                    {
-                        isLoyaltyEnabled = loyaltySetting.IsEnabled;
-                        if (isLoyaltyEnabled)
-                        {
-                            earningRate = loyaltySetting.EarningRateAmount > 0 ? loyaltySetting.EarningRateAmount : 10000m;
-                            earningPoints = loyaltySetting.EarningPoints > 0 ? loyaltySetting.EarningPoints : 1;
-                        }
-                    }
-                }
-                if (isLoyaltyEnabled)
-                {
-                    int pointsEarned = (int)(order.FinalAmount / earningRate) * earningPoints;
-                    customer.RewardPoints += pointsEarned;
-                    customer.TotalSpending += order.FinalAmount;
-                    customer.UpdatedAt = DateTime.UtcNow;
-                }
-            }
-        }
-
-        await _unitOfWork.SaveChangesAsync(cancellationToken);
-
-        decimal changeAmount = Math.Max(0, request.AmountPaid - remainingAmount);
-        return MapToOrderResponse(order, request.AmountPaid, changeAmount);
-    }
-
-    public async Task<OrderResponse> CancelOrderAsync(Guid orderId, CancelOrderRequest request, CancellationToken cancellationToken = default)
-    {
-        var order = await _orderRepository.GetOrderWithDetailsAsync(orderId, cancellationToken);
+        var order = await _orderRepository.GetOrderWithDetailsForUpdateAsync(orderId, cancellationToken)
+            ?? await _orderRepository.GetOrderWithDetailsAsync(orderId, cancellationToken);
         if (order == null)
         {
             throw new InvalidOperationException($"Không tìm thấy đơn hàng với ID '{orderId}'.");
@@ -1717,17 +1887,16 @@ public class OrderService : IOrderService
             }
         }
 
-        // Nếu là đơn bán nợ thì hoàn nợ cho khách, hoặc hoàn điểm đã quy đổi nếu hủy đơn
+        // Nếu là đơn bán nợ / thanh toán kết hợp có ghi nợ thì hoàn đúng phần nợ, đồng thời hoàn điểm đã quy đổi nếu hủy đơn
         if (order.CustomerId.HasValue)
         {
             var customer = await _orderRepository.GetCustomerByIdAsync(order.CustomerId.Value, cancellationToken);
             if (customer != null)
             {
-                if ((string.Equals(order.PaymentMethod, "DEBT", StringComparison.OrdinalIgnoreCase) ||
-                     string.Equals(order.PaymentMethod, "CREDIT", StringComparison.OrdinalIgnoreCase)) &&
-                    order.Status != "PendingPayment")
+                decimal orderDebtAmount = OrderPaymentSplitHelper.GetDebtAmount(order);
+                if (orderDebtAmount > 0m && !string.Equals(order.Status, "PendingPayment", StringComparison.OrdinalIgnoreCase))
                 {
-                    customer.TotalDebt = Math.Max(0, customer.TotalDebt - order.FinalAmount);
+                    customer.TotalDebt = Math.Max(0m, customer.TotalDebt - orderDebtAmount);
                 }
                 if (order.PointsRedeemed > 0)
                 {
@@ -1766,21 +1935,6 @@ public class OrderService : IOrderService
                 order.Id,
                 order.OrderCode,
                 $"Hoàn tiền cọc hủy đơn đặt trước '{order.OrderCode}' (Chủ cửa hàng)",
-                cancellationToken
-            );
-        }
-        // Hoàn tiền mặt từ Két sắt chi nhánh nếu đơn trước đó Chủ cửa hàng đã thu tiền mặt trực tiếp
-        else if (!wasPendingPayment && !isPendingPreOrder && order.PaymentMethod == "CASH" && order.FinalAmount > 0 && order.ShiftId == null && IsOwnerCaller() && _cashbookService != null)
-        {
-            var safe = await _cashbookService.GetOrCreateSafeAsync(order.BranchId, cancellationToken);
-            await _cashbookService.DisburseCashAsync(
-                safe.Id,
-                FinanceAccountType.Safe,
-                order.FinalAmount,
-                "ORDER_CANCEL",
-                order.Id,
-                order.OrderCode,
-                $"Hoàn tiền mặt hủy hóa đơn '{order.OrderCode}' (Chủ cửa hàng)",
                 cancellationToken
             );
         }
@@ -2007,10 +2161,10 @@ public class OrderService : IOrderService
                 var requiredQty = group.Sum(x => x.Quantity * (x.ConversionRate > 0m ? x.ConversionRate : (prod.Units?.FirstOrDefault(u => u.Id == x.UnitId)?.ConversionRate ?? 1.00m)));
 
                 var branchStocks = await _orderRepository.GetBranchStocksForProductFefoAsync(originalOrder.BranchId, pId, cancellationToken);
-                var totalSellable = SumRawSellable(branchStocks);
-                if (totalSellable < requiredQty)
+                var totalOnHand = branchStocks.Sum(s => s.QuantityOnHand);
+                if (totalOnHand < requiredQty)
                 {
-                    throw new InvalidOperationException($"Sản phẩm '{prod.Name}' không đủ tồn kho tại chi nhánh để đổi (Hiện còn: {totalSellable:0.##}, Cần: {requiredQty:0.##}).");
+                    throw new InvalidOperationException($"Sản phẩm '{prod.Name}' không đủ tồn kho tại chi nhánh để đổi (Hiện còn: {totalOnHand:0.##}, Cần: {requiredQty:0.##}).");
                 }
 
                 fefoDeductions.Add((prod.Id, prod.Name, requiredQty, branchStocks));
@@ -2049,14 +2203,10 @@ public class OrderService : IOrderService
             throw new BusinessException("OPEN_SHIFT_REQUIRED", "Chi nhánh chưa có ca mở để thu hoặc hoàn tiền tại két quầy.");
 
         var exchangeBusinessDate = await ResolveBusinessDateAsync(originalOrder.BranchId, currentOpenShift, cancellationToken);
-        if (_shiftRepository != null && await _shiftRepository.IsBusinessDayClosedAsync(originalOrder.BranchId, exchangeBusinessDate, cancellationToken))
-        {
-            throw new BusinessException(
-                "BUSINESS_DAY_CLOSED",
-                $"Ngày nghiệp vụ {exchangeBusinessDate:dd/MM/yyyy} đã khóa sổ cuối ngày. Không thể thực hiện đổi/trả hàng.");
-        }
 
-        if (netAmount < 0 && cashFundSource == "SHIFT" &&
+        bool isBankSettlement = settlementMethodUpper is "BANK" or "VIETQR" or "TRANSFER";
+
+        if (netAmount < 0 && cashFundSource == "SHIFT" && !isBankSettlement &&
             settlementMethodUpper is not ("REDUCE_DEBT" or "DEBT") && !IsOwnerCaller() && _shiftRepository != null)
         {
             var paymentConfig = await _shiftRepository.GetPaymentConfigAsync(originalOrder.TenantId, cancellationToken);
@@ -2067,6 +2217,7 @@ public class OrderService : IOrderService
         }
 
         if (netAmount < 0 &&
+            !isBankSettlement &&
             settlementMethodUpper != "REDUCE_DEBT" &&
             settlementMethodUpper != "DEBT" &&
             currentOpenShift != null)
@@ -2078,7 +2229,7 @@ public class OrderService : IOrderService
             }
         }
 
-        // Hoàn lại kho BranchStock cho hàng trả Restock; hàng lỗi (Damaged) không cộng vào kho bán mà ghi phiếu kiểm kê hao hụt.
+        // Hoàn lại kho BranchStock cho hàng trả Restock / ghi nhận hàng lỗi Damaged qua Stocktake
         var damagedReturns = new Dictionary<Guid, (BranchStock Stock, decimal Quantity, decimal UnitCost)>();
         foreach (var (retItem, origDetail) in resolvedReturns)
         {
@@ -2112,9 +2263,11 @@ public class OrderService : IOrderService
             }
             else
             {
-                var unitCost = origDetail.Product?.CostPrice ?? (origDetail.ConversionRate > 0m ? origDetail.CostPriceAtSale / origDetail.ConversionRate : origDetail.CostPriceAtSale);
+                var unitCost = origDetail.Product?.CostPrice
+                    ?? (origDetail.ConversionRate > 0m ? origDetail.CostPriceAtSale / origDetail.ConversionRate : origDetail.CostPriceAtSale);
                 damagedReturns[stock.Id] = damagedReturns.TryGetValue(stock.Id, out var existing)
-                    ? (stock, existing.Quantity + baseQty, unitCost) : (stock, baseQty, unitCost);
+                    ? (stock, existing.Quantity + baseQty, unitCost)
+                    : (stock, baseQty, unitCost);
             }
 
             allocations[allocationIndex] = allocations[allocationIndex] with { ReturnedBase = allocations[allocationIndex].ReturnedBase + baseQty };
@@ -2131,7 +2284,7 @@ public class OrderService : IOrderService
                 var item = request.NewItems[itemIndex];
                 var (productId, pName, _, branchStocks) = fefoDeductions.First(x => x.ProductId == item.ProductId);
                 var rate = item.ConversionRate > 0m ? item.ConversionRate : (newProducts[productId].Units?.FirstOrDefault(u => u.Id == item.UnitId)?.ConversionRate ?? 1m);
-                exchangeAllocations[itemIndex] = DeductSellableFefo(branchStocks, item.Quantity * rate, pName, "đổi hàng", costPerBase: newProducts[productId].CostPrice ?? 0m);
+                exchangeAllocations[itemIndex] = DeductSellableFefo(branchStocks, item.Quantity * rate, pName, "đổi hàng");
             }
 
             int line = 1;
@@ -2157,7 +2310,7 @@ public class OrderService : IOrderService
                     UnitPrice = item.UnitPrice,
                     DiscountAmount = itemDiscount,
                     ActualPrice = actualPrice,
-                    CostPriceAtSale = CalculateAllocatedUnitCost(exchangeAllocations[itemIndex], prod.CostPrice, rate),
+                    CostPriceAtSale = (prod.CostPrice ?? 0m) * rate,
                     StockAllocationsJson = JsonSerializer.Serialize(exchangeAllocations[itemIndex]),
                     AppliedVatRate = vatRate,
                     VatAmount = vatAmount,
@@ -2215,8 +2368,25 @@ public class OrderService : IOrderService
             {
                 changeAmount = refundAmount;
 
-                // Tự động kiểm tra két và ghi nhận phiếu chi hoàn tiền (Chủ cửa hàng chi từ Két sắt chi nhánh, không đụng két ca thu ngân)
-                if (cashFundSource == "SAFE")
+                // Tự động hạch toán phiếu chi hoàn tiền đúng nguồn (Ngân hàng / Két sắt chi nhánh / Két ca thu ngân)
+                if (isBankSettlement)
+                {
+                    if (_cashbookService != null)
+                    {
+                        var bankAccount = await _cashbookService.GetOrCreateBankAccountAsync(originalOrder.BranchId, ct: cancellationToken);
+                        await _cashbookService.DisburseCashAsync(
+                            bankAccount.Id,
+                            FinanceAccountType.Bank,
+                            refundAmount,
+                            "RETURN_REFUND",
+                            originalOrder.Id,
+                            originalOrder.OrderCode,
+                            $"Hoàn tiền chuyển khoản đổi/trả đơn '{originalOrder.OrderCode}'",
+                            cancellationToken
+                        );
+                    }
+                }
+                else if (cashFundSource == "SAFE")
                 {
                     if (_cashbookService != null)
                     {
@@ -2330,22 +2500,32 @@ public class OrderService : IOrderService
 
             var stocktake = new Stocktake
             {
-                Id = Guid.NewGuid(), TenantId = originalOrder.TenantId,
+                Id = Guid.NewGuid(),
+                TenantId = originalOrder.TenantId,
                 BranchId = originalOrder.BranchId,
                 Code = await _stocktakeRepository.GenerateCodeAsync(originalOrder.TenantId, cancellationToken),
-                Scope = "LOT", ReasonType = "CUSTOMER_RETURN", Status = "DRAFT",
-                StartedAt = DateTime.UtcNow, CreatedByName = exchangeCashierName,
+                Scope = "LOT",
+                ReasonType = "CUSTOMER_RETURN",
+                Status = "DRAFT",
+                StartedAt = DateTime.UtcNow,
+                CreatedByName = exchangeCashierName,
                 Note = $"Hàng lỗi đổi/trả từ đơn {originalOrder.OrderCode}; phiếu {exchangeOrder.OrderCode}. Đã cách ly trong tồn kho.",
                 Lines = damagedReturns.Values.Select(x => new StocktakeDetail
                 {
-                    Id = Guid.NewGuid(), TenantId = originalOrder.TenantId,
-                    ProductId = x.Stock.ProductId, BranchStockId = x.Stock.Id,
-                    BatchCode = x.Stock.BatchCode, ManufactureDate = null,
-                    ExpiryDate = x.Stock.ExpiryDate, UnitCost = x.UnitCost,
+                    Id = Guid.NewGuid(),
+                    TenantId = originalOrder.TenantId,
+                    ProductId = x.Stock.ProductId,
+                    BranchStockId = x.Stock.Id,
+                    BatchCode = x.Stock.BatchCode,
+                    ManufactureDate = null,
+                    ExpiryDate = x.Stock.ExpiryDate,
+                    UnitCost = x.UnitCost,
                     SystemQty = x.Stock.QuantityOnHand,
                     GoodQty = x.Stock.QuantityOnHand,
-                    DamagedQty = x.Quantity, ActualQty = x.Stock.QuantityOnHand + x.Quantity,
-                    VarianceQty = 0m, SupplierId = null,
+                    DamagedQty = x.Quantity,
+                    ActualQty = x.Stock.QuantityOnHand + x.Quantity,
+                    VarianceQty = 0m,
+                    SupplierId = null,
                     Note = $"Hàng lỗi trả từ đơn {originalOrder.OrderCode}; không cộng lại kho bán ({x.Quantity:0.###})."
                 }).ToList()
             };
@@ -2355,27 +2535,48 @@ public class OrderService : IOrderService
             await _notificationOutbox.EnqueueDebtThresholdAsync(customer, exchangeOrder.Id, netAmount, cancellationToken);
         await _unitOfWork.SaveChangesAsync(cancellationToken);
 
-        // Thu thêm tiền chênh lệch đổi/trả vào Két sắt chi nhánh nếu Chủ cửa hàng thu tiền mặt trực tiếp
-        if (IsOwnerCaller() && !currentActiveShiftId.HasValue && netAmount > 0 && string.Equals(settlementMethodUpper, "CASH", StringComparison.OrdinalIgnoreCase) && _cashbookService != null)
+        // Thu thêm tiền chênh lệch đổi/trả vào Két sắt (tiền mặt chủ bán không ca) hoặc Ngân hàng (chuyển khoản)
+        if (netAmount > 0 && _cashbookService != null)
         {
-            var safe = await _cashbookService.GetOrCreateSafeAsync(originalOrder.BranchId, cancellationToken);
-            await _cashbookService.ReceiveCashAsync(
-                safe.Id,
-                FinanceAccountType.Safe,
-                netAmount,
-                "EXCHANGE_EXTRA",
-                exchangeOrder.Id,
-                exchangeOrder.OrderCode,
-                $"Thu thêm tiền mặt chênh lệch đổi/trả đơn '{exchangeOrder.OrderCode}' (Chủ cửa hàng)",
-                cancellationToken
-            );
-            exchangeOrder.Note = $"{exchangeOrder.Note} [ĐÃ VÀO KÉT SẮT]".Trim();
-            await _unitOfWork.SaveChangesAsync(cancellationToken);
+            if (isBankSettlement)
+            {
+                var bankAccount = await _cashbookService.GetOrCreateBankAccountAsync(originalOrder.BranchId, ct: cancellationToken);
+                await _cashbookService.ReceiveCashAsync(
+                    bankAccount.Id,
+                    FinanceAccountType.Bank,
+                    netAmount,
+                    "EXCHANGE_EXTRA",
+                    exchangeOrder.Id,
+                    exchangeOrder.OrderCode,
+                    $"Thu thêm chuyển khoản chênh lệch đổi/trả đơn '{exchangeOrder.OrderCode}'",
+                    cancellationToken
+                );
+                exchangeOrder.FinanceAccountId = bankAccount.Id;
+                exchangeOrder.Note = $"{exchangeOrder.Note} [ĐÃ VÀO NGÂN HÀNG]".Trim();
+                await _unitOfWork.SaveChangesAsync(cancellationToken);
+            }
+            else if (IsOwnerCaller() && !currentActiveShiftId.HasValue && string.Equals(settlementMethodUpper, "CASH", StringComparison.OrdinalIgnoreCase))
+            {
+                var safe = await _cashbookService.GetOrCreateSafeAsync(originalOrder.BranchId, cancellationToken);
+                await _cashbookService.ReceiveCashAsync(
+                    safe.Id,
+                    FinanceAccountType.Safe,
+                    netAmount,
+                    "EXCHANGE_EXTRA",
+                    exchangeOrder.Id,
+                    exchangeOrder.OrderCode,
+                    $"Thu thêm tiền mặt chênh lệch đổi/trả đơn '{exchangeOrder.OrderCode}' (Chủ cửa hàng)",
+                    cancellationToken
+                );
+                exchangeOrder.Note = $"{exchangeOrder.Note} [ĐÃ VÀO KÉT SẮT]".Trim();
+                await _unitOfWork.SaveChangesAsync(cancellationToken);
+            }
         }
 
         return MapToOrderResponse(exchangeOrder, cashTendered, changeAmount);
     }
 
+    /// <summary>Thống kê tổng hợp số lượng đơn và doanh thu Tiền mặt / Chuyển khoản (tính đúng cả đơn MIXED và trả trước).</summary>
     public async Task<OrderSummaryResponse> GetOrderSummaryAsync(Guid? branchId, DateTime? fromDate, DateTime? toDate, CancellationToken cancellationToken = default)
     {
         var orders = await _orderRepository.GetAllOrdersForSummaryAsync(branchId, fromDate, toDate, cancellationToken);
@@ -2390,13 +2591,18 @@ public class OrderService : IOrderService
         decimal preOrderDepositRevenue = orders.Where(o => o.Status == "PendingPickup").Sum(o => o.DepositAmount);
         decimal totalRevenue = completedRevenue + preOrderDepositRevenue;
 
-        decimal cashRevenue = orders
-            .Where(o => o.PaymentMethod == "CASH" && o.Status != "Cancelled" && o.Status != "PendingPayment")
-            .Sum(o => o.Status == "Completed" ? o.FinalAmount : o.DepositAmount);
+        decimal cashRevenue = 0m;
+        decimal transferRevenue = 0m;
+        foreach (var order in orders)
+        {
+            if (order.Status == "Cancelled" || order.Status == "PendingPayment")
+            {
+                continue;
+            }
 
-        decimal transferRevenue = orders
-            .Where(o => (o.PaymentMethod == "VIETQR" || o.PaymentMethod == "TRANSFER" || o.PaymentMethod == "BANK") && o.Status != "Cancelled" && o.Status != "PendingPayment")
-            .Sum(o => o.Status == "Completed" ? o.FinalAmount : o.DepositAmount);
+            cashRevenue += OrderPaymentSplitHelper.GetCashAmount(order);
+            transferRevenue += OrderPaymentSplitHelper.GetBankAmount(order);
+        }
 
         return new OrderSummaryResponse(
             TotalOrders: totalOrders,
@@ -2409,9 +2615,24 @@ public class OrderService : IOrderService
         );
     }
 
-    public async Task<OrderResponse> ConfirmOrderPaymentAsync(Guid orderId, CancellationToken cancellationToken = default)
+    /// <summary>Xác nhận thanh toán thủ công cho đơn chờ VietQR trong transaction (hỗ trợ cả đơn MIXED và thu phần thiếu bằng tiền mặt).</summary>
+    public Task<OrderResponse> ConfirmOrderPaymentAsync(
+        Guid orderId,
+        ConfirmOrderPaymentRequest? request = null,
+        CancellationToken cancellationToken = default)
     {
-        var order = await _orderRepository.GetOrderWithDetailsAsync(orderId, cancellationToken);
+        return RunInTransactionIfSupportedAsync(
+            ct => ExecuteConfirmOrderPaymentCoreAsync(orderId, request, ct),
+            cancellationToken);
+    }
+
+    private async Task<OrderResponse> ExecuteConfirmOrderPaymentCoreAsync(
+        Guid orderId,
+        ConfirmOrderPaymentRequest? request,
+        CancellationToken cancellationToken)
+    {
+        var order = await _orderRepository.GetOrderWithDetailsForUpdateAsync(orderId, cancellationToken)
+            ?? await _orderRepository.GetOrderWithDetailsAsync(orderId, cancellationToken);
         if (order == null)
         {
             throw new InvalidOperationException($"Không tìm thấy đơn hàng với ID '{orderId}'.");
@@ -2422,31 +2643,107 @@ public class OrderService : IOrderService
             throw new InvalidOperationException($"Đơn hàng '{order.OrderCode}' đã bị hủy, không thể xác nhận thanh toán.");
         }
 
-        if (order.Status == "Completed" && order.PaymentStatus == "PAID")
+        if (order.Status == "Completed" && (order.PaymentStatus == "PAID" || order.PaymentStatus == "PARTIALLY_PAID"))
         {
-            return MapToOrderResponse(order, order.FinalAmount, 0m);
+            return MapToOrderResponse(order, order.DepositAmount, 0m);
         }
 
-        bool wasPendingPayment = string.Equals(order.Status, "PendingPayment", StringComparison.OrdinalIgnoreCase);
-        decimal previousDeposit = order.DepositAmount;
-        decimal remainingToCredit = Math.Max(0m, order.FinalAmount - previousDeposit);
-        bool isBankMethod = string.Equals(order.PaymentMethod, "VIETQR", StringComparison.OrdinalIgnoreCase)
-            || string.Equals(order.PaymentMethod, "BANK", StringComparison.OrdinalIgnoreCase)
-            || string.Equals(order.PaymentMethod, "TRANSFER", StringComparison.OrdinalIgnoreCase);
-        bool shouldCreditBankCashbook = wasPendingPayment
-            && isBankMethod
-            && remainingToCredit > 0m
+        var wasPendingPayment = string.Equals(order.Status, "PendingPayment", StringComparison.OrdinalIgnoreCase);
+        var settleMethod = string.IsNullOrWhiteSpace(request?.RemainingSettlementMethod)
+            ? "BANK"
+            : request.RemainingSettlementMethod.Trim().ToUpperInvariant();
+        if (settleMethod != "BANK" && settleMethod != "CASH")
+        {
+            throw new BusinessException("INVALID_SETTLEMENT_METHOD", "Phương thức thu phần còn thiếu chỉ hỗ trợ BANK hoặc CASH.");
+        }
+
+        decimal existingCash = OrderPaymentSplitHelper.GetCashAmount(order);
+        decimal expectedBank = OrderPaymentSplitHelper.GetExpectedBankAmount(order);
+        decimal existingCredit = OrderPaymentSplitHelper.GetDebtAmount(order);
+        if (expectedBank <= 0m)
+        {
+            expectedBank = order.FinalAmount;
+        }
+
+        decimal alreadyPaidBank = Math.Min(expectedBank, Math.Max(0m, order.DepositAmount));
+        decimal remainingBankToSettle = Math.Max(0m, expectedBank - alreadyPaidBank);
+
+        decimal finalCashAmount = existingCash;
+        decimal finalBankAmount = expectedBank;
+        decimal bankAmountToPostNow = 0m;
+        decimal cashAmountToPostSafeNow = 0m;
+
+        if (settleMethod == "CASH" && remainingBankToSettle > 0m)
+        {
+            // Khách quét QR chuyển thiếu (hoặc đổi sang trả tiền mặt) -> thu phần còn thiếu bằng tiền mặt tại quầy
+            finalBankAmount = alreadyPaidBank;
+            finalCashAmount = existingCash + remainingBankToSettle;
+            bankAmountToPostNow = 0m;
+            cashAmountToPostSafeNow = finalCashAmount;
+
+            var updatedSplits = new List<OrderPaymentSplitEntry>();
+            if (finalCashAmount > 0m)
+            {
+                updatedSplits.Add(new OrderPaymentSplitEntry("CASH", finalCashAmount));
+            }
+            if (finalBankAmount > 0m)
+            {
+                updatedSplits.Add(new OrderPaymentSplitEntry("BANK", finalBankAmount));
+            }
+            if (existingCredit > 0m)
+            {
+                updatedSplits.Add(new OrderPaymentSplitEntry("CREDIT", existingCredit));
+            }
+
+            if (updatedSplits.Count > 1)
+            {
+                order.PaymentMethod = "MIXED";
+                order.PaymentSplitsJson = OrderPaymentSplitHelper.SerializeSplits(updatedSplits);
+            }
+            else
+            {
+                order.PaymentMethod = "CASH";
+                order.PaymentSplitsJson = null;
+            }
+
+            var cashSupplementTag = $"[QR thiếu -> Thu tiền mặt phần còn thiếu: {remainingBankToSettle:N0}đ]";
+            order.Note = string.IsNullOrWhiteSpace(order.Note) ? cashSupplementTag : $"{order.Note} {cashSupplementTag}";
+        }
+        else
+        {
+            // Xác nhận đã nhận đủ phần chuyển khoản qua ngân hàng
+            bankAmountToPostNow = remainingBankToSettle;
+            cashAmountToPostSafeNow = existingCash;
+        }
+
+        var alreadyPostedBank = order.Note != null && order.Note.Contains("[ĐÃ VÀO NGÂN HÀNG]");
+        var shouldCreditBankCashbook = wasPendingPayment
+            && bankAmountToPostNow > 0m
             && _cashbookService != null
-            && (order.Note == null || !order.Note.Contains("[ĐÃ VÀO NGÂN HÀNG]"));
+            && !alreadyPostedBank;
+
+        var alreadyPostedSafe = order.Note != null && order.Note.Contains("[ĐÃ VÀO KÉT SẮT]");
+        var shouldCreditSafeCashbook = wasPendingPayment
+            && !order.ShiftId.HasValue
+            && cashAmountToPostSafeNow > 0m
+            && _cashbookService != null
+            && !alreadyPostedSafe;
 
         order.Status = "Completed";
-        order.PaymentStatus = "PAID";
-        order.DepositAmount = order.FinalAmount;
+        order.PaymentStatus = existingCredit > 0m ? "PARTIALLY_PAID" : "PAID";
+        order.DepositAmount = finalCashAmount + finalBankAmount;
+
         if (shouldCreditBankCashbook)
         {
             order.Note = string.IsNullOrWhiteSpace(order.Note)
                 ? "[ĐÃ VÀO NGÂN HÀNG]"
                 : $"{order.Note} [ĐÃ VÀO NGÂN HÀNG]";
+        }
+        if (shouldCreditSafeCashbook)
+        {
+            order.Note = string.IsNullOrWhiteSpace(order.Note)
+                ? "[ĐÃ VÀO KÉT SẮT]"
+                : $"{order.Note} [ĐÃ VÀO KÉT SẮT]";
         }
         order.UpdatedAt = DateTime.UtcNow;
 
@@ -2455,29 +2752,57 @@ public class OrderService : IOrderService
             var customer = await _orderRepository.GetCustomerByIdAsync(order.CustomerId.Value, cancellationToken);
             if (customer != null)
             {
-                bool isLoyaltyEnabled = true;
-                decimal earningRate = 10000m;
-                int earningPoints = 1;
-                if (_promotionRepository != null)
+                bool isWalkInCustomer =
+                    string.Equals(customer.CustomerCode, "KHACHLE", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(customer.Name?.Trim(), "Khách lẻ", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(customer.Name?.Trim(), "Khách hàng lẻ", StringComparison.OrdinalIgnoreCase);
+
+                // Nếu đơn thanh toán kết hợp có phần ghi nợ -> cộng đúng phần nợ vào công nợ khách hàng
+                if (!isWalkInCustomer && existingCredit > 0m)
                 {
-                    var loyaltySetting = await _promotionRepository.GetLoyaltySettingAsync(order.TenantId, cancellationToken);
-                    if (loyaltySetting != null)
+                    customer.TotalDebt += existingCredit;
+                    customer.LastDebtIncurredAtUtc = DateTime.UtcNow;
+                }
+
+                if (!isWalkInCustomer)
+                {
+                    var isLoyaltyEnabled = true;
+                    var earningRate = 10000m;
+                    var earningPoints = 1;
+
+                    if (_promotionRepository != null)
                     {
-                        isLoyaltyEnabled = loyaltySetting.IsEnabled;
-                        if (isLoyaltyEnabled)
+                        var loyaltySetting = await _promotionRepository.GetLoyaltySettingAsync(order.TenantId, cancellationToken);
+                        if (loyaltySetting != null)
                         {
-                            earningRate = loyaltySetting.EarningRateAmount > 0 ? loyaltySetting.EarningRateAmount : 10000m;
-                            earningPoints = loyaltySetting.EarningPoints > 0 ? loyaltySetting.EarningPoints : 1;
+                            isLoyaltyEnabled = loyaltySetting.IsEnabled;
+                            if (isLoyaltyEnabled)
+                            {
+                                if (loyaltySetting.EarningRateAmount > 0m)
+                                {
+                                    earningRate = loyaltySetting.EarningRateAmount;
+                                }
+                                if (loyaltySetting.EarningPoints > 0)
+                                {
+                                    earningPoints = loyaltySetting.EarningPoints;
+                                }
+                            }
                         }
                     }
-                }
-                if (isLoyaltyEnabled)
-                {
-                    int pointsEarned = (int)(order.FinalAmount / earningRate) * earningPoints;
-                    customer.RewardPoints += pointsEarned;
+
+                    if (isLoyaltyEnabled)
+                    {
+                        var pointsEarned = (int)(order.FinalAmount / earningRate) * earningPoints;
+                        customer.RewardPoints += pointsEarned;
+                    }
                 }
                 customer.TotalSpending += order.FinalAmount;
                 customer.UpdatedAt = DateTime.UtcNow;
+
+                if (!isWalkInCustomer && existingCredit > 0m && _notificationOutbox != null)
+                {
+                    await _notificationOutbox.EnqueueDebtThresholdAsync(customer, order.Id, existingCredit, cancellationToken);
+                }
             }
         }
 
@@ -2485,12 +2810,21 @@ public class OrderService : IOrderService
 
         if (shouldCreditBankCashbook && _cashbookService != null)
         {
-            Guid bankAccountId = order.FinanceAccountId
-                ?? (await _cashbookService.GetOrCreateBankAccountAsync(order.BranchId, ct: cancellationToken)).Id;
+            Guid bankAccountId;
+            if (order.FinanceAccountId.HasValue)
+            {
+                bankAccountId = order.FinanceAccountId.Value;
+            }
+            else
+            {
+                var bankAccount = await _cashbookService.GetOrCreateBankAccountAsync(order.BranchId, ct: cancellationToken);
+                bankAccountId = bankAccount.Id;
+            }
+
             await _cashbookService.ReceiveCashAsync(
                 bankAccountId,
                 FinanceAccountType.Bank,
-                remainingToCredit,
+                bankAmountToPostNow,
                 "POS_SALE",
                 order.Id,
                 order.OrderCode,
@@ -2499,160 +2833,153 @@ public class OrderService : IOrderService
             );
         }
 
-        return MapToOrderResponse(order, order.FinalAmount, 0m);
-    }
-
-    public async Task<OwnerUnsettledSummaryResponse> GetOwnerUnsettledSummaryAsync(Guid? branchId = null, CancellationToken cancellationToken = default)
-    {
-        var orders = await _orderRepository.GetAllOrdersForSummaryAsync(branchId, null, null, cancellationToken);
-        var unsettled = orders
-            .Where(o => o.ShiftId == null
-                && o.Status == "Completed"
-                && o.PaymentMethod != "DEBT"
-                && o.PaymentMethod != "CREDIT"
-                && (o.Note == null || !o.Note.Contains("[CHỐT CUỐI NGÀY:")))
-            .OrderByDescending(o => o.OrderDate)
-            .ToList();
-
-        var cashOrders = unsettled.Where(o => o.PaymentMethod == "CASH").ToList();
-        var bankOrders = unsettled.Where(o => o.PaymentMethod == "VIETQR" || o.PaymentMethod == "BANK" || o.PaymentMethod == "TRANSFER").ToList();
-
-        decimal cashRevenue = cashOrders.Sum(o => o.FinalAmount);
-        decimal bankRevenue = bankOrders.Sum(o => o.FinalAmount);
-
-        return new OwnerUnsettledSummaryResponse(
-            UnsettledOrdersCount: unsettled.Count,
-            CashRevenue: cashRevenue,
-            BankRevenue: bankRevenue,
-            TotalRevenue: cashRevenue + bankRevenue,
-            EarliestOrderTimeUtc: unsettled.Count > 0 ? unsettled.Min(o => o.OrderDate) : null,
-            LatestOrderTimeUtc: unsettled.Count > 0 ? unsettled.Max(o => o.OrderDate) : null
-        );
-    }
-
-    public async Task<OwnerDailySettlementResponse> SettleOwnerDailyOrdersAsync(SettleOwnerDailyRequest request, CancellationToken cancellationToken = default)
-    {
-        if (!IsOwnerCaller())
+        if (shouldCreditSafeCashbook && _cashbookService != null)
         {
-            throw new UnauthorizedAccessException("Chỉ Chủ cửa hàng (STORE_OWNER) mới có quyền thực hiện chốt doanh thu bán lẻ cuối ngày.");
+            var safe = await _cashbookService.GetOrCreateSafeAsync(order.BranchId, cancellationToken);
+            await _cashbookService.ReceiveCashAsync(
+                safe.Id,
+                FinanceAccountType.Safe,
+                cashAmountToPostSafeNow,
+                "POS_SALE",
+                order.Id,
+                order.OrderCode,
+                $"Thu tiền mặt đơn '{order.OrderCode}' (Chủ cửa hàng)",
+                cancellationToken
+            );
         }
 
-        var orders = await _orderRepository.GetAllOrdersForSummaryAsync(request.BranchId, null, null, cancellationToken);
-        var unsettled = orders
-            .Where(o => o.ShiftId == null
-                && o.Status == "Completed"
-                && o.PaymentMethod != "DEBT"
-                && o.PaymentMethod != "CREDIT"
-                && (o.Note == null || !o.Note.Contains("[CHỐT CUỐI NGÀY:")))
-            .ToList();
+        return MapToOrderResponse(order, order.DepositAmount, 0m);
+    }
 
-        if (unsettled.Count == 0)
+    /// <summary>
+    /// Ghi nhận thu ngân lấy tiền mặt từ két thối lại phần khách chuyển khoản dư (VietQR) và ghi chú vào hóa đơn.
+    /// </summary>
+    public Task<OrderResponse> RefundOverpaymentAsync(
+        Guid orderId,
+        RefundOverpaymentRequest? request = null,
+        CancellationToken cancellationToken = default)
+    {
+        return RunInTransactionIfSupportedAsync(
+            ct => ExecuteRefundOverpaymentCoreAsync(orderId, request, ct),
+            cancellationToken);
+    }
+
+    private async Task<OrderResponse> ExecuteRefundOverpaymentCoreAsync(
+        Guid orderId,
+        RefundOverpaymentRequest? request,
+        CancellationToken cancellationToken)
+    {
+        var order = await _orderRepository.GetOrderWithDetailsForUpdateAsync(orderId, cancellationToken)
+            ?? await _orderRepository.GetOrderWithDetailsAsync(orderId, cancellationToken);
+        if (order == null)
         {
-            throw new InvalidOperationException("Hiện không có đơn hàng bán lẻ trực tiếp nào của Chủ cửa hàng chờ kết toán cuối ngày.");
+            throw new NotFoundException($"Không tìm thấy đơn hàng với ID '{orderId}'.");
         }
 
-        string settlementCode = $"EOD-{DateTime.UtcNow:yyyyMMdd-HHmmss}";
-        string noteSuffix = !string.IsNullOrWhiteSpace(request.Note) ? $" - Ghi chú: {request.Note.Trim()}" : "";
-
-        decimal totalCashSettled = 0m;
-        decimal totalBankSettled = 0m;
-
-        foreach (var branchGroup in unsettled.GroupBy(o => o.BranchId))
+        if (order.OverpaidAmount <= 0m)
         {
-            var bId = branchGroup.Key;
-            var branchCashOrders = branchGroup.Where(o => o.PaymentMethod == "CASH").ToList();
-            var branchBankOrders = branchGroup.Where(o => o.PaymentMethod == "VIETQR" || o.PaymentMethod == "BANK" || o.PaymentMethod == "TRANSFER").ToList();
+            throw new BusinessException("NO_OVERPAYMENT", $"Đơn hàng '{order.OrderCode}' không có khoản chuyển khoản dư cần thối lại.");
+        }
 
-            decimal branchCash = branchCashOrders.Sum(o => o.FinalAmount);
-            decimal branchBank = branchBankOrders.Sum(o => o.FinalAmount);
+        if (order.OverpaidRefunded)
+        {
+            return MapToOrderResponse(order, order.DepositAmount, 0m);
+        }
 
-            if (_cashbookService != null)
+        var refundAmount = order.OverpaidAmount;
+        var extraNote = string.IsNullOrWhiteSpace(request?.Note) ? string.Empty : $" ({request.Note.Trim()})";
+        var refundTag = $"[ĐÃ THỐI TIỀN MẶT CHUYỂN THỪA: {refundAmount:N0}đ{extraNote}]";
+
+        // Hạch toán chi tiền mặt thối lại:
+        // - Đơn bán trong ca (ShiftId != null): ưu tiên trừ két quầy (cả Chủ và NV khi ca đang Open & đủ tiền).
+        // - Đơn Chủ tự bán không ca (ShiftId == null) hoặc ca đã đóng / két quầy hết tiền (với Chủ): trừ Két sắt chi nhánh.
+        bool refundedFromShift = false;
+        if (order.ShiftId.HasValue && _shiftRepository != null)
+        {
+            var shift = await _shiftRepository.GetByIdAsync(order.ShiftId.Value, cancellationToken);
+            if (shift != null && shift.Status == ShiftState.Open)
             {
-                // Chỉ nộp vào két những đơn tiền mặt CHƯA từng được cộng vào két sắt realtime
-                var uncreditedCashOrders = branchCashOrders.Where(o => o.Note == null || !o.Note.Contains("[ĐÃ VÀO KÉT SẮT]")).ToList();
-                decimal uncreditedCash = uncreditedCashOrders.Sum(o => o.FinalAmount);
-
-                if (uncreditedCash > 0m)
+                if (!IsOwnerCaller())
                 {
-                    var safe = await _cashbookService.GetOrCreateSafeAsync(bId, cancellationToken);
-                    await _cashbookService.ReceiveCashAsync(
-                        safe.Id,
-                        FinanceAccountType.Safe,
-                        uncreditedCash,
-                        "POS_SALE",
-                        null,
-                        settlementCode,
-                        $"Chốt doanh thu bán lẻ cuối ngày của Chủ cửa hàng ({uncreditedCashOrders.Count} đơn tiền mặt){noteSuffix}",
-                        cancellationToken
-                    );
-                }
-
-                if (branchBank > 0m)
-                {
-                    // Chỉ nộp vào Ngân hàng những đơn CK/VietQR CHƯA từng được cộng vào sổ quỹ Bank (qua SePay webhook hoặc xác nhận thủ công)
-                    var existingBankEntries = await _cashbookService.GetEntriesAsync(
-                        accountId: null,
-                        branchId: bId,
-                        fromDate: null,
-                        toDate: null,
-                        page: 1,
-                        pageSize: 500,
-                        entryType: CashbookEntryType.Receipt,
-                        sourceType: "POS_SALE",
-                        keyword: null,
-                        ct: cancellationToken);
-                    var postedBankOrderCodes = new HashSet<string>(
-                        (existingBankEntries ?? [])
-                            .Where(e => string.Equals(e.AccountType, "Bank", StringComparison.OrdinalIgnoreCase)
-                                && !string.IsNullOrWhiteSpace(e.ReferenceCode))
-                            .Select(e => e.ReferenceCode.Trim()),
-                        StringComparer.OrdinalIgnoreCase);
-
-                    var uncreditedBankOrders = branchBankOrders
-                        .Where(o => (o.Note == null || !o.Note.Contains("[ĐÃ VÀO NGÂN HÀNG]"))
-                            && !postedBankOrderCodes.Contains(o.OrderCode ?? string.Empty))
-                        .ToList();
-                    decimal uncreditedBank = uncreditedBankOrders.Sum(o => o.FinalAmount);
-
-                    if (uncreditedBank > 0m)
+                    var paymentConfig = await _shiftRepository.GetPaymentConfigAsync(order.TenantId, cancellationToken);
+                    decimal approvalThreshold = paymentConfig?.CashOutApprovalThreshold ?? 200000m;
+                    if (refundAmount > approvalThreshold)
                     {
-                        var bank = await _cashbookService.GetOrCreateBankAccountAsync(bId, ct: cancellationToken);
-                        await _cashbookService.ReceiveCashAsync(
-                            bank.Id,
-                            FinanceAccountType.Bank,
-                            uncreditedBank,
-                            "POS_SALE",
-                            null,
-                            $"{settlementCode}-BANK",
-                            $"Chốt doanh thu CK/VietQR cuối ngày của Chủ cửa hàng ({uncreditedBankOrders.Count} đơn CK){noteSuffix}",
-                            cancellationToken
-                        );
+                        throw new BusinessException(
+                            "OVERPAYMENT_APPROVAL_REQUIRED",
+                            $"Khoản thối tiền chuyển thừa {refundAmount:N0} đ vượt hạn mức duyệt két ({approvalThreshold:N0} đ) do Chủ cửa hàng cấu hình. Vui lòng nhờ Chủ cửa hàng trực tiếp xử lý.");
                     }
                 }
+
+                var (cashSales, _, _) = await _shiftRepository.GetShiftSalesMetricsAsync(shift.Id, cancellationToken);
+                decimal availableCash = shift.OpeningFloat + cashSales + shift.TotalCashIn - shift.TotalCashOut;
+                if (availableCash == 0m && shift.ExpectedCash > 0m && shift.OpeningFloat == 0m && cashSales == 0m && shift.TotalCashIn == 0m && shift.TotalCashOut == 0m)
+                {
+                    availableCash = shift.ExpectedCash;
+                }
+
+                if (availableCash < refundAmount)
+                {
+                    if (!IsOwnerCaller())
+                    {
+                        throw new BusinessException(
+                            "INSUFFICIENT_SHIFT_CASH",
+                            $"Số dư tiền mặt trong két quầy không đủ để thối thừa (Hiện có: {availableCash:N0} đ, Cần thối: {refundAmount:N0} đ). Vui lòng chọn Chưa thối ngay, nạp thêm tiền vào két hoặc nhờ Chủ cửa hàng xử lý.");
+                    }
+                    // Chủ cửa hàng bán trong ca nhưng két quầy thiếu tiền lẻ -> tự động chi từ Két sắt chi nhánh
+                }
+                else
+                {
+                    var movement = new ShiftCashMovement
+                    {
+                        Id = Guid.NewGuid(),
+                        TenantId = order.TenantId,
+                        ShiftId = shift.Id,
+                        MovementType = CashMovementType.OUT,
+                        Category = CashMovementCategory.RETURN_REFUND,
+                        Amount = refundAmount,
+                        Reason = $"Thối tiền mặt phần khách chuyển thừa VietQR đơn '{order.OrderCode}'{extraNote}",
+                        CreatedByName = order.CashierName ?? "Thu ngân POS",
+                        CreatedBy = _tenantContext != null && _tenantContext.CurrentUserId != Guid.Empty ? _tenantContext.CurrentUserId : null,
+                        OccurredAtUtc = DateTime.UtcNow,
+                        Status = CashMovementStatus.Recorded,
+                        CreatedAt = DateTime.UtcNow,
+                        UpdatedAt = DateTime.UtcNow
+                    };
+                    await _shiftRepository.AddCashMovementAsync(movement, cancellationToken);
+                    shift.TotalCashOut += refundAmount;
+                    shift.ExpectedCash = availableCash - refundAmount;
+                    shift.UpdatedAt = DateTime.UtcNow;
+                    refundedFromShift = true;
+                }
             }
-
-            totalCashSettled += branchCash;
-            totalBankSettled += branchBank;
+            else if (shift != null && !IsOwnerCaller())
+            {
+                throw new BusinessException("SHIFT_CLOSED", "Ca thu ngân của đơn hàng đã đóng. Vui lòng nhờ Chủ cửa hàng thối lại từ Két sắt chi nhánh.");
+            }
         }
 
-        foreach (var ord in unsettled)
+        if (!refundedFromShift && _cashbookService != null)
         {
-            ord.Note = string.IsNullOrWhiteSpace(ord.Note)
-                ? $"[CHỐT CUỐI NGÀY: {settlementCode}]"
-                : $"{ord.Note} | [CHỐT CUỐI NGÀY: {settlementCode}]";
-            ord.UpdatedAt = DateTime.UtcNow;
+            var safe = await _cashbookService.GetOrCreateSafeAsync(order.BranchId, cancellationToken);
+            await _cashbookService.DisburseCashAsync(
+                safe.Id,
+                FinanceAccountType.Safe,
+                refundAmount,
+                "OVERPAYMENT_REFUND",
+                order.Id,
+                order.OrderCode,
+                $"Thối tiền mặt phần khách chuyển thừa VietQR đơn '{order.OrderCode}'{extraNote}",
+                cancellationToken
+            );
         }
+
+        order.OverpaidRefunded = true;
+        order.Note = string.IsNullOrWhiteSpace(order.Note) ? refundTag : $"{order.Note} {refundTag}";
+        order.UpdatedAt = DateTime.UtcNow;
 
         await _unitOfWork.SaveChangesAsync(cancellationToken);
-
-        return new OwnerDailySettlementResponse(
-            SettledOrdersCount: unsettled.Count,
-            CashSettledAmount: totalCashSettled,
-            BankSettledAmount: totalBankSettled,
-            TotalSettledAmount: totalCashSettled + totalBankSettled,
-            SettlementCode: settlementCode,
-            SettledAtUtc: DateTime.UtcNow
-        );
+        return MapToOrderResponse(order, order.DepositAmount, 0m);
     }
 
     private async Task<DateOnly> ResolveBusinessDateAsync(
@@ -2672,6 +2999,7 @@ public class OrderService : IOrderService
         return BusinessDateResolver.Resolve(DateTime.UtcNow, startTime);
     }
 
+    /// <summary>Ánh xạ entity Order cùng danh sách dòng hàng và phân bổ thanh toán sang OrderResponse trả về FE.</summary>
     private static OrderResponse MapToOrderResponse(
         Order order,
         decimal cashTendered,
@@ -2699,6 +3027,14 @@ public class OrderService : IOrderService
             StockAllocations: ReadAllocations(d),
             ConversionRate: d.ConversionRate > 0m ? d.ConversionRate : 1m
         )).ToList();
+
+        var parsedSplits = OrderPaymentSplitHelper.ParseSplits(order.PaymentSplitsJson);
+        List<OrderPaymentSplitDto>? splitDtos = null;
+        if (parsedSplits.Count > 0)
+        {
+            splitDtos = parsedSplits.Select(s => new OrderPaymentSplitDto(s.Method, s.Amount)).ToList();
+        }
+        decimal debtAmount = OrderPaymentSplitHelper.GetDebtAmount(order);
 
         return new OrderResponse(
             Id: order.Id,
@@ -2737,10 +3073,15 @@ public class OrderService : IOrderService
                 ? (order.ExpectedPickupDate.Value.Kind == DateTimeKind.Local
                     ? order.ExpectedPickupDate.Value.ToUniversalTime()
                     : DateTime.SpecifyKind(order.ExpectedPickupDate.Value, DateTimeKind.Utc))
-                : null
+                : null,
+            PaymentSplits: splitDtos,
+            DebtAmount: debtAmount,
+            OverpaidAmount: order.OverpaidAmount,
+            OverpaidRefunded: order.OverpaidRefunded
         );
     }
 
+    /// <summary>Kiểm tra người gọi API hiện tại có phải Chủ cửa hàng (STORE_OWNER) hay không.</summary>
     private bool IsOwnerCaller()
     {
         var role = _tenantContext?.CurrentRole;
@@ -2757,36 +3098,11 @@ public class OrderService : IOrderService
             ? new List<OrderStockAllocationDto>()
             : JsonSerializer.Deserialize<List<OrderStockAllocationDto>>(detail.StockAllocationsJson, _allocationJsonOptions) ?? new List<OrderStockAllocationDto>();
 
-    private static decimal CalculateAllocatedUnitCost(
-        IReadOnlyList<OrderStockAllocationDto>? allocations,
-        decimal? fallbackBaseCost,
-        decimal conversionRate,
-        IReadOnlyDictionary<Guid, decimal>? stockCostLookup = null)
-    {
-        decimal fallback = fallbackBaseCost ?? 0m;
-        if (allocations == null || allocations.Count == 0)
-            return fallback * conversionRate;
-
-        decimal allocatedBase = allocations.Sum(a => a.QuantityBase);
-        if (allocatedBase <= 0m)
-            return fallback * conversionRate;
-
-        decimal weightedBaseCost = allocations.Sum(a =>
-        {
-            decimal batchCost = stockCostLookup != null
-                && stockCostLookup.TryGetValue(a.BranchStockId, out var latestCost)
-                && latestCost > 0m
-                ? latestCost
-                : (a.CostPerBase > 0m ? a.CostPerBase : fallback);
-            return a.QuantityBase * batchCost;
-        }) / allocatedBase;
-
-        return weightedBaseCost * conversionRate;
-    }
-
+    /// <summary>Tính tổng số lượng tồn kho khả dụng để bán trên danh sách lô BranchStocks.</summary>
     private static decimal SumRawSellable(IReadOnlyList<BranchStock> stocks)
-        => stocks.Sum(stock => BranchStockAvailability.GetSellableAvailable(stock, packagedWeight: 0m));
+        => stocks.Sum(stock => BranchStockAvailability.GetSellableAvailable(stock));
 
+    /// <summary>Trừ tồn kho theo thứ tự lô FEFO; chặn bán âm nếu tổng tồn khả dụng không đủ.</summary>
     private static List<OrderStockAllocationDto> DeductSellableFefo(
         IReadOnlyList<BranchStock> stocks,
         decimal requiredBaseQty,
@@ -2799,20 +3115,17 @@ public class OrderService : IOrderService
         if (requiredBaseQty <= 0) return allocations;
 
         var totalAvailable = SumRawSellable(stocks);
-        if (totalAvailable < requiredBaseQty)
+        if (totalAvailable < requiredBaseQty && throwIfInsufficient)
         {
-            if (throwIfInsufficient)
-            {
-                throw new InvalidOperationException(
-                    $"Sản phẩm '{productName}' không đủ tồn kho tại chi nhánh (khả dụng để {actionLabel}: {totalAvailable:0.##}, cần: {requiredBaseQty:0.##}).");
-            }
+            throw new InvalidOperationException(
+                $"Sản phẩm '{productName}' không đủ tồn kho tại chi nhánh (khả dụng để {actionLabel}: {totalAvailable:0.##}, cần: {requiredBaseQty:0.##}).");
         }
 
         var remainingToDeduct = Math.Min(requiredBaseQty, totalAvailable);
         foreach (var stock in stocks)
         {
             if (remainingToDeduct <= 0) break;
-            var sellable = BranchStockAvailability.GetSellableAvailable(stock, packagedWeight: 0m);
+            var sellable = BranchStockAvailability.GetSellableAvailable(stock);
             if (sellable <= 0) continue;
 
             var deduct = Math.Min(sellable, remainingToDeduct);

@@ -52,8 +52,8 @@ public class DefaultInterfaceMethodsTests
         public Task<VoucherCode?> GetVoucherCodeAsync(string code, CancellationToken cancellationToken = default) => Task.FromResult<VoucherCode?>(null);
         public Task<(IReadOnlyList<VoucherCode> Codes, int TotalCount)> GetPagedVoucherCodesAsync(Guid promotionId, int pageIndex, int pageSize, string? status = null, CancellationToken cancellationToken = default) => Task.FromResult(((IReadOnlyList<VoucherCode>)new List<VoucherCode>(), 0));
         public Task<bool> RedeemVoucherCodeAtomicAsync(string code, Guid orderId, string orderCode, Guid? customerId, string? customerName, string? customerPhone, CancellationToken cancellationToken = default) => Task.FromResult(true);
-        public Task<LoyaltySetting?> GetLoyaltySettingAsync(string tenantId, CancellationToken cancellationToken = default) => Task.FromResult<LoyaltySetting?>(null);
-        public Task SaveLoyaltySettingAsync(LoyaltySetting setting, CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task<LoyaltyConfigDto?> GetLoyaltySettingAsync(string tenantId, CancellationToken cancellationToken = default) => Task.FromResult<LoyaltyConfigDto?>(null);
+        public Task SaveLoyaltySettingAsync(string tenantId, LoyaltyConfigDto config, CancellationToken cancellationToken = default) => Task.CompletedTask;
     }
 
     [Fact]

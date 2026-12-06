@@ -29,12 +29,12 @@ public static class DependencyInjection
         services.AddScoped<ITransferService, TransferService>();
         services.AddScoped<ITransferRequestService, TransferRequestService>();
         services.AddScoped<IOrderService, OrderService>();
+        services.AddScoped<Finance.Payments.IPosPaymentService, Finance.Payments.PosPaymentService>();
         services.AddScoped<PosShifts.IShiftService, PosShifts.ShiftService>();
         services.AddScoped<ICatalogService, CatalogService>();
         services.AddScoped<ICategoryService, CategoryService>();
         services.AddScoped<IProductUnitService, ProductUnitService>();
         services.AddScoped<ICashbookService, CashbookService>();
-        services.AddScoped<BusinessDays.IBusinessDayClosingService, BusinessDays.BusinessDayClosingService>();
         services.AddScoped<Expenses.IExpenseService, Expenses.ExpenseService>();
         services.AddScoped<Debt.ICustomerDebtService, Debt.CustomerDebtService>();
         services.AddScoped<Reports.IPnLReportService, Reports.PnLReportService>();

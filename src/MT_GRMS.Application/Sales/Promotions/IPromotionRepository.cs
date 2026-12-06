@@ -40,7 +40,10 @@ public interface IPromotionRepository : IRepository<Promotion>
         IEnumerable<Guid> productIds,
         CancellationToken cancellationToken = default) => Task.FromResult(new Dictionary<Guid, decimal>());
 
-    Task<LoyaltySetting?> GetLoyaltySettingAsync(string tenantId, CancellationToken cancellationToken = default);
-    Task SaveLoyaltySettingAsync(LoyaltySetting setting, CancellationToken cancellationToken = default);
+    /// <summary>Lấy cấu hình tích điểm thành viên được lưu trực tiếp trên bảng Tenants.</summary>
+    Task<LoyaltyConfigDto?> GetLoyaltySettingAsync(string tenantId, CancellationToken cancellationToken = default);
+
+    /// <summary>Cập nhật cấu hình tích điểm thành viên trực tiếp trên bảng Tenants.</summary>
+    Task SaveLoyaltySettingAsync(string tenantId, LoyaltyConfigDto config, CancellationToken cancellationToken = default);
 }
 

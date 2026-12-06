@@ -90,82 +90,6 @@ public class OrdersController : BaseApiController
     }
 
     /// <summary>
-    /// Tạo đơn đặt trước giữ kho cho khách hàng, nhận tiền đặt cọc
-    /// </summary>
-    [HttpPost("pre-orders")]
-    public async Task<IActionResult> CreatePreOrder([FromBody] PreOrderCreateRequest request, CancellationToken cancellationToken)
-    {
-        var scope = new TenantBranchScope(_tenantContext.CurrentTenantId, request.BranchId);
-        var authResult = await _authorizationService.AuthorizeAsync(User, scope, "TenantOwnerOrAssignedBranchStaff");
-        if (!authResult.Succeeded) return Forbid();
-
-        try
-        {
-            var response = await _orderService.CreatePreOrderAsync(request, cancellationToken);
-            return CreatedAtAction(nameof(GetOrderById), new { id = response.Id }, response);
-        }
-        catch (FluentValidation.ValidationException valEx)
-        {
-            return BadRequest(new { message = "Dữ liệu đơn đặt trước không hợp lệ.", errors = valEx.Errors });
-        }
-        catch (UnauthorizedAccessException authEx)
-        {
-            return StatusCode(403, new { message = authEx.Message });
-        }
-        catch (MT_GRMS.Domain.Exceptions.BusinessException bEx)
-        {
-            return UnprocessableEntity(new { code = bEx.ErrorCode, message = bEx.Message });
-        }
-        catch (InvalidOperationException opEx)
-        {
-            return BadRequest(new { message = opEx.Message });
-        }
-        catch (Exception ex)
-        {
-            return StatusCode(500, new { message = "Lỗi xử lý đơn đặt trước.", detail = ex.Message });
-        }
-    }
-
-    /// <summary>
-    /// Hoàn tất giao hàng đơn đặt trước khi khách đến quầy nhận hàng (thanh toán nốt số tiền còn lại)
-    /// </summary>
-    [HttpPut("{id:guid}/fulfill")]
-    public async Task<IActionResult> FulfillPreOrder([FromRoute] Guid id, [FromBody] PreOrderFulfillRequest request, CancellationToken cancellationToken)
-    {
-        var order = await _orderService.GetOrderByIdAsync(id, cancellationToken);
-        if (order == null)
-        {
-            return NotFound(new { message = $"Không tìm thấy đơn hàng với ID '{id}'." });
-        }
-
-        var scope = new TenantBranchScope(_tenantContext.CurrentTenantId, order.BranchId);
-        var authResult = await _authorizationService.AuthorizeAsync(User, scope, "TenantOwnerOrAssignedBranchStaff");
-        if (!authResult.Succeeded) return Forbid();
-
-        try
-        {
-            var response = await _orderService.FulfillPreOrderAsync(id, request, cancellationToken);
-            return Ok(response);
-        }
-        catch (UnauthorizedAccessException authEx)
-        {
-            return StatusCode(403, new { message = authEx.Message });
-        }
-        catch (MT_GRMS.Domain.Exceptions.BusinessException bEx)
-        {
-            return UnprocessableEntity(new { code = bEx.ErrorCode, message = bEx.Message });
-        }
-        catch (InvalidOperationException opEx)
-        {
-            return BadRequest(new { message = opEx.Message });
-        }
-        catch (Exception ex)
-        {
-            return StatusCode(500, new { message = "Lỗi hoàn tất đơn đặt trước.", detail = ex.Message });
-        }
-    }
-
-    /// <summary>
     /// Hủy đơn hàng hoặc đơn đặt trước, tự động hoàn trả tồn kho về BranchStocks
     /// </summary>
     [HttpPut("{id:guid}/cancel")]
@@ -355,7 +279,7 @@ public class OrdersController : BaseApiController
 
         try
         {
-            var response = await _orderService.ConfirmOrderPaymentAsync(id, cancellationToken);
+            var response = await _orderService.ConfirmOrderPaymentAsync(id, null, cancellationToken);
             return Ok(ApiResponse<OrderResponse>.Ok(response, "Đã xác nhận thanh toán đơn hàng thành công."));
         }
         catch (InvalidOperationException opEx)
@@ -368,51 +292,7 @@ public class OrdersController : BaseApiController
         }
     }
 
-    /// <summary>
-    /// Lấy thống kê các đơn hàng bán lẻ trực tiếp của Chủ cửa hàng (Shiftless) chưa kết toán vào Sổ quỹ cuối ngày
-    /// </summary>
-    [HttpGet("owner-unsettled-summary")]
-    public async Task<IActionResult> GetOwnerUnsettledSummary([FromQuery] Guid? branchId, CancellationToken cancellationToken)
-    {
-        try
-        {
-            var summary = await _orderService.GetOwnerUnsettledSummaryAsync(branchId, cancellationToken);
-            return Ok(ApiResponse<OwnerUnsettledSummaryResponse>.Ok(summary));
-        }
-        catch (Exception ex)
-        {
-            return StatusCode(500, new { message = "Lỗi lấy thống kê đơn chưa chốt cuối ngày.", detail = ex.Message });
-        }
-    }
 
-    /// <summary>
-    /// Chốt doanh thu bán lẻ cuối ngày cho Chủ cửa hàng (gộp toàn bộ đơn Shiftless trong ngày vào Két sắt & Ngân hàng)
-    /// </summary>
-    [HttpPost("owner-settle-daily")]
-    public async Task<IActionResult> SettleOwnerDailyOrders([FromBody] SettleOwnerDailyRequest request, CancellationToken cancellationToken)
-    {
-        try
-        {
-            var result = await _orderService.SettleOwnerDailyOrdersAsync(request, cancellationToken);
-            return Ok(ApiResponse<OwnerDailySettlementResponse>.Ok(result, "Đã chốt doanh thu bán lẻ cuối ngày vào Sổ quỹ thành công!"));
-        }
-        catch (UnauthorizedAccessException authEx)
-        {
-            return StatusCode(403, new { message = authEx.Message });
-        }
-        catch (MT_GRMS.Domain.Exceptions.BusinessException bEx)
-        {
-            return UnprocessableEntity(new { code = bEx.ErrorCode, message = bEx.Message });
-        }
-        catch (InvalidOperationException opEx)
-        {
-            return BadRequest(new { message = opEx.Message });
-        }
-        catch (Exception ex)
-        {
-            return StatusCode(500, new { message = "Lỗi khi chốt doanh thu cuối ngày.", detail = ex.Message });
-        }
-    }
 
     /// <summary>
     /// Lấy mảng byte ESC/POS nhị phân (khổ in 43mm) của hóa đơn để kiểm thử hoặc in client-side

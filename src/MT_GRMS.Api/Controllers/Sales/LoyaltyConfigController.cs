@@ -1,19 +1,20 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Application.Promotions;
 using MT_GRMS.Application.Promotions.Dtos;
-using Microsoft.EntityFrameworkCore;
-using MT_GRMS.Infrastructure.Persistence;
-using MT_GRMS.Domain.Entities.Sales;
 using MT_GRMS.Domain.Exceptions;
+using MT_GRMS.Infrastructure.Persistence;
 
 namespace MT_GRMS.Api.Controllers;
 
+/// <summary>
+/// API quản lý cấu hình tích điểm (lưu trên bảng Tenants), sổ lịch sử điểm theo hóa đơn và điều chỉnh điểm trực tiếp trên Customers.
+/// </summary>
 [Authorize]
 [ApiController]
 [Route("api/loyalty-config")]
-[Authorize]
 public class LoyaltyConfigController : BaseApiController
 {
     private readonly ILoyaltyService _loyaltyService;
@@ -27,6 +28,9 @@ public class LoyaltyConfigController : BaseApiController
         _tenantContext = tenantContext;
     }
 
+    /// <summary>
+    /// Xem lịch sử tích điểm và tiêu điểm thành viên được tổng hợp trực tiếp từ hóa đơn (Orders).
+    /// </summary>
     [HttpGet("ledger")]
     public async Task<IActionResult> GetLedger(CancellationToken cancellationToken)
     {
@@ -57,70 +61,78 @@ public class LoyaltyConfigController : BaseApiController
         var balances = orders.GroupBy(order => order.CustomerId!.Value)
             .ToDictionary(group => group.Key, group => group.First().CurrentBalance);
         var result = new List<LoyaltyLedgerDto>();
+
         foreach (var order in orders)
         {
             var customerId = order.CustomerId!.Value;
             var balanceAfterOrder = balances[customerId];
             var earned = 0;
+
             if (config.EarningRateAmount > 0 && config.EarningPoints > 0)
             {
                 earned = (int)Math.Floor(order.FinalAmount / config.EarningRateAmount) * config.EarningPoints;
                 if (earned > 0)
                 {
-                    result.Add(new LoyaltyLedgerDto($"{order.Id}-earn", $"LP-{order.OrderCode}-E", customerId,
-                        order.CustomerName, order.CustomerPhone ?? "", "EARN_PURCHASE", earned,
-                        balanceAfterOrder, order.OrderCode, "Tích điểm từ đơn hàng", ToUtc(order.CreatedAt), "POS"));
+                    result.Add(new LoyaltyLedgerDto(
+                        $"{order.Id}-earn",
+                        $"LP-{order.OrderCode}-E",
+                        customerId,
+                        order.CustomerName,
+                        order.CustomerPhone ?? string.Empty,
+                        "EARN_PURCHASE",
+                        earned,
+                        balanceAfterOrder,
+                        order.OrderCode,
+                        "Tích điểm từ đơn hàng",
+                        ToUtc(order.CreatedAt),
+                        "POS"));
                 }
             }
+
             if (order.PointsRedeemed > 0)
             {
-                result.Add(new LoyaltyLedgerDto($"{order.Id}-redeem", $"LP-{order.OrderCode}-R", customerId,
-                    order.CustomerName, order.CustomerPhone ?? "", "REDEEM_PURCHASE", -order.PointsRedeemed,
-                    balanceAfterOrder - earned, order.OrderCode, "Tiêu điểm khi thanh toán đơn hàng", ToUtc(order.CreatedAt), "POS"));
+                result.Add(new LoyaltyLedgerDto(
+                    $"{order.Id}-redeem",
+                    $"LP-{order.OrderCode}-R",
+                    customerId,
+                    order.CustomerName,
+                    order.CustomerPhone ?? string.Empty,
+                    "REDEEM_PURCHASE",
+                    -order.PointsRedeemed,
+                    balanceAfterOrder - earned,
+                    order.OrderCode,
+                    "Tiêu điểm khi thanh toán đơn hàng",
+                    ToUtc(order.CreatedAt),
+                    "POS"));
             }
+
             balances[customerId] = balanceAfterOrder - earned + order.PointsRedeemed;
         }
 
-        var rawAdjustments = await _dbContext.LoyaltyPointAdjustments
-            .AsNoTracking()
-            .Include(entry => entry.Customer)
+        var orderedResult = result
             .OrderByDescending(entry => entry.CreatedAt)
             .Take(500)
-            .Select(entry => new
-            {
-                entry.Id,
-                entry.TransactionCode,
-                entry.CustomerId,
-                CustomerName = entry.Customer.Name,
-                CustomerPhone = entry.Customer.Phone,
-                entry.Type,
-                entry.PointsChanged,
-                entry.BalanceAfter,
-                entry.Reason,
-                entry.CreatedAt,
-                entry.PerformedBy,
-            })
-            .ToListAsync(cancellationToken);
+            .ToList();
 
-        var adjustments = rawAdjustments.Select(entry => new LoyaltyLedgerDto(
-            entry.Id.ToString(), entry.TransactionCode, entry.CustomerId,
-            entry.CustomerName, entry.CustomerPhone, entry.Type,
-            entry.PointsChanged, entry.BalanceAfter, null, entry.Reason,
-            ToUtc(entry.CreatedAt), entry.PerformedBy));
-
-        result.AddRange(adjustments);
-        result = result.OrderByDescending(entry => entry.CreatedAt).Take(500).ToList();
-
-        return Ok(ApiResponse<IReadOnlyList<LoyaltyLedgerDto>>.Ok(result));
+        return Ok(ApiResponse<IReadOnlyList<LoyaltyLedgerDto>>.Ok(orderedResult));
     }
 
-    private static DateTime ToUtc(DateTime dt) => dt.Kind switch
+    private static DateTime ToUtc(DateTime dt)
     {
-        DateTimeKind.Utc => dt,
-        DateTimeKind.Local => dt.ToUniversalTime(),
-        _ => DateTime.SpecifyKind(dt, DateTimeKind.Utc)
-    };
+        if (dt.Kind == DateTimeKind.Utc)
+        {
+            return dt;
+        }
+        if (dt.Kind == DateTimeKind.Local)
+        {
+            return dt.ToUniversalTime();
+        }
+        return DateTime.SpecifyKind(dt, DateTimeKind.Utc);
+    }
 
+    /// <summary>
+    /// Cộng hoặc trừ điểm thưởng thủ công trực tiếp trên bảng Customers (không dùng bảng trung gian LoyaltyPointAdjustments).
+    /// </summary>
     [HttpPost("adjustments")]
     [Authorize(Policy = "StoreOwnerOnly")]
     public async Task<IActionResult> AdjustPoints([FromBody] AdjustLoyaltyPointsRequest request, CancellationToken cancellationToken)
@@ -128,38 +140,64 @@ public class LoyaltyConfigController : BaseApiController
         var phone = request.CustomerPhone?.Trim() ?? string.Empty;
         var type = request.AdjustmentType?.Trim().ToUpperInvariant() ?? string.Empty;
         var reason = request.Reason?.Trim() ?? string.Empty;
+
         if (phone.Length == 0 || reason.Length == 0 || request.Points <= 0 || (type != "ADD" && type != "SUB"))
+        {
             throw new BusinessException("INVALID_POINT_ADJUSTMENT", "Số điện thoại, số điểm dương, loại điều chỉnh và lý do là bắt buộc.");
+        }
         if (reason.Length > 500)
+        {
             throw new BusinessException("INVALID_POINT_ADJUSTMENT", "Lý do điều chỉnh không được vượt quá 500 ký tự.");
+        }
 
         var customer = await _dbContext.Customers
             .FirstOrDefaultAsync(item => item.Phone == phone && item.CustomerCode != "KHACHLE", cancellationToken);
         if (customer == null)
+        {
             throw new NotFoundException("Khách hàng có số điện thoại", phone);
+        }
 
-        var changed = type == "ADD" ? request.Points : -request.Points;
+        int changed = type == "ADD" ? request.Points : -request.Points;
         if (customer.RewardPoints + changed < 0)
+        {
             throw new BusinessException("INSUFFICIENT_POINTS", $"Khách hàng chỉ có {customer.RewardPoints:N0} điểm, không thể trừ {request.Points:N0} điểm.");
+        }
+
+        var now = DateTime.UtcNow;
+        var performedBy = User.Identity?.Name ?? "Store Owner";
+        var sign = changed > 0 ? "+" : string.Empty;
+        var auditNote = $"[{now:dd/MM/yyyy HH:mm}] Điều chỉnh {sign}{changed} điểm ({reason}) - {performedBy}";
 
         customer.RewardPoints += changed;
-        var now = DateTime.UtcNow;
-        var entry = new LoyaltyPointAdjustment
+        customer.UpdatedAt = now;
+        if (string.IsNullOrWhiteSpace(customer.Notes))
         {
-            CustomerId = customer.Id,
-            TransactionCode = $"LP-ADJ-{now:yyyyMMddHHmmss}-{Guid.NewGuid().ToString("N")[..6].ToUpperInvariant()}",
-            Type = type == "ADD" ? "MANUAL_ADJUST_ADD" : "MANUAL_ADJUST_SUB",
-            PointsChanged = changed,
-            BalanceAfter = customer.RewardPoints,
-            Reason = reason,
-            PerformedBy = User.Identity?.Name ?? "Store Owner"
-        };
-        _dbContext.LoyaltyPointAdjustments.Add(entry);
+            customer.Notes = auditNote.Length > 1000 ? auditNote[..1000] : auditNote;
+        }
+        else
+        {
+            var combinedNote = $"{auditNote} | {customer.Notes}";
+            customer.Notes = combinedNote.Length > 1000 ? combinedNote[..1000] : combinedNote;
+        }
+
         await _dbContext.SaveChangesAsync(cancellationToken);
 
-        var dto = new LoyaltyLedgerDto(entry.Id.ToString(), entry.TransactionCode, customer.Id,
-            customer.Name, customer.Phone, entry.Type, entry.PointsChanged, entry.BalanceAfter,
-            null, entry.Reason, entry.CreatedAt, entry.PerformedBy);
+        var transactionCode = $"LP-ADJ-{now:yyyyMMddHHmmss}-{Guid.NewGuid().ToString("N")[..6].ToUpperInvariant()}";
+        var ledgerType = type == "ADD" ? "MANUAL_ADJUST_ADD" : "MANUAL_ADJUST_SUB";
+        var dto = new LoyaltyLedgerDto(
+            Guid.NewGuid().ToString(),
+            transactionCode,
+            customer.Id,
+            customer.Name,
+            customer.Phone,
+            ledgerType,
+            changed,
+            customer.RewardPoints,
+            null,
+            reason,
+            now,
+            performedBy);
+
         return Ok(ApiResponse<LoyaltyLedgerDto>.Ok(dto, "Điều chỉnh điểm thành công"));
     }
 

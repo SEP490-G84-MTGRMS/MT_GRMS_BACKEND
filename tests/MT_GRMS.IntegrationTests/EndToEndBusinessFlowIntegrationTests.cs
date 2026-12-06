@@ -610,9 +610,7 @@ public class EndToEndBusinessFlowIntegrationTests
         Assert.NotNull(updatedStock);
         Assert.Equal(80m, updatedStock.QuantityOnHand);
 
-        // Kiểm tra tự động đổ vào Sổ quỹ Cashbook qua SettleOwnerDailyOrdersAsync (FE-17 Consolidated)
         tenantContext.SetRole("STORE_OWNER");
-        await orderService.SettleOwnerDailyOrdersAsync(new SettleOwnerDailyRequest(branchId, "Chốt doanh thu cuối ngày"));
 
         var cashEntries = await context.CashbookEntries.Where(c => c.SourceType == "POS_SALE").ToListAsync();
         Assert.Single(cashEntries);

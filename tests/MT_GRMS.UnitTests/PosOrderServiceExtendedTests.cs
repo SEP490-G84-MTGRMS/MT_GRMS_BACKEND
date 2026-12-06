@@ -259,46 +259,6 @@ public class PosOrderServiceExtendedTests
         Assert.Contains("Chỉ Chủ cửa hàng mới có quyền bán nợ", ex.Message);
     }
 
-    [Fact]
-    public async Task CreatePreOrderAsync_NullData_ThrowsValidationException()
-    {
-        var service = CreateService();
-        await Assert.ThrowsAsync<ValidationException>(() => service.CreatePreOrderAsync(null!));
-    }
-
-    [Fact]
-    public async Task CreatePreOrderAsync_EmptyProductId_ThrowsInvalidOperation()
-    {
-        var service = CreateService();
-        var req = new PreOrderCreateRequest(
-            BranchId: _branchId,
-            CustomerId: _customerId,
-            ExpectedPickupDate: DateTime.UtcNow.AddDays(1),
-            DepositAmount: 0m,
-            PaymentMethod: "CASH",
-            Items: new List<OrderItemCreateDto> { new(Guid.Empty, 1, 10000m) }
-        );
-
-        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => service.CreatePreOrderAsync(req));
-        Assert.Contains("Mã sản phẩm không được để trống", ex.Message);
-    }
-
-    [Fact]
-    public async Task CreatePreOrderAsync_NegativeDiscount_ThrowsInvalidOperation()
-    {
-        var service = CreateService();
-        var req = new PreOrderCreateRequest(
-            BranchId: _branchId,
-            CustomerId: _customerId,
-            ExpectedPickupDate: DateTime.UtcNow.AddDays(1),
-            DepositAmount: 0m,
-            PaymentMethod: "CASH",
-            Items: new List<OrderItemCreateDto> { new(_productId, 1, 10000m, DiscountAmount: -100m) }
-        );
-
-        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => service.CreatePreOrderAsync(req));
-        Assert.Contains("Giảm giá sản phẩm không được âm", ex.Message);
-    }
 
     [Fact]
     public async Task ProcessReturnExchangeAsync_NegativeDiscountOnNewItem_ThrowsInvalidOperation()
@@ -449,55 +409,8 @@ public class PosOrderServiceExtendedTests
         Assert.Contains("Đơn giá hàng trả không được âm", ex.Message);
     }
 
-    [Fact]
-    public async Task CreateOrderAsync_OwnerShiftlessOnClosedBusinessDay_ThrowsBusinessDayClosed()
-    {
-        _tenantContextMock.Setup(t => t.CurrentRole).Returns("STORE_OWNER");
-        _shiftRepoMock.Setup(s => s.GetActiveShiftAsync(_branchId, It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync((ShiftZReport?)null);
-        _shiftRepoMock.Setup(s => s.IsBusinessDayClosedAsync(_branchId, It.IsAny<DateOnly>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(true);
 
-        var service = CreateService();
-        var req = new OrderCreateRequest(
-            BranchId: _branchId,
-            ShiftId: null,
-            CustomerId: null,
-            Items: new List<OrderItemCreateDto> { new(_productId, 1, 10000m) },
-            PaymentMethod: "CASH"
-        );
 
-        var ex = await Assert.ThrowsAsync<BusinessException>(() => service.CreateOrderAsync(req));
-        Assert.Equal("BUSINESS_DAY_CLOSED", ex.ErrorCode);
-    }
-
-    [Fact]
-    public async Task CreatePreOrderAsync_OnClosedBusinessDay_ThrowsBusinessDayClosed()
-    {
-        _tenantContextMock.Setup(t => t.CurrentRole).Returns("STORE_OWNER");
-        _uowMock.Setup(u => u.ExecuteInTransactionAsync(
-                It.IsAny<Func<CancellationToken, Task>>(),
-                It.IsAny<CancellationToken>(),
-                It.IsAny<System.Data.IsolationLevel>()))
-            .Returns((Func<CancellationToken, Task> op, CancellationToken ct, System.Data.IsolationLevel _) => op(ct));
-        _shiftRepoMock.Setup(s => s.GetActiveShiftAsync(_branchId, It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync((ShiftZReport?)null);
-        _shiftRepoMock.Setup(s => s.IsBusinessDayClosedAsync(_branchId, It.IsAny<DateOnly>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(true);
-
-        var service = CreateService();
-        var req = new PreOrderCreateRequest(
-            BranchId: _branchId,
-            CustomerId: _customerId,
-            Items: new List<OrderItemCreateDto> { new(_productId, 2, 10000m) },
-            DepositAmount: 5000m,
-            ExpectedPickupDate: DateTime.UtcNow.AddDays(1),
-            PaymentMethod: "CASH"
-        );
-
-        var ex = await Assert.ThrowsAsync<BusinessException>(() => service.CreatePreOrderAsync(req));
-        Assert.Equal("BUSINESS_DAY_CLOSED", ex.ErrorCode);
-    }
 
     [Fact]
     public async Task ProcessReturnExchangeAsync_SetsValidBusinessDateAndRecordsReturnedAmountOnlyOnDtOrder()
@@ -664,102 +577,8 @@ public class PosOrderServiceExtendedTests
         Assert.DoesNotContain("[HÀNG TRẢ: Sản phẩm x", capturedChildDt.Note);
     }
 
-    [Fact]
-    public async Task ProcessReturnExchangeAsync_WhenBusinessDayClosed_ThrowsBusinessDayClosedException()
-    {
-        _tenantContextMock.Setup(t => t.CurrentRole).Returns("STORE_OWNER");
-        _uowMock.Setup(u => u.ExecuteInTransactionAsync(
-                It.IsAny<Func<CancellationToken, Task<OrderResponse>>>(),
-                It.IsAny<CancellationToken>(),
-                It.IsAny<System.Data.IsolationLevel>()))
-            .Returns((Func<CancellationToken, Task<OrderResponse>> op, CancellationToken ct, System.Data.IsolationLevel _) => op(ct));
-        _shiftRepoMock.Setup(s => s.GetActiveShiftAsync(_branchId, It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync((ShiftZReport?)null);
 
-        var originalOrderId = Guid.NewGuid();
-        var detailId = Guid.NewGuid();
-        var batchId = Guid.NewGuid();
-        var originalOrder = new Order
-        {
-            Id = originalOrderId,
-            BranchId = _branchId,
-            TenantId = "tenant-01",
-            OrderCode = "HD261125888",
-            Status = "Completed",
-            PaymentMethod = "CASH",
-            FinalAmount = 20000m,
-            Details = new List<OrderDetail>
-            {
-                new()
-                {
-                    Id = detailId,
-                    OrderId = originalOrderId,
-                    ProductId = _productId,
-                    ProductName = "Test Product",
-                    BatchId = batchId,
-                    BatchCode = "LOT-EOD-01",
-                    Quantity = 1,
-                    UnitPrice = 20000m,
-                    ActualPrice = 20000m,
-                    TotalLineAmount = 20000m,
-                    UnitName = "Cái",
-                    ConversionRate = 1m
-                }
-            }
-        };
 
-        _orderRepoMock.Setup(r => r.GetOrderWithDetailsAsync(originalOrderId, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(originalOrder);
-        _shiftRepoMock.Setup(r => r.IsBusinessDayClosedAsync(_branchId, It.IsAny<DateOnly>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(true);
-
-        var service = CreateService();
-        var req = new ReturnExchangeRequest(
-            ReturnedItems: new List<ReturnItemDto> { new(_productId, 1, 20000m, OrderDetailId: detailId) },
-            NewItems: new List<OrderItemCreateDto>(),
-            SettlementMethod: "CASH",
-            CashFundSource: "SAFE"
-        );
-
-        var ex = await Assert.ThrowsAsync<BusinessException>(() => service.ProcessReturnExchangeAsync(originalOrderId, req));
-        Assert.Equal("BUSINESS_DAY_CLOSED", ex.ErrorCode);
-        _orderRepoMock.Verify(r => r.AddAsync(It.IsAny<Order>(), It.IsAny<CancellationToken>()), Times.Never);
-    }
-
-    [Fact]
-    public async Task FulfillPreOrderAsync_WhenBusinessDayClosed_ThrowsBusinessDayClosedException()
-    {
-        _tenantContextMock.Setup(t => t.CurrentRole).Returns("STORE_OWNER");
-        var preOrderId = Guid.NewGuid();
-        var preOrder = new Order
-        {
-            Id = preOrderId,
-            BranchId = _branchId,
-            TenantId = "tenant-01",
-            OrderCode = "PO261111143829714",
-            Status = "PendingPickup",
-            PaymentMethod = "CASH",
-            FinalAmount = 500000m,
-            DepositAmount = 43700m,
-            Details = new List<OrderDetail>()
-        };
-
-        _orderRepoMock.Setup(r => r.GetOrderWithDetailsAsync(preOrderId, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(preOrder);
-        _shiftRepoMock.Setup(r => r.IsBusinessDayClosedAsync(_branchId, It.IsAny<DateOnly>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(true);
-
-        var service = CreateService();
-        var req = new PreOrderFulfillRequest(
-            PaymentMethod: "CASH",
-            AmountPaid: 456300m
-        );
-
-        var ex = await Assert.ThrowsAsync<BusinessException>(() => service.FulfillPreOrderAsync(preOrderId, req));
-        Assert.Equal("BUSINESS_DAY_CLOSED", ex.ErrorCode);
-        Assert.Equal("PendingPickup", preOrder.Status);
-        _uowMock.Verify(u => u.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Never);
-    }
 
     [Fact]
     public async Task CreatePosOrder_GiftItem_UsesProductCostPrice()
@@ -798,75 +617,6 @@ public class PosOrderServiceExtendedTests
         Assert.Equal(7500m, giftDetail.CostPriceAtSale);
     }
 
-    [Fact]
-    public async Task CreateAndFulfillPreOrder_UsesProductCostPrice_ForItemsAndGifts()
-    {
-        _tenantContextMock.Setup(t => t.CurrentRole).Returns("STORE_OWNER");
-        _uowMock.Setup(u => u.ExecuteInTransactionAsync(
-                It.IsAny<Func<CancellationToken, Task>>(),
-                It.IsAny<CancellationToken>(),
-                It.IsAny<System.Data.IsolationLevel>()))
-            .Returns((Func<CancellationToken, Task> op, CancellationToken ct, System.Data.IsolationLevel _) => op(ct));
-        _uowMock.Setup(u => u.ExecuteInTransactionAsync(
-                It.IsAny<Func<CancellationToken, Task<OrderResponse>>>(),
-                It.IsAny<CancellationToken>(),
-                It.IsAny<System.Data.IsolationLevel>()))
-            .Returns((Func<CancellationToken, Task<OrderResponse>> op, CancellationToken ct, System.Data.IsolationLevel _) => op(ct));
-
-        var giftProductId = Guid.NewGuid();
-        var mainStockId = Guid.NewGuid();
-        var giftStockId = Guid.NewGuid();
-        var prod = new Product { Id = _productId, TenantId = "tenant-01", ProductCode = "P01", Name = "Main Item", Units = { new ProductUnit { UnitName = "Cái", ConversionRate = 1m, Price = 25000m, IsBaseUnit = true } }, CostPrice = 18000m, BaseUnit = "Hộp", Status = ProductStatus.Active };
-        var giftProd = new Product { Id = giftProductId, TenantId = "tenant-01", ProductCode = "G01", Name = "Gift Item", Units = { new ProductUnit { UnitName = "Cái", ConversionRate = 1m, Price = 10000m, IsBaseUnit = true } }, CostPrice = 6000m, BaseUnit = "Gói", Status = ProductStatus.Active };
-
-        var mainStock = new BranchStock { Id = mainStockId, BranchId = _branchId, ProductId = _productId, BatchCode = "LOT-PO-1", QuantityOnHand = 20m };
-        var giftStock = new BranchStock { Id = giftStockId, BranchId = _branchId, ProductId = giftProductId, BatchCode = "LOT-PO-G1", QuantityOnHand = 20m };
-
-        _orderRepoMock.Setup(r => r.GetProductsByIdsAsync(It.IsAny<IEnumerable<Guid>>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new Dictionary<Guid, Product> { { _productId, prod }, { giftProductId, giftProd } });
-        _orderRepoMock.Setup(r => r.GetBranchStocksForProductFefoAsync(_branchId, _productId, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new List<BranchStock> { mainStock });
-        _orderRepoMock.Setup(r => r.GetBranchStocksForProductFefoAsync(_branchId, giftProductId, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new List<BranchStock> { giftStock });
-
-        Order? capturedPreOrder = null;
-        _orderRepoMock.Setup(r => r.AddAsync(It.IsAny<Order>(), It.IsAny<CancellationToken>()))
-            .Callback<Order, CancellationToken>((o, _) => capturedPreOrder = o)
-            .Returns(Task.CompletedTask);
-
-        var service = CreateService();
-        await service.CreatePreOrderAsync(new PreOrderCreateRequest(
-            BranchId: _branchId,
-            CustomerId: _customerId,
-            Items: new List<OrderItemCreateDto>
-            {
-                new(_productId, 2, 25000m),
-                new(giftProductId, 1, 0m, IsGift: true)
-            },
-            DepositAmount: 10000m,
-            ExpectedPickupDate: DateTime.UtcNow.AddDays(1),
-            PaymentMethod: "CASH"
-        ));
-
-        Assert.NotNull(capturedPreOrder);
-        var mainDetail = capturedPreOrder!.Details.Single(d => !d.IsGift);
-        var giftDetail = capturedPreOrder.Details.Single(d => d.IsGift);
-        Assert.Equal(18000m, mainDetail.CostPriceAtSale);
-        Assert.Equal(6000m, giftDetail.CostPriceAtSale);
-
-        // Simulate legacy pre-order with CostPriceAtSale = 0m before FulfillPreOrderAsync
-        mainDetail.CostPriceAtSale = 0m;
-        _orderRepoMock.Setup(r => r.GetOrderWithDetailsAsync(capturedPreOrder.Id, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(capturedPreOrder);
-        _orderRepoMock.Setup(r => r.GetBranchStockByIdAsync(_branchId, _productId, mainStockId, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(mainStock);
-        _orderRepoMock.Setup(r => r.GetBranchStockByIdAsync(_branchId, giftProductId, giftStockId, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(giftStock);
-
-        await service.FulfillPreOrderAsync(capturedPreOrder.Id, new PreOrderFulfillRequest("CASH", 40000m));
-        Assert.Equal(18000m, mainDetail.CostPriceAtSale);
-        Assert.Equal(6000m, giftDetail.CostPriceAtSale);
-    }
 
     [Fact]
     public async Task ProcessReturnExchangeAsync_NewExchangeItem_UsesProductCostPrice()

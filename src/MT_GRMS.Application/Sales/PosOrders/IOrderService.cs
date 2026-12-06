@@ -2,12 +2,38 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
+using MT_GRMS.Application.Common;
 using MT_GRMS.Application.PosOrders.Dtos;
 
 namespace MT_GRMS.Application.PosOrders;
 
 public interface IOrderService
 {
+    /// <summary>
+    /// Lấy danh mục sản phẩm đang bán tại quầy POS trực tiếp từ Products + ProductUnits + BranchStocks
+    /// </summary>
+    Task<PagedResult<PosProductDto>> GetPosProductsAsync(PosProductQueryFilter filter, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Tra cứu 1 sản phẩm đang bán tại chi nhánh theo mã vạch hoặc SKU (hỗ trợ cả mã vạch ĐVT quy đổi)
+    /// </summary>
+    Task<PosProductDto> GetPosProductByBarcodeAsync(Guid? branchId, string barcode, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Thêm nhanh sản phẩm ngay tại quầy POS kèm tạo lô tồn kho ban đầu (BranchStocks) và phiếu nhập nhanh (GoodsReceipts) để bán ngay mà không bán âm
+    /// </summary>
+    Task<PosProductDto> QuickCreatePosProductAsync(QuickCreatePosProductRequest request, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Nhập kho nhanh ngay tại quầy POS cho sản phẩm đã có (tự lấy giá vốn từ Products.CostPrice nếu không truyền), sinh phiếu GoodsReceipt và tăng BranchStocks
+    /// </summary>
+    Task<PosProductDto> QuickStockInPosProductAsync(Guid productId, QuickStockInPosProductRequest request, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Gợi ý thông tin hàng hóa từ dữ liệu mẫu (sản phẩm cùng mã vạch ở chi nhánh khác trong gian hàng) khi quét mã chưa có tại quầy
+    /// </summary>
+    Task<PosBarcodeSuggestionDto?> SuggestProductByBarcodeAsync(Guid? branchId, string barcode, CancellationToken cancellationToken = default);
+
     /// <summary>
     /// Tạo đơn hàng bán lẻ POS, tự động trừ kho BranchStocks theo FEFO, cập nhật công nợ và tích điểm
     /// </summary>
@@ -39,16 +65,6 @@ public interface IOrderService
     Task<byte[]> GetOrderReceiptEscPosBytesAsync(Guid orderId, decimal? cashReceived = null, string? cashierName = null, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Tạo đơn đặt trước giữ kho cho khách hàng, nhận tiền cọc và giữ tồn kho FEFO
-    /// </summary>
-    Task<OrderResponse> CreatePreOrderAsync(PreOrderCreateRequest request, CancellationToken cancellationToken = default);
-
-    /// <summary>
-    /// Hoàn tất đơn đặt trước khi khách đến nhận hàng tại quầy (thanh toán nốt số tiền còn lại)
-    /// </summary>
-    Task<OrderResponse> FulfillPreOrderAsync(Guid orderId, PreOrderFulfillRequest request, CancellationToken cancellationToken = default);
-
-    /// <summary>
     /// Hủy đơn hàng hoặc đơn đặt trước, tự động hoàn trả tồn kho về BranchStocks
     /// </summary>
     Task<OrderResponse> CancelOrderAsync(Guid orderId, CancelOrderRequest request, CancellationToken cancellationToken = default);
@@ -64,17 +80,14 @@ public interface IOrderService
     Task<OrderSummaryResponse> GetOrderSummaryAsync(Guid? branchId, DateTime? fromDate, DateTime? toDate, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Xác nhận thanh toán thành công cho đơn hàng đang ở trạng thái chờ thanh toán (PendingPayment -> Completed/PAID)
+    /// Xác nhận thanh toán cho đơn hàng đang chờ VietQR (hỗ trợ cả thu phần thiếu bằng tiền mặt hoặc chuyển khoản)
     /// </summary>
-    Task<OrderResponse> ConfirmOrderPaymentAsync(Guid orderId, CancellationToken cancellationToken = default);
+    Task<OrderResponse> ConfirmOrderPaymentAsync(Guid orderId, ConfirmOrderPaymentRequest? request = null, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Lấy thống kê các đơn hàng Chủ tiệm tự bán (không gắn ca) chưa chốt vào Sổ quỹ cuối ngày
+    /// Ghi nhận thu ngân lấy tiền mặt từ két thối lại phần khách chuyển khoản dư (VietQR) và ghi chú lên hóa đơn
     /// </summary>
-    Task<OwnerUnsettledSummaryResponse> GetOwnerUnsettledSummaryAsync(Guid? branchId = null, CancellationToken cancellationToken = default);
+    Task<OrderResponse> RefundOverpaymentAsync(Guid orderId, RefundOverpaymentRequest? request = null, CancellationToken cancellationToken = default);
 
-    /// <summary>
-    /// Chốt doanh thu cuối ngày cho Chủ tiệm: gộp toàn bộ các đơn bán lẻ không gắn ca thành 1 bút toán Két sắt + 1 bút toán Ngân hàng
-    /// </summary>
-    Task<OwnerDailySettlementResponse> SettleOwnerDailyOrdersAsync(SettleOwnerDailyRequest request, CancellationToken cancellationToken = default);
+
 }

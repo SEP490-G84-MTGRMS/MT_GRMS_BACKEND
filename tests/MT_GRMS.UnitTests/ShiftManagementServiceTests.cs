@@ -1777,45 +1777,6 @@ public class ShiftManagementServiceTests
         Assert.Equal("CANNOT_FORCE_CLOSE_OWN_SHIFT", exOwn.ErrorCode);
     }
 
-    [Fact]
-    public async Task RecordShiftCashbookSettlementAsync_ShouldPostCashAndAvoidDuplicateBankCredits()
-    {
-        var mockCashbook = new Mock<ICashbookService>();
-        var tillAccount = new MT_GRMS.Domain.Entities.Finance.FinanceAccount { Id = Guid.NewGuid(), AccountName = "Till", AccountType = FinanceAccountType.Till };
-        var safeAccount = new MT_GRMS.Domain.Entities.Finance.FinanceAccount { Id = Guid.NewGuid(), AccountName = "Safe", AccountType = FinanceAccountType.Safe };
-
-        mockCashbook.Setup(c => c.GetEntriesAsync(It.IsAny<Guid?>(), It.IsAny<Guid?>(), It.IsAny<DateTime?>(), It.IsAny<DateTime?>(), It.IsAny<int>(), It.IsAny<int>(), It.IsAny<CashbookEntryType?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new List<MT_GRMS.Application.Cashbook.Dtos.CashbookEntryResponse>());
-
-        mockCashbook.Setup(c => c.GetOrCreateTillAsync(It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(tillAccount);
-
-        mockCashbook.Setup(c => c.GetOrCreateSafeAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(safeAccount);
-
-        var service = new ShiftService(_shiftRepository, _unitOfWork, _tenantContext, mockCashbook.Object);
-
-        var shift = new ShiftZReport
-        {
-            Id = Guid.NewGuid(),
-            TenantId = _tenantContext.CurrentTenantId,
-            BranchId = Guid.NewGuid(),
-            ShiftCode = "CA-SETTLE-01",
-            ShiftName = "Ca Tối",
-            DroppedToSafeAmount = 500_000m
-        };
-
-        var method = typeof(ShiftService).GetMethod("RecordShiftCashbookSettlementAsync", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
-        Assert.NotNull(method);
-
-        var task = method.Invoke(service, new object[] { shift, 1_000_000m, 2_000_000m, 5, true, CancellationToken.None }) as Task;
-        Assert.NotNull(task);
-        await task;
-
-        mockCashbook.Verify(c => c.ReceiveCashAsync(It.IsAny<Guid>(), FinanceAccountType.Bank, It.IsAny<decimal>(), It.IsAny<string>(), It.IsAny<Guid?>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
-        mockCashbook.Verify(c => c.ReceiveCashAsync(tillAccount.Id, FinanceAccountType.Till, 1_000_000m, "POS_SALE", shift.Id, shift.ShiftCode, It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Once);
-        mockCashbook.Verify(c => c.ReceiveCashAsync(safeAccount.Id, FinanceAccountType.Safe, 500_000m, "CASH_DROP", shift.Id, shift.ShiftCode, It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Once);
-    }
 
     [Fact]
     public async Task CheckCashierShiftEligibilityAsync_StaffWithoutEmployeeProfile_ReturnsNotAllowed()
