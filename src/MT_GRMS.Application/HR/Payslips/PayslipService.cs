@@ -348,7 +348,7 @@ public class PayslipService : IPayslipService
             throw new NotFoundException("Employee", payslip.EmployeeId);
         }
 
-        ResolvePaymentTimes(request.PaidAt, out _, out DateTime paidAtUtc);
+        DateTime paidAtUtc = DateTime.UtcNow;
 
         string method;
         if (string.IsNullOrWhiteSpace(request.PaymentMethod))
@@ -441,7 +441,8 @@ public class PayslipService : IPayslipService
         }
 
         string method = request.PaymentMethod.Trim().ToUpper();
-        ResolvePaymentTimes(request.PaidAt, out DateTime paidAtVn, out DateTime paidAtUtc);
+        DateTime paidAtUtc = DateTime.UtcNow;
+        DateTime paidAtVn = VietnamTime.Now;
         string employeeName = payslip.Employee?.FullName ?? payslip.EmployeeId.ToString();
 
         string description;
