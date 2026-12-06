@@ -42,6 +42,7 @@ public class GoodsReceiptService : IGoodsReceiptService
     private readonly ITenantContext _tenantContext;
     private readonly ICashbookService? _cashbookService;
     private readonly IUserRepository? _userRepository;
+    private readonly IGoodsReceiptReturnRepository? _returnRepo;
 
     public GoodsReceiptService(
         IGoodsReceiptRepository receiptRepo,
@@ -50,7 +51,8 @@ public class GoodsReceiptService : IGoodsReceiptService
         IUnitOfWork unitOfWork,
         ITenantContext tenantContext,
         ICashbookService? cashbookService = null,
-        IUserRepository? userRepository = null)
+        IUserRepository? userRepository = null,
+        IGoodsReceiptReturnRepository? returnRepo = null)
     {
         _receiptRepo = receiptRepo;
         _branchRepo = branchRepo;
@@ -59,6 +61,7 @@ public class GoodsReceiptService : IGoodsReceiptService
         _tenantContext = tenantContext;
         _cashbookService = cashbookService;
         _userRepository = userRepository;
+        _returnRepo = returnRepo;
     }
 
     public async Task<PagedResult<GoodsReceiptDto>> GetPagedAsync(GoodsReceiptQueryFilter filter, CancellationToken ct = default)
@@ -83,7 +86,39 @@ public class GoodsReceiptService : IGoodsReceiptService
 
         BranchScopeGuard.ResolveEffectiveBranchId(_tenantContext, receipt.BranchId);
         var userNames = await LoadTenantUserDisplayNamesAsync(new[] { receipt }, ct);
-        return MapToDto(receipt, ResolveCreatedByName(receipt.CreatedBy, userNames));
+
+        Dictionary<Guid, decimal>? returnedBaseByDetail = null;
+        Dictionary<Guid, decimal>? availableStockBaseById = null;
+
+        if (IsStatus(receipt, StatusCompleted))
+        {
+            var activeLines = receipt.Lines.Where(l => !l.IsDeleted).ToList();
+            if (_returnRepo != null && activeLines.Count > 0)
+            {
+                var detailIds = activeLines.Select(l => l.Id).ToList();
+                returnedBaseByDetail = await _returnRepo.GetReturnedBaseQtyByDetailIdsAsync(detailIds, ct);
+            }
+
+            var stockIds = activeLines
+                .Where(l => l.BranchStockId.HasValue)
+                .Select(l => l.BranchStockId!.Value)
+                .Distinct()
+                .ToList();
+
+            if (stockIds.Count > 0)
+            {
+                var stocks = await _receiptRepo.GetBranchStocksByIdsAsync(stockIds, ct);
+                availableStockBaseById = stocks.ToDictionary(
+                    s => s.Id,
+                    s => Math.Max(0m, s.QuantityOnHand));
+            }
+        }
+
+        return MapToDto(
+            receipt,
+            ResolveCreatedByName(receipt.CreatedBy, userNames),
+            returnedBaseByDetail,
+            availableStockBaseById);
     }
 
     public async Task<GoodsReceiptDto> CreateAsync(CreateGoodsReceiptRequest request, CancellationToken ct = default)
@@ -249,7 +284,7 @@ public class GoodsReceiptService : IGoodsReceiptService
             var reason = request.Reason.Trim();
 
             if (IsStatus(receipt, StatusCompleted))
-                await ReverseCompletedReceiptAsync(receipt, reason, nowUtc, token);
+                await ReverseCompletedReceiptAsync(receipt, reason, request.RefundToCashbook, nowUtc, token);
 
             receipt.Status = StatusCancelled;
             receipt.CancelledByUserId = _tenantContext.CurrentRawUserId ?? _tenantContext.CurrentUserId.ToString();
@@ -403,8 +438,21 @@ public class GoodsReceiptService : IGoodsReceiptService
             await _receiptRepo.AddDebtHistoriesAsync(entries, ct);
     }
 
-    private async Task ReverseCompletedReceiptAsync(GoodsReceipt receipt, string reason, DateTime nowUtc, CancellationToken ct)
+    private async Task ReverseCompletedReceiptAsync(
+        GoodsReceipt receipt,
+        string reason,
+        bool refundToCashbook,
+        DateTime nowUtc,
+        CancellationToken ct)
     {
+        // Chặn hủy nếu phiếu nhập gốc đã phát sinh ít nhất 1 phiếu trả hàng nhập COMPLETED
+        if (_returnRepo != null && await _returnRepo.HasCompletedReturnsForReceiptAsync(receipt.Id, ct))
+        {
+            throw new BusinessException(
+                "GRN_HAS_RETURNS",
+                "Phiếu nhập đã phát sinh phiếu trả hàng nhập, không thể hủy phiếu gốc.");
+        }
+
         var activeLines = receipt.Lines.Where(l => !l.IsDeleted).ToList();
         var stockIds = activeLines.Where(l => l.BranchStockId.HasValue).Select(l => l.BranchStockId!.Value).Distinct().ToList();
         var stocksById = (await _receiptRepo.GetBranchStocksByIdsAsync(stockIds, ct)).ToDictionary(s => s.Id);
@@ -415,6 +463,9 @@ public class GoodsReceiptService : IGoodsReceiptService
             var expectedBaseQty = line.ReceivedQty * line.ConversionRate;
             if (!line.BranchStockId.HasValue || !stocksById.TryGetValue(line.BranchStockId.Value, out var stock))
                 throw new BusinessException("GRN_STOCK_ALREADY_CONSUMED", "Không tìm thấy lớp tồn kho gốc để hủy phiếu nhập.");
+            if (stock.BranchId != receipt.BranchId)
+                throw new BusinessException("BRANCH_MISMATCH", "Lớp tồn kho không thuộc chi nhánh của phiếu nhập.");
+
             var totalRequired = requiredByStockId.GetValueOrDefault(stock.Id) + expectedBaseQty;
             if (stock.QuantityOnHand < totalRequired)
                 throw new BusinessException("GRN_STOCK_ALREADY_CONSUMED",
@@ -422,7 +473,24 @@ public class GoodsReceiptService : IGoodsReceiptService
             requiredByStockId[stock.Id] = totalRequired;
         }
 
+        // Case C04, C05, C06: Chặn hủy nếu các lớp tồn kho đã từng phát sinh giao dịch bán POS / chuyển kho / kiểm kê
+        if (await _receiptRepo.HasAnyStockUsageHistoryAsync(stockIds, ct))
+        {
+            throw new BusinessException(
+                "GRN_STOCK_ALREADY_CONSUMED",
+                "Lô hàng của phiếu nhập đã từng phát sinh giao dịch bán hàng, chuyển kho hoặc kiểm kê. Không thể hủy phiếu — vui lòng sử dụng chức năng Trả hàng nhập.");
+        }
+
         var productIds = activeLines.Select(l => l.ProductId).Distinct().ToList();
+
+        // Case C11, C04: Chặn hủy nếu sản phẩm đã phát sinh bán hàng / sản xuất đóng khay sau thời điểm nhập (đã chốt giá vốn bình quân)
+        if (await _receiptRepo.HasSalesOrProductionAfterReceiptAsync(receipt.BranchId, productIds, receipt.CreatedAt, ct))
+        {
+            throw new BusinessException(
+                "GRN_COST_LOCKED_BY_SALES",
+                "Sản phẩm trong phiếu nhập đã phát sinh giao dịch bán hàng hoặc sản xuất/đóng khay sau thời điểm nhập (đã ảnh hưởng giá vốn bình quân). Không thể hủy phiếu — vui lòng sử dụng chức năng Trả hàng nhập.");
+        }
+
         var products = await _receiptRepo.GetProductsWithUnitsAsync(productIds, ct);
         var currentQtyByProduct = await _receiptRepo.GetStockQuantityByProductAsync(receipt.BranchId, productIds, ct);
 
@@ -437,10 +505,14 @@ public class GoodsReceiptService : IGoodsReceiptService
             product.UpdatedAt = nowUtc;
         }
 
+        // Case C03: Chỉ soft-delete BranchStock khi tồn về 0 VÀ không có phiếu nhập COMPLETED nào khác dùng chung BranchStockId đó
+        var sharedStockIds = await _receiptRepo.GetStockIdsReferencedByOtherCompletedReceiptsAsync(receipt.Id, stockIds, ct);
         foreach (var (stockId, qtyToReverse) in requiredByStockId)
         {
             var stock = stocksById[stockId];
             stock.QuantityOnHand = Math.Max(0m, stock.QuantityOnHand - qtyToReverse);
+            if (stock.QuantityOnHand == 0m && !sharedStockIds.Contains(stockId))
+                stock.IsDeleted = true;
             stock.UpdatedAt = nowUtc;
         }
 
@@ -455,7 +527,9 @@ public class GoodsReceiptService : IGoodsReceiptService
                 $"Hủy phiếu nhập {receipt.Code}: {reason}", receipt.GrandTotal, -1, runningDebt, null, actorName, nowUtc));
         }
 
-        if (receipt.PaidAmount > 0m)
+        // Case C21: Chỉ ghi PaymentReversal + hoàn tiền Cashbook khi NCC hoàn tiền ngay (refundToCashbook == true).
+        // Nếu refundToCashbook == false, số dư công nợ tự thể hiện khoản NCC phải hoàn lại cho cửa hàng mà không tăng tiền khống trong Sổ quỹ.
+        if (receipt.PaidAmount > 0m && refundToCashbook)
         {
             runningDebt += receipt.PaidAmount;
             reversalEntries.Add(BuildDebtEntry(receipt, APDocType.PaymentReversal, $"REVPAY-{receipt.Code}",
@@ -669,7 +743,11 @@ public class GoodsReceiptService : IGoodsReceiptService
         return null;
     }
 
-    private static GoodsReceiptDto MapToDto(GoodsReceipt receipt, string? createdByName = null) => new()
+    private static GoodsReceiptDto MapToDto(
+        GoodsReceipt receipt,
+        string? createdByName = null,
+        IReadOnlyDictionary<Guid, decimal>? returnedBaseByDetail = null,
+        IReadOnlyDictionary<Guid, decimal>? availableStockBaseById = null) => new()
     {
         Id = receipt.Id,
         Code = receipt.Code,
@@ -694,25 +772,41 @@ public class GoodsReceiptService : IGoodsReceiptService
         CancelledByUserId = receipt.CancelledByUserId,
         CancelledAtUtc = receipt.CancelledAtUtc,
         CancellationReason = receipt.CancellationReason,
-        Lines = receipt.Lines.Where(l => !l.IsDeleted).Select(l => new GoodsReceiptLineDto
+        Lines = receipt.Lines.Where(l => !l.IsDeleted).Select(l =>
         {
-            Id = l.Id,
-            ProductId = l.ProductId,
-            ProductCode = l.Product?.ProductCode ?? string.Empty,
-            ProductName = l.Product?.Name ?? string.Empty,
-            HasBatches = l.Product?.HasBatches ?? false,
-            UnitId = l.UnitId,
-            UnitName = l.UnitName,
-            ConversionRate = l.ConversionRate,
-            ReceivedQty = l.ReceivedQty,
-            UnitPrice = l.UnitPrice,
-            DiscountAmount = l.DiscountAmount,
-            LineAmount = l.LineAmount,
-            PurchaseUnitCost = l.PurchaseUnitCost,
-            BatchCode = l.BatchCode,
-            ExpiryDate = l.ExpiryDate,
-            BranchStockId = l.BranchStockId,
-            Note = l.Note
+            var rate = l.ConversionRate > 0m ? l.ConversionRate : 1m;
+            var returnedBaseQty = returnedBaseByDetail?.GetValueOrDefault(l.Id, 0m) ?? 0m;
+            var returnedQty = returnedBaseQty > 0m
+                ? Math.Round(returnedBaseQty / rate, 3, MidpointRounding.AwayFromZero)
+                : 0m;
+            decimal? availableBaseQty = l.BranchStockId.HasValue
+                && availableStockBaseById != null
+                && availableStockBaseById.TryGetValue(l.BranchStockId.Value, out var avail)
+                    ? avail
+                    : null;
+
+            return new GoodsReceiptLineDto
+            {
+                Id = l.Id,
+                ProductId = l.ProductId,
+                ProductCode = l.Product?.ProductCode ?? string.Empty,
+                ProductName = l.Product?.Name ?? string.Empty,
+                HasBatches = l.Product?.HasBatches ?? false,
+                UnitId = l.UnitId,
+                UnitName = l.UnitName,
+                ConversionRate = l.ConversionRate,
+                ReceivedQty = l.ReceivedQty,
+                UnitPrice = l.UnitPrice,
+                DiscountAmount = l.DiscountAmount,
+                LineAmount = l.LineAmount,
+                PurchaseUnitCost = l.PurchaseUnitCost,
+                BatchCode = l.BatchCode,
+                ExpiryDate = l.ExpiryDate,
+                BranchStockId = l.BranchStockId,
+                Note = l.Note,
+                ReturnedQty = returnedQty,
+                AvailableStockBaseQty = availableBaseQty
+            };
         }).ToList()
     };
 }

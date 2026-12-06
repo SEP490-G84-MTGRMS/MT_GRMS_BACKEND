@@ -104,4 +104,54 @@ public class SuppliersController : BaseApiController
         await _supplierService.DeleteSupplierAsync(id, cancellationToken);
         return Ok(ApiResponse<bool>.Ok(true, "Xóa nhà cung cấp thành công."));
     }
+
+    /// <summary>GET tổng hợp công nợ: tính dư nợ thực tế từ SupplierDebtHistories và phân nhóm tuổi nợ FIFO.</summary>
+    [HttpGet("{id:guid}/ap/summary")]
+    public async Task<IActionResult> GetApSummary(Guid id, CancellationToken cancellationToken)
+    {
+        var result = await _supplierService.GetApSummaryAsync(id, cancellationToken);
+        return Ok(ApiResponse<SupplierApSummaryDto>.Ok(result));
+    }
+
+    /// <summary>GET lịch sử nhập hàng (GoodsReceipts) của nhà cung cấp có phân trang.</summary>
+    [HttpGet("{id:guid}/transactions")]
+    public async Task<IActionResult> GetTransactions(
+        Guid id,
+        [FromQuery] int pageIndex = 1,
+        [FromQuery] int pageSize = 20,
+        CancellationToken cancellationToken = default)
+    {
+        var result = await _supplierService.GetTransactionsAsync(id, pageIndex, pageSize, cancellationToken);
+        return Ok(ApiResponse<PagedResult<SupplierTransactionDto>>.Ok(result));
+    }
+
+    /// <summary>GET sổ công nợ nhà cung cấp: lọc khoảng ngày, loại chứng từ (nhập hàng, thanh toán, trả hàng, hủy phiếu) và phân trang.</summary>
+    [HttpGet("{id:guid}/ap/ledger")]
+    public async Task<IActionResult> GetAPLedger(
+        Guid id,
+        [FromQuery] DateTime? fromDate,
+        [FromQuery] DateTime? toDate,
+        [FromQuery] string? docType = null,
+        [FromQuery] int pageIndex = 1,
+        [FromQuery] int pageSize = 20,
+        CancellationToken cancellationToken = default)
+    {
+        var result = await _supplierService.GetAPLedgerAsync(id, fromDate, toDate, pageIndex, pageSize, cancellationToken, docType);
+        return Ok(ApiResponse<PagedResult<SupplierAPLedgerDto>>.Ok(result));
+    }
+
+    /// <summary>POST ghi nhận giao dịch công nợ thủ công (thanh toán trả nợ, chiết khấu, điều chỉnh) có chống trùng IdempotencyKey và đồng bộ Cashbook.</summary>
+    [HttpPost("{id:guid}/ap/transactions")]
+    public async Task<IActionResult> RecordAPTransaction(
+        Guid id,
+        [FromBody] RecordAPTransactionCommand command,
+        CancellationToken cancellationToken)
+    {
+        command.SupplierId = id;
+        var result = await _supplierService.RecordAPTransactionAsync(command, cancellationToken);
+        return CreatedAtAction(
+            nameof(GetAPLedger),
+            new { id = result.SupplierId },
+            ApiResponse<SupplierAPLedgerDto>.Ok(result, "Ghi nhận biến động công nợ thành công.", statusCode: 201));
+    }
 }

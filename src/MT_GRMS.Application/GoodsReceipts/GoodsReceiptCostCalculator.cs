@@ -125,7 +125,12 @@ public static class GoodsReceiptCostCalculator
         return Math.Round(totalValue / totalQty, 4, MidpointRounding.AwayFromZero);
     }
 
-    /// <summary>Tính lại giá vốn bình quân khi hủy phiếu nhập đã hoàn thành (đảo ngược phần giá trị đã nhập).</summary>
+    /// <summary>
+    /// Tính lại giá vốn bình quân khi hủy phiếu nhập đã hoàn thành hoặc trả hàng nhập (đảo ngược phần giá trị đã nhập/trả).
+    /// Case C09/R27: Nếu tồn sau đảo về 0 → giữ nguyên giá vốn hiện tại (không chia cho 0).
+    /// Case C16: Nếu vẫn còn tồn (remainingQty &gt; 0) nhưng giá trị tồn bị âm sâu (&lt; -1đ, vượt dung sai làm tròn)
+    ///           → báo lỗi nghiệp vụ thay vì âm thầm gán về 0.
+    /// </summary>
     public static decimal? CalculateReversedWeightedAverageCost(
         decimal totalQtyBeforeCancel,
         decimal? currentCostPrice,
@@ -137,6 +142,13 @@ public static class GoodsReceiptCostCalculator
             return currentCostPrice;
 
         var remainingValue = (totalQtyBeforeCancel * currentCostPrice.Value) - valueToReverse;
+        if (remainingValue < -1m)
+        {
+            throw new BusinessException(
+                "INVALID_REVERSED_COST",
+                $"Giá trị tồn kho sau khi đảo giá vốn bị âm ({remainingValue:N2}đ). Không thể thực hiện do giá vốn bình quân đã biến động bởi các giao dịch khác.");
+        }
+
         return remainingValue > 0m
             ? Math.Round(remainingValue / remainingQty, 4, MidpointRounding.AwayFromZero)
             : 0m;

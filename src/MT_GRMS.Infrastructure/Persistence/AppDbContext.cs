@@ -66,6 +66,8 @@ public partial class AppDbContext : DbContext
     public virtual DbSet<SupplierDebtHistory> SupplierDebtHistories { get; set; } = null!;
     public virtual DbSet<GoodsReceipt> GoodsReceipts { get; set; } = null!;
     public virtual DbSet<GoodsReceiptDetail> GoodsReceiptDetails { get; set; } = null!;
+    public virtual DbSet<GoodsReceiptReturn> GoodsReceiptReturns { get; set; } = null!;
+    public virtual DbSet<GoodsReceiptReturnDetail> GoodsReceiptReturnDetails { get; set; } = null!;
     public virtual DbSet<OutboxMessage> OutboxMessages { get; set; } = null!;
     public virtual DbSet<Notification> Notifications { get; set; } = null!;
 
@@ -256,6 +258,21 @@ public partial class AppDbContext : DbContext
                 {
                     throw new InvalidOperationException("Hóa đơn điện tử đã nộp không thể sửa hoặc xóa; mọi sai sót phải lập hóa đơn điều chỉnh.");
                 }
+            }
+
+            // Case T19: Cấm xóa vật lý hoặc soft-delete trực tiếp phiếu trả hàng nhập đã COMPLETED (và chi tiết của nó)
+            if (entry.Entity is GoodsReceiptReturn returnDoc &&
+                string.Equals(returnDoc.Status, "COMPLETED", StringComparison.OrdinalIgnoreCase))
+            {
+                if (entry.State == EntityState.Deleted || returnDoc.IsDeleted)
+                {
+                    throw new InvalidOperationException("Cấm xóa hoặc soft-delete trực tiếp phiếu trả hàng nhập đã hoàn tất (COMPLETED).");
+                }
+            }
+            else if (entry.Entity is GoodsReceiptReturnDetail returnDetail &&
+                     (entry.State == EntityState.Deleted || returnDetail.IsDeleted))
+            {
+                throw new InvalidOperationException("Cấm xóa hoặc soft-delete trực tiếp dòng chi tiết của phiếu trả hàng nhập đã hoàn tất.");
             }
 
             if (entry.State == EntityState.Added)

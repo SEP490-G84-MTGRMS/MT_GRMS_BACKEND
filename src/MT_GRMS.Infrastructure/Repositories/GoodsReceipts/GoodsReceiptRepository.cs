@@ -182,4 +182,126 @@ public class GoodsReceiptRepository : IGoodsReceiptRepository
     /// <summary>Ghi các bút toán công nợ NCC vào SupplierDebtHistories.</summary>
     public async Task AddDebtHistoriesAsync(IEnumerable<SupplierDebtHistory> entries, CancellationToken ct = default)
         => await _db.SupplierDebtHistories.AddRangeAsync(entries, ct);
+
+    /// <summary>
+    /// Kiểm tra các lớp tồn kho BranchStock đã từng phát sinh giao dịch bán POS, chuyển kho hoặc kiểm kê hay chưa
+    /// (Case C04, C05, C06 — chặn hủy phiếu nhập gốc ngay cả khi tồn quay lại ban đầu do trả hàng POS / kiểm kê bù).
+    /// </summary>
+    public async Task<bool> HasAnyStockUsageHistoryAsync(
+        IReadOnlyCollection<Guid> branchStockIds,
+        CancellationToken ct = default)
+    {
+        if (branchStockIds.Count == 0)
+            return false;
+
+        var usedInTransfers = await _db.TransferDetails
+            .AsNoTracking()
+            .AnyAsync(td => !td.IsDeleted
+                         && td.BranchStockId.HasValue
+                         && branchStockIds.Contains(td.BranchStockId.Value), ct);
+        if (usedInTransfers)
+            return true;
+
+        var usedInStocktakes = await _db.StocktakeDetails
+            .AsNoTracking()
+            .AnyAsync(sd => !sd.IsDeleted
+                         && sd.BranchStockId.HasValue
+                         && branchStockIds.Contains(sd.BranchStockId.Value), ct);
+        if (usedInStocktakes)
+            return true;
+
+        var usedInOrderDirectBatch = await _db.OrderDetails
+            .AsNoTracking()
+            .Join(_db.Orders.AsNoTracking().Where(o => !o.IsDeleted),
+                od => od.OrderId,
+                o => o.Id,
+                (od, o) => od)
+            .AnyAsync(od => !od.IsDeleted
+                         && od.BatchId.HasValue
+                         && branchStockIds.Contains(od.BatchId.Value), ct);
+        if (usedInOrderDirectBatch)
+            return true;
+
+        // Kiểm tra thêm trường hợp 1 dòng hóa đơn phân bổ qua nhiều lô (lưu trong StockAllocationsJson)
+        var stockIdStrings = branchStockIds.Select(id => id.ToString()).ToList();
+        var ordersWithAllocations = _db.OrderDetails
+            .AsNoTracking()
+            .Join(_db.Orders.AsNoTracking().Where(o => !o.IsDeleted),
+                od => od.OrderId,
+                o => o.Id,
+                (od, o) => od)
+            .Where(od => !od.IsDeleted && od.StockAllocationsJson != null && od.StockAllocationsJson != "");
+
+        foreach (var stockIdStr in stockIdStrings)
+        {
+            if (await ordersWithAllocations.AnyAsync(od => od.StockAllocationsJson!.Contains(stockIdStr), ct))
+                return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Kiểm tra đã phát sinh hóa đơn bán hàng (POS) hoặc phiếu sản xuất/đóng khay cho các sản phẩm thuộc phiếu nhập
+    /// tại chi nhánh sau thời điểm nhập hay chưa (Case C11 / C04 — bảo toàn lịch sử giá vốn bình quân).
+    /// </summary>
+    public async Task<bool> HasSalesOrProductionAfterReceiptAsync(
+        Guid branchId,
+        IReadOnlyCollection<Guid> productIds,
+        DateTime receiptCreatedAtUtc,
+        CancellationToken ct = default)
+    {
+        if (productIds.Count == 0)
+            return false;
+
+        var hasSalesAfter = await _db.Orders
+            .AsNoTracking()
+            .Where(o => !o.IsDeleted
+                     && o.BranchId == branchId
+                     && o.Status != "Cancelled"
+                     && o.Status != "CANCELLED"
+                     && o.CreatedAt >= receiptCreatedAtUtc)
+            .AnyAsync(o => o.Details.Any(d => !d.IsDeleted && productIds.Contains(d.ProductId)), ct);
+        if (hasSalesAfter)
+            return true;
+
+        var hasProductionAfter = await _db.ProductionOrders
+            .AsNoTracking()
+            .Where(p => !p.IsDeleted
+                     && p.BranchId == branchId
+                     && p.Status != "Cancelled"
+                     && p.Status != "CANCELLED"
+                     && p.CreatedAt >= receiptCreatedAtUtc)
+            .AnyAsync(p => p.Components.Any(c => !c.IsDeleted && productIds.Contains(c.ComponentProductId)), ct);
+
+        return hasProductionAfter;
+    }
+
+    /// <summary>
+    /// Lấy tập các BranchStockId vẫn còn được tham chiếu bởi phiếu nhập COMPLETED khác (Case C03),
+    /// nhằm không xóa mềm nhầm lớp tồn dùng chung khi hủy một phiếu nhập.
+    /// </summary>
+    public async Task<HashSet<Guid>> GetStockIdsReferencedByOtherCompletedReceiptsAsync(
+        Guid excludeReceiptId,
+        IReadOnlyCollection<Guid> branchStockIds,
+        CancellationToken ct = default)
+    {
+        if (branchStockIds.Count == 0)
+            return new HashSet<Guid>();
+
+        var sharedIds = await _db.GoodsReceiptDetails
+            .AsNoTracking()
+            .Where(d => !d.IsDeleted
+                     && d.GoodsReceiptId != excludeReceiptId
+                     && d.BranchStockId.HasValue
+                     && branchStockIds.Contains(d.BranchStockId.Value)
+                     && d.GoodsReceipt != null
+                     && !d.GoodsReceipt.IsDeleted
+                     && d.GoodsReceipt.Status == "COMPLETED")
+            .Select(d => d.BranchStockId!.Value)
+            .Distinct()
+            .ToListAsync(ct);
+
+        return sharedIds.ToHashSet();
+    }
 }
