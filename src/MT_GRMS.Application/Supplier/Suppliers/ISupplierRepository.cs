@@ -55,4 +55,57 @@ public interface ISupplierRepository : IRepository<Supplier>
         string query,
         int limit = 10,
         CancellationToken cancellationToken = default);
+
+    /// <summary>Tính dư nợ hiện tại (SUM Amount * Direction) theo danh sách NCC trong phạm vi chi nhánh (null = toàn tenant).</summary>
+    Task<Dictionary<Guid, decimal>> GetDebtBalancesBySupplierIdsAsync(
+        IReadOnlyCollection<Guid> supplierIds,
+        Guid? branchId,
+        CancellationToken cancellationToken = default)
+        => Task.FromResult(new Dictionary<Guid, decimal>());
+
+    /// <summary>Lấy toàn bộ lịch sử công nợ của 1 NCC (chưa xóa mềm) để tính tổng nợ và phân nhóm tuổi nợ FIFO.</summary>
+    Task<List<SupplierDebtHistory>> GetDebtHistoriesForAgingAsync(
+        Guid supplierId,
+        Guid? branchId,
+        CancellationToken cancellationToken = default)
+        => Task.FromResult(new List<SupplierDebtHistory>());
+
+    /// <summary>Đếm số phiếu nhập hàng đang ở trạng thái DRAFT của NCC.</summary>
+    Task<int> CountOpenDraftReceiptsAsync(
+        Guid supplierId,
+        Guid? branchId,
+        CancellationToken cancellationToken = default)
+        => Task.FromResult(0);
+
+    /// <summary>Truy vấn sổ cái công nợ SupplierDebtHistories có lọc theo ngày, loại chứng từ và phân trang.</summary>
+    Task<(IReadOnlyList<SupplierDebtHistory> Items, int TotalCount)> GetAPLedgerPagedAsync(
+        Guid supplierId,
+        Guid? branchId,
+        DateTime? fromDate,
+        DateTime? toDate,
+        APDocType? docType,
+        int pageIndex,
+        int pageSize,
+        CancellationToken cancellationToken = default)
+        => Task.FromResult<(IReadOnlyList<SupplierDebtHistory>, int)>((Array.Empty<SupplierDebtHistory>(), 0));
+
+    /// <summary>Tìm bút toán công nợ theo IdempotencyKey để chống ghi trùng giao dịch thủ công.</summary>
+    Task<SupplierDebtHistory?> GetDebtHistoryByIdempotencyKeyAsync(
+        Guid supplierId,
+        string idempotencyKey,
+        CancellationToken cancellationToken = default)
+        => Task.FromResult<SupplierDebtHistory?>(null);
+
+    /// <summary>Thêm mới 1 bút toán vào SupplierDebtHistories.</summary>
+    Task AddDebtHistoryAsync(SupplierDebtHistory entry, CancellationToken cancellationToken = default)
+        => Task.CompletedTask;
+
+    /// <summary>Lấy danh sách phiếu nhập hàng (GoodsReceipts) của NCC có phân trang.</summary>
+    Task<(IReadOnlyList<SupplierTransactionDto> Items, int TotalCount)> GetSupplierGoodsReceiptsPagedAsync(
+        Guid supplierId,
+        Guid? branchId,
+        int pageIndex,
+        int pageSize,
+        CancellationToken cancellationToken = default)
+        => Task.FromResult<(IReadOnlyList<SupplierTransactionDto>, int)>((Array.Empty<SupplierTransactionDto>(), 0));
 }

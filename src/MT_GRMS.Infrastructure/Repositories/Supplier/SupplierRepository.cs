@@ -295,6 +295,167 @@ public class SupplierRepository : GenericRepository<Supplier>, ISupplierReposito
         return result;
     }
 
+    /// <summary>Tính dư nợ hiện tại (SUM Amount * Direction) theo danh sách NCC trong phạm vi chi nhánh.</summary>
+    public async Task<Dictionary<Guid, decimal>> GetDebtBalancesBySupplierIdsAsync(
+        IReadOnlyCollection<Guid> supplierIds,
+        Guid? branchId,
+        CancellationToken cancellationToken = default)
+    {
+        if (supplierIds.Count == 0)
+            return new Dictionary<Guid, decimal>();
+
+        var query = _context.SupplierDebtHistories
+            .AsNoTracking()
+            .Where(h => !h.IsDeleted && supplierIds.Contains(h.SupplierId));
+
+        if (branchId.HasValue)
+            query = query.Where(h => h.BranchId == branchId.Value || h.BranchId == null);
+
+        return await query
+            .GroupBy(h => h.SupplierId)
+            .Select(g => new
+            {
+                SupplierId = g.Key,
+                Balance = g.Sum(x => x.Amount * x.Direction)
+            })
+            .ToDictionaryAsync(x => x.SupplierId, x => x.Balance, cancellationToken);
+    }
+
+    /// <summary>Lấy toàn bộ lịch sử công nợ của 1 NCC để tính số dư hiện tại và phân nhóm tuổi nợ FIFO.</summary>
+    public async Task<List<SupplierDebtHistory>> GetDebtHistoriesForAgingAsync(
+        Guid supplierId,
+        Guid? branchId,
+        CancellationToken cancellationToken = default)
+    {
+        var query = _context.SupplierDebtHistories
+            .AsNoTracking()
+            .Where(h => !h.IsDeleted && h.SupplierId == supplierId);
+
+        if (branchId.HasValue)
+            query = query.Where(h => h.BranchId == branchId.Value || h.BranchId == null);
+
+        return await query
+            .OrderByDescending(h => h.TransactionDate)
+            .ThenByDescending(h => h.CreatedAt)
+            .ThenByDescending(h => h.Id)
+            .ToListAsync(cancellationToken);
+    }
+
+    /// <summary>Đếm số phiếu nhập hàng đang ở trạng thái DRAFT của NCC.</summary>
+    public Task<int> CountOpenDraftReceiptsAsync(
+        Guid supplierId,
+        Guid? branchId,
+        CancellationToken cancellationToken = default)
+    {
+        var query = _context.GoodsReceipts
+            .AsNoTracking()
+            .Where(g => !g.IsDeleted && g.SupplierId == supplierId && g.Status == "DRAFT");
+
+        if (branchId.HasValue)
+            query = query.Where(g => g.BranchId == branchId.Value);
+
+        return query.CountAsync(cancellationToken);
+    }
+
+    /// <summary>Truy vấn sổ cái công nợ SupplierDebtHistories có lọc khoảng ngày, loại chứng từ và phân trang.</summary>
+    public async Task<(IReadOnlyList<SupplierDebtHistory> Items, int TotalCount)> GetAPLedgerPagedAsync(
+        Guid supplierId,
+        Guid? branchId,
+        DateTime? fromDate,
+        DateTime? toDate,
+        APDocType? docType,
+        int pageIndex,
+        int pageSize,
+        CancellationToken cancellationToken = default)
+    {
+        var query = _context.SupplierDebtHistories
+            .AsNoTracking()
+            .Where(h => !h.IsDeleted && h.SupplierId == supplierId);
+
+        if (branchId.HasValue)
+            query = query.Where(h => h.BranchId == branchId.Value || h.BranchId == null);
+
+        if (fromDate.HasValue)
+            query = query.Where(h => h.TransactionDate >= fromDate.Value);
+
+        if (toDate.HasValue)
+            query = query.Where(h => h.TransactionDate <= toDate.Value);
+
+        if (docType.HasValue)
+            query = query.Where(h => h.DocType == docType.Value);
+
+        var totalCount = await query.CountAsync(cancellationToken);
+        var safePage = Math.Max(1, pageIndex);
+        var safeSize = Math.Clamp(pageSize, 1, 200);
+
+        var items = await query
+            .OrderByDescending(h => h.TransactionDate)
+            .ThenByDescending(h => h.CreatedAt)
+            .ThenByDescending(h => h.Id)
+            .Skip((safePage - 1) * safeSize)
+            .Take(safeSize)
+            .ToListAsync(cancellationToken);
+
+        return (items, totalCount);
+    }
+
+    /// <summary>Tìm bút toán công nợ đã tồn tại theo IdempotencyKey để chống ghi trùng.</summary>
+    public Task<SupplierDebtHistory?> GetDebtHistoryByIdempotencyKeyAsync(
+        Guid supplierId,
+        string idempotencyKey,
+        CancellationToken cancellationToken = default)
+        => _context.SupplierDebtHistories
+            .AsNoTracking()
+            .FirstOrDefaultAsync(
+                h => !h.IsDeleted && h.SupplierId == supplierId && h.IdempotencyKey == idempotencyKey,
+                cancellationToken);
+
+    /// <summary>Thêm mới 1 bút toán vào SupplierDebtHistories.</summary>
+    public async Task AddDebtHistoryAsync(SupplierDebtHistory entry, CancellationToken cancellationToken = default)
+        => await _context.SupplierDebtHistories.AddAsync(entry, cancellationToken);
+
+    /// <summary>Lấy danh sách phiếu nhập hàng (GoodsReceipts) của NCC có phân trang.</summary>
+    public async Task<(IReadOnlyList<SupplierTransactionDto> Items, int TotalCount)> GetSupplierGoodsReceiptsPagedAsync(
+        Guid supplierId,
+        Guid? branchId,
+        int pageIndex,
+        int pageSize,
+        CancellationToken cancellationToken = default)
+    {
+        var query = _context.GoodsReceipts
+            .AsNoTracking()
+            .Include(g => g.Branch)
+            .Where(g => !g.IsDeleted && g.SupplierId == supplierId);
+
+        if (branchId.HasValue)
+            query = query.Where(g => g.BranchId == branchId.Value);
+
+        var totalCount = await query.CountAsync(cancellationToken);
+        var safePage = Math.Max(1, pageIndex);
+        var safeSize = Math.Clamp(pageSize, 1, 100);
+
+        var items = await query
+            .OrderByDescending(g => g.CreatedAt)
+            .Skip((safePage - 1) * safeSize)
+            .Take(safeSize)
+            .Select(g => new SupplierTransactionDto
+            {
+                Id = g.Id,
+                Code = g.Code,
+                BranchId = g.BranchId,
+                BranchName = g.Branch != null ? g.Branch.Name : string.Empty,
+                Status = g.Status,
+                GrandTotal = g.GrandTotal,
+                PaidAmount = g.PaidAmount,
+                PaymentMethod = g.PaymentMethod,
+                Note = g.Note,
+                CreatedAt = g.CreatedAt
+            })
+            .ToListAsync(cancellationToken);
+
+        return (items, totalCount);
+    }
+
     /// <summary>Ghép điều kiện Contains bằng OR cho các từ khóa trong cùng nhóm lọc.</summary>
     private static IQueryable<T> WhereAnyContains<T>(
         IQueryable<T> query,

@@ -16,6 +16,7 @@ public class SupplierService : ISupplierService
     private readonly ISupplierRepository _supplierRepository; // Truy vấn và cập nhật dữ liệu nhà cung cấp.
     private readonly IUnitOfWork _unitOfWork; // Lưu thay đổi và quản lý transaction cho các thao tác liên quan.
     private readonly ITenantContext _tenantContext; // Tenant, tài khoản, role và chi nhánh của người đang đăng nhập.
+    private readonly ICashbookService? _cashbookService; // Đồng bộ chi tiền sổ quỹ khi trả nợ NCC qua tiền mặt/chuyển khoản.
 
     /// <summary>Nhận repository, unit of work và ngữ cảnh đăng nhập để xử lý nghiệp vụ nhà cung cấp.</summary>
     public SupplierService(
@@ -29,7 +30,7 @@ public class SupplierService : ISupplierService
         _supplierRepository = supplierRepository;
         _unitOfWork = unitOfWork;
         _tenantContext = tenantContext;
-        _ = cashbookService;
+        _cashbookService = cashbookService;
         _ = emailService;
         _ = userRepository;
     }
@@ -62,7 +63,15 @@ public class SupplierService : ISupplierService
             cancellationToken,
             branchId);
 
-        // 3. Map entity sang dữ liệu trả FE (nghiệp vụ công nợ đã được gỡ bỏ để viết lại).
+        // 3. Tính dư nợ thực tế từ SupplierDebtHistories (ẩn công nợ = 0 với người không phải Owner/Admin).
+        var isOwner = SupplierAccess.IsStoreOwner(_tenantContext);
+        var debtBySupplierId = isOwner && items.Count > 0
+            ? await _supplierRepository.GetDebtBalancesBySupplierIdsAsync(
+                items.Select(s => s.Id).ToList(),
+                branchId,
+                cancellationToken)
+            : new Dictionary<Guid, decimal>();
+
         var dtos = items.Select(s => new SupplierSummaryDto
         {
             Id = s.Id,
@@ -76,7 +85,7 @@ public class SupplierService : ISupplierService
             TaxCode = s.TaxCode,
             Email = s.Email,
             Status = s.Status,
-            CurrentDebt = 0,
+            CurrentDebt = isOwner ? debtBySupplierId.GetValueOrDefault(s.Id, 0m) : 0m,
             OverdueDebt = 0,
             Address = s.Address,
             Notes = s.Notes,
@@ -106,7 +115,15 @@ public class SupplierService : ISupplierService
         if (!SupplierAccess.CanViewSupplier(_tenantContext, supplier)) return null;
 
         var dto = await MapToDetailDtoAsync(supplier, cancellationToken);
-        if (!SupplierAccess.IsStoreOwner(_tenantContext))
+        if (SupplierAccess.IsStoreOwner(_tenantContext))
+        {
+            var effectiveBranchId = supplier.BranchId ?? BranchScopeGuard.ResolveEffectiveBranchId(_tenantContext, null);
+            var histories = await _supplierRepository.GetDebtHistoriesForAgingAsync(supplier.Id, effectiveBranchId, cancellationToken);
+            var (currentDebt, aging) = CalculateDebtAndAging(histories, DateTime.UtcNow);
+            dto.CurrentDebt = currentDebt;
+            dto.OverdueDebt = aging.TotalOverdue;
+        }
+        else
         {
             dto.CurrentDebt = 0;
             dto.OverdueDebt = 0;
@@ -417,6 +434,308 @@ public class SupplierService : ISupplierService
 
         return await _supplierRepository.GetSearchSuggestionsAsync(query.Trim(), limit, cancellationToken);
     }
+
+    /// <summary>Tính tổng hợp công nợ hiện tại và phân nhóm tuổi nợ FIFO từ sổ cái SupplierDebtHistories.</summary>
+    public async Task<SupplierApSummaryDto> GetApSummaryAsync(Guid supplierId, CancellationToken cancellationToken = default)
+    {
+        var supplier = await _supplierRepository.GetByIdWithDetailsAsync(supplierId, cancellationToken);
+        if (supplier == null || !SupplierAccess.CanViewSupplier(_tenantContext, supplier))
+            throw new NotFoundException("Nhà cung cấp", supplierId);
+
+        if (!SupplierAccess.IsStoreOwner(_tenantContext))
+        {
+            return new SupplierApSummaryDto { SupplierId = supplierId };
+        }
+
+        var effectiveBranchId = supplier.BranchId ?? BranchScopeGuard.ResolveEffectiveBranchId(_tenantContext, null);
+        var histories = await _supplierRepository.GetDebtHistoriesForAgingAsync(supplierId, effectiveBranchId, cancellationToken);
+        var openDrafts = await _supplierRepository.CountOpenDraftReceiptsAsync(supplierId, effectiveBranchId, cancellationToken);
+        var (currentDebt, aging) = CalculateDebtAndAging(histories, DateTime.UtcNow);
+
+        return new SupplierApSummaryDto
+        {
+            SupplierId = supplierId,
+            CurrentDebt = currentDebt,
+            OverdueDebt = aging.TotalOverdue,
+            OpenPurchaseOrderCount = openDrafts,
+            Aging = aging
+        };
+    }
+
+    /// <summary>Truy vấn sổ cái công nợ SupplierDebtHistories (gồm Nhập hàng, Thanh toán, Trả hàng nhập, Hủy phiếu nhập).</summary>
+    public async Task<PagedResult<SupplierAPLedgerDto>> GetAPLedgerAsync(
+        Guid supplierId,
+        DateTime? fromDate,
+        DateTime? toDate,
+        int pageIndex = 1,
+        int pageSize = 20,
+        CancellationToken cancellationToken = default,
+        string? docType = null)
+    {
+        var supplier = await _supplierRepository.GetByIdWithDetailsAsync(supplierId, cancellationToken);
+        if (supplier == null || !SupplierAccess.CanViewSupplier(_tenantContext, supplier))
+            throw new NotFoundException("Nhà cung cấp", supplierId);
+
+        var safePage = Math.Max(1, pageIndex);
+        var safeSize = Math.Clamp(pageSize, 1, 200);
+
+        if (!SupplierAccess.IsStoreOwner(_tenantContext))
+        {
+            return new PagedResult<SupplierAPLedgerDto>
+            {
+                Items = Array.Empty<SupplierAPLedgerDto>(),
+                Page = safePage,
+                PageSize = safeSize,
+                TotalItems = 0
+            };
+        }
+
+        APDocType? parsedDocType = null;
+        if (!string.IsNullOrWhiteSpace(docType))
+        {
+            parsedDocType = ParseDocType(docType);
+        }
+
+        var effectiveBranchId = supplier.BranchId ?? BranchScopeGuard.ResolveEffectiveBranchId(_tenantContext, null);
+        var (items, totalCount) = await _supplierRepository.GetAPLedgerPagedAsync(
+            supplierId,
+            effectiveBranchId,
+            fromDate,
+            toDate,
+            parsedDocType,
+            safePage,
+            safeSize,
+            cancellationToken);
+
+        return new PagedResult<SupplierAPLedgerDto>
+        {
+            Items = items.Select(MapToAPLedgerDto).ToList(),
+            Page = safePage,
+            PageSize = safeSize,
+            TotalItems = totalCount
+        };
+    }
+
+    /// <summary>Ghi nhận biến động công nợ thủ công (thanh toán trả nợ, chiết khấu, điều chỉnh) và đồng bộ Cashbook.</summary>
+    public async Task<SupplierAPLedgerDto> RecordAPTransactionAsync(
+        RecordAPTransactionCommand command,
+        CancellationToken cancellationToken = default)
+    {
+        SupplierAccess.EnsureStoreOwner(_tenantContext);
+
+        if (command.SupplierId == Guid.Empty)
+            throw new BusinessException("VALIDATION_ERROR", "Thiếu mã nhà cung cấp.");
+        if (command.Amount <= 0m)
+            throw new BusinessException("VALIDATION_ERROR", "Số tiền giao dịch phải lớn hơn 0.");
+        if (command.Direction is not (1 or -1))
+            throw new BusinessException("VALIDATION_ERROR", "Hướng biến động công nợ phải là 1 (tăng nợ) hoặc -1 (giảm nợ).");
+        if (string.IsNullOrWhiteSpace(command.Description))
+            throw new BusinessException("VALIDATION_ERROR", "Vui lòng nhập nội dung diễn giải giao dịch công nợ.");
+
+        var docType = ParseDocType(command.DocType);
+        var normalizedPaymentMethod = NormalizePaymentMethod(command.PaymentMethod);
+        var idempotencyKey = string.IsNullOrWhiteSpace(command.IdempotencyKey) ? null : command.IdempotencyKey.Trim();
+
+        return await _unitOfWork.ExecuteInTransactionAsync(async token =>
+        {
+            var supplier = await _supplierRepository.GetByIdWithDetailsAsync(command.SupplierId, token);
+            if (supplier == null || !SupplierAccess.CanViewSupplier(_tenantContext, supplier))
+                throw new NotFoundException("Nhà cung cấp", command.SupplierId);
+
+            // Chống ghi trùng theo IdempotencyKey
+            if (!string.IsNullOrEmpty(idempotencyKey))
+            {
+                var existing = await _supplierRepository.GetDebtHistoryByIdempotencyKeyAsync(supplier.Id, idempotencyKey, token);
+                if (existing != null)
+                    return MapToAPLedgerDto(existing);
+            }
+
+            var effectiveBranchId = command.BranchId ?? supplier.BranchId ?? _tenantContext.CurrentBranchId;
+            var balances = await _supplierRepository.GetDebtBalancesBySupplierIdsAsync(new[] { supplier.Id }, effectiveBranchId, token);
+            var currentDebt = balances.GetValueOrDefault(supplier.Id, 0m);
+
+            var amount = Math.Round(command.Amount, 2, MidpointRounding.AwayFromZero);
+            var balanceAfter = currentDebt + (amount * command.Direction);
+            var nowUtc = DateTime.UtcNow;
+            var txDate = command.TransactionDate.HasValue
+                ? DateTime.SpecifyKind(command.TransactionDate.Value, DateTimeKind.Utc)
+                : nowUtc;
+
+            var docNo = string.IsNullOrWhiteSpace(command.DocNo)
+                ? $"{(docType == APDocType.PaymentVoucher ? "PCN" : "DCN")}-{nowUtc:yyyyMMddHHmmss}"
+                : command.DocNo.Trim();
+
+            var actorName = !string.IsNullOrWhiteSpace(command.CreatedByName)
+                ? command.CreatedByName.Trim()
+                : (!string.IsNullOrWhiteSpace(_tenantContext.CurrentUserName) ? _tenantContext.CurrentUserName!.Trim() : "Chủ cửa hàng");
+
+            var entry = new SupplierDebtHistory
+            {
+                TenantId = _tenantContext.CurrentTenantId,
+                SupplierId = supplier.Id,
+                BranchId = effectiveBranchId,
+                TransactionDate = txDate,
+                DocType = docType,
+                DocNo = docNo,
+                Description = command.Description.Trim(),
+                Amount = amount,
+                Direction = command.Direction,
+                BalanceAfter = balanceAfter,
+                CreatedByName = actorName,
+                IdempotencyKey = idempotencyKey,
+                PaymentMethod = normalizedPaymentMethod,
+                ReferenceNo = string.IsNullOrWhiteSpace(command.ReferenceNo) ? null : command.ReferenceNo.Trim(),
+                CreatedBy = _tenantContext.CurrentUserId != Guid.Empty ? _tenantContext.CurrentUserId : null,
+                CreatedAt = nowUtc
+            };
+
+            // Nếu chi trả nợ NCC bằng Tiền mặt hoặc Chuyển khoản -> đồng bộ ghi phiếu chi vào Sổ quỹ Cashbook
+            if (docType == APDocType.PaymentVoucher
+                && command.Direction == -1
+                && _cashbookService != null
+                && normalizedPaymentMethod is "CASH" or "BANK_TRANSFER"
+                && effectiveBranchId.HasValue
+                && effectiveBranchId.Value != Guid.Empty)
+            {
+                var account = await _cashbookService.ResolveDisbursementAccountAsync(
+                    effectiveBranchId.Value,
+                    normalizedPaymentMethod,
+                    command.PaymentSourceAccountId,
+                    token);
+
+                await _cashbookService.DisburseCashAsync(
+                    account.Id,
+                    account.AccountType,
+                    amount,
+                    "SUPPLIER_AP_PAYMENT",
+                    entry.Id,
+                    entry.DocNo,
+                    $"Thanh toán công nợ NCC {supplier.Name}: {entry.Description}",
+                    token);
+            }
+
+            await _supplierRepository.AddDebtHistoryAsync(entry, token);
+            await _unitOfWork.SaveChangesAsync(token);
+
+            return MapToAPLedgerDto(entry);
+        }, cancellationToken, System.Data.IsolationLevel.Serializable);
+    }
+
+    /// <summary>Lấy danh sách phiếu nhập hàng (GoodsReceipts) của nhà cung cấp có phân trang.</summary>
+    public async Task<PagedResult<SupplierTransactionDto>> GetTransactionsAsync(
+        Guid supplierId,
+        int pageIndex = 1,
+        int pageSize = 20,
+        CancellationToken cancellationToken = default)
+    {
+        var supplier = await _supplierRepository.GetByIdWithDetailsAsync(supplierId, cancellationToken);
+        if (supplier == null || !SupplierAccess.CanViewSupplier(_tenantContext, supplier))
+            throw new NotFoundException("Nhà cung cấp", supplierId);
+
+        var safePage = Math.Max(1, pageIndex);
+        var safeSize = Math.Clamp(pageSize, 1, 100);
+        var effectiveBranchId = supplier.BranchId ?? BranchScopeGuard.ResolveEffectiveBranchId(_tenantContext, null);
+
+        var (items, totalCount) = await _supplierRepository.GetSupplierGoodsReceiptsPagedAsync(
+            supplierId,
+            effectiveBranchId,
+            safePage,
+            safeSize,
+            cancellationToken);
+
+        return new PagedResult<SupplierTransactionDto>
+        {
+            Items = items,
+            Page = safePage,
+            PageSize = safeSize,
+            TotalItems = totalCount
+        };
+    }
+
+    private static (decimal CurrentDebt, SupplierApAgingDto Aging) CalculateDebtAndAging(
+        IReadOnlyList<SupplierDebtHistory> histories,
+        DateTime nowUtc)
+    {
+        var currentDebt = histories.Sum(h => h.Amount * h.Direction);
+        var aging = new SupplierApAgingDto { TotalDebt = currentDebt };
+
+        if (currentDebt <= 0m)
+            return (currentDebt, aging);
+
+        // Phân bổ số dư nợ hiện tại theo FIFO (các khoản phát sinh tăng nợ gần nhất được coi là phần nợ còn chưa thanh toán)
+        var remaining = currentDebt;
+        foreach (var entry in histories.Where(h => h.Direction == 1))
+        {
+            if (remaining <= 0m) break;
+            var portion = Math.Min(remaining, entry.Amount);
+            var ageDays = (nowUtc.Date - entry.TransactionDate.Date).TotalDays;
+
+            if (ageDays <= 30) aging.Current += portion;
+            else if (ageDays <= 60) aging.Days1To30 += portion;
+            else if (ageDays <= 90) aging.Days31To60 += portion;
+            else if (ageDays <= 120) aging.Days61To90 += portion;
+            else aging.Over90Days += portion;
+
+            remaining -= portion;
+        }
+
+        if (remaining > 0m)
+            aging.Current += remaining;
+
+        aging.TotalOverdue = aging.Days1To30 + aging.Days31To60 + aging.Days61To90 + aging.Over90Days;
+        return (currentDebt, aging);
+    }
+
+    private static APDocType ParseDocType(string? raw)
+    {
+        var trimmed = (raw ?? string.Empty).Trim();
+        if (string.Equals(trimmed, "ReturnAdjustment", StringComparison.OrdinalIgnoreCase))
+            return APDocType.PurchaseReturn;
+
+        if (Enum.TryParse<APDocType>(trimmed, ignoreCase: true, out var parsed) && Enum.IsDefined(typeof(APDocType), parsed))
+            return parsed;
+
+        throw new BusinessException("VALIDATION_ERROR", $"Loại chứng từ công nợ '{raw}' không hợp lệ.");
+    }
+
+    private static string ResolveDocTypeName(APDocType docType) => docType switch
+    {
+        APDocType.PurchaseInvoice => "Nhập hàng",
+        APDocType.ServiceInvoice => "Dịch vụ",
+        APDocType.PaymentVoucher => "Thanh toán",
+        APDocType.PurchaseReturn => "Trả hàng nhập",
+        APDocType.PurchaseInvoiceReversal => "Hủy phiếu nhập",
+        APDocType.PaymentReversal => "Hoàn tiền / Đảo thanh toán",
+        _ => docType.ToString()
+    };
+
+    private static string? NormalizePaymentMethod(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        var normalized = raw.Trim().ToUpperInvariant();
+        return normalized == "BANK" ? "BANK_TRANSFER" : normalized;
+    }
+
+    private static SupplierAPLedgerDto MapToAPLedgerDto(SupplierDebtHistory h) => new()
+    {
+        Id = h.Id,
+        SupplierId = h.SupplierId,
+        BranchId = h.BranchId,
+        GoodsReceiptId = h.GoodsReceiptId,
+        TransactionDate = h.TransactionDate,
+        DocType = h.DocType.ToString(),
+        DocTypeName = ResolveDocTypeName(h.DocType),
+        DocNo = h.DocNo,
+        Description = h.Description,
+        Amount = h.Amount,
+        Direction = h.Direction,
+        BalanceAfter = h.BalanceAfter,
+        CreatedByName = h.CreatedByName,
+        IdempotencyKey = h.IdempotencyKey,
+        PaymentMethod = h.PaymentMethod,
+        ReferenceNo = h.ReferenceNo,
+        CreatedAt = h.CreatedAt
+    };
 
     /// <summary>Trùng SĐT chỉ bị chặn trong chi nhánh của hồ sơ; sửa chính NCC không bị tính là trùng.</summary>
     private async Task EnsureUniquePhoneAsync(string phone, Guid? branchId, Guid? excludeId, CancellationToken cancellationToken)
