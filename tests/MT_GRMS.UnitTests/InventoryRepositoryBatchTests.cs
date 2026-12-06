@@ -23,6 +23,7 @@ public class InventoryRepositoryBatchTests
         await using var context = new AppDbContext(options, tenantContext);
         context.BranchStocks.AddRange(
             CreateLot(tenantId, branchId, productId, "LOT-EARLY", 20m, DateTime.UtcNow.AddDays(10)),
+            CreateLot(tenantId, branchId, productId, "LOT-EMPTY", 0m, DateTime.UtcNow.AddDays(15)),
             CreateLot(tenantId, branchId, productId, "LOT-LATE", 40m, DateTime.UtcNow.AddDays(30)),
             CreateLot(tenantId, otherBranchId, productId, "LOT-OTHER-BRANCH", 99m, DateTime.UtcNow.AddDays(5)));
         await context.SaveChangesAsync();
@@ -45,7 +46,86 @@ public class InventoryRepositoryBatchTests
                 Assert.Equal(0m, second.ReservedQty);
                 Assert.Equal(40m, second.AvailableQty);
             });
+        Assert.DoesNotContain(result, lot => lot.BatchCode == "LOT-EMPTY");
         Assert.DoesNotContain(result, lot => lot.BatchCode == "LOT-OTHER-BRANCH");
+    }
+
+    [Fact]
+    public async Task GetPagedStockSummaryAsync_ReadsFromBranchStocksOnlyAndExcludesZeroQtyBatches()
+    {
+        const string tenantId = "tenant-inventory-branchstock-only";
+        var branchId = Guid.NewGuid();
+        var stockedProductId = Guid.NewGuid();
+        var unstockedProductId = Guid.NewGuid();
+        var categoryId = Guid.NewGuid();
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseInMemoryDatabase($"inventory-branchstock-only-{Guid.NewGuid()}")
+            .Options;
+        var tenantContext = new FakeTenantContext(tenantId);
+
+        await using var context = new AppDbContext(options, tenantContext);
+        context.Categories.Add(new MT_GRMS.Domain.Entities.Catalog.Category
+        {
+            Id = categoryId,
+            TenantId = tenantId,
+            Name = "Đồ uống"
+        });
+        context.Branches.Add(new MT_GRMS.Domain.Entities.SaaS.Branch
+        {
+            Id = branchId,
+            TenantId = tenantId,
+            BranchCode = "BR-02",
+            Name = "Chi nhánh Đống Đa"
+        });
+        context.Products.AddRange(
+            new MT_GRMS.Domain.Entities.Catalog.Product
+            {
+                Id = stockedProductId,
+                TenantId = tenantId,
+                BranchId = branchId,
+                CategoryId = categoryId,
+                ProductCode = "SP-CO-TON",
+                Name = "Nước suối Lavie",
+                BaseUnit = "Chai",
+                CostPrice = 0m,
+                MinStock = 5m
+            },
+            new MT_GRMS.Domain.Entities.Catalog.Product
+            {
+                Id = unstockedProductId,
+                TenantId = tenantId,
+                BranchId = branchId,
+                CategoryId = categoryId,
+                ProductCode = "SP-CHUA-NHAP",
+                Name = "Sản phẩm chưa nhập kho",
+                BaseUnit = "Chai",
+                CostPrice = 5000m,
+                MinStock = 5m
+            });
+        context.BranchStocks.AddRange(
+            CreateLot(tenantId, branchId, stockedProductId, "LOT-ACTIVE", 12m, DateTime.UtcNow.AddDays(60)),
+            CreateLot(tenantId, branchId, stockedProductId, "LOT-ZERO", 0m, DateTime.UtcNow.AddDays(40)));
+        await context.SaveChangesAsync();
+
+        var repository = new InventoryRepository(context);
+        var result = await repository.GetPagedStockSummaryAsync(
+            tenantId,
+            new MT_GRMS.Application.Inventory.Dtos.InventoryFilterQuery
+            {
+                BranchId = branchId,
+                PageIndex = 1,
+                PageSize = 20
+            });
+
+        var item = Assert.Single(result.Items);
+        Assert.Equal("SP-CO-TON", item.Sku);
+        Assert.Equal(12m, item.PhysicalQty);
+        Assert.Equal(12m, item.AvailableQty);
+        Assert.Equal(0m, item.AvgCost);
+        Assert.Equal(0m, item.TotalValue);
+        Assert.Equal(1, item.BatchCount);
+        Assert.Single(item.Batches);
+        Assert.Equal("LOT-ACTIVE", item.Batches[0].BatchCode);
     }
 
     [Fact]

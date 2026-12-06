@@ -42,41 +42,22 @@ public class InventoryRepository : IInventoryRepository
         var branches = await branchQuery.Select(b => new { b.Id, b.BranchCode, b.Name }).ToListAsync(cancellationToken);
         var branchIds = branches.Select(b => b.Id).ToList();
 
-        // Catalog theo chi nhánh: hiện mọi SP thuộc chi nhánh (Product.BranchId), kể cả chưa có BranchStock.
-        var catalogRows = await _appContext.Products.AsNoTracking()
-            .Where(p =>
-                p.TenantId == tenantId
-                && !p.IsDeleted
-                && branchIds.Contains(p.BranchId)
-                && p.Status != Domain.Enums.ProductStatus.Inactive)
-            .Select(p => new { p.BranchId, ProductId = p.Id })
-            .ToListAsync(cancellationToken);
+        // Lấy tồn kho trực tiếp từ bảng BranchStocks (đúng với dữ liệu lưu trữ thực tế theo chi nhánh & lô).
+        var branchStocks = branchIds.Count == 0
+            ? new List<BranchStock>()
+            : await _appContext.BranchStocks.AsNoTracking()
+                .Where(bs =>
+                    bs.TenantId == tenantId
+                    && !bs.IsDeleted
+                    && branchIds.Contains(bs.BranchId))
+                .ToListAsync(cancellationToken);
 
-        var shelfByPair = new Dictionary<(Guid, Guid), string>();
-
-        var catalogPairs = catalogRows
-            .Distinct()
-            .ToList();
-
-        // Gộp thêm SP đang có tồn nhưng chưa (hoặc không còn) trong catalog để không mất dòng tồn thực tế.
-        var stockOnlyPairs = await _appContext.BranchStocks.AsNoTracking()
-            .Where(bs =>
-                bs.TenantId == tenantId
-                && !bs.IsDeleted
-                && branchIds.Contains(bs.BranchId)
-                && bs.QuantityOnHand > 0)
+        var stockPairs = branchStocks
             .Select(bs => new { bs.BranchId, bs.ProductId })
             .Distinct()
-            .ToListAsync(cancellationToken);
-
-        var pairSet = catalogPairs
-            .Concat(stockOnlyPairs)
-            .GroupBy(x => (x.BranchId, x.ProductId))
-            .Select(g => g.First())
             .ToList();
-        catalogPairs = pairSet;
 
-        var productIds = catalogPairs.Select(x => x.ProductId).Distinct().ToList();
+        var productIds = stockPairs.Select(x => x.ProductId).Distinct().ToList();
 
         var productsQuery = _appContext.Products.AsNoTracking()
             .Include(p => p.Category)
@@ -97,53 +78,37 @@ public class InventoryRepository : IInventoryRepository
                 p.Name.ToLower().Contains(kw));
         }
 
-        var products = await productsQuery.ToListAsync(cancellationToken);
+        var products = productIds.Count == 0
+            ? new List<Domain.Entities.Catalog.Product>()
+            : await productsQuery.ToListAsync(cancellationToken);
         var productById = products.ToDictionary(p => p.Id);
-        productIds = products.Select(p => p.Id).ToList();
-
-        var branchStocks = productIds.Count == 0
-            ? new List<BranchStock>()
-            : await _appContext.BranchStocks.AsNoTracking()
-                .Where(bs =>
-                    bs.TenantId == tenantId
-                    && !bs.IsDeleted
-                    && branchIds.Contains(bs.BranchId)
-                    && productIds.Contains(bs.ProductId))
-                .ToListAsync(cancellationToken);
 
         var allItems = new List<InventoryStockItemDto>();
         var branchById = branches.ToDictionary(b => b.Id);
         var stocksByPair = branchStocks.ToLookup(s => (s.BranchId, s.ProductId));
 
-        foreach (var pair in catalogPairs)
+        foreach (var pair in stockPairs)
         {
             if (!productById.TryGetValue(pair.ProductId, out var product))
                 continue;
             if (!branchById.TryGetValue(pair.BranchId, out var branch))
                 continue;
 
-            var stocks = stocksByPair[(branch.Id, product.Id)];
+            var stocks = stocksByPair[(branch.Id, product.Id)].ToList();
+            var activeStocks = stocks.Where(s => s.QuantityOnHand > 0m).ToList();
 
             var physicalQty = stocks.Sum(s => s.QuantityOnHand);
-            var reservedQty = 0m;
-            var quarantinedQty = 0m;
             var expiredQty = stocks
                 .Where(s => s.ExpiryDate.HasValue && s.ExpiryDate.Value.Date < now)
                 .Sum(s => s.QuantityOnHand);
             var availableQty = stocks.Sum(s => BranchStockAvailability.GetSellableAvailable(s, now, 0m));
-            var pendingQty = 0m;
 
             var minStock = product.MinStock > 0 ? product.MinStock : 10;
+            // Giá vốn lấy thống nhất từ Product.CostPrice (bình quân gia quyền)
             var weightedCost = product.CostPrice ?? 0m;
-            if (weightedCost <= 0)
-            {
-                weightedCost = product.GetBaseSellingPrice() * 0.7m;
-            }
-
             var totalValue = physicalQty * weightedCost;
 
-            var batchDtos = stocks
-                .Where(s => !string.IsNullOrWhiteSpace(s.BatchCode) || s.ExpiryDate.HasValue)
+            var batchDtos = activeStocks
                 .OrderBy(s => s.ExpiryDate ?? DateTime.MaxValue)
                 .ThenBy(s => s.CreatedAt)
                 .Select(s => MapBranchStockToBatchSummary(s, now, 0m))
@@ -156,8 +121,6 @@ public class InventoryRepository : IInventoryRepository
             else status = "OK";
 
             var stockUnit = string.IsNullOrWhiteSpace(product.BaseUnit) ? "Cái" : product.BaseUnit.Trim();
-            var purchaseToStockRate = ResolvePurchaseToStockRate(null, product);
-            var onOrderStockQty = 0m;
 
             allItems.Add(new InventoryStockItemDto(
                 ProductId: product.Id,
@@ -170,20 +133,20 @@ public class InventoryRepository : IInventoryRepository
                 Unit: stockUnit,
                 PhysicalQty: physicalQty,
                 AvailableQty: availableQty,
-                PendingReturnQty: pendingQty,
+                PendingReturnQty: 0m,
                 ExpiredQty: expiredQty,
-                DamagedQty: 0,
-                QuarantinedQty: quarantinedQty,
-                ReservedQty: reservedQty,
-                OnOrderQty: onOrderStockQty,
+                DamagedQty: 0m,
+                QuarantinedQty: 0m,
+                ReservedQty: 0m,
+                OnOrderQty: 0m,
                 MinStock: minStock,
                 AvgCost: Math.Round(weightedCost, 2),
                 TotalValue: Math.Round(totalValue, 2),
                 Status: status,
-                BatchCount: stocks.Count(),
+                BatchCount: activeStocks.Count,
                 Batches: batchDtos,
                 BranchCode: branch.BranchCode ?? string.Empty,
-                LocationShelf: shelfByPair.GetValueOrDefault((branch.Id, product.Id)) ?? string.Empty
+                LocationShelf: string.Empty
             ));
         }
 
@@ -267,16 +230,14 @@ public class InventoryRepository : IInventoryRepository
         CancellationToken cancellationToken = default)
     {
         var now = BranchStockAvailability.StoreToday;
-        // BranchStocks mới là nguồn tồn theo lô mà POS/GRN đang cập nhật.
-        // Không dùng Batches.InitialQuantity vì đó chỉ là số lượng nhập ban đầu,
-        // không phản ánh tồn còn lại sau bán, giữ hàng hoặc trả nhà cung cấp.
+        // Chỉ lấy các lô còn tồn (QuantityOnHand > 0) trực tiếp từ BranchStocks.
         var batchStocks = await _appContext.BranchStocks.AsNoTracking()
             .Where(stock =>
                 stock.TenantId == tenantId &&
                 stock.BranchId == branchId &&
                 stock.ProductId == productId &&
                 !stock.IsDeleted &&
-                (!string.IsNullOrWhiteSpace(stock.BatchCode) || stock.ExpiryDate.HasValue))
+                stock.QuantityOnHand > 0m)
             .OrderBy(stock => stock.ExpiryDate ?? DateTime.MaxValue)
             .ThenBy(stock => stock.CreatedAt)
             .ToListAsync(cancellationToken);
@@ -313,31 +274,5 @@ public class InventoryRepository : IInventoryRepository
             isFefoEffective ? stock.FefoDiscountPercent : 0m,
             isFefoEffective
         );
-    }
-
-    /// <summary>
-    /// Tỷ lệ quy đổi 1 ĐVT nhập = bao nhiêu ĐVT gốc (BaseUnit).
-    /// </summary>
-    private static decimal ResolvePurchaseToStockRate(
-        string? deliveryUoM,
-        Domain.Entities.Catalog.Product product)
-    {
-        var activeUnits = product.Units?.Where(u => !u.IsDeleted).ToList();
-        if (activeUnits is { Count: > 0 })
-        {
-            if (!string.IsNullOrWhiteSpace(deliveryUoM))
-            {
-                var matched = activeUnits.FirstOrDefault(u =>
-                    string.Equals(u.UnitName?.Trim(), deliveryUoM.Trim(), StringComparison.OrdinalIgnoreCase));
-                if (matched != null && matched.ConversionRate > 0m)
-                    return matched.ConversionRate;
-            }
-
-            var purchase = activeUnits.FirstOrDefault(u => u.IsPurchaseUnit);
-            if (purchase != null && purchase.ConversionRate > 0m)
-                return purchase.ConversionRate;
-        }
-
-        return 1m;
     }
 }

@@ -1,6 +1,7 @@
 using MT_GRMS.Application.Catalog.Dtos;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Domain.Entities.Catalog;
+using MT_GRMS.Domain.Entities.Inventory;
 
 namespace MT_GRMS.Application.Catalog;
 
@@ -19,4 +20,5 @@ public interface IProductRepository : IRepository<Product>
     Task DeleteWithUnitsAsync(Product product, CancellationToken cancellationToken = default);
     Task<Dictionary<Guid, Product>> GetProductsByIdsAsync(IEnumerable<Guid> productIds, CancellationToken cancellationToken = default);
     Task ReplaceProductComponentsAsync(Product product, IReadOnlyList<ProductComponent> newComponents, CancellationToken cancellationToken = default);
+    Task AddInitialBranchStockAsync(BranchStock stock, CancellationToken cancellationToken = default) => Task.CompletedTask;
 }

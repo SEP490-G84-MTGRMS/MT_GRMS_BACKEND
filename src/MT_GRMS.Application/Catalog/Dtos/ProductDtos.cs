@@ -101,7 +101,10 @@ public record ProductCreateRequest(
     bool IsRawMaterial = false,
     List<ComboComponentDto>? ComboComponents = null,
     Guid? BranchId = null,
-    List<ProductUnitCreateItem>? Units = null
+    List<ProductUnitCreateItem>? Units = null,
+    decimal? InitialStock = null,
+    DateTime? InitialExpiryDate = null,
+    List<ProductInitialLotRequest>? InitialLots = null
 )
 {
     // Backward compatibility constructor
@@ -154,6 +157,11 @@ public record ProductUpdateRequest(
     List<ComboComponentDto>? ComboComponents = null,
     string? ProductType = null,
     List<ProductUnitUpdateItem>? Units = null
+);
+
+public record ProductInitialLotRequest(
+    DateTime ExpiryDate,
+    decimal Quantity
 );
 
 public record ProductUnitCreateItem(
