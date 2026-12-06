@@ -189,20 +189,6 @@ public class PayslipsController : BaseApiController
     }
 
     /// <summary>
-    /// POST /api/v1/payslips/batch-pay
-    /// Chi trả lương hàng loạt cho danh sách phiếu lương chưa thanh toán.
-    /// </summary>
-    [Authorize(Roles = SystemRoles.StoreOwner)]
-    [HttpPost("batch-pay")]
-    public async Task<ActionResult<ApiResponse<BatchPayResultDto>>> BatchPayPayslips(
-        [FromBody] BatchPayPayslipsRequest request,
-        CancellationToken ct = default)
-    {
-        BatchPayResultDto result = await _payslipService.BatchPayPayslipsAsync(request, ct);
-        return Ok(ApiResponse<BatchPayResultDto>.Ok(result, "Xử lý chi trả hàng loạt thành công."));
-    }
-
-    /// <summary>
     /// DELETE /api/v1/payslips/{id}
     /// Xóa phiếu lương (chỉ cho phép xóa khi phiếu chưa thanh toán).
     /// </summary>

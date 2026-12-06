@@ -27,10 +27,6 @@ public interface IPayslipService
         PayPayslipRequest request,
         CancellationToken cancellationToken = default);
 
-    Task<BatchPayResultDto> BatchPayPayslipsAsync(
-        BatchPayPayslipsRequest request,
-        CancellationToken cancellationToken = default);
-
     Task<bool> DeletePayslipAsync(
         Guid id,
         CancellationToken cancellationToken = default);

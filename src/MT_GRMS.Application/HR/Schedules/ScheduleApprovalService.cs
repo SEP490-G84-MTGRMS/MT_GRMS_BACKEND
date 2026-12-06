@@ -318,11 +318,24 @@ public class ScheduleApprovalService : IScheduleApprovalService
                     request.ApprovedCheckOutTime = checkOutFromIncident.Value;
                 }
 
-                schedule.ApprovalType = "INCIDENT_RESOLVED";
+                bool isOvertimeShiftOnCheckIn = string.Equals(schedule.ApprovalType, "OVERTIME_SHIFT", StringComparison.OrdinalIgnoreCase);
+                if (!isOvertimeShiftOnCheckIn)
+                {
+                    schedule.ApprovalType = "INCIDENT_RESOLVED";
+                }
                 if (schedule.CheckInTime.HasValue && schedule.CheckOutTime.HasValue)
                 {
                     schedule.EarlyLeaveMinutes = CalculateEarlyLeaveMinutes(schedule, schedule.CheckOutTime.Value);
-                    schedule.ActualWorkHours = CalculateClampedInShiftHours(schedule);
+                    decimal workedHours = CalculateClampedInShiftHours(schedule);
+                    if (isOvertimeShiftOnCheckIn)
+                    {
+                        schedule.ActualWorkHours = 0m;
+                        schedule.OvertimeMinutes = (int)Math.Round(workedHours * 60m, MidpointRounding.AwayFromZero);
+                    }
+                    else
+                    {
+                        schedule.ActualWorkHours = workedHours;
+                    }
                     schedule.Status = ScheduleStatus.Completed;
                 }
                 break;
@@ -340,10 +353,20 @@ public class ScheduleApprovalService : IScheduleApprovalService
                     schedule.CheckInMethod = "MANUAL";
                 }
 
+                bool isOvertimeShiftOnCheckOut = string.Equals(schedule.ApprovalType, "OVERTIME_SHIFT", StringComparison.OrdinalIgnoreCase);
                 schedule.EarlyLeaveMinutes = CalculateEarlyLeaveMinutes(schedule, checkOut);
-                schedule.ActualWorkHours = CalculateClampedInShiftHours(schedule);
+                decimal checkOutWorkedHours = CalculateClampedInShiftHours(schedule);
+                if (isOvertimeShiftOnCheckOut)
+                {
+                    schedule.ActualWorkHours = 0m;
+                    schedule.OvertimeMinutes = (int)Math.Round(checkOutWorkedHours * 60m, MidpointRounding.AwayFromZero);
+                }
+                else
+                {
+                    schedule.ActualWorkHours = checkOutWorkedHours;
+                    schedule.ApprovalType = "INCIDENT_RESOLVED";
+                }
                 schedule.Status = ScheduleStatus.Completed;
-                schedule.ApprovalType = "INCIDENT_RESOLVED";
                 break;
 
             case ScheduleRequestType.Overtime:

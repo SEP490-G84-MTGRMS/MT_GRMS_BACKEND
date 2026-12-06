@@ -149,6 +149,7 @@ public class ScheduleService : IScheduleService
             DurationHours = durationHours,
             IsCheckInNextDay = isNextDay,
             Status = ScheduleStatus.Draft,
+            ApprovalType = request.IsOvertimeShift ? "OVERTIME_SHIFT" : null,
             CreatedAt = VietnamTime.Now
         };
 
@@ -358,6 +359,7 @@ public class ScheduleService : IScheduleService
                 DurationHours = durationHours,
                 IsCheckInNextDay = isNextDay,
                 Status = ScheduleStatus.Draft,
+                ApprovalType = item.IsOvertimeShift ? "OVERTIME_SHIFT" : null,
                 CreatedAt = VietnamTime.Now,
                 Employee = employee
             };
@@ -743,6 +745,7 @@ public class ScheduleService : IScheduleService
                 DurationHours = durationHours,
                 IsCheckInNextDay = isNextDay,
                 Status = ScheduleStatus.Draft,
+                ApprovalType = request.IsOvertimeShift ? "OVERTIME_SHIFT" : null,
                 CreatedAt = vnNow,
                 Employee = employee
             };
@@ -1746,7 +1749,7 @@ public class ScheduleService : IScheduleService
         schedule.OvertimeMinutes = approvedOvertimeMinutes;
         schedule.ActualWorkHours = actualWorkHours;
         schedule.Status = ScheduleStatus.Completed;
-        if (schedule.ApprovalType != "OVERTIME")
+        if (schedule.ApprovalType != "OVERTIME" && schedule.ApprovalType != "OVERTIME_SHIFT")
         {
             schedule.ApprovalType = "WORKING";
         }
@@ -2233,6 +2236,15 @@ public class ScheduleService : IScheduleService
         DateTime effectiveEnd = actualCheckOut > plannedEnd ? plannedEnd : actualCheckOut;
         int inShiftMinutes = Math.Max(0, (int)(effectiveEnd - effectiveStart).TotalMinutes);
         decimal inShiftHours = Math.Round((decimal)inShiftMinutes / 60m, 2);
+
+        // Ca làm thêm giờ nguyên ca (OVERTIME_SHIFT): toàn bộ giờ làm thực tế tính vào OT,
+        // ActualWorkHours = 0 để không bị cộng trùng 100% lương chính + 150%/200% lương OT.
+        if (string.Equals(schedule.ApprovalType, "OVERTIME_SHIFT", StringComparison.OrdinalIgnoreCase))
+        {
+            actualWorkHours = 0m;
+            approvedOvertimeMinutes = Math.Min(inShiftMinutes, MaxDailyTotalMinutes);
+            return;
+        }
 
         // Không tự tiện tính OT khi check-in sớm hoặc về muộn khi chưa có đơn xin OT được duyệt (ScheduleRequestType.Overtime).
         // Chỉ khi có đơn OT được Chủ cửa hàng phê duyệt thì thời gian đi sớm / về muộn dôi ra ngoài khung ca mới được tính OT,

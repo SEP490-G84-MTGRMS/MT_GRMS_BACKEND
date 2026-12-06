@@ -243,29 +243,34 @@ public class ProductsController : BaseApiController
     }
 
     /// <summary>
-    /// Tải file mẫu Excel (.xlsx) nhập hàng hóa (kèm dòng ví dụ & danh sách nhóm hàng thật của cửa hàng)
+    /// Tải file mẫu Excel (.xlsx) nhập danh mục hàng hóa & tồn kho ban đầu (10 cột, không filter)
     /// </summary>
-    [HttpGet("import-template")]
-    public async Task<IActionResult> DownloadImportTemplate(CancellationToken cancellationToken = default)
+    [HttpGet("initial-import-template")]
+    [Authorize(Roles = SystemRoles.StoreOwner)]
+    public async Task<IActionResult> DownloadInitialImportTemplate(CancellationToken cancellationToken = default)
     {
         if (_productExcelService == null)
         {
             return StatusCode(StatusCodes.Status503ServiceUnavailable, ApiResponse<object>.Fail("EXCEL_UNAVAILABLE", "Dịch vụ Excel chưa sẵn sàng."));
         }
 
-        var file = await _productExcelService.GenerateTemplateAsync(cancellationToken);
+        var file = await _productExcelService.GenerateInitialImportTemplateAsync(cancellationToken);
         return File(file.Content, XlsxContentType, file.FileName);
     }
 
     /// <summary>
-    /// Nhập / Cập nhật danh mục hàng hóa từ file Excel (.xlsx). Hỗ trợ previewOnly=true để kiểm tra trước khi ghi sổ.
+    /// Nhập mới hoặc ghi đè danh mục hàng hóa & tồn kho ban đầu từ Excel (.xlsx) theo chi nhánh.
     /// </summary>
-    [HttpPost("import-excel")]
+    [HttpPost("initial-import")]
     [Authorize(Roles = SystemRoles.StoreOwner)]
     [RequestSizeLimit(10 * 1024 * 1024)]
-    public async Task<IActionResult> ImportExcel(
+    public async Task<IActionResult> ImportInitialInventory(
         IFormFile? file,
+        [FromQuery] Guid branchId,
         [FromQuery] bool previewOnly = false,
+        [FromQuery] bool replaceDuplicateName = false,
+        [FromQuery] bool replaceDuplicateBarcode = false,
+        [FromQuery] bool updateDescription = false,
         CancellationToken cancellationToken = default)
     {
         if (_productExcelService == null)
@@ -278,14 +283,25 @@ public class ProductsController : BaseApiController
             return BadRequest(ApiResponse<object>.Fail("FILE_REQUIRED", "Vui lòng chọn file Excel (.xlsx) để nhập."));
         }
 
+        if (branchId == Guid.Empty)
+        {
+            return BadRequest(ApiResponse<object>.Fail("BRANCH_REQUIRED", "Vui lòng chọn chi nhánh trên thanh Top bar trước khi nhập Excel."));
+        }
+
         try
         {
+            var options = new InitialImportOptions(
+                ReplaceDuplicateName: replaceDuplicateName,
+                ReplaceDuplicateBarcode: replaceDuplicateBarcode,
+                UpdateDescription: updateDescription);
+
             await using var stream = file.OpenReadStream();
-            var result = await _productExcelService.ImportAsync(stream, file.FileName, previewOnly, cancellationToken);
+            var result = await _productExcelService.ImportInitialInventoryAsync(
+                stream, file.FileName, branchId, previewOnly, options, cancellationToken);
             var msg = previewOnly
-                ? $"Đã kiểm tra {result.Summary.TotalRows} dòng: {result.Summary.CreateCount} tạo mới, {result.Summary.UpdateCount} cập nhật, {result.Summary.ErrorCount} lỗi."
-                : $"Đã import hoàn tất: {result.Summary.CreateCount} tạo mới, {result.Summary.UpdateCount} cập nhật, {result.Summary.UnchangedCount} không đổi, {result.Summary.ErrorCount} lỗi.";
-            return Ok(ApiResponse<ProductExcelImportResultDto>.Ok(result, msg));
+                ? $"Đã kiểm tra {result.Rows.Count} dòng: {result.CreateCount} tạo mới, {result.UpdateCount} ghi đè, {result.ErrorCount} lỗi."
+                : $"Đã nhập hoàn tất: {result.CreateCount} tạo mới, {result.UpdateCount} ghi đè, {result.ErrorCount} lỗi.";
+            return Ok(ApiResponse<InitialImportResultDto>.Ok(result, msg));
         }
         catch (BusinessException ex)
         {
