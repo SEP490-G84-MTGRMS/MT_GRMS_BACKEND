@@ -57,11 +57,15 @@ public class GoodsReceiptReturnDetail : ITenantEntity
     [Column(TypeName = "decimal(18,3)")]
     public decimal ReturnQty { get; set; } = 0.000m;
 
-    /// <summary>Đơn giá vốn thực tế trên 1 đơn vị cơ sở (BaseUnit) kế thừa từ GoodsReceiptDetail.PurchaseUnitCost (đã trừ giảm giá dòng &amp; toàn phiếu).</summary>
+    /// <summary>Giá vốn xuất kho trên 1 đơn vị cơ sở (BaseUnit) tại thời điểm trả hàng (giá vốn bình quân hiện tại).</summary>
     [Column(TypeName = "decimal(18,4)")]
     public decimal UnitCost { get; set; } = 0.0000m;
 
-    /// <summary>Thành tiền trả của dòng hàng (= Math.Round(ReturnQty * ConversionRate * UnitCost, 2)).</summary>
+    /// <summary>Giá nhà cung cấp đồng ý bù trên một đơn vị trả hàng.</summary>
+    [Column(TypeName = "decimal(18,4)")]
+    public decimal ReturnUnitPrice { get; set; } = 0.0000m;
+
+    /// <summary>Thành tiền NCC đồng ý bù cho dòng hàng trả (= Math.Round(ReturnQty * ReturnUnitPrice, 2)).</summary>
     [Column(TypeName = "decimal(18,2)")]
     public decimal LineAmount { get; set; } = 0.00m;
 

@@ -95,9 +95,19 @@ public class GoodsReceiptReturnRepository : IGoodsReceiptReturnRepository
     public async Task<Dictionary<Guid, decimal>> GetReturnedBaseQtyByDetailIdsAsync(
         IReadOnlyCollection<Guid> detailIds,
         CancellationToken ct = default)
+        => (await GetReturnedTotalsByDetailIdsAsync(detailIds, ct))
+            .ToDictionary(kv => kv.Key, kv => kv.Value.BaseQty);
+
+    /// <summary>
+    /// Tính tổng SL cơ sở và tổng thành tiền đã trả (LineAmount) từ các phiếu trả COMPLETED
+    /// trong 1 truy vấn duy nhất (phục vụ kiểm soát trần số lượng &amp; bù sai số làm tròn lần trả cuối).
+    /// </summary>
+    public async Task<Dictionary<Guid, (decimal BaseQty, decimal Amount)>> GetReturnedTotalsByDetailIdsAsync(
+        IReadOnlyCollection<Guid> detailIds,
+        CancellationToken ct = default)
     {
         if (detailIds.Count == 0)
-            return new Dictionary<Guid, decimal>();
+            return new Dictionary<Guid, (decimal BaseQty, decimal Amount)>();
 
         return await _db.GoodsReceiptReturnDetails
             .AsNoTracking()
@@ -110,9 +120,10 @@ public class GoodsReceiptReturnRepository : IGoodsReceiptReturnRepository
             .Select(g => new
             {
                 DetailId = g.Key,
-                BaseQty = g.Sum(x => x.ReturnQty * x.ConversionRate)
+                BaseQty = g.Sum(x => x.ReturnQty * x.ConversionRate),
+                Amount = g.Sum(x => x.LineAmount)
             })
-            .ToDictionaryAsync(x => x.DetailId, x => x.BaseQty, ct);
+            .ToDictionaryAsync(x => x.DetailId, x => (x.BaseQty, x.Amount), ct);
     }
 
     /// <summary>Kiểm tra phiếu nhập gốc đã phát sinh ít nhất 1 phiếu trả hàng COMPLETED hay chưa.</summary>

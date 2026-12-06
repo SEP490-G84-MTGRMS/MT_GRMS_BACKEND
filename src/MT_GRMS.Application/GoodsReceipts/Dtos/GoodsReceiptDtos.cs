@@ -159,6 +159,13 @@ public class GoodsReceiptDto
     public List<GoodsReceiptLineDto> Lines { get; set; } = new();
 }
 
+/// <summary>Đơn vị tính hợp lệ của sản phẩm (dùng cho quy đổi khi trả hàng nhập khác ĐVT).</summary>
+public record GoodsReceiptProductUnitOptionDto(
+    Guid? UnitId,
+    string UnitName,
+    decimal ConversionRate,
+    bool IsBaseUnit);
+
 /// <summary>DTO trả về chi tiết từng dòng hàng hóa của phiếu nhập.</summary>
 public class GoodsReceiptLineDto
 {
@@ -166,6 +173,7 @@ public class GoodsReceiptLineDto
     public Guid ProductId { get; set; }
     public string ProductCode { get; set; } = string.Empty;
     public string ProductName { get; set; } = string.Empty;
+    public string BaseUnit { get; set; } = string.Empty;
     public bool HasBatches { get; set; }
     public bool SellRawByWeight { get; set; }
     public Guid? UnitId { get; set; }
@@ -191,9 +199,18 @@ public class GoodsReceiptLineDto
     /// <summary>Tổng số lượng đã trả lại NCC trước đó (theo ĐVT nhập) từ các phiếu trả COMPLETED.</summary>
     public decimal ReturnedQty { get; set; }
 
+    /// <summary>Tổng số lượng đã trả lại NCC quy đổi về đơn vị cơ sở (SUM(ReturnQty * ReturnConversionRate)).</summary>
+    public decimal ReturnedBaseQty { get; set; }
+
     /// <summary>Số lượng tối đa còn lại trên phiếu gốc được phép trả (= max(0, ReceivedQty - ReturnedQty)).</summary>
     public decimal ReturnableQty => Math.Max(0m, ReceivedQty - ReturnedQty);
 
+    /// <summary>Số lượng tối đa còn lại trên phiếu gốc theo đơn vị cơ sở (= max(0, BaseQty - ReturnedBaseQty)).</summary>
+    public decimal ReturnableBaseQty => Math.Max(0m, BaseQty - ReturnedBaseQty);
+
     /// <summary>Tồn khả dụng thực tế hiện tại (QuantityOnHand) của lớp BranchStock tương ứng theo BaseUnit.</summary>
     public decimal? AvailableStockBaseQty { get; set; }
+
+    /// <summary>Danh sách ĐVT hợp lệ của sản phẩm để cho phép chọn đơn vị trả hàng (Hộp / Lốc / Thùng...).</summary>
+    public List<GoodsReceiptProductUnitOptionDto> AvailableUnits { get; set; } = new();
 }

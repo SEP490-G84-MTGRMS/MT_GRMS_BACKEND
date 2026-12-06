@@ -20,9 +20,10 @@ namespace MT_GRMS.Application.GoodsReceipts;
 
 /// <summary>
 /// Service điều phối nghiệp vụ Trả hàng nhập cho Nhà cung cấp (GoodsReceiptReturn):
-/// - Validate input qua FluentValidation.
-/// - Đối soát 2 lớp trần số lượng theo BaseUnit (Phiếu nhập gốc &amp; Tồn khả dụng BranchStock).
-/// - Đảo giá vốn bình quân gia quyền theo đúng PurchaseUnitCost của dòng nhập gốc (trước khi trừ tồn).
+/// - Validate input qua FluentValidation (số lượng trả, giá NCC đồng ý bù, hoàn tiền).
+/// - Đối soát 2 lớp trần số lượng theo BaseUnit (Phiếu nhập gốc &amp; Tồn thực tế BranchStock).
+/// - Tách biệt giá trị xuất kho (UnitCost = giá vốn bình quân hiện tại) và số tiền NCC bù (ReturnUnitPrice -&gt; LineAmount);
+///   tuyệt đối không dùng ReturnUnitPrice để làm biến dạng giá vốn bình quân của hàng tồn còn lại.
 /// - Trừ tồn kho trực tiếp trên BranchStocks (giữ nguyên IsDeleted = false để bảo toàn lịch sử FK).
 /// - Ghi chứng từ GoodsReceiptReturns, sổ công nợ SupplierDebtHistories và phiếu thu Cashbook trong 1 transaction Serializable có retry.
 /// </summary>
@@ -181,8 +182,23 @@ public class GoodsReceiptReturnService : IGoodsReceiptReturnService
                 stockIds.Add(originalLine.BranchStockId.Value);
             }
 
-            // Bước 3: Kiểm tra 2 lớp trần số lượng theo BaseUnit (Phiếu gốc + Tồn khả dụng BranchStock)
-            var alreadyReturnedBaseByDetail = await _returnRepo.GetReturnedBaseQtyByDetailIdsAsync(detailIds, token);
+            // Bước 3: Nạp thông tin sản phẩm (kèm ĐVT) & kiểm tra 2 lớp trần số lượng theo BaseUnit (Phiếu gốc + Tồn khả dụng BranchStock)
+            var productIds = request.Lines
+                .Select(req => originalLinesById[req.GoodsReceiptDetailId].ProductId)
+                .Distinct()
+                .ToList();
+            var products = await _receiptRepo.GetProductsWithUnitsAsync(productIds, token)
+                ?? new Dictionary<Guid, Domain.Entities.Catalog.Product>();
+            var alreadyReturnedByDetail = await _returnRepo.GetReturnedTotalsByDetailIdsAsync(detailIds, token)
+                ?? (await _returnRepo.GetReturnedBaseQtyByDetailIdsAsync(detailIds, token) ?? new Dictionary<Guid, decimal>())
+                    .ToDictionary(kv => kv.Key, kv => (kv.Value, 0m));
+            var activeReceiptLines = receipt.Lines.Where(l => !l.IsDeleted).ToList();
+            var allocatedNetCosts = GoodsReceiptCostCalculator.AllocateNetCosts(
+                activeReceiptLines.Select(l => l.LineAmount).ToList(),
+                receipt.DiscountAmount);
+            var originalNetCostByDetailId = activeReceiptLines
+                .Select((l, idx) => (l.Id, NetCost: allocatedNetCosts[idx]))
+                .ToDictionary(x => x.Id, x => x.NetCost);
             var stocksById = (await _receiptRepo.GetBranchStocksByIdsAsync(stockIds, token)).ToDictionary(s => s.Id);
 
             var requiredBaseByStockId = new Dictionary<Guid, decimal>();
@@ -191,20 +207,26 @@ public class GoodsReceiptReturnService : IGoodsReceiptReturnService
             foreach (var reqLine in request.Lines)
             {
                 var originalLine = originalLinesById[reqLine.GoodsReceiptDetailId];
-                var rate = originalLine.ConversionRate > 0m ? originalLine.ConversionRate : 1m;
-                var returnBaseQty = reqLine.ReturnQty * rate;
+                var product = products.GetValueOrDefault(originalLine.ProductId) ?? originalLine.Product;
+                var originalRate = originalLine.ConversionRate > 0m ? originalLine.ConversionRate : 1m;
+                var hasCustomUnit = (reqLine.UnitId.HasValue && reqLine.UnitId.Value != Guid.Empty && reqLine.UnitId != originalLine.UnitId)
+                    || (!string.IsNullOrWhiteSpace(reqLine.UnitName) && !string.Equals(reqLine.UnitName.Trim(), originalLine.UnitName, StringComparison.OrdinalIgnoreCase));
+                var (returnUnitId, returnUnitName, returnRate) = hasCustomUnit && product != null
+                    ? GoodsReceiptCostCalculator.ResolveUnit(product, reqLine.UnitId, reqLine.UnitName)
+                    : (originalLine.UnitId, originalLine.UnitName, originalRate);
+                var returnBaseQty = reqLine.ReturnQty * returnRate;
 
-                // Trần 1 (Phiếu gốc — quy đổi BaseUnit, Case R01-R05, R09)
-                var originalBaseQty = originalLine.ReceivedQty * rate;
-                var alreadyReturnedBaseQty = alreadyReturnedBaseByDetail.GetValueOrDefault(originalLine.Id, 0m);
+                // Trần 1 (Phiếu gốc — quy đổi BaseUnit, Case R01-R05, R09, Case 08)
+                var originalBaseQty = originalLine.ReceivedQty * originalRate;
+                var (alreadyReturnedBaseQty, alreadyReturnedAmount) = alreadyReturnedByDetail.GetValueOrDefault(originalLine.Id, (0m, 0m));
                 var remainingReceiptBaseQty = Math.Max(0m, originalBaseQty - alreadyReturnedBaseQty);
 
                 if (returnBaseQty > remainingReceiptBaseQty + QtyTolerance)
                 {
-                    var remainingInUnit = Math.Round(remainingReceiptBaseQty / rate, 3, MidpointRounding.AwayFromZero);
+                    var remainingInUnit = Math.Round(remainingReceiptBaseQty / returnRate, 3, MidpointRounding.AwayFromZero);
                     throw new BusinessException(
                         "RETURN_QTY_EXCEEDS_RECEIPT",
-                        $"Số lượng trả ({reqLine.ReturnQty:0.###} {originalLine.UnitName}) vượt quá số lượng còn lại trên phiếu nhập gốc ({remainingInUnit:0.###} {originalLine.UnitName}).");
+                        $"Số lượng trả ({reqLine.ReturnQty:0.###} {returnUnitName}) vượt quá số lượng còn lại trên phiếu nhập gốc ({remainingInUnit:0.###} {returnUnitName}).");
                 }
 
                 // Trần 2 (Tồn kho khả dụng thực tế của lớp BranchStock, cộng dồn theo stockId, Case R06, R14-R21, T11)
@@ -228,25 +250,51 @@ public class GoodsReceiptReturnService : IGoodsReceiptReturnService
 
                 if (cumulativeRequiredBase > availableBaseQty + QtyTolerance)
                 {
-                    var availableInUnit = Math.Round(availableBaseQty / rate, 3, MidpointRounding.AwayFromZero);
+                    var availableInUnit = Math.Round(availableBaseQty / returnRate, 3, MidpointRounding.AwayFromZero);
                     throw new BusinessException(
                         "INSUFFICIENT_STOCK_FOR_RETURN",
-                        $"Tồn kho khả dụng của lô hàng không đủ để trả (Khả dụng: {availableInUnit:0.###} {originalLine.UnitName}, Yêu cầu: {reqLine.ReturnQty:0.###} {originalLine.UnitName}).");
+                        $"Tồn kho khả dụng của lô hàng không đủ để trả (Khả dụng: {availableInUnit:0.###} {returnUnitName}, Yêu cầu: {reqLine.ReturnQty:0.###} {returnUnitName}).");
                 }
 
                 requiredBaseByStockId[stockId] = cumulativeRequiredBase;
 
-                // Bước 4: Tính giá trị dòng trả theo PurchaseUnitCost thực tế (Phương án 1 — chống giả mạo giá T14)
-                var unitCost = originalLine.PurchaseUnitCost;
-                var lineAmount = Math.Round(returnBaseQty * unitCost, 2, MidpointRounding.AwayFromZero);
+                // Bước 4: Tách biệt giá trị xuất kho (UnitCost = giá vốn bình quân hiện tại) và số tiền NCC bù (ReturnUnitPrice)
+                if (returnRate <= 0m)
+                    throw new BusinessException("VALIDATION_ERROR", "Tỷ lệ quy đổi đơn vị tính trả hàng phải lớn hơn 0.");
+
+                var originalUnitPrice = originalLine.PurchaseUnitCost * returnRate;
+                var returnUnitPrice = reqLine.ReturnUnitPrice ?? originalUnitPrice;
+                if (returnUnitPrice < 0m)
+                    throw new BusinessException("VALIDATION_ERROR", "Giá trả hàng (số tiền NCC đồng ý bù) không được âm.");
+
+                var unitCost = product?.CostPrice is > 0m ? product.CostPrice.Value : originalLine.PurchaseUnitCost;
+                var lineAmount = Math.Round(reqLine.ReturnQty * returnUnitPrice, 2, MidpointRounding.AwayFromZero);
+
+                // Case 14: Khi trả nốt toàn bộ SL còn lại của dòng nhập gốc theo đúng giá nhập gốc,
+                // bù phần sai số làm tròn (<= 1đ) vào lần trả cuối để Sum(LineAmount) khớp tuyệt đối giá trị nhập thực tế.
+                var isFinalReturn = Math.Abs(returnBaseQty - remainingReceiptBaseQty) <= QtyTolerance;
+                var isAtOriginalPrice = !reqLine.ReturnUnitPrice.HasValue
+                    || Math.Abs(returnUnitPrice - originalUnitPrice) <= 0.0001m;
+                if (isFinalReturn && isAtOriginalPrice && alreadyReturnedBaseQty > 0m
+                    && originalNetCostByDetailId.TryGetValue(originalLine.Id, out var originalNetCost))
+                {
+                    var remainderAmount = Math.Round(originalNetCost - alreadyReturnedAmount, 2, MidpointRounding.AwayFromZero);
+                    if (remainderAmount >= 0m && Math.Abs(remainderAmount - lineAmount) <= 1m)
+                    {
+                        lineAmount = remainderAmount;
+                    }
+                }
 
                 stagedLines.Add(new StagedReturnLine(
                     originalLine,
                     stock,
+                    returnUnitId,
+                    returnUnitName,
                     reqLine.ReturnQty,
-                    rate,
+                    returnRate,
                     returnBaseQty,
                     unitCost,
+                    returnUnitPrice,
                     lineAmount));
             }
 
@@ -258,25 +306,9 @@ public class GoodsReceiptReturnService : IGoodsReceiptReturnService
 
             var nowUtc = DateTime.UtcNow;
 
-            // Bước 5: Đảo Giá vốn bình quân gia quyền (Products.CostPrice) TRƯỚC khi trừ BranchStocks
-            var productIds = stagedLines.Select(x => x.OriginalLine.ProductId).Distinct().ToList();
-            var products = await _receiptRepo.GetProductsWithUnitsAsync(productIds, token);
-            var currentQtyByProduct = await _receiptRepo.GetStockQuantityByProductAsync(receipt.BranchId, productIds, token);
-
-            foreach (var group in stagedLines.GroupBy(x => x.OriginalLine.ProductId))
-            {
-                if (!products.TryGetValue(group.Key, out var product))
-                    throw new NotFoundException("Sản phẩm", group.Key);
-
-                product.CostPrice = GoodsReceiptCostCalculator.CalculateReversedWeightedAverageCost(
-                    currentQtyByProduct.GetValueOrDefault(group.Key, 0m),
-                    product.CostPrice,
-                    group.Sum(x => x.ReturnBaseQty),
-                    group.Sum(x => x.LineAmount));
-                product.UpdatedAt = nowUtc;
-            }
-
-            // Bước 6: Trừ tồn kho trực tiếp trên BranchStocks (giữ IsDeleted = false kể cả khi về 0 để bảo toàn FK)
+            // Bước 5: Trừ tồn kho trực tiếp trên BranchStocks (giữ IsDeleted = false kể cả khi về 0 để bảo toàn FK).
+            // Theo chuẩn giá vốn bình quân gia quyền liên hoàn: xuất trả theo UnitCost hiện tại nên không làm thay đổi
+            // giá vốn bình quân của hàng tồn còn lại; chênh lệch (InventoryOutValue - LineAmount) được phản ánh vào P&L.
             foreach (var (stockId, qtyToDeduct) in requiredBaseByStockId)
             {
                 var stock = stocksById[stockId];
@@ -284,7 +316,7 @@ public class GoodsReceiptReturnService : IGoodsReceiptReturnService
                 stock.UpdatedAt = nowUtc;
             }
 
-            // Bước 7: Lưu chứng từ GoodsReceiptReturn + Công nợ NCC + Sổ quỹ Cashbook
+            // Bước 6: Lưu chứng từ GoodsReceiptReturn + Công nợ NCC + Sổ quỹ Cashbook
             var code = await GenerateReturnCodeAsync(nowUtc, codeAttemptOffset, token);
             var currentUserId = ResolveCurrentUserId();
             var actorName = ResolveActorDisplayName();
@@ -309,14 +341,15 @@ public class GoodsReceiptReturnService : IGoodsReceiptReturnService
                     TenantId = _tenantContext.CurrentTenantId,
                     GoodsReceiptDetailId = item.OriginalLine.Id,
                     ProductId = item.OriginalLine.ProductId,
-                    UnitId = item.OriginalLine.UnitId,
-                    UnitName = item.OriginalLine.UnitName,
+                    UnitId = item.ReturnUnitId,
+                    UnitName = item.ReturnUnitName,
                     ConversionRate = item.ConversionRate,
                     BranchStockId = item.Stock.Id,
                     BatchCode = item.OriginalLine.BatchCode,
                     ExpiryDate = item.OriginalLine.ExpiryDate,
                     ReturnQty = item.ReturnQty,
                     UnitCost = item.UnitCost,
+                    ReturnUnitPrice = Math.Round(item.ReturnUnitPrice, 4, MidpointRounding.AwayFromZero),
                     LineAmount = item.LineAmount,
                     CreatedBy = currentUserId,
                     CreatedAt = nowUtc
@@ -396,10 +429,13 @@ public class GoodsReceiptReturnService : IGoodsReceiptReturnService
     private sealed record StagedReturnLine(
         GoodsReceiptDetail OriginalLine,
         BranchStock Stock,
+        Guid? ReturnUnitId,
+        string ReturnUnitName,
         decimal ReturnQty,
         decimal ConversionRate,
         decimal ReturnBaseQty,
         decimal UnitCost,
+        decimal ReturnUnitPrice,
         decimal LineAmount);
 
     private static async Task ValidateAsync<T>(IValidator<T> validator, T instance, CancellationToken ct)
@@ -571,6 +607,7 @@ public class GoodsReceiptReturnService : IGoodsReceiptReturnService
             ExpiryDate = l.ExpiryDate,
             ReturnQty = l.ReturnQty,
             UnitCost = l.UnitCost,
+            ReturnUnitPrice = l.ReturnUnitPrice,
             LineAmount = l.LineAmount
         }).ToList()
     };

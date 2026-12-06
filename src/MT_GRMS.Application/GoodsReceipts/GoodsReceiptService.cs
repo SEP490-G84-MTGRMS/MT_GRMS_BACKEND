@@ -814,6 +814,7 @@ public class GoodsReceiptService : IGoodsReceiptService
                 ProductId = l.ProductId,
                 ProductCode = l.Product?.ProductCode ?? string.Empty,
                 ProductName = l.Product?.Name ?? string.Empty,
+                BaseUnit = l.Product?.BaseUnit ?? l.UnitName,
                 HasBatches = l.Product?.HasBatches ?? false,
                 SellRawByWeight = l.Product?.SellRawByWeight ?? false,
                 UnitId = l.UnitId,
@@ -829,8 +830,48 @@ public class GoodsReceiptService : IGoodsReceiptService
                 BranchStockId = l.BranchStockId,
                 Note = l.Note,
                 ReturnedQty = returnedQty,
-                AvailableStockBaseQty = availableBaseQty
+                ReturnedBaseQty = returnedBaseQty,
+                AvailableStockBaseQty = availableBaseQty,
+                AvailableUnits = BuildAvailableUnits(l)
             };
         }).ToList()
     };
+
+    private static List<GoodsReceiptProductUnitOptionDto> BuildAvailableUnits(GoodsReceiptDetail line)
+    {
+        var units = new List<GoodsReceiptProductUnitOptionDto>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        if (line.Product != null)
+        {
+            var activeUnits = (line.Product.Units ?? Enumerable.Empty<ProductUnit>())
+                .Where(u => !u.IsDeleted && !string.IsNullOrWhiteSpace(u.UnitName))
+                .OrderBy(u => u.ConversionRate)
+                .ThenBy(u => u.UnitName)
+                .ToList();
+
+            var baseRecord = activeUnits.FirstOrDefault(u => u.IsBaseUnit);
+            var baseName = string.IsNullOrWhiteSpace(line.Product.BaseUnit) ? line.UnitName : line.Product.BaseUnit.Trim();
+            if (!string.IsNullOrWhiteSpace(baseName) && seen.Add(baseName))
+            {
+                units.Add(new GoodsReceiptProductUnitOptionDto(baseRecord?.Id, baseName, 1m, true));
+            }
+
+            foreach (var u in activeUnits)
+            {
+                var name = u.UnitName.Trim();
+                if (!seen.Add(name)) continue;
+                var rate = u.ConversionRate > 0m ? u.ConversionRate : 1m;
+                units.Add(new GoodsReceiptProductUnitOptionDto(u.Id, name, rate, u.IsBaseUnit));
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(line.UnitName) && seen.Add(line.UnitName.Trim()))
+        {
+            var rate = line.ConversionRate > 0m ? line.ConversionRate : 1m;
+            units.Add(new GoodsReceiptProductUnitOptionDto(line.UnitId, line.UnitName.Trim(), rate, rate == 1m));
+        }
+
+        return units.OrderBy(u => u.ConversionRate).ThenBy(u => u.UnitName).ToList();
+    }
 }

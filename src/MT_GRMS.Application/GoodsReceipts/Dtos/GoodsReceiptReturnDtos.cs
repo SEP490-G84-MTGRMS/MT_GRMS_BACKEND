@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 
 namespace MT_GRMS.Application.GoodsReceipts.Dtos;
 
@@ -40,11 +41,23 @@ public class CreateGoodsReceiptReturnLineRequest
     /// <summary>ID dòng chi tiết phiếu nhập gốc (GoodsReceiptDetails.Id) để đối soát trần số lượng, lô và giá vốn thực tế.</summary>
     public Guid GoodsReceiptDetailId { get; set; }
 
-    /// <summary>ID sản phẩm (tùy chọn; Backend tự xác thực và đọc Unit/ConversionRate/BranchStockId/UnitCost từ dòng nhập gốc).</summary>
+    /// <summary>ID sản phẩm (tùy chọn; Backend tự xác thực và đọc thông tin lô/giá vốn từ dòng nhập gốc).</summary>
     public Guid? ProductId { get; set; }
 
-    /// <summary>Số lượng xuất trả theo đơn vị tính của dòng nhập gốc (hỗ trợ decimal 3 chữ số lẻ cho hàng cân ký).</summary>
+    /// <summary>ID đơn vị tính xuất trả (tùy chọn; cho phép trả theo Hộp/Lốc/Thùng thuộc sản phẩm; để trống sẽ dùng ĐVT của dòng nhập gốc).</summary>
+    public Guid? UnitId { get; set; }
+
+    /// <summary>Tên đơn vị tính xuất trả (tùy chọn, hỗ trợ chọn BaseUnit khi BaseUnit chưa có bản ghi ProductUnit riêng).</summary>
+    public string? UnitName { get; set; }
+
+    /// <summary>Số lượng xuất trả theo đơn vị tính đã chọn (hỗ trợ decimal 3 chữ số lẻ cho hàng cân ký).</summary>
     public decimal ReturnQty { get; set; }
+
+    /// <summary>
+    /// Giá NCC đồng ý bù trên 1 đơn vị trả hàng (VNĐ).
+    /// Null = mặc định bằng giá nhập gốc quy đổi theo ĐVT trả; cho phép bằng 0 (thu hồi không bù tiền).
+    /// </summary>
+    public decimal? ReturnUnitPrice { get; set; }
 }
 
 /// <summary>Bộ lọc truy vấn danh sách phiếu trả hàng nhập có phân trang.</summary>
@@ -89,6 +102,12 @@ public class GoodsReceiptReturnDto
 
     public DateTime CreatedAt { get; set; }
     public DateTime? UpdatedAt { get; set; }
+    /// <summary>Tổng giá trị xuất kho theo giá vốn bình quân tại thời điểm trả hàng.</summary>
+    public decimal TotalInventoryOutValue => Lines.Sum(x => x.InventoryOutValue);
+
+    /// <summary>Tổng chênh lệch tổn thất / lãi lỗ khi xuất trả (= TotalInventoryOutValue - TotalReturnAmount).</summary>
+    public decimal TotalLossAmount => TotalInventoryOutValue - TotalReturnAmount;
+
     public List<GoodsReceiptReturnLineDto> Lines { get; set; } = new();
 }
 
@@ -111,9 +130,18 @@ public class GoodsReceiptReturnLineDto
     /// <summary>Số lượng quy đổi về đơn vị cơ sở đã trừ trên BranchStocks (= ReturnQty * ConversionRate).</summary>
     public decimal BaseQty => ReturnQty * ConversionRate;
 
-    /// <summary>Giá vốn thực tế trên 1 đơn vị cơ sở (kế thừa từ GoodsReceiptDetail.PurchaseUnitCost).</summary>
+    /// <summary>Giá vốn xuất kho trên 1 đơn vị cơ sở tại thời điểm trả hàng (giá vốn bình quân hiện tại).</summary>
     public decimal UnitCost { get; set; }
 
-    /// <summary>Thành tiền trả của dòng hàng (= Math.Round(ReturnQty * ConversionRate * UnitCost, 2)).</summary>
+    /// <summary>Giá NCC đồng ý bù trên 1 đơn vị trả hàng.</summary>
+    public decimal ReturnUnitPrice { get; set; }
+
+    /// <summary>Thành tiền NCC đồng ý bù cho dòng hàng trả (= Math.Round(ReturnQty * ReturnUnitPrice, 2)).</summary>
     public decimal LineAmount { get; set; }
+
+    /// <summary>Giá trị xuất kho của dòng trả (= Math.Round(BaseQty * UnitCost, 2)).</summary>
+    public decimal InventoryOutValue => Math.Round(BaseQty * UnitCost, 2, MidpointRounding.AwayFromZero);
+
+    /// <summary>Chênh lệch tổn thất phản ánh vào P&amp;L (= InventoryOutValue - LineAmount).</summary>
+    public decimal LossAmount => InventoryOutValue - LineAmount;
 }
