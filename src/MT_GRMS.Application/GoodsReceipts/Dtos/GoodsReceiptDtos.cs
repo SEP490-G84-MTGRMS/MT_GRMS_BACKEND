@@ -99,6 +99,13 @@ public class CancelGoodsReceiptRequest
 
     /// <summary>RowVersion hiện tại để chống xung đột đồng thời.</summary>
     public int? RowVersion { get; set; }
+
+    /// <summary>
+    /// Áp dụng khi phiếu COMPLETED đã thanh toán ngay (PaidAmount &gt; 0):
+    /// true (mặc định) = NCC hoàn tiền ngay vào Sổ quỹ Cashbook + ghi bút toán PaymentReversal;
+    /// false = NCC chưa hoàn tiền ngay (chỉ đảo công nợ để ghi nhận NCC nợ ngược cửa hàng, không tự tăng tiền trong Sổ quỹ).
+    /// </summary>
+    public bool RefundToCashbook { get; set; } = true;
 }
 
 /// <summary>Bộ lọc truy vấn danh sách phiếu nhập có phân trang.</summary>

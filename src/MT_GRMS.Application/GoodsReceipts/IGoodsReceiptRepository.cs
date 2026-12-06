@@ -56,4 +56,25 @@ public interface IGoodsReceiptRepository
     /// <summary>Kiểm tra các lớp tồn kho BranchStock đã từng phát sinh giao dịch (bán POS, chuyển kho, kiểm kê) hay chưa để chặn hủy phiếu nhập gốc.</summary>
     Task<bool> HasAnyStockUsageHistoryAsync(IReadOnlyCollection<Guid> branchStockIds, CancellationToken ct = default)
         => Task.FromResult(false);
+
+    /// <summary>
+    /// Kiểm tra đã phát sinh hóa đơn bán hàng (POS) hoặc phiếu sản xuất/đóng khay cho các sản phẩm trong phiếu nhập
+    /// sau thời điểm phiếu nhập hoàn tất hay chưa (Case C11 / C04: tránh làm sai lịch sử giá vốn bình quân).
+    /// </summary>
+    Task<bool> HasSalesOrProductionAfterReceiptAsync(
+        Guid branchId,
+        IReadOnlyCollection<Guid> productIds,
+        DateTime receiptCreatedAtUtc,
+        CancellationToken ct = default)
+        => Task.FromResult(false);
+
+    /// <summary>
+    /// Lấy tập các BranchStockId vẫn còn được tham chiếu bởi phiếu nhập COMPLETED khác (Case C03),
+    /// nhằm không xóa mềm nhầm lớp tồn dùng chung khi hủy một phiếu nhập.
+    /// </summary>
+    Task<HashSet<Guid>> GetStockIdsReferencedByOtherCompletedReceiptsAsync(
+        Guid excludeReceiptId,
+        IReadOnlyCollection<Guid> branchStockIds,
+        CancellationToken ct = default)
+        => Task.FromResult(new HashSet<Guid>());
 }

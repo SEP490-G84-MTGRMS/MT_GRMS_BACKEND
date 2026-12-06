@@ -273,6 +273,21 @@ public partial class AppDbContext : DbContext
                 }
             }
 
+            // Case T19: Cấm xóa vật lý hoặc soft-delete trực tiếp phiếu trả hàng nhập đã COMPLETED (và chi tiết của nó)
+            if (entry.Entity is GoodsReceiptReturn returnDoc &&
+                string.Equals(returnDoc.Status, "COMPLETED", StringComparison.OrdinalIgnoreCase))
+            {
+                if (entry.State == EntityState.Deleted || returnDoc.IsDeleted)
+                {
+                    throw new InvalidOperationException("Cấm xóa hoặc soft-delete trực tiếp phiếu trả hàng nhập đã hoàn tất (COMPLETED).");
+                }
+            }
+            else if (entry.Entity is GoodsReceiptReturnDetail returnDetail &&
+                     (entry.State == EntityState.Deleted || returnDetail.IsDeleted))
+            {
+                throw new InvalidOperationException("Cấm xóa hoặc soft-delete trực tiếp dòng chi tiết của phiếu trả hàng nhập đã hoàn tất.");
+            }
+
             if (entry.State == EntityState.Added)
             {
                 // INV-1: Gán TenantId từ ngữ cảnh xác thực, ngăn chặn client ghi đè TenantId (TEN-02)

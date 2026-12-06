@@ -19,8 +19,8 @@ public interface IGoodsReceiptReturnRepository
         Guid? effectiveBranchId,
         CancellationToken ct = default);
 
-    /// <summary>Tính tổng số lượng đã trả (SUM ReturnQty theo ĐVT nhập) từ các phiếu trả COMPLETED theo từng dòng nhập gốc.</summary>
-    Task<Dictionary<Guid, decimal>> GetReturnedQtyByDetailIdsAsync(
+    /// <summary>Tính tổng số lượng đã trả theo đơn vị cơ sở (SUM ReturnQty * ConversionRate) từ các phiếu trả COMPLETED theo từng dòng nhập gốc.</summary>
+    Task<Dictionary<Guid, decimal>> GetReturnedBaseQtyByDetailIdsAsync(
         IReadOnlyCollection<Guid> detailIds,
         CancellationToken ct = default);
 
