@@ -600,16 +600,39 @@ public class GoodsReceiptService : IGoodsReceiptService
                 throw new BusinessException("BRANCH_MISMATCH", $"Sản phẩm {product.ProductCode} không thuộc chi nhánh nhập hàng.");
         }
 
+        // Kiểm tra quy tắc cho phép nhập số lượng thập phân theo cờ SellRawByWeight của Master sản phẩm
+        foreach (var line in lines)
+        {
+            var product = products[line.ProductId];
+            if (!product.SellRawByWeight && line.ReceivedQty != Math.Truncate(line.ReceivedQty))
+            {
+                throw new BusinessException(
+                    "DECIMAL_QTY_NOT_ALLOWED",
+                    $"Sản phẩm {product.ProductCode} ({product.Name}) không cho phép nhập số lượng thập phân ({line.ReceivedQty:0.###}).");
+            }
+        }
+
         return products;
     }
 
-    /// <summary>Bắt buộc nhập mã lô và hạn sử dụng đối với các sản phẩm bật quản lý theo lô (HasBatches = true) khi hoàn thành phiếu.</summary>
+    /// <summary>Bắt buộc nhập mã lô và hạn sử dụng hợp lệ (không ở quá khứ) đối với sản phẩm quản lý theo lô khi hoàn thành phiếu.</summary>
     private static void ValidateBatchRequirements(
         IReadOnlyList<CreateGoodsReceiptLineRequest> lines,
         IReadOnlyDictionary<Guid, Product> products)
     {
+        var todayVn = DateTime.UtcNow.AddHours(7).Date;
+
         foreach (var line in lines)
         {
+            if (line.ExpiryDate.HasValue && line.ExpiryDate.Value.Date < todayVn)
+            {
+                var prodCode = products.TryGetValue(line.ProductId, out var p) ? p.ProductCode : line.ProductId.ToString();
+                var lotLabel = string.IsNullOrWhiteSpace(line.BatchCode) ? string.Empty : $" (lô {line.BatchCode.Trim()})";
+                throw new BusinessException(
+                    "EXPIRY_DATE_IN_PAST",
+                    $"Sản phẩm {prodCode}{lotLabel} có hạn sử dụng ở trong quá khứ ({line.ExpiryDate.Value:dd/MM/yyyy}), không thể hoàn thành phiếu nhập.");
+            }
+
             if (!products.TryGetValue(line.ProductId, out var product) || !product.HasBatches)
                 continue;
 
@@ -791,7 +814,9 @@ public class GoodsReceiptService : IGoodsReceiptService
                 ProductId = l.ProductId,
                 ProductCode = l.Product?.ProductCode ?? string.Empty,
                 ProductName = l.Product?.Name ?? string.Empty,
+                BaseUnit = l.Product?.BaseUnit ?? l.UnitName,
                 HasBatches = l.Product?.HasBatches ?? false,
+                SellRawByWeight = l.Product?.SellRawByWeight ?? false,
                 UnitId = l.UnitId,
                 UnitName = l.UnitName,
                 ConversionRate = l.ConversionRate,
@@ -805,8 +830,48 @@ public class GoodsReceiptService : IGoodsReceiptService
                 BranchStockId = l.BranchStockId,
                 Note = l.Note,
                 ReturnedQty = returnedQty,
-                AvailableStockBaseQty = availableBaseQty
+                ReturnedBaseQty = returnedBaseQty,
+                AvailableStockBaseQty = availableBaseQty,
+                AvailableUnits = BuildAvailableUnits(l)
             };
         }).ToList()
     };
+
+    private static List<GoodsReceiptProductUnitOptionDto> BuildAvailableUnits(GoodsReceiptDetail line)
+    {
+        var units = new List<GoodsReceiptProductUnitOptionDto>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        if (line.Product != null)
+        {
+            var activeUnits = (line.Product.Units ?? Enumerable.Empty<ProductUnit>())
+                .Where(u => !u.IsDeleted && !string.IsNullOrWhiteSpace(u.UnitName))
+                .OrderBy(u => u.ConversionRate)
+                .ThenBy(u => u.UnitName)
+                .ToList();
+
+            var baseRecord = activeUnits.FirstOrDefault(u => u.IsBaseUnit);
+            var baseName = string.IsNullOrWhiteSpace(line.Product.BaseUnit) ? line.UnitName : line.Product.BaseUnit.Trim();
+            if (!string.IsNullOrWhiteSpace(baseName) && seen.Add(baseName))
+            {
+                units.Add(new GoodsReceiptProductUnitOptionDto(baseRecord?.Id, baseName, 1m, true));
+            }
+
+            foreach (var u in activeUnits)
+            {
+                var name = u.UnitName.Trim();
+                if (!seen.Add(name)) continue;
+                var rate = u.ConversionRate > 0m ? u.ConversionRate : 1m;
+                units.Add(new GoodsReceiptProductUnitOptionDto(u.Id, name, rate, u.IsBaseUnit));
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(line.UnitName) && seen.Add(line.UnitName.Trim()))
+        {
+            var rate = line.ConversionRate > 0m ? line.ConversionRate : 1m;
+            units.Add(new GoodsReceiptProductUnitOptionDto(line.UnitId, line.UnitName.Trim(), rate, rate == 1m));
+        }
+
+        return units.OrderBy(u => u.ConversionRate).ThenBy(u => u.UnitName).ToList();
+    }
 }

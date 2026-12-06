@@ -15,6 +15,10 @@ public class CreateGoodsReceiptReturnLineRequestValidator : AbstractValidator<Cr
 
         RuleFor(x => x.ReturnQty)
             .GreaterThan(0m).WithMessage("Số lượng xuất trả phải lớn hơn 0.");
+
+        RuleFor(x => x.ReturnUnitPrice)
+            .GreaterThanOrEqualTo(0m).WithMessage("Giá trả hàng (số tiền NCC đồng ý bù) không được âm.")
+            .When(x => x.ReturnUnitPrice.HasValue);
     }
 }
 

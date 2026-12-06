@@ -21,6 +21,7 @@ public class GoodsReceiptReturnDetailConfiguration : IEntityTypeConfiguration<Go
         builder.Property(x => x.BatchCode).HasMaxLength(100);
         builder.Property(x => x.ReturnQty).HasColumnType("decimal(18,3)").HasDefaultValue(0.000m);
         builder.Property(x => x.UnitCost).HasColumnType("decimal(18,4)").HasDefaultValue(0.0000m);
+        builder.Property(x => x.ReturnUnitPrice).HasColumnType("decimal(18,4)").HasDefaultValue(0.0000m);
         builder.Property(x => x.LineAmount).HasColumnType("decimal(18,2)").HasDefaultValue(0.00m);
 
         // Tối ưu tính tổng số lượng đã trả (SUM ReturnQty) theo từng dòng nhập gốc
