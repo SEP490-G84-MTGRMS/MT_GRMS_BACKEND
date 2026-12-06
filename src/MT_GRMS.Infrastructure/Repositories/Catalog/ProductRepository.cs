@@ -4,6 +4,7 @@ using MT_GRMS.Application.Catalog;
 using MT_GRMS.Application.Catalog.Dtos;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Domain.Entities.Catalog;
+using MT_GRMS.Domain.Entities.Inventory;
 using MT_GRMS.Domain.Enums;
 using MT_GRMS.Infrastructure.Persistence;
 
@@ -299,6 +300,11 @@ public class ProductRepository : GenericRepository<Product>, IProductRepository
             body = body is null ? either : Expression.OrElse(body, either);
         }
         return query.Where(Expression.Lambda<Func<Product, bool>>(body!, p));
+    }
+
+    public async Task AddInitialBranchStockAsync(BranchStock stock, CancellationToken cancellationToken = default)
+    {
+        await _context.BranchStocks.AddAsync(stock, cancellationToken);
     }
 
     private sealed class ParameterReplacer(ParameterExpression from, ParameterExpression to) : ExpressionVisitor

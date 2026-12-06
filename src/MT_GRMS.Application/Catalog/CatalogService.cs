@@ -3,7 +3,10 @@ using MT_GRMS.Application.Catalog.Dtos;
 using MT_GRMS.Application.Catalog.Validators;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Application.Common.Interfaces;
+using MT_GRMS.Application.Inventory;
+using MT_GRMS.Domain.Common;
 using MT_GRMS.Domain.Entities.Catalog;
+using MT_GRMS.Domain.Entities.Inventory;
 using MT_GRMS.Domain.Enums;
 using MT_GRMS.Domain.Exceptions;
 
@@ -355,6 +358,91 @@ public class CatalogService : ICatalogService
         }
 
         await AttachProductUnitsAsync(product, request, cancellationToken);
+
+        // 6b. Khởi tạo tồn kho ban đầu vào BranchStocks nếu người dùng nhập > 0 (hỗ trợ nhiều lô HSD)
+        if (product.HasBatches)
+        {
+            var rawLots = new List<(DateTime? ExpiryDate, decimal Quantity)>();
+            if (request.InitialLots is { Count: > 0 })
+            {
+                foreach (var lot in request.InitialLots)
+                {
+                    if (lot.Quantity < 0m)
+                        throw new ArgumentException("Tồn kho ban đầu không được âm.");
+                    if (lot.Quantity > 0m)
+                        rawLots.Add((lot.ExpiryDate, lot.Quantity));
+                }
+            }
+            else if (request.InitialStock.HasValue)
+            {
+                if (request.InitialStock.Value < 0m)
+                    throw new ArgumentException("Tồn kho ban đầu không được âm.");
+                if (request.InitialStock.Value > 0m)
+                {
+                    if (!request.InitialExpiryDate.HasValue)
+                        throw new ArgumentException("Vui lòng chọn hạn sử dụng cho tồn kho ban đầu của sản phẩm quản lý theo lô.");
+                    rawLots.Add((request.InitialExpiryDate, request.InitialStock.Value));
+                }
+            }
+
+            if (rawLots.Count > 0 && product.BranchId != Guid.Empty)
+            {
+                var mergedByExpiry = rawLots
+                    .GroupBy(x => x.ExpiryDate!.Value.Date)
+                    .Select(g => new { ExpiryDate = g.Key, Quantity = g.Sum(x => x.Quantity) });
+
+                foreach (var lot in mergedByExpiry)
+                {
+                    var stockId = Uuid7.NewGuid();
+                    var (normalizedExpiry, batchCode) = BranchStockAvailability.ResolveLotIdentity(
+                        true,
+                        lot.ExpiryDate,
+                        stockId);
+
+                    var initialBranchStock = new BranchStock
+                    {
+                        Id = stockId,
+                        TenantId = _tenantContext.CurrentTenantId,
+                        BranchId = product.BranchId,
+                        ProductId = product.Id,
+                        BatchCode = batchCode,
+                        ExpiryDate = normalizedExpiry,
+                        QuantityOnHand = lot.Quantity,
+                        CreatedBy = _tenantContext.CurrentUserId == Guid.Empty ? null : _tenantContext.CurrentUserId,
+                        CreatedAt = DateTime.UtcNow
+                    };
+                    await _productRepository.AddInitialBranchStockAsync(initialBranchStock, cancellationToken);
+                }
+            }
+        }
+        else if (request.InitialStock.HasValue)
+        {
+            if (request.InitialStock.Value < 0m)
+                throw new ArgumentException("Tồn kho ban đầu không được âm.");
+
+            if (request.InitialStock.Value > 0m && product.BranchId != Guid.Empty)
+            {
+                var stockId = Uuid7.NewGuid();
+                var (normalizedExpiry, batchCode) = BranchStockAvailability.ResolveLotIdentity(
+                    false,
+                    null,
+                    stockId);
+
+                var initialBranchStock = new BranchStock
+                {
+                    Id = stockId,
+                    TenantId = _tenantContext.CurrentTenantId,
+                    BranchId = product.BranchId,
+                    ProductId = product.Id,
+                    BatchCode = batchCode,
+                    ExpiryDate = normalizedExpiry,
+                    QuantityOnHand = request.InitialStock.Value,
+                    CreatedBy = _tenantContext.CurrentUserId == Guid.Empty ? null : _tenantContext.CurrentUserId,
+                    CreatedAt = DateTime.UtcNow
+                };
+                await _productRepository.AddInitialBranchStockAsync(initialBranchStock, cancellationToken);
+            }
+        }
 
         // 7. Lưu vào DB, nạp lại đầy đủ navigation (Category, Units, Components) và trả DTO
         await _productRepository.AddAsync(product, cancellationToken);

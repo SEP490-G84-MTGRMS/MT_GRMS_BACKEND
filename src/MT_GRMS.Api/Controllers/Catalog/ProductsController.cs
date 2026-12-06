@@ -118,6 +118,10 @@ public class ProductsController : BaseApiController
         {
             return BadRequest(ApiResponse<object>.Fail("BAD_REQUEST", ex.Message));
         }
+        catch (InvalidOperationException ex)
+        {
+            return StatusCode(StatusCodes.Status422UnprocessableEntity, ApiResponse<object>.Fail("UPLOAD_ERROR", ex.Message));
+        }
     }
 
     /// <summary>
@@ -160,6 +164,10 @@ public class ProductsController : BaseApiController
         {
             return BadRequest(ApiResponse<object>.Fail("BAD_REQUEST", ex.Message));
         }
+        catch (InvalidOperationException ex)
+        {
+            return StatusCode(StatusCodes.Status422UnprocessableEntity, ApiResponse<object>.Fail("UPLOAD_ERROR", ex.Message));
+        }
     }
 
     /// <summary>
@@ -199,6 +207,10 @@ public class ProductsController : BaseApiController
         catch (ArgumentException ex)
         {
             return BadRequest(ApiResponse<object>.Fail("BAD_REQUEST", ex.Message));
+        }
+        catch (InvalidOperationException ex)
+        {
+            return StatusCode(StatusCodes.Status422UnprocessableEntity, ApiResponse<object>.Fail("UPLOAD_ERROR", ex.Message));
         }
     }
 
