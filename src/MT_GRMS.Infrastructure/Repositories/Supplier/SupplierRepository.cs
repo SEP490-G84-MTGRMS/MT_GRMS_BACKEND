@@ -30,10 +30,6 @@ public class SupplierRepository : GenericRepository<Supplier>, ISupplierReposito
             .AnyAsync(h => h.TenantId == tenantId && h.SupplierId == supplierId, cancellationToken))
             return "Nhà cung cấp đã có lịch sử công nợ hoặc thanh toán, kể cả khi dư nợ bằng 0. Hãy chuyển sang Ngừng hoạt động.";
 
-        if (await _context.StocktakeDetails.IgnoreQueryFilters()
-                .AnyAsync(s => s.TenantId == tenantId && s.SupplierId == supplierId, cancellationToken))
-            return "Nhà cung cấp đã được sử dụng trong dữ liệu kiểm kê. Hãy chuyển sang Ngừng hoạt động.";
-
         return null;
     }
 

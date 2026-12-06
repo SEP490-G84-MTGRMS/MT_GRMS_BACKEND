@@ -76,6 +76,7 @@ END $$;
 ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""GoodsReceiptId"" uuid NULL;");
         await context.Database.ExecuteSqlRawAsync(Migrations.SimplifyBranchStockSchema.UpSql);
         await context.Database.ExecuteSqlRawAsync(Migrations.SyncCleanGoodsReceiptSchema.UpSql);
+        await context.Database.ExecuteSqlRawAsync(Migrations.SimplifyStocktakeSchema.UpSql);
 
         await EnsureMissingModelSchemaAsync(context, logger);
         await SyncMissingColumnsAsync(context, logger);
@@ -437,16 +438,12 @@ CREATE UNIQUE INDEX IF NOT EXISTS ""IX_OutboxMessages_TenantId_IdempotencyKey""
                     ""ReasonType"" character varying(50) NOT NULL DEFAULT 'PERIODIC',
                     ""Status"" character varying(50) NOT NULL DEFAULT 'DRAFT',
                     ""CreatedByName"" character varying(150) NULL,
-                    ""StartedAt"" timestamp without time zone NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                    ""SubmittedAt"" timestamp without time zone NULL,
-                    ""ReviewedByUserId"" uuid NULL,
-                    ""ReviewedByName"" character varying(150) NULL,
-                    ""ReviewedAt"" timestamp without time zone NULL,
-                    ""ReviewNote"" character varying(1000) NULL,
+                    ""StartedAt"" timestamp with time zone NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    ""CompletedAt"" timestamp with time zone NULL,
                     ""Note"" character varying(1000) NULL,
                     ""CreatedBy"" uuid NULL,
-                    ""CreatedAt"" timestamp without time zone NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                    ""UpdatedAt"" timestamp without time zone NULL,
+                    ""CreatedAt"" timestamp with time zone NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    ""UpdatedAt"" timestamp with time zone NULL,
                     ""IsDeleted"" boolean NOT NULL DEFAULT false
                 );
 
@@ -460,37 +457,23 @@ CREATE UNIQUE INDEX IF NOT EXISTS ""IX_OutboxMessages_TenantId_IdempotencyKey""
                     ""ProductId"" uuid NOT NULL,
                     ""BranchStockId"" uuid NULL,
                     ""BatchCode"" character varying(100) NULL,
-                    ""ManufactureDate"" timestamp without time zone NULL,
-                    ""ExpiryDate"" timestamp without time zone NULL,
+                    ""ExpiryDate"" timestamp with time zone NULL,
                     ""UnitCost"" numeric(18,2) NOT NULL DEFAULT 0.00,
                     ""SystemQty"" numeric(18,3) NOT NULL DEFAULT 0.000,
-                    ""GoodQty"" numeric(18,3) NOT NULL DEFAULT 0.000,
-                    ""DefectiveQty"" numeric(18,3) NOT NULL DEFAULT 0.000,
-                    ""DamagedQty"" numeric(18,3) NOT NULL DEFAULT 0.000,
-                    ""NearExpiryQty"" numeric(18,3) NOT NULL DEFAULT 0.000,
-                    ""ExpiredQty"" numeric(18,3) NOT NULL DEFAULT 0.000,
                     ""ActualQty"" numeric(18,3) NOT NULL DEFAULT 0.000,
                     ""VarianceQty"" numeric(18,3) NOT NULL DEFAULT 0.000,
-                    ""DefectiveReasonCode"" character varying(50) NULL,
-                    ""NearExpiryAction"" character varying(50) NULL,
-                    ""ReturnedQty"" numeric(18,3) NOT NULL DEFAULT 0.000,
-                    ""OriginalGrnId"" uuid NULL,
-                    ""OriginalGrnLineId"" uuid NULL,
-                    ""OriginalGrnCode"" character varying(50) NULL,
-                    ""SupplierId"" uuid NULL,
-                    ""EvidenceUrl"" character varying(1000) NULL,
                     ""Note"" character varying(1000) NULL,
                     ""CreatedBy"" uuid NULL,
-                    ""CreatedAt"" timestamp without time zone NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                    ""UpdatedAt"" timestamp without time zone NULL,
+                    ""CreatedAt"" timestamp with time zone NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    ""UpdatedAt"" timestamp with time zone NULL,
                     ""IsDeleted"" boolean NOT NULL DEFAULT false
                 );
 
-                CREATE INDEX IF NOT EXISTS ""IX_StocktakeLines_StocktakeId"" ON ""StocktakeDetails"" (""StocktakeId"");
-                CREATE INDEX IF NOT EXISTS ""IX_StocktakeLines_BranchStockId"" ON ""StocktakeDetails"" (""BranchStockId"");
-                CREATE INDEX IF NOT EXISTS ""IX_StocktakeLines_ProductId"" ON ""StocktakeDetails"" (""ProductId"");
+                CREATE INDEX IF NOT EXISTS ""IX_StocktakeDetails_StocktakeId"" ON ""StocktakeDetails"" (""StocktakeId"");
+                CREATE INDEX IF NOT EXISTS ""IX_StocktakeDetails_BranchStockId"" ON ""StocktakeDetails"" (""BranchStockId"");
+                CREATE INDEX IF NOT EXISTS ""IX_StocktakeDetails_ProductId"" ON ""StocktakeDetails"" (""ProductId"");
             ");
-            logger?.LogInformation("[MT-GRMS] Đã đồng bộ bảng Stocktakes, StocktakeDetails và các cột mở rộng BranchStocks/SupplierReturns.");
+            logger?.LogInformation("[MT-GRMS] Đã đồng bộ bảng Stocktakes và StocktakeDetails tối giản.");
         }
         catch (Exception ex)
         {
@@ -1388,6 +1371,7 @@ END $$;
 ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""GoodsReceiptId"" uuid NULL;");
                     await context.Database.ExecuteSqlRawAsync(Migrations.SimplifyBranchStockSchema.UpSql);
                     await context.Database.ExecuteSqlRawAsync(Migrations.SyncCleanGoodsReceiptSchema.UpSql);
+                    await context.Database.ExecuteSqlRawAsync(Migrations.SimplifyStocktakeSchema.UpSql);
                 }
                 catch (Exception ex)
                 {

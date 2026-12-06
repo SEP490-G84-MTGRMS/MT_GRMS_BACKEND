@@ -188,10 +188,6 @@ public class InventoryAndStockRepositoriesIntegrationTests
             // 8. GetBranchStockByIdAsync
             var fetchedBStock = await repo.GetBranchStockByIdAsync(TenantId, bStock.Id);
             Assert.NotNull(fetchedBStock);
-
-            // 9. GetGrnTraceByStockIdsAsync
-            var grnTrace = await repo.GetGrnTraceByStockIdsAsync(TenantId, new List<Guid> { bStock.Id });
-            Assert.NotNull(grnTrace);
         }
     }
 }

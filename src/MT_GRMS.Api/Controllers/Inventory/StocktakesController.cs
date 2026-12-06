@@ -68,10 +68,13 @@ public class StocktakesController : BaseApiController
         if (!authResult.Succeeded) return Forbid();
 
         var result = await _service.CreateAsync(command, cancellationToken);
+        var msg = result.Status == "COMPLETED"
+            ? "Đã tạo phiếu kiểm kê và cân bằng tồn kho thành công!"
+            : "Đã lưu tạm phiếu kiểm kê hàng hóa thành công!";
         return CreatedAtAction(
             nameof(GetById),
             new { id = result.Id },
-            ApiResponse<StocktakeDetailDto>.Ok(result, "Tạo phiếu kiểm kê hàng hóa thành công!"));
+            ApiResponse<StocktakeDetailDto>.Ok(result, msg));
     }
 
     [HttpPut("{id:guid}")]
@@ -87,12 +90,15 @@ public class StocktakesController : BaseApiController
         if (!authResult.Succeeded) return Forbid();
 
         var result = await _service.UpdateAsync(id, command, cancellationToken);
-        return Ok(ApiResponse<StocktakeDetailDto>.Ok(result, "Đã cập nhật phiếu kiểm kê thành công."));
+        var msg = result.Status == "COMPLETED"
+            ? "Đã cập nhật và cân bằng tồn kho thành công!"
+            : "Đã cập nhật phiếu kiểm kê thành công.";
+        return Ok(ApiResponse<StocktakeDetailDto>.Ok(result, msg));
     }
 
-    [HttpPost("{id:guid}/submit")]
+    [HttpPost("{id:guid}/complete")]
     [Authorize(Policy = "TenantOwnerOrAssignedBranchStaff")]
-    public async Task<IActionResult> Submit(
+    public async Task<IActionResult> Complete(
         Guid id,
         CancellationToken cancellationToken)
     {
@@ -101,19 +107,7 @@ public class StocktakesController : BaseApiController
         var authResult = await _authorizationService.AuthorizeAsync(User, scope, "TenantOwnerOrAssignedBranchStaff");
         if (!authResult.Succeeded) return Forbid();
 
-        var result = await _service.SubmitAsync(id, cancellationToken);
-        return Ok(ApiResponse<StocktakeDetailDto>.Ok(result, "Đã gửi phiếu kiểm kê lên Store Owner phê duyệt."));
-    }
-
-    [HttpPost("{id:guid}/review")]
-    [Authorize(Policy = "StoreOwnerOnly")]
-    public async Task<IActionResult> Review(
-        Guid id,
-        [FromBody] ReviewStocktakeCommand command,
-        CancellationToken cancellationToken)
-    {
-        var result = await _service.ReviewAsync(id, command, cancellationToken);
-        return Ok(ApiResponse<StocktakeDetailDto>.Ok(result, "Đã ghi nhận kết quả phê duyệt phiếu kiểm kê."));
+        var result = await _service.CompleteAsync(id, cancellationToken);
+        return Ok(ApiResponse<StocktakeDetailDto>.Ok(result, "Đã hoàn thành phiếu kiểm kê và cân bằng tồn kho thành công."));
     }
 }
-

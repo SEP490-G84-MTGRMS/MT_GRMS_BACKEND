@@ -2508,6 +2508,7 @@ public class OrderService : IOrderService
             if (_stocktakeRepository == null)
                 throw new BusinessException("STOCKTAKE_REQUIRED", "Không thể tạo phiếu kiểm kê cho hàng lỗi; giao dịch đổi/trả chưa được ghi nhận.");
 
+            var now = DateTime.UtcNow;
             var stocktake = new Stocktake
             {
                 Id = Guid.NewGuid(),
@@ -2516,10 +2517,11 @@ public class OrderService : IOrderService
                 Code = await _stocktakeRepository.GenerateCodeAsync(originalOrder.TenantId, cancellationToken),
                 Scope = "LOT",
                 ReasonType = "CUSTOMER_RETURN",
-                Status = "DRAFT",
-                StartedAt = DateTime.UtcNow,
+                Status = "COMPLETED",
+                StartedAt = now,
+                CompletedAt = now,
                 CreatedByName = exchangeCashierName,
-                Note = $"Hàng lỗi đổi/trả từ đơn {originalOrder.OrderCode}; phiếu {exchangeOrder.OrderCode}. Đã cách ly trong tồn kho.",
+                Note = $"Hàng lỗi đổi/trả từ đơn {originalOrder.OrderCode}; phiếu {exchangeOrder.OrderCode}. Không cộng lại kho bán.",
                 Lines = damagedReturns.Values.Select(x => new StocktakeDetail
                 {
                     Id = Guid.NewGuid(),
@@ -2527,15 +2529,11 @@ public class OrderService : IOrderService
                     ProductId = x.Stock.ProductId,
                     BranchStockId = x.Stock.Id,
                     BatchCode = x.Stock.BatchCode,
-                    ManufactureDate = null,
                     ExpiryDate = x.Stock.ExpiryDate,
                     UnitCost = x.UnitCost,
                     SystemQty = x.Stock.QuantityOnHand,
-                    GoodQty = x.Stock.QuantityOnHand,
-                    DamagedQty = x.Quantity,
-                    ActualQty = x.Stock.QuantityOnHand + x.Quantity,
-                    VarianceQty = 0m,
-                    SupplierId = null,
+                    ActualQty = x.Stock.QuantityOnHand,
+                    VarianceQty = -x.Quantity,
                     Note = $"Hàng lỗi trả từ đơn {originalOrder.OrderCode}; không cộng lại kho bán ({x.Quantity:0.###})."
                 }).ToList()
             };

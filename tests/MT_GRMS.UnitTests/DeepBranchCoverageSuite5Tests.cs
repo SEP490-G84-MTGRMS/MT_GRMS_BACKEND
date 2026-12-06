@@ -270,14 +270,11 @@ public class DeepBranchCoverageSuite5Tests
         // 1. GetByIdAsync: not found -> NotFoundException
         await Assert.ThrowsAsync<NotFoundException>(() => service.GetByIdAsync(missingId));
 
-        // 2. SubmitAsync: not found -> NotFoundException
-        await Assert.ThrowsAsync<NotFoundException>(() => service.SubmitAsync(missingId));
+        // 2. CompleteAsync: not found -> NotFoundException
+        await Assert.ThrowsAsync<NotFoundException>(() => service.CompleteAsync(missingId));
 
-        // 3. ReviewAsync: not found -> NotFoundException
-        await Assert.ThrowsAsync<NotFoundException>(() => service.ReviewAsync(missingId, new ReviewStocktakeCommand("APPROVE", "Approve")));
-
-        // 4. ReviewAsync Reject: not found -> NotFoundException
-        await Assert.ThrowsAsync<NotFoundException>(() => service.ReviewAsync(missingId, new ReviewStocktakeCommand("REJECT", "Reject")));
+        // 3. UpdateAsync: not found -> NotFoundException
+        await Assert.ThrowsAsync<NotFoundException>(() => service.UpdateAsync(missingId, new UpdateStocktakeCommand(null, null, new List<StocktakeLineInputDto>())));
 
         // 5. Employee role auto filters to user's assigned branch
         tenantContext.SetRole("STAFF");

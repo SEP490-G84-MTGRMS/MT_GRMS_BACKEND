@@ -561,16 +561,16 @@ public class PnLReportRepository : IPnLReportRepository
         var stocktakeQuery = _context.Stocktakes
             .AsNoTracking()
             .Include(s => s.Lines)
-            .Where(s => !s.IsDeleted && s.Status == "APPROVED");
+            .Where(s => !s.IsDeleted && s.Status == "COMPLETED");
 
         if (branchId.HasValue)
         {
             stocktakeQuery = stocktakeQuery.Where(s => s.BranchId == branchId.Value);
         }
 
-        var approvedStocktakes = await stocktakeQuery
-            .Where(s => (s.ReviewedAt ?? s.UpdatedAt ?? s.StartedAt) >= fromDate &&
-                        (s.ReviewedAt ?? s.UpdatedAt ?? s.StartedAt) <= toDate)
+        var completedStocktakes = await stocktakeQuery
+            .Where(s => (s.CompletedAt ?? s.UpdatedAt ?? s.StartedAt) >= fromDate &&
+                        (s.CompletedAt ?? s.UpdatedAt ?? s.StartedAt) <= toDate)
             .ToListAsync(ct);
 
         // Include both missing and damaged items from completed inter-branch transfers (Sent - Received).
@@ -592,12 +592,12 @@ public class PnLReportRepository : IPnLReportRepository
 
         var discrepancyTransfers = await transferQuery.ToListAsync(ct);
 
-        if (approvedStocktakes.Count == 0 && discrepancyTransfers.Count == 0)
+        if (completedStocktakes.Count == 0 && discrepancyTransfers.Count == 0)
         {
             return 0m;
         }
 
-        var allStocktakeLines = approvedStocktakes.SelectMany(s => s.Lines).Where(l => !l.IsDeleted).ToList();
+        var allStocktakeLines = completedStocktakes.SelectMany(s => s.Lines).Where(l => !l.IsDeleted).ToList();
         var allTransferLines = discrepancyTransfers.SelectMany(t => t.Details).Where(l => !l.IsDeleted).ToList();
 
         var missingCostProductIds = allStocktakeLines
@@ -616,14 +616,7 @@ public class PnLReportRepository : IPnLReportRepository
         decimal totalLoss = 0m;
         foreach (var line in allStocktakeLines)
         {
-            var missingQty = line.VarianceQty < 0 ? Math.Abs(line.VarianceQty) : 0m;
-            var damagedWriteOffQty = line.DamagedQty > 0 && (string.IsNullOrWhiteSpace(line.DamagedAction) || string.Equals(line.DamagedAction, "WRITE_OFF", StringComparison.OrdinalIgnoreCase))
-                ? line.DamagedQty
-                : 0m;
-            var expiredWriteOffQty = line.ExpiredQty > 0 && (string.IsNullOrWhiteSpace(line.ExpiredAction) || string.Equals(line.ExpiredAction, "WRITE_OFF", StringComparison.OrdinalIgnoreCase))
-                ? line.ExpiredQty
-                : 0m;
-            var totalLossQty = missingQty + damagedWriteOffQty + expiredWriteOffQty;
+            var totalLossQty = line.VarianceQty < 0 ? Math.Abs(line.VarianceQty) : 0m;
             if (totalLossQty <= 0m) continue;
 
             var unitCost = line.UnitCost > 0m

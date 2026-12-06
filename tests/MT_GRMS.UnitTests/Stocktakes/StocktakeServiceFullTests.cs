@@ -1,12 +1,12 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Moq;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Application.Stocktakes;
 using MT_GRMS.Application.Stocktakes.Dtos;
-using MT_GRMS.Application.Suppliers;
 using MT_GRMS.Domain.Constants;
 using MT_GRMS.Domain.Entities.Inventory;
 using MT_GRMS.Domain.Exceptions;
@@ -36,7 +36,7 @@ public class StocktakeServiceFullTests
             _mockUow.Object);
     }
 
-    private static StocktakeDetailDto CreateDetailDto(Guid id, Guid branchId, string status = "DRAFT", string code = "ST-001")
+    private static StocktakeDetailDto CreateDetailDto(Guid id, Guid branchId, string status = "DRAFT", string code = "KK-001")
     {
         return new StocktakeDetailDto(
             Id: id,
@@ -49,10 +49,7 @@ public class StocktakeServiceFullTests
             Status: status,
             CreatedByName: "Tester",
             StartedAt: DateTime.UtcNow,
-            SubmittedAt: null,
-            ReviewedByName: null,
-            ReviewedAt: null,
-            ReviewNote: null,
+            CompletedAt: status == "COMPLETED" ? DateTime.UtcNow : null,
             Note: null,
             Lines: new List<StocktakeLineDto>()
         );
@@ -82,13 +79,13 @@ public class StocktakeServiceFullTests
     {
         var id = Guid.NewGuid();
         var branchId = Guid.NewGuid();
-        var detail = CreateDetailDto(id, branchId, "DRAFT", "ST-001");
+        var detail = CreateDetailDto(id, branchId, "DRAFT", "KK-001");
         _mockRepo.Setup(r => r.GetDetailDtoByIdAsync(TenantId, id, It.IsAny<CancellationToken>()))
             .ReturnsAsync(detail);
 
         var result = await _service.GetByIdAsync(id);
         Assert.NotNull(result);
-        Assert.Equal("ST-001", result.Code);
+        Assert.Equal("KK-001", result.Code);
     }
 
     [Fact]
@@ -137,173 +134,11 @@ public class StocktakeServiceFullTests
     }
 
     [Fact]
-    public async Task SubmitAsync_WhenNotFound_ShouldThrowNotFoundException()
-    {
-        var id = Guid.NewGuid();
-        _mockRepo.Setup(r => r.GetByIdAsync(TenantId, id, It.IsAny<CancellationToken>()))
-            .ReturnsAsync((Stocktake?)null);
-
-        await Assert.ThrowsAsync<NotFoundException>(() => _service.SubmitAsync(id));
-    }
-
-    [Fact]
-    public async Task SubmitAsync_InvalidStatus_ShouldThrowBusinessException()
-    {
-        var id = Guid.NewGuid();
-        var stocktake = new Stocktake
-        {
-            Id = id,
-            TenantId = TenantId,
-            BranchId = Guid.NewGuid(),
-            Status = "APPROVED"
-        };
-        _mockRepo.Setup(r => r.GetByIdAsync(TenantId, id, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(stocktake);
-
-        await Assert.ThrowsAsync<BusinessException>(() => _service.SubmitAsync(id));
-    }
-
-    [Fact]
-    public async Task SubmitAsync_ValidStatus_ShouldTransitionToPendingApproval()
-    {
-        var id = Guid.NewGuid();
-        var branchId = Guid.NewGuid();
-        var stocktake = new Stocktake
-        {
-            Id = id,
-            TenantId = TenantId,
-            BranchId = branchId,
-            Status = "DRAFT"
-        };
-        _mockRepo.Setup(r => r.GetByIdAsync(TenantId, id, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(stocktake);
-        _mockRepo.Setup(r => r.UpdateAsync(stocktake, It.IsAny<CancellationToken>()))
-            .Returns(Task.CompletedTask);
-        _mockUow.Setup(u => u.SaveChangesAsync(It.IsAny<CancellationToken>()))
-            .ReturnsAsync(1);
-
-        var detail = CreateDetailDto(id, branchId, "PENDING_APPROVAL", "ST-001");
-        _mockRepo.Setup(r => r.GetDetailDtoByIdAsync(TenantId, id, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(detail);
-
-        var result = await _service.SubmitAsync(id);
-        Assert.Equal("PENDING_APPROVAL", result.Status);
-        Assert.Equal("PENDING_APPROVAL", stocktake.Status);
-    }
-
-    [Fact]
-    public async Task ReviewAsync_EmployeeRole_ShouldThrowBusinessException()
-    {
-        _mockTenant.SetupGet(t => t.CurrentRole).Returns(SystemRoles.Staff);
-        var id = Guid.NewGuid();
-        var command = new ReviewStocktakeCommand("APPROVE", null);
-
-        await Assert.ThrowsAsync<BusinessException>(() => _service.ReviewAsync(id, command));
-    }
-
-    [Fact]
-    public async Task ReviewAsync_InvalidStatus_ShouldThrowBusinessException()
-    {
-        var id = Guid.NewGuid();
-        var stocktake = new Stocktake
-        {
-            Id = id,
-            TenantId = TenantId,
-            BranchId = Guid.NewGuid(),
-            Status = "DRAFT"
-        };
-        _mockRepo.Setup(r => r.GetByIdAsync(TenantId, id, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(stocktake);
-
-        var command = new ReviewStocktakeCommand("APPROVE", null);
-        await Assert.ThrowsAsync<BusinessException>(() => _service.ReviewAsync(id, command));
-    }
-
-    [Fact]
-    public async Task ReviewAsync_RejectDecision_ShouldSetStatusRejected()
-    {
-        var id = Guid.NewGuid();
-        var branchId = Guid.NewGuid();
-        var stocktake = new Stocktake
-        {
-            Id = id,
-            TenantId = TenantId,
-            BranchId = branchId,
-            Status = "PENDING_APPROVAL"
-        };
-        _mockRepo.Setup(r => r.GetByIdAsync(TenantId, id, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(stocktake);
-        _mockRepo.Setup(r => r.UpdateAsync(stocktake, It.IsAny<CancellationToken>()))
-            .Returns(Task.CompletedTask);
-        _mockUow.Setup(u => u.SaveChangesAsync(It.IsAny<CancellationToken>()))
-            .ReturnsAsync(1);
-
-        var detail = CreateDetailDto(id, branchId, "REJECTED", "ST-001");
-        _mockRepo.Setup(r => r.GetDetailDtoByIdAsync(TenantId, id, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(detail);
-
-        var command = new ReviewStocktakeCommand("REJECT", "Rejected by manager");
-        var result = await _service.ReviewAsync(id, command);
-
-        Assert.Equal("REJECTED", stocktake.Status);
-        Assert.Equal("REJECTED", result.Status);
-    }
-
-    [Fact]
-    public async Task ReviewAsync_NeedsRecountDecision_ShouldSetStatusRecount()
-    {
-        var id = Guid.NewGuid();
-        var branchId = Guid.NewGuid();
-        var stocktake = new Stocktake
-        {
-            Id = id,
-            TenantId = TenantId,
-            BranchId = branchId,
-            Status = "PENDING_APPROVAL"
-        };
-        _mockRepo.Setup(r => r.GetByIdAsync(TenantId, id, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(stocktake);
-        _mockRepo.Setup(r => r.UpdateAsync(stocktake, It.IsAny<CancellationToken>()))
-            .Returns(Task.CompletedTask);
-        _mockUow.Setup(u => u.SaveChangesAsync(It.IsAny<CancellationToken>()))
-            .ReturnsAsync(1);
-
-        var detail = CreateDetailDto(id, branchId, "NEEDS_RECOUNT", "ST-001");
-        _mockRepo.Setup(r => r.GetDetailDtoByIdAsync(TenantId, id, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(detail);
-
-        var command = new ReviewStocktakeCommand("NEEDS_RECOUNT", "Please recount");
-        var result = await _service.ReviewAsync(id, command);
-
-        Assert.Equal("NEEDS_RECOUNT", stocktake.Status);
-        Assert.Equal("NEEDS_RECOUNT", result.Status);
-    }
-
-    [Fact]
-    public async Task ReviewAsync_InvalidDecision_ShouldThrowBusinessException()
-    {
-        var id = Guid.NewGuid();
-        var stocktake = new Stocktake
-        {
-            Id = id,
-            TenantId = TenantId,
-            BranchId = Guid.NewGuid(),
-            Status = "PENDING_APPROVAL"
-        };
-        _mockRepo.Setup(r => r.GetByIdAsync(TenantId, id, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(stocktake);
-
-        var command = new ReviewStocktakeCommand("INVALID_DECISION", null);
-        await Assert.ThrowsAsync<BusinessException>(() => _service.ReviewAsync(id, command));
-    }
-
-    [Fact]
-    public async Task CreateAsync_HappyPath_StoreOwner_ShouldCreateAndReturnDetail()
+    public async Task CreateAsync_CompleteImmediately_ShouldCreateCompletedAndBalanceStock()
     {
         var branchId = Guid.NewGuid();
         var stockId = Guid.NewGuid();
         var productId = Guid.NewGuid();
-        var supplierId = Guid.NewGuid();
 
         var stock = new BranchStock
         {
@@ -315,21 +150,18 @@ public class StocktakeServiceFullTests
             BatchCode = "LOT-01"
         };
 
+        Stocktake? savedEntity = null;
         _mockRepo.Setup(r => r.GetBranchStocksForScopeAsync(TenantId, branchId, "ALL", null, null, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new List<BranchStock> { stock });
-        _mockRepo.Setup(r => r.GetGrnTraceByStockIdsAsync(TenantId, It.IsAny<List<Guid>>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new Dictionary<Guid, (Guid GrnId, Guid GrnLineId, string GrnCode, Guid SupplierId)>
-            {
-                [stockId] = (Guid.NewGuid(), Guid.NewGuid(), "GRN-01", supplierId)
-            });
         _mockRepo.Setup(r => r.GenerateCodeAsync(TenantId, It.IsAny<CancellationToken>()))
-            .ReturnsAsync("STK-20261116-001");
+            .ReturnsAsync("KK-20261206-001");
         _mockRepo.Setup(r => r.AddAsync(It.IsAny<Stocktake>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync((Stocktake s, CancellationToken ct) => s);
+            .Callback<Stocktake, CancellationToken>((s, _) => savedEntity = s)
+            .ReturnsAsync((Stocktake s, CancellationToken _) => s);
         _mockUow.Setup(u => u.SaveChangesAsync(It.IsAny<CancellationToken>()))
             .ReturnsAsync(1);
 
-        var detail = CreateDetailDto(Guid.NewGuid(), branchId, "PENDING_APPROVAL", "STK-20261116-001");
+        var detail = CreateDetailDto(Guid.NewGuid(), branchId, "COMPLETED", "KK-20261206-001");
         _mockRepo.Setup(r => r.GetDetailDtoByIdAsync(TenantId, It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(detail);
 
@@ -337,34 +169,24 @@ public class StocktakeServiceFullTests
             BranchId: branchId,
             Scope: "ALL",
             ReasonType: "PERIODIC",
-            Note: "Periodic inventory check",
+            Note: "Kiểm kê định kỳ",
             BranchStockIds: null,
             CategoryId: null,
             Lines: new List<StocktakeLineInputDto>
             {
-                new(
-                    Id: null,
-                    ProductId: productId,
-                    BranchStockId: stockId,
-                    GoodQty: 90,
-                    DefectiveQty: 5,
-                    DamagedQty: 2,
-                    NearExpiryQty: 2,
-                    ExpiredQty: 1,
-                    DefectiveReasonCode: "DEFECTIVE_SUPPLIER",
-                    NearExpiryAction: "NEAR_EXPIRY_MARKDOWN",
-                    EvidenceUrl: "https://img.com/evidence.jpg",
-                    Note: "Damaged packaging"
-                )
+                new(Id: null, ProductId: productId, BranchStockId: stockId, ActualQty: 92, Note: "Thiếu 8")
             },
-            AutoSubmit: true,
+            CompleteImmediately: true,
             CreatedByName: "Store Owner"
         );
 
         var result = await _service.CreateAsync(command);
 
         Assert.NotNull(result);
-        Assert.Equal("STK-20261116-001", result.Code);
+        Assert.Equal("COMPLETED", savedEntity!.Status);
+        Assert.NotNull(savedEntity.CompletedAt);
+        Assert.Equal(-8m, savedEntity.Lines.First().VarianceQty);
+        Assert.Equal(92m, stock.QuantityOnHand);
     }
 
     [Fact]
@@ -395,20 +217,7 @@ public class StocktakeServiceFullTests
             CategoryId: null,
             Lines: new List<StocktakeLineInputDto>
             {
-                new(
-                    Id: null,
-                    ProductId: productId,
-                    BranchStockId: stockId,
-                    GoodQty: -10, // Invalid negative
-                    DefectiveQty: 0,
-                    DamagedQty: 0,
-                    NearExpiryQty: 0,
-                    ExpiredQty: 0,
-                    DefectiveReasonCode: null,
-                    NearExpiryAction: null,
-                    EvidenceUrl: null,
-                    Note: null
-                )
+                new(Id: null, ProductId: productId, BranchStockId: stockId, ActualQty: -10, Note: null)
             }
         );
 
@@ -416,19 +225,27 @@ public class StocktakeServiceFullTests
     }
 
     [Fact]
-    public async Task UpdateAsync_DraftAndRecount_ShouldUpdateLinesAndAutoSubmit()
+    public async Task UpdateAsync_DraftWithCompleteImmediately_ShouldUpdateLinesAndBalanceStock()
     {
         var id = Guid.NewGuid();
         var branchId = Guid.NewGuid();
         var stockId = Guid.NewGuid();
         var lineId = Guid.NewGuid();
 
+        var stock = new BranchStock
+        {
+            Id = stockId,
+            TenantId = TenantId,
+            BranchId = branchId,
+            QuantityOnHand = 50
+        };
+
         var stocktake = new Stocktake
         {
             Id = id,
             TenantId = TenantId,
             BranchId = branchId,
-            Status = "NEEDS_RECOUNT",
+            Status = "DRAFT",
             Lines = new List<StocktakeDetail>
             {
                 new()
@@ -436,131 +253,10 @@ public class StocktakeServiceFullTests
                     Id = lineId,
                     BranchStockId = stockId,
                     SystemQty = 50,
-                    GoodQty = 40,
                     ActualQty = 40,
                     VarianceQty = -10
                 }
             }
-        };
-
-        _mockRepo.Setup(r => r.GetByIdAsync(TenantId, id, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(stocktake);
-        _mockRepo.Setup(r => r.GetBranchStockByIdAsync(TenantId, stockId, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new BranchStock { Id = stockId, QuantityOnHand = 55 });
-        _mockRepo.Setup(r => r.UpdateAsync(stocktake, It.IsAny<CancellationToken>()))
-            .Returns(Task.CompletedTask);
-        _mockUow.Setup(u => u.SaveChangesAsync(It.IsAny<CancellationToken>()))
-            .ReturnsAsync(1);
-
-        var detail = CreateDetailDto(id, branchId, "PENDING_APPROVAL", "ST-002");
-        _mockRepo.Setup(r => r.GetDetailDtoByIdAsync(TenantId, id, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(detail);
-
-        var updateCmd = new UpdateStocktakeCommand(
-            ReasonType: "RECOUNT",
-            Note: "Recounted by manager",
-            Lines: new List<StocktakeLineInputDto>
-            {
-                new(
-                    Id: lineId,
-                    ProductId: Guid.NewGuid(),
-                    BranchStockId: stockId,
-                    GoodQty: 50,
-                    DefectiveQty: 2,
-                    DamagedQty: 1,
-                    NearExpiryQty: 1,
-                    ExpiredQty: 1,
-                    DefectiveReasonCode: "DEFECTIVE_SUPPLIER",
-                    NearExpiryAction: "NEAR_EXPIRY_MARKDOWN",
-                    EvidenceUrl: "url",
-                    Note: "Updated note"
-                )
-            },
-            AutoSubmit: true
-        );
-
-        var result = await _service.UpdateAsync(id, updateCmd);
-
-        Assert.Equal("PENDING_APPROVAL", stocktake.Status);
-        Assert.Equal(55, stocktake.Lines.First().SystemQty); // Updated from current stock in recount
-        Assert.Equal(55, stocktake.Lines.First().ActualQty);
-        Assert.Equal(0, stocktake.Lines.First().VarianceQty);
-    }
-
-    [Fact]
-    public async Task ReviewAsync_Approve_WithSurplus_RequiresConfirmation()
-    {
-        var id = Guid.NewGuid();
-        var branchId = Guid.NewGuid();
-        var stocktake = new Stocktake
-        {
-            Id = id,
-            TenantId = TenantId,
-            BranchId = branchId,
-            Status = "PENDING_APPROVAL",
-            Lines = new List<StocktakeDetail>
-            {
-                new()
-                {
-                    Id = Guid.NewGuid(),
-                    BranchStockId = Guid.NewGuid(),
-                    SystemQty = 50,
-                    GoodQty = 60,
-                    ActualQty = 60,
-                    VarianceQty = 10 // Surplus
-                }
-            }
-        };
-
-        _mockRepo.Setup(r => r.GetByIdAsync(TenantId, id, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(stocktake);
-
-        // When ConfirmSurplusFound is false, must throw BusinessException
-        var cmdWithoutConfirm = new ReviewStocktakeCommand("APPROVE", "Approving", ConfirmSurplusFound: false);
-        var ex = await Assert.ThrowsAsync<BusinessException>(() => _service.ReviewAsync(id, cmdWithoutConfirm));
-        Assert.Equal("SURPLUS_CONFIRM_REQUIRED", ex.ErrorCode);
-    }
-
-    [Fact]
-    public async Task ReviewAsync_Approve_HappyPath_UpdatesStockBalances()
-    {
-        var id = Guid.NewGuid();
-        var branchId = Guid.NewGuid();
-        var stockId = Guid.NewGuid();
-        var supplierId = Guid.NewGuid();
-
-        var stock = new BranchStock
-        {
-            Id = stockId,
-            TenantId = TenantId,
-            BranchId = branchId,
-            QuantityOnHand = 100
-        };
-
-        var line = new StocktakeDetail
-        {
-            Id = Guid.NewGuid(),
-            BranchStockId = stockId,
-            SupplierId = supplierId,
-            SystemQty = 100,
-            GoodQty = 80,
-            DefectiveQty = 10,
-            DamagedQty = 5,
-            DamagedAction = "RETURN_SUPPLIER",
-            ExpiredQty = 5,
-            ExpiredAction = "WRITE_OFF",
-            ActualQty = 100,
-            VarianceQty = 0,
-            EvidenceUrl = "https://example.com/damaged_evidence.jpg"
-        };
-
-        var stocktake = new Stocktake
-        {
-            Id = id,
-            TenantId = TenantId,
-            BranchId = branchId,
-            Status = "PENDING_APPROVAL",
-            Lines = new List<StocktakeDetail> { line }
         };
 
         _mockRepo.Setup(r => r.GetByIdAsync(TenantId, id, It.IsAny<CancellationToken>()))
@@ -572,17 +268,109 @@ public class StocktakeServiceFullTests
         _mockUow.Setup(u => u.SaveChangesAsync(It.IsAny<CancellationToken>()))
             .ReturnsAsync(1);
 
-        var detail = CreateDetailDto(id, branchId, "APPROVED", "ST-003");
+        var detail = CreateDetailDto(id, branchId, "COMPLETED", "KK-002");
         _mockRepo.Setup(r => r.GetDetailDtoByIdAsync(TenantId, id, It.IsAny<CancellationToken>()))
             .ReturnsAsync(detail);
 
-        var approveCmd = new ReviewStocktakeCommand("APPROVE", "Looks good", ConfirmSurplusFound: true);
-        var result = await _service.ReviewAsync(id, approveCmd);
+        var updateCmd = new UpdateStocktakeCommand(
+            ReasonType: "ANOMALY",
+            Note: "Hoàn thành kiểm kê",
+            Lines: new List<StocktakeLineInputDto>
+            {
+                new(Id: lineId, ProductId: Guid.NewGuid(), BranchStockId: stockId, ActualQty: 47, Note: "Thiếu 3")
+            },
+            CompleteImmediately: true
+        );
 
-        Assert.Equal("APPROVED", stocktake.Status);
-        // ExpiredAction = WRITE_OFF (5) + DefectiveQty (10) + DamagedAction RETURN_SUPPLIER (5) -> OnHand reduced by 20 (100 - 20 = 80)
-        Assert.Equal(80, stock.QuantityOnHand);
-        Assert.Equal(5, StocktakeService.GetLineWriteOffQty(line));
-        Assert.Equal(15, StocktakeService.GetLineEligibleReturnQty(line));
+        var result = await _service.UpdateAsync(id, updateCmd);
+
+        Assert.Equal("COMPLETED", stocktake.Status);
+        Assert.NotNull(stocktake.CompletedAt);
+        Assert.Equal(47m, stocktake.Lines.First().ActualQty);
+        Assert.Equal(-3m, stocktake.Lines.First().VarianceQty);
+        Assert.Equal(47m, stock.QuantityOnHand);
+        Assert.Equal("COMPLETED", result.Status);
+    }
+
+    [Fact]
+    public async Task CompleteAsync_WhenNotFound_ShouldThrowNotFoundException()
+    {
+        var id = Guid.NewGuid();
+        _mockRepo.Setup(r => r.GetByIdAsync(TenantId, id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync((Stocktake?)null);
+
+        await Assert.ThrowsAsync<NotFoundException>(() => _service.CompleteAsync(id));
+    }
+
+    [Fact]
+    public async Task CompleteAsync_InvalidStatus_ShouldThrowBusinessException()
+    {
+        var id = Guid.NewGuid();
+        var stocktake = new Stocktake
+        {
+            Id = id,
+            TenantId = TenantId,
+            BranchId = Guid.NewGuid(),
+            Status = "COMPLETED"
+        };
+        _mockRepo.Setup(r => r.GetByIdAsync(TenantId, id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(stocktake);
+
+        await Assert.ThrowsAsync<BusinessException>(() => _service.CompleteAsync(id));
+    }
+
+    [Fact]
+    public async Task CompleteAsync_HappyPath_ShouldTransitionToCompletedAndUpdateStock()
+    {
+        var id = Guid.NewGuid();
+        var branchId = Guid.NewGuid();
+        var stockId = Guid.NewGuid();
+
+        var stock = new BranchStock
+        {
+            Id = stockId,
+            TenantId = TenantId,
+            BranchId = branchId,
+            QuantityOnHand = 100
+        };
+
+        var stocktake = new Stocktake
+        {
+            Id = id,
+            TenantId = TenantId,
+            BranchId = branchId,
+            Status = "DRAFT",
+            Lines = new List<StocktakeDetail>
+            {
+                new()
+                {
+                    Id = Guid.NewGuid(),
+                    BranchStockId = stockId,
+                    SystemQty = 100,
+                    ActualQty = 85,
+                    VarianceQty = -15
+                }
+            }
+        };
+
+        _mockRepo.Setup(r => r.GetByIdAsync(TenantId, id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(stocktake);
+        _mockRepo.Setup(r => r.GetBranchStockByIdAsync(TenantId, stockId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(stock);
+        _mockRepo.Setup(r => r.UpdateAsync(stocktake, It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+        _mockUow.Setup(u => u.SaveChangesAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(1);
+
+        var detail = CreateDetailDto(id, branchId, "COMPLETED", "KK-003");
+        _mockRepo.Setup(r => r.GetDetailDtoByIdAsync(TenantId, id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(detail);
+
+        var result = await _service.CompleteAsync(id);
+
+        Assert.Equal("COMPLETED", stocktake.Status);
+        Assert.NotNull(stocktake.CompletedAt);
+        Assert.Equal(85m, stock.QuantityOnHand);
+        Assert.Equal("COMPLETED", result.Status);
     }
 }

@@ -25,13 +25,7 @@ public interface IStocktakeService
         UpdateStocktakeCommand command,
         CancellationToken cancellationToken = default);
 
-    Task<StocktakeDetailDto> SubmitAsync(
+    Task<StocktakeDetailDto> CompleteAsync(
         Guid id,
-        CancellationToken cancellationToken = default);
-
-    Task<StocktakeDetailDto> ReviewAsync(
-        Guid id,
-        ReviewStocktakeCommand command,
         CancellationToken cancellationToken = default);
 }
-

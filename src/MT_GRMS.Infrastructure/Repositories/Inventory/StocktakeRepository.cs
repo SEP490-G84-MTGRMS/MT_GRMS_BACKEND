@@ -1,4 +1,3 @@
-using MT_GRMS.Domain.Entities.GoodsReceipts;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -73,20 +72,14 @@ public class StocktakeRepository : GenericRepository<Stocktake>, IStocktakeRepos
             Status: s.Status,
             CreatedByName: ResolveStocktakeDisplayName(s.CreatedByName, s.CreatedBy, userNames),
             StartedAt: s.StartedAt,
-            SubmittedAt: s.SubmittedAt,
-            ReviewedByName: ResolveStocktakeDisplayName(s.ReviewedByName, s.ReviewedByUserId, userNames),
-            ReviewedAt: s.ReviewedAt,
+            CompletedAt: s.CompletedAt,
             TotalLines: s.Lines.Count,
-            AnomalyLines: s.Lines.Count(l => l.DefectiveQty > 0 || l.DamagedQty > 0 || l.NearExpiryQty > 0 || l.ExpiredQty > 0 || l.VarianceQty != 0),
-            ReturnEligibleLines: s.Lines.Count(l =>
-                (l.DefectiveQty
-                 + (l.NearExpiryAction == "NEAR_EXPIRY_RETURN" ? l.NearExpiryQty : 0m)
-                 + (l.DamagedAction == "RETURN_SUPPLIER" ? l.DamagedQty : 0m)
-                 + (l.ExpiredAction == "RETURN_SUPPLIER" ? l.ExpiredQty : 0m)) > l.ReturnedQty),
+            DiscrepancyLines: s.Lines.Count(l => l.VarianceQty != 0),
             Note: s.Note,
-            TotalDefectiveQty: s.Lines.Sum(l => l.DefectiveQty),
-            TotalDamagedAndExpiredQty: s.Lines.Sum(l => l.DamagedQty + l.ExpiredQty),
-            TotalVarianceQty: s.Lines.Sum(l => l.VarianceQty)
+            TotalSystemQty: s.Lines.Sum(l => l.SystemQty),
+            TotalActualQty: s.Lines.Sum(l => l.ActualQty),
+            TotalVarianceQty: s.Lines.Sum(l => l.VarianceQty),
+            TotalVarianceValue: s.Lines.Sum(l => l.VarianceQty * l.UnitCost)
         )).ToList();
 
         return new PagedResult<StocktakeListItemDto>
@@ -126,13 +119,6 @@ public class StocktakeRepository : GenericRepository<Stocktake>, IStocktakeRepos
                 .Where(bs => stockIds.Contains(bs.Id))
                 .ToDictionaryAsync(bs => bs.Id, cancellationToken);
 
-        var supplierIds = entity.Lines.Where(l => l.SupplierId.HasValue).Select(l => l.SupplierId!.Value).Distinct().ToList();
-        var suppliers = supplierIds.Count == 0
-            ? new Dictionary<Guid, string>()
-            : await _appContext.Suppliers.AsNoTracking()
-                .Where(sup => supplierIds.Contains(sup.Id))
-                .ToDictionaryAsync(sup => sup.Id, sup => sup.Name, cancellationToken);
-
         var lineDtos = entity.Lines.Select(l =>
         {
             BranchStock? currentStock = null;
@@ -140,14 +126,6 @@ public class StocktakeRepository : GenericRepository<Stocktake>, IStocktakeRepos
             {
                 currentStocks.TryGetValue(l.BranchStockId.Value, out currentStock);
             }
-
-            string? supplierName = null;
-            if (l.SupplierId.HasValue && suppliers.TryGetValue(l.SupplierId.Value, out var sName))
-            {
-                supplierName = sName;
-            }
-
-            var eligibleReturnQty = StocktakeService.GetLineEligibleReturnQty(l);
 
             return new StocktakeLineDto(
                 Id: l.Id,
@@ -159,30 +137,12 @@ public class StocktakeRepository : GenericRepository<Stocktake>, IStocktakeRepos
                 HasBatches: l.Product?.HasBatches ?? !string.IsNullOrWhiteSpace(l.BatchCode),
                 BranchStockId: l.BranchStockId,
                 BatchCode: l.BatchCode,
-                ManufactureDate: l.ManufactureDate,
                 ExpiryDate: l.ExpiryDate,
                 UnitCost: l.UnitCost,
                 SystemQty: l.SystemQty,
                 CurrentOnHandQty: currentStock?.QuantityOnHand ?? l.SystemQty,
-                GoodQty: l.GoodQty,
-                DefectiveQty: l.DefectiveQty,
-                DamagedQty: l.DamagedQty,
-                NearExpiryQty: l.NearExpiryQty,
-                ExpiredQty: l.ExpiredQty,
                 ActualQty: l.ActualQty,
                 VarianceQty: l.VarianceQty,
-                DefectiveReasonCode: l.DefectiveReasonCode,
-                NearExpiryAction: l.NearExpiryAction,
-                DamagedAction: l.DamagedAction,
-                ExpiredAction: l.ExpiredAction,
-                ReturnedQty: l.ReturnedQty,
-                EligibleReturnQty: eligibleReturnQty,
-                OriginalGrnId: l.OriginalGrnId,
-                OriginalGrnLineId: l.OriginalGrnLineId,
-                OriginalGrnCode: l.OriginalGrnCode,
-                SupplierId: l.SupplierId,
-                SupplierName: supplierName,
-                EvidenceUrl: l.EvidenceUrl,
                 Note: l.Note
             );
         }).ToList();
@@ -200,10 +160,7 @@ public class StocktakeRepository : GenericRepository<Stocktake>, IStocktakeRepos
             Status: entity.Status,
             CreatedByName: ResolveStocktakeDisplayName(entity.CreatedByName, entity.CreatedBy, userNames),
             StartedAt: entity.StartedAt,
-            SubmittedAt: entity.SubmittedAt,
-            ReviewedByName: ResolveStocktakeDisplayName(entity.ReviewedByName, entity.ReviewedByUserId, userNames),
-            ReviewedAt: entity.ReviewedAt,
-            ReviewNote: entity.ReviewNote,
+            CompletedAt: entity.CompletedAt,
             Note: entity.Note,
             Lines: lineDtos
         );
@@ -230,12 +187,8 @@ public class StocktakeRepository : GenericRepository<Stocktake>, IStocktakeRepos
         {
             if (s.CreatedBy.HasValue && s.CreatedBy.Value != Guid.Empty)
                 ids.Add(s.CreatedBy.Value.ToString());
-            if (s.ReviewedByUserId.HasValue && s.ReviewedByUserId.Value != Guid.Empty)
-                ids.Add(s.ReviewedByUserId.Value.ToString());
             if (!string.IsNullOrWhiteSpace(s.CreatedByName) && (Guid.TryParse(s.CreatedByName.Trim(), out _) || s.CreatedByName.Trim().StartsWith("usr_", StringComparison.OrdinalIgnoreCase) || s.CreatedByName.Trim().StartsWith("user-", StringComparison.OrdinalIgnoreCase)))
                 ids.Add(s.CreatedByName.Trim());
-            if (!string.IsNullOrWhiteSpace(s.ReviewedByName) && (Guid.TryParse(s.ReviewedByName.Trim(), out _) || s.ReviewedByName.Trim().StartsWith("usr_", StringComparison.OrdinalIgnoreCase) || s.ReviewedByName.Trim().StartsWith("user-", StringComparison.OrdinalIgnoreCase)))
-                ids.Add(s.ReviewedByName.Trim());
         }
 
         if (ids.Count == 0)
@@ -330,41 +283,6 @@ public class StocktakeRepository : GenericRepository<Stocktake>, IStocktakeRepos
             .ToListAsync(cancellationToken);
     }
 
-    public async Task<Dictionary<Guid, (Guid GrnId, Guid GrnLineId, string GrnCode, Guid SupplierId)>> GetGrnTraceByStockIdsAsync(
-        string tenantId,
-        List<Guid> branchStockIds,
-        CancellationToken cancellationToken = default)
-    {
-        if (!branchStockIds.Any())
-            return new Dictionary<Guid, (Guid, Guid, string, Guid)>();
-
-        var grnLines = await _appContext.GoodsReceiptDetails.AsNoTracking()
-            .Include(l => l.GoodsReceipt)
-            .Where(l => l.TenantId == tenantId &&
-                        l.BranchStockId.HasValue &&
-                        branchStockIds.Contains(l.BranchStockId.Value) &&
-                        !l.IsDeleted &&
-                        l.GoodsReceipt != null &&
-                        l.GoodsReceipt.Status == "COMPLETED")
-            .OrderByDescending(l => l.CreatedAt)
-            .ToListAsync(cancellationToken);
-
-        return grnLines
-            .GroupBy(l => l.BranchStockId!.Value)
-            .ToDictionary(
-                g => g.Key,
-                g =>
-                {
-                    var first = g.First();
-                    return (
-                        first.GoodsReceiptId,
-                        first.Id,
-                        first.GoodsReceipt?.Code ?? string.Empty,
-                        first.GoodsReceipt?.SupplierId ?? Guid.Empty
-                    );
-                });
-    }
-
     public async Task<BranchStock?> GetBranchStockByIdAsync(
         string tenantId,
         Guid branchStockId,
@@ -375,4 +293,3 @@ public class StocktakeRepository : GenericRepository<Stocktake>, IStocktakeRepos
             .FirstOrDefaultAsync(bs => bs.TenantId == tenantId && bs.Id == branchStockId && !bs.IsDeleted, cancellationToken);
     }
 }
-
