@@ -52,4 +52,8 @@ public interface IGoodsReceiptRepository
 
     /// <summary>Ghi các bút toán công nợ (PurchaseInvoice / PaymentVoucher / Reversal) vào SupplierDebtHistories.</summary>
     Task AddDebtHistoriesAsync(IEnumerable<SupplierDebtHistory> entries, CancellationToken ct = default);
+
+    /// <summary>Kiểm tra các lớp tồn kho BranchStock đã từng phát sinh giao dịch (bán POS, chuyển kho, kiểm kê) hay chưa để chặn hủy phiếu nhập gốc.</summary>
+    Task<bool> HasAnyStockUsageHistoryAsync(IReadOnlyCollection<Guid> branchStockIds, CancellationToken ct = default)
+        => Task.FromResult(false);
 }

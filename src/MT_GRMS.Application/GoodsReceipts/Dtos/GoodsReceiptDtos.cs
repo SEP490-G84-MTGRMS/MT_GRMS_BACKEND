@@ -179,4 +179,13 @@ public class GoodsReceiptLineDto
     public DateTime? ExpiryDate { get; set; }
     public Guid? BranchStockId { get; set; }
     public string? Note { get; set; }
+
+    /// <summary>Tổng số lượng đã trả lại NCC trước đó (theo ĐVT nhập) từ các phiếu trả COMPLETED.</summary>
+    public decimal ReturnedQty { get; set; }
+
+    /// <summary>Số lượng tối đa còn lại trên phiếu gốc được phép trả (= max(0, ReceivedQty - ReturnedQty)).</summary>
+    public decimal ReturnableQty => Math.Max(0m, ReceivedQty - ReturnedQty);
+
+    /// <summary>Tồn khả dụng thực tế hiện tại (QuantityOnHand - QuantityReserved - QuantityQuarantined) của lớp BranchStock tương ứng theo BaseUnit.</summary>
+    public decimal? AvailableStockBaseQty { get; set; }
 }
