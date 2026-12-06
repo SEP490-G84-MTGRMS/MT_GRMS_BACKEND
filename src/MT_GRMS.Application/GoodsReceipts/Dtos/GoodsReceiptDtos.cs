@@ -193,6 +193,6 @@ public class GoodsReceiptLineDto
     /// <summary>Số lượng tối đa còn lại trên phiếu gốc được phép trả (= max(0, ReceivedQty - ReturnedQty)).</summary>
     public decimal ReturnableQty => Math.Max(0m, ReceivedQty - ReturnedQty);
 
-    /// <summary>Tồn khả dụng thực tế hiện tại (QuantityOnHand - QuantityReserved - QuantityQuarantined) của lớp BranchStock tương ứng theo BaseUnit.</summary>
+    /// <summary>Tồn khả dụng thực tế hiện tại (QuantityOnHand) của lớp BranchStock tương ứng theo BaseUnit.</summary>
     public decimal? AvailableStockBaseQty { get; set; }
 }
