@@ -67,6 +67,8 @@ public partial class AppDbContext : DbContext
     public virtual DbSet<SupplierDebtHistory> SupplierDebtHistories { get; set; } = null!;
     public virtual DbSet<GoodsReceipt> GoodsReceipts { get; set; } = null!;
     public virtual DbSet<GoodsReceiptDetail> GoodsReceiptDetails { get; set; } = null!;
+    public virtual DbSet<GoodsReceiptReturn> GoodsReceiptReturns { get; set; } = null!;
+    public virtual DbSet<GoodsReceiptReturnDetail> GoodsReceiptReturnDetails { get; set; } = null!;
     public virtual DbSet<OutboxMessage> OutboxMessages { get; set; } = null!;
     public virtual DbSet<Notification> Notifications { get; set; } = null!;
 
