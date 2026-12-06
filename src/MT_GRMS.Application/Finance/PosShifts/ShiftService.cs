@@ -1321,21 +1321,16 @@ public class ShiftService : IShiftService
             if (!s.CheckInTime.HasValue || s.CheckOutTime.HasValue || s.IsLeave)
                 continue;
 
-            var startWindow = s.PlannedStartTime > buffer ? s.PlannedStartTime.Subtract(buffer) : TimeSpan.Zero;
-            var endWindow = s.PlannedEndTime >= new TimeSpan(23, 59, 0)
-                ? TimeSpan.FromDays(1)
-                : s.PlannedEndTime.Add(buffer);
+            DateTime plannedStart = s.WorkDate.Date.Add(s.PlannedStartTime);
+            DateTime plannedEnd = (s.IsCheckInNextDay || s.PlannedEndTime <= s.PlannedStartTime)
+                ? s.WorkDate.Date.AddDays(1).Add(s.PlannedEndTime)
+                : s.WorkDate.Date.Add(s.PlannedEndTime);
+            DateTime openWindowStart = plannedStart.Subtract(buffer);
+            DateTime effectiveEnd = plannedEnd
+                .AddMinutes(Math.Max(0, s.OvertimeMinutes))
+                .Add(buffer);
 
-            bool isInShift;
-            if (!s.IsCheckInNextDay && endWindow >= startWindow)
-            {
-                isInShift = currentTimeOfDay >= startWindow && currentTimeOfDay <= endWindow;
-            }
-            else
-            {
-                // Ca qua đêm vắt qua nửa đêm (VD: 22:00 -> 06:00)
-                isInShift = currentTimeOfDay >= startWindow || currentTimeOfDay <= endWindow;
-            }
+            bool isInShift = nowVn >= openWindowStart && nowVn <= effectiveEnd;
 
             if (isInShift)
             {

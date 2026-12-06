@@ -45,7 +45,8 @@ public record CreateScheduleItemRequest(
     TimeSpan? PlannedStartTime = null,
     TimeSpan? PlannedEndTime = null,
     decimal? DurationHours = null,
-    bool? IsCheckInNextDay = null
+    bool? IsCheckInNextDay = null,
+    bool IsOvertimeShift = false
 );
 
 public record UpdateScheduleRequest(
@@ -83,7 +84,8 @@ public record CreateRecurringScheduleRequest(
     TimeSpan? PlannedStartTime = null,
     TimeSpan? PlannedEndTime = null,
     decimal? DurationHours = null,
-    bool? IsCheckInNextDay = null
+    bool? IsCheckInNextDay = null,
+    bool IsOvertimeShift = false
 );
 
 public record RecurringSeriesResponse(
@@ -116,7 +118,8 @@ public record SyncRecurringScheduleRequest(
     TimeSpan? PlannedStartTime = null,
     TimeSpan? PlannedEndTime = null,
     decimal? DurationHours = null,
-    bool? IsCheckInNextDay = null
+    bool? IsCheckInNextDay = null,
+    bool IsOvertimeShift = false
 );
 
 public record SyncRecurringScheduleResponse(

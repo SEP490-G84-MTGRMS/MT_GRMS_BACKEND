@@ -2763,6 +2763,64 @@ public class ScheduleServiceTests
         Assert.Equal(0m, schedule.PenaltyAmount);
         Assert.Null(schedule.AdjustmentsJson);
     }
+
+    [Fact]
+    public async Task CreateAsync_WhenIsOvertimeShiftTrue_CountsAllWorkedMinutesAsOvertimeWithZeroBaseHours()
+    {
+        var scheduleRepo = new FakeScheduleRepository();
+        var employeeRepo = new FakeEmployeeRepository();
+        var shiftConfigRepo = new FakeShiftConfigRepository();
+        var uow = new FakeUnitOfWork();
+        var tenantContext = new FakeTenantContext();
+
+        Guid branchId = Guid.NewGuid();
+        Guid empId = Guid.NewGuid();
+        Guid shiftId = Guid.NewGuid();
+
+        employeeRepo.Employees.Add(new Employee
+        {
+            Id = empId,
+            TenantId = tenantContext.CurrentTenantId,
+            FullName = "Nguyen OT",
+            EmployeeCode = "NVOT",
+            Status = EmployeeStatus.Active,
+            BranchId = branchId
+        });
+
+        shiftConfigRepo.ShiftConfigs.Add(new ShiftConfig
+        {
+            Id = shiftId,
+            BranchId = branchId,
+            ShiftName = "Ca Chiều OT",
+            ShiftCode = "CA-CHIEU",
+            StartTime = new TimeSpan(14, 0, 0),
+            EndTime = new TimeSpan(18, 0, 0),
+            DurationHours = 4.0m
+        });
+
+        var service = new ScheduleService(scheduleRepo, employeeRepo, shiftConfigRepo, uow, tenantContext);
+
+        ScheduleResponse created = await service.CreateAsync(new CreateScheduleItemRequest(
+            EmployeeId: empId,
+            BranchId: branchId,
+            WorkDate: new DateTime(2026, 12, 6),
+            ShiftConfigId: shiftId,
+            IsOvertimeShift: true));
+
+        Assert.Equal("OVERTIME_SHIFT", created.ApprovalType);
+
+        ScheduleResponse attended = await service.RecordManualAttendanceAsync(
+            created.Id,
+            new ManualAttendanceRequest(
+                AttendanceType: ManualAttendanceType.Working,
+                CheckInTime: new TimeSpan(14, 0, 0),
+                CheckOutTime: new TimeSpan(18, 0, 0),
+                Note: "Hoàn thành ca OT"));
+
+        Assert.Equal("OVERTIME_SHIFT", attended.ApprovalType);
+        Assert.Equal(0m, attended.ActualWorkHours);
+        Assert.Equal(240, attended.OvertimeMinutes);
+    }
 }
 
 
