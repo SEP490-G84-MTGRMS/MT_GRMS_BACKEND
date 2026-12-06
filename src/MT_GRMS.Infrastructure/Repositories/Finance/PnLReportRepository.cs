@@ -608,7 +608,7 @@ public class PnLReportRepository : IPnLReportRepository
 
         var completedReturns = await returnQuery.ToListAsync(ct);
 
-        if (approvedStocktakes.Count == 0 && discrepancyTransfers.Count == 0 && completedReturns.Count == 0)
+        if (completedStocktakes.Count == 0 && discrepancyTransfers.Count == 0 && completedReturns.Count == 0)
         {
             return 0m;
         }
