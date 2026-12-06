@@ -702,4 +702,31 @@ public class GoodsReceiptCancelAndReturnTests
 
         Assert.Equal("INVALID_REVERSED_COST", ex.ErrorCode);
     }
+
+    [Fact]
+    public async Task CreateReturn_CaseR08_DecimalQtyWhenSellRawByWeightFalse_ThrowsDecimalQtyNotAllowed()
+    {
+        var (receipt, detail, _, product) = BuildCompletedReceiptFixture(receivedQty: 10m, stockQtyOnHand: 10m);
+        product.SellRawByWeight = false;
+
+        var receiptRepo = new Mock<IGoodsReceiptRepository>();
+        receiptRepo.Setup(x => x.GetByIdWithDetailsAsync(receipt.Id, It.IsAny<CancellationToken>())).ReturnsAsync(receipt);
+
+        var service = new GoodsReceiptReturnService(
+            new Mock<IGoodsReceiptReturnRepository>().Object,
+            receiptRepo.Object,
+            CreateUnitOfWorkMock().Object,
+            CreateTenantContextMock().Object);
+
+        var ex = await Assert.ThrowsAsync<BusinessException>(() => service.CreateAsync(new CreateGoodsReceiptReturnRequest
+        {
+            GoodsReceiptId = receipt.Id,
+            Lines = new List<CreateGoodsReceiptReturnLineRequest>
+            {
+                new() { GoodsReceiptDetailId = detail.Id, ProductId = ProductId, ReturnQty = 0.5m }
+            }
+        }));
+
+        Assert.Equal("DECIMAL_QTY_NOT_ALLOWED", ex.ErrorCode);
+    }
 }

@@ -167,6 +167,16 @@ public class GoodsReceiptReturnService : IGoodsReceiptReturnService
                         "Dòng phiếu nhập gốc không có liên kết lớp tồn kho để xuất trả.");
                 }
 
+                // Case R08: Chặn trả số lượng thập phân nếu sản phẩm không bật SellRawByWeight ("Cho phép nhập số lượng thập phân")
+                if (originalLine.Product != null
+                    && !originalLine.Product.SellRawByWeight
+                    && reqLine.ReturnQty != Math.Truncate(reqLine.ReturnQty))
+                {
+                    throw new BusinessException(
+                        "DECIMAL_QTY_NOT_ALLOWED",
+                        $"Sản phẩm {originalLine.Product.ProductCode} ({originalLine.Product.Name}) không cho phép nhập số lượng thập phân ({reqLine.ReturnQty:0.###}).");
+                }
+
                 detailIds.Add(originalLine.Id);
                 stockIds.Add(originalLine.BranchStockId.Value);
             }

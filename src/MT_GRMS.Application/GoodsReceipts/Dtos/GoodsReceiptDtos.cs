@@ -167,6 +167,7 @@ public class GoodsReceiptLineDto
     public string ProductCode { get; set; } = string.Empty;
     public string ProductName { get; set; } = string.Empty;
     public bool HasBatches { get; set; }
+    public bool SellRawByWeight { get; set; }
     public Guid? UnitId { get; set; }
     public string UnitName { get; set; } = string.Empty;
     public decimal ConversionRate { get; set; }

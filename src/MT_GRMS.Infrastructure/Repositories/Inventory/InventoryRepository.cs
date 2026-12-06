@@ -230,6 +230,11 @@ public class InventoryRepository : IInventoryRepository
         CancellationToken cancellationToken = default)
     {
         var now = BranchStockAvailability.StoreToday;
+        var nearExpiryThreshold = await _appContext.Products.AsNoTracking()
+            .Where(p => p.TenantId == tenantId && p.Id == productId && !p.IsDeleted)
+            .Select(p => p.NearExpiryThresholdDays)
+            .FirstOrDefaultAsync(cancellationToken) ?? 30;
+
         // Chỉ lấy các lô còn tồn (QuantityOnHand > 0) trực tiếp từ BranchStocks.
         var batchStocks = await _appContext.BranchStocks.AsNoTracking()
             .Where(stock =>
@@ -242,19 +247,25 @@ public class InventoryRepository : IInventoryRepository
             .ThenBy(stock => stock.CreatedAt)
             .ToListAsync(cancellationToken);
 
-        return batchStocks.Select(stock => MapBranchStockToBatchSummary(stock, now, 0m)).ToList();
+        return batchStocks.Select(stock => MapBranchStockToBatchSummary(stock, now, 0m, nearExpiryThreshold)).ToList();
     }
 
-    private static InventoryBatchSummaryDto MapBranchStockToBatchSummary(BranchStock stock, DateTime now, decimal packageWeight)
+    private static InventoryBatchSummaryDto MapBranchStockToBatchSummary(
+        BranchStock stock,
+        DateTime now,
+        decimal packageWeight,
+        int nearExpiryThreshold = 30)
     {
         var days = stock.ExpiryDate.HasValue
             ? (stock.ExpiryDate.Value.Date - now).Days
             : (int?)null;
+        var warningDays = Math.Max(1, nearExpiryThreshold);
+        var criticalDays = Math.Min(3, warningDays);
         var status = days switch
         {
             < 0 => "Expired",
-            <= 3 => "Critical",
-            <= 30 => "Warning",
+            var d when d <= criticalDays => "Critical",
+            var d when d <= warningDays => "Warning",
             null => "NoExpiry",
             _ => "Normal"
         };

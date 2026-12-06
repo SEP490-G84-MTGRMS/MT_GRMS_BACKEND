@@ -27,6 +27,13 @@ public class CreateGoodsReceiptLineRequestValidator : AbstractValidator<CreateGo
             .MaximumLength(100).WithMessage("Mã lô hàng tối đa 100 ký tự.")
             .When(x => !string.IsNullOrWhiteSpace(x.BatchCode));
 
+        RuleFor(x => x.ExpiryDate)
+            .Must(exp => exp!.Value.Date >= DateTime.UtcNow.AddHours(7).Date)
+            .WithMessage(x => string.IsNullOrWhiteSpace(x.BatchCode)
+                ? "Hạn sử dụng không được nằm trong quá khứ."
+                : $"Lô {x.BatchCode.Trim()} có hạn sử dụng ở trong quá khứ, không thể nhập kho.")
+            .When(x => x.ExpiryDate.HasValue);
+
         RuleFor(x => x.Note)
             .MaximumLength(500).WithMessage("Ghi chú dòng hàng tối đa 500 ký tự.")
             .When(x => !string.IsNullOrWhiteSpace(x.Note));
