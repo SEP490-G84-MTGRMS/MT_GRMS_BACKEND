@@ -77,7 +77,7 @@ public class EmployeeSchedule : ITenantEntity
 
     // ─── 6. Thông tin kiểm toán (Audit) & Xóa mềm ───
     public Guid? CreatedBy { get; set; }                                    // ID người tạo lịch phân ca
-    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;              // Thời điểm tạo bản ghi (UTC)
+    public DateTime CreatedAt { get; set; } = VietnamTime.Now;              // Thời điểm tạo bản ghi (UTC+7)
     public DateTime? UpdatedAt { get; set; }                                // Thời điểm cập nhật bản ghi gần nhất
     public bool IsDeleted { get; set; } = false;                            // Cờ xóa mềm (true: lịch đã bị xóa)
 

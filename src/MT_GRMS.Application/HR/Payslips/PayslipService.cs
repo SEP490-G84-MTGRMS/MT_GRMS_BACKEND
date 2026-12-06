@@ -6,6 +6,7 @@ using MT_GRMS.Application.Branches;
 using MT_GRMS.Application.Cashbook;
 using MT_GRMS.Application.Cashbook.Dtos;
 using MT_GRMS.Application.Common;
+using MT_GRMS.Domain.Common;
 using MT_GRMS.Application.Expenses;
 using MT_GRMS.Application.HR.AttendancePolicies;
 using MT_GRMS.Application.HR.Employees;
@@ -26,7 +27,7 @@ public class PayslipService : IPayslipService
     private const string DefaultConversionRulesJson =
         "[{\"id\":\"rule-1\",\"type\":\"range\",\"fromHours\":1,\"fromMinutes\":0,\"toHours\":4,\"toMinutes\":30,\"workUnits\":0.5,\"workUnitsLabel\":\"nửa công\"},{\"id\":\"rule-2\",\"type\":\"gte\",\"fromHours\":4,\"fromMinutes\":30,\"workUnits\":1,\"workUnitsLabel\":\"1 công\"}]";
 
-    private static DateTime VnNow => DateTime.UtcNow.AddHours(7);
+    private static DateTime VnNow => VietnamTime.Now;
 
     private readonly IPayslipRepository _payslipRepository;
     private readonly IEmployeeRepository _employeeRepository;
@@ -1448,7 +1449,7 @@ public class PayslipService : IPayslipService
         if (!requestedPaidAt.HasValue)
         {
             paidAtUtc = DateTime.UtcNow;
-            paidAtVn = paidAtUtc.AddHours(7);
+            paidAtVn = VietnamTime.Normalize(paidAtUtc);
             return;
         }
 
@@ -1466,7 +1467,7 @@ public class PayslipService : IPayslipService
             paidAtUtc = DateTime.SpecifyKind(requested, DateTimeKind.Utc);
         }
 
-        paidAtVn = paidAtUtc.AddHours(7);
+        paidAtVn = VietnamTime.Normalize(paidAtUtc);
     }
 
     private static FinanceAccountType InferPaymentSourceType(string method)

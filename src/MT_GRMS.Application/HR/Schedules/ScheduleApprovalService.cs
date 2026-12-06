@@ -5,6 +5,7 @@ using MT_GRMS.Application.HR.Payslips;
 using MT_GRMS.Application.HR.Schedules.Dtos;
 using MT_GRMS.Application.Notifications;
 using MT_GRMS.Application.PosShifts;
+using MT_GRMS.Domain.Common;
 using MT_GRMS.Domain.Entities.Finance;
 using MT_GRMS.Domain.Entities.HR;
 using MT_GRMS.Domain.Enums;
@@ -16,7 +17,7 @@ public class ScheduleApprovalService : IScheduleApprovalService
 {
     private const string EvidenceFolder = "mtgrms/schedule-requests";
     private const decimal MaxDailyWorkAndOtHours = 12m;
-    private static DateTime VnNow => DateTime.UtcNow.AddHours(7);
+    private static DateTime VnNow => VietnamTime.Now;
 
     private readonly IScheduleApprovalRequestRepository _approvalRepository;
     private readonly IScheduleRepository _scheduleRepository;
@@ -80,7 +81,8 @@ public class ScheduleApprovalService : IScheduleApprovalService
             // Tự động ghi nhận giờ vào theo UTC+7 để nhân viên đủ điều kiện mở phiên POS ngay lập tức
             if (!schedule.CheckInTime.HasValue)
             {
-                schedule.CheckInTime = dto.RequestedCheckInTime ?? VnNow;
+                DateTime? requestedCheckInVn = VietnamTime.Normalize(dto.RequestedCheckInTime);
+            schedule.CheckInTime = requestedCheckInVn ?? VnNow;
                 schedule.CheckInMethod = "INCIDENT_PENDING";
                 schedule.LateMinutes = CalculateLateMinutes(schedule, schedule.CheckInTime.Value);
             }
@@ -96,9 +98,10 @@ public class ScheduleApprovalService : IScheduleApprovalService
         {
             await EnsureNoOpenPosShiftBeforeCheckOutAsync(schedule, currentEmployee, cancellationToken);
 
-            if (dto.RequestedCheckOutTime.HasValue && !schedule.CheckOutTime.HasValue)
+            DateTime? requestedCheckOutVn = VietnamTime.Normalize(dto.RequestedCheckOutTime);
+            if (requestedCheckOutVn.HasValue && !schedule.CheckOutTime.HasValue)
             {
-                schedule.CheckOutTime = dto.RequestedCheckOutTime.Value;
+                schedule.CheckOutTime = requestedCheckOutVn.Value;
                 schedule.CheckOutMethod = "INCIDENT_PENDING";
                 _scheduleRepository.Update(schedule);
             }
@@ -122,8 +125,8 @@ public class ScheduleApprovalService : IScheduleApprovalService
             EvidenceImageUrls = imageUrls,
             LeaveType = dto.LeaveType,
             IsPaidLeave = dto.IsPaidLeaveRequested,
-            RequestedCheckInTime = dto.RequestedCheckInTime,
-            RequestedCheckOutTime = dto.RequestedCheckOutTime,
+            RequestedCheckInTime = VietnamTime.Normalize(dto.RequestedCheckInTime),
+            RequestedCheckOutTime = VietnamTime.Normalize(dto.RequestedCheckOutTime),
             RequestedOvertimeMinutes = dto.RequestedOvertimeMinutes,
             TenantId = schedule.TenantId,
             CreatedAt = VnNow
@@ -297,7 +300,7 @@ public class ScheduleApprovalService : IScheduleApprovalService
                 break;
 
             case ScheduleRequestType.CheckInIncident:
-                DateTime? checkIn = dto.ApprovedCheckInTime ?? request.RequestedCheckInTime;
+                DateTime? checkIn = VietnamTime.Normalize(dto.ApprovedCheckInTime) ?? request.RequestedCheckInTime;
                 if (checkIn.HasValue)
                 {
                     schedule.CheckInTime = checkIn.Value;
@@ -306,7 +309,7 @@ public class ScheduleApprovalService : IScheduleApprovalService
                     schedule.LateMinutes = CalculateLateMinutes(schedule, checkIn.Value);
                 }
 
-                DateTime? checkOutFromIncident = dto.ApprovedCheckOutTime ?? request.RequestedCheckOutTime;
+                DateTime? checkOutFromIncident = VietnamTime.Normalize(dto.ApprovedCheckOutTime) ?? request.RequestedCheckOutTime;
                 if (checkOutFromIncident.HasValue && !schedule.CheckOutTime.HasValue)
                 {
                     await EnsureNoOpenPosShiftBeforeCheckOutAsync(schedule, request.Employee, cancellationToken);
@@ -326,7 +329,7 @@ public class ScheduleApprovalService : IScheduleApprovalService
 
             case ScheduleRequestType.CheckOutIncident:
                 await EnsureNoOpenPosShiftBeforeCheckOutAsync(schedule, request.Employee, cancellationToken);
-                DateTime checkOut = dto.ApprovedCheckOutTime ?? request.RequestedCheckOutTime ?? VnNow;
+                DateTime checkOut = VietnamTime.Normalize(dto.ApprovedCheckOutTime) ?? request.RequestedCheckOutTime ?? VnNow;
                 schedule.CheckOutTime = checkOut;
                 schedule.CheckOutMethod = "INCIDENT_EXPLAINED";
                 request.ApprovedCheckOutTime = checkOut;
@@ -409,7 +412,7 @@ public class ScheduleApprovalService : IScheduleApprovalService
                 dto.RequestedCheckInTime.HasValue &&
                 schedule.CheckInMethod == "INCIDENT_PENDING")
             {
-                schedule.CheckInTime = dto.RequestedCheckInTime.Value;
+                schedule.CheckInTime = VietnamTime.Normalize(dto.RequestedCheckInTime)!.Value;
                 schedule.LateMinutes = CalculateLateMinutes(schedule, schedule.CheckInTime.Value);
                 _scheduleRepository.Update(schedule);
             }
@@ -417,7 +420,7 @@ public class ScheduleApprovalService : IScheduleApprovalService
                      dto.RequestedCheckOutTime.HasValue &&
                      schedule.CheckOutMethod == "INCIDENT_PENDING")
             {
-                schedule.CheckOutTime = dto.RequestedCheckOutTime.Value;
+                schedule.CheckOutTime = VietnamTime.Normalize(dto.RequestedCheckOutTime)!.Value;
                 _scheduleRepository.Update(schedule);
             }
             else if (request.RequestType == ScheduleRequestType.Overtime)
@@ -431,8 +434,8 @@ public class ScheduleApprovalService : IScheduleApprovalService
         request.EvidenceImageUrls = await ResolveEvidenceImagesAsync(request.ScheduleId, dto, cancellationToken);
         request.LeaveType = request.RequestType == ScheduleRequestType.LeaveRequest ? dto.LeaveType : null;
         request.IsPaidLeave = request.RequestType == ScheduleRequestType.LeaveRequest && dto.IsPaidLeaveRequested;
-        request.RequestedCheckInTime = request.RequestType == ScheduleRequestType.CheckInIncident ? dto.RequestedCheckInTime : null;
-        request.RequestedCheckOutTime = request.RequestType == ScheduleRequestType.CheckOutIncident ? dto.RequestedCheckOutTime : null;
+        request.RequestedCheckInTime = request.RequestType == ScheduleRequestType.CheckInIncident ? VietnamTime.Normalize(dto.RequestedCheckInTime) : null;
+        request.RequestedCheckOutTime = request.RequestType == ScheduleRequestType.CheckOutIncident ? VietnamTime.Normalize(dto.RequestedCheckOutTime) : null;
         request.RequestedOvertimeMinutes = request.RequestType == ScheduleRequestType.Overtime ? dto.RequestedOvertimeMinutes : null;
 
         _approvalRepository.Update(request);
@@ -983,8 +986,8 @@ public class ScheduleApprovalService : IScheduleApprovalService
             r.ApprovedOvertimeMinutes,
             r.ReviewNote,
             r.ApprovedBy,
-            r.ApprovedAt.HasValue ? DateTime.SpecifyKind(r.ApprovedAt.Value, DateTimeKind.Utc) : null,
-            DateTime.SpecifyKind(r.CreatedAt, DateTimeKind.Utc),
+            r.ApprovedAt,
+            r.CreatedAt,
             r.Schedule?.WorkDate ?? DateTime.MinValue,
             r.Schedule?.ShiftName ?? string.Empty,
             r.Schedule?.PlannedStartTime ?? TimeSpan.Zero,

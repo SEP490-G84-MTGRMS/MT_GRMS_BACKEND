@@ -4,6 +4,7 @@ using System.Text.Json;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Application.HR.Employees.Validators;
 using MT_GRMS.Application.HR.ShiftConfigs.Dtos;
+using MT_GRMS.Domain.Common;
 using MT_GRMS.Domain.Entities.HR;
 using MT_GRMS.Domain.Exceptions;
 
@@ -11,7 +12,7 @@ namespace MT_GRMS.Application.HR.ShiftConfigs;
 
 public class ShiftConfigService : IShiftConfigService
 {
-    private static DateTime VnNow => DateTime.UtcNow.AddHours(7);
+    private static DateTime VnNow => VietnamTime.Now;
     private readonly IShiftConfigRepository _repository;
     private readonly IUnitOfWork _unitOfWork;
     private readonly ITenantContext _tenantContext;

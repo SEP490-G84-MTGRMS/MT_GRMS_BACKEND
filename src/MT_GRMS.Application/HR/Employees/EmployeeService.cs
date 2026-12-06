@@ -22,7 +22,7 @@ public class EmployeeService : IEmployeeService
     {
         PropertyNameCaseInsensitive = true
     };
-    private static DateTime VnNow => DateTime.UtcNow.AddHours(7);
+    private static DateTime VnNow => VietnamTime.Now;
 
     private readonly IEmployeeRepository _employeeRepository;
     private readonly IUserRepository _userRepository;
@@ -196,7 +196,8 @@ public class EmployeeService : IEmployeeService
             BankAccountNumber = TrimOrNull(request.BankAccountNumber),
             BankName = TrimOrNull(request.BankName),
             BankAccountHolder = TrimOrNull(request.BankAccountHolder)?.ToUpperInvariant(),
-            Status = EmployeeStatus.Active
+            Status = EmployeeStatus.Active,
+            CreatedAt = VnNow
         };
 
         employee.AllowancesJson = SerializeAllowancesJson(request.Allowances);

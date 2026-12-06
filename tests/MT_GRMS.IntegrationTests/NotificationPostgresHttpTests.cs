@@ -98,7 +98,6 @@ public class NotificationPostgresHttpTests(ITestOutputHelper output)
             builder.Services.AddScoped<ITransferService, TransferService>();
             builder.Services.AddScoped<INotificationRepository, NotificationRepository>();
             builder.Services.AddScoped<INotificationService, NotificationService>();
-            builder.Services.AddScoped<INotificationRealtimeDispatcher, SignalRNotificationDispatcher>();
             builder.Services.AddScoped<NotificationOutbox>();
             builder.Services.AddHostedService<BusinessNotificationWorker>();
             builder.Services.AddHostedService<ExpenseReminderWorker>();

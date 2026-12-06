@@ -23,6 +23,7 @@ public interface INotificationService
 
     Task<NotificationListResponse> GetMyNotificationsAsync(
         int limit = 20,
+        bool unreadOnly = false,
         CancellationToken cancellationToken = default);
 
     Task<bool> MarkAsReadAsync(

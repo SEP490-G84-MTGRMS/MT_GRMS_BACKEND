@@ -1,6 +1,7 @@
 using System.Text.Json;
 using MT_GRMS.Application.Branches;
 using MT_GRMS.Application.Common;
+using MT_GRMS.Domain.Common;
 using MT_GRMS.Application.Common.DTOs;
 using MT_GRMS.Application.Common.Interfaces;
 using MT_GRMS.Application.HR.AttendancePolicies;
@@ -147,7 +148,8 @@ public class ScheduleService : IScheduleService
             PlannedEndTime = plannedEndTime,
             DurationHours = durationHours,
             IsCheckInNextDay = isNextDay,
-            Status = ScheduleStatus.Draft
+            Status = ScheduleStatus.Draft,
+            CreatedAt = VietnamTime.Now
         };
 
         await _scheduleRepository.AddAsync(schedule, cancellationToken);
@@ -356,6 +358,7 @@ public class ScheduleService : IScheduleService
                 DurationHours = durationHours,
                 IsCheckInNextDay = isNextDay,
                 Status = ScheduleStatus.Draft,
+                CreatedAt = VietnamTime.Now,
                 Employee = employee
             };
 
@@ -453,7 +456,7 @@ public class ScheduleService : IScheduleService
             throw new NotFoundException($"Nhân viên với ID {employeeId} không tồn tại.");
         }
 
-        DateTime start = (fromDate ?? DateTime.UtcNow.AddHours(7)).Date;
+        DateTime start = (fromDate ?? VietnamTime.Now).Date;
         DateTime end = (toDate ?? start.AddDays(90)).Date;
         if (end < start)
         {
@@ -615,7 +618,7 @@ public class ScheduleService : IScheduleService
         int createdCount = 0;
         int deletedCount = 0;
         int skippedCount = 0;
-        DateTime vnNow = DateTime.UtcNow.AddHours(7);
+        DateTime vnNow = VietnamTime.Now;
 
         var resultSchedules = new List<EmployeeSchedule>();
         var coveredDates = new HashSet<DateTime>();
@@ -740,6 +743,7 @@ public class ScheduleService : IScheduleService
                 DurationHours = durationHours,
                 IsCheckInNextDay = isNextDay,
                 Status = ScheduleStatus.Draft,
+                CreatedAt = vnNow,
                 Employee = employee
             };
 
@@ -911,7 +915,7 @@ public class ScheduleService : IScheduleService
             schedule.Status = request.Status.Value;
         }
 
-        schedule.UpdatedAt = DateTime.UtcNow.AddHours(7);
+        schedule.UpdatedAt = VietnamTime.Now;
         _scheduleRepository.Update(schedule);
         await _unitOfWork.SaveChangesAsync(cancellationToken);
 
@@ -1170,7 +1174,7 @@ public class ScheduleService : IScheduleService
         }
 
         // Thực thi đổi ca trong 1 transaction
-        DateTime vnNow = DateTime.UtcNow.AddHours(7);
+        DateTime vnNow = VietnamTime.Now;
         DateTime utcNow = DateTime.UtcNow;
         string actor = GetCurrentActorLabel();
         ShiftSwapType swapType = targetSchedule != null ? ShiftSwapType.CrossSwap : ShiftSwapType.Cover;
@@ -1492,7 +1496,7 @@ public class ScheduleService : IScheduleService
         }
 
         schedule.ApprovedBy = GetCurrentActorLabel();
-        schedule.ApprovedAt = DateTime.UtcNow.AddHours(7);
+        schedule.ApprovedAt = VietnamTime.Now;
 
         _scheduleRepository.Update(schedule);
         await _unitOfWork.SaveChangesAsync(cancellationToken);
@@ -1646,7 +1650,7 @@ public class ScheduleService : IScheduleService
         }
 
         // 5. Reset dữ liệu chấm công và giữ nguyên thông tin ca phân bổ
-        DateTime vnNow = DateTime.UtcNow.AddHours(7);
+        DateTime vnNow = VietnamTime.Now;
         string actor = GetCurrentActorLabel();
         bool hasReason = !string.IsNullOrWhiteSpace(trimmedReason);
 

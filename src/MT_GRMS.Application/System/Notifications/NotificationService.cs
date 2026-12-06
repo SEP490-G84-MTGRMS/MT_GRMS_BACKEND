@@ -1,5 +1,6 @@
 using MT_GRMS.Application.Common;
 using MT_GRMS.Application.Notifications.Dtos;
+using MT_GRMS.Domain.Common;
 using MT_GRMS.Domain.Entities.System;
 using MT_GRMS.Domain.Exceptions;
 
@@ -7,21 +8,21 @@ namespace MT_GRMS.Application.Notifications;
 
 public class NotificationService : INotificationService
 {
+    private const int MaxTitleLength = 255;
+    private const int MaxMessageLength = 1000;
+
     private readonly INotificationRepository _notificationRepository;
     private readonly IUnitOfWork _unitOfWork;
     private readonly ITenantContext _tenantContext;
-    private readonly INotificationRealtimeDispatcher? _realtimeDispatcher;
 
     public NotificationService(
         INotificationRepository notificationRepository,
         IUnitOfWork unitOfWork,
-        ITenantContext tenantContext,
-        INotificationRealtimeDispatcher? realtimeDispatcher = null)
+        ITenantContext tenantContext)
     {
         _notificationRepository = notificationRepository;
         _unitOfWork = unitOfWork;
         _tenantContext = tenantContext;
-        _realtimeDispatcher = realtimeDispatcher;
     }
 
     public async Task CreateAndPushAsync(
@@ -38,7 +39,7 @@ public class NotificationService : INotificationService
             return;
         }
 
-        var distinctUsers = recipientUserIds
+        List<string> distinctUsers = recipientUserIds
             .Where(u => !string.IsNullOrWhiteSpace(u))
             .Select(u => u.Trim())
             .Distinct(StringComparer.Ordinal)
@@ -49,39 +50,31 @@ public class NotificationService : INotificationService
             return;
         }
 
-        var now = DateTime.UtcNow;
-        var entities = distinctUsers.Select(userId => new Notification
+        string safeTitle = title.Length > MaxTitleLength ? title[..MaxTitleLength] : title;
+        string safeMessage = message.Length > MaxMessageLength ? message[..MaxMessageLength] : message;
+        DateTime nowUtc = DateTime.UtcNow;
+
+        List<Notification> entities = distinctUsers.Select(userId => new Notification
         {
-            Id = Guid.NewGuid(),
+            Id = Uuid7.NewGuid(),
             TenantId = tenantId,
             RecipientUserId = userId,
             Type = type,
-            Title = title.Length > 200 ? title[..200] : title,
-            Message = message.Length > 500 ? message[..500] : message,
+            Title = safeTitle,
+            Message = safeMessage,
             ActionUrl = actionUrl,
             IsRead = false,
-            CreatedAt = now,
+            CreatedAt = nowUtc,
         }).ToList();
-
-        await _notificationRepository.AddRangeAsync(entities, cancellationToken);
-        await _unitOfWork.SaveChangesAsync(cancellationToken);
-
-        if (_realtimeDispatcher == null)
-        {
-            return;
-        }
 
         try
         {
-            var payloadMap = entities.ToDictionary(
-                e => e.RecipientUserId,
-                NotificationDto.FromEntity,
-                StringComparer.Ordinal);
-            await _realtimeDispatcher.PushToUsersAsync(tenantId, distinctUsers, payloadMap, cancellationToken);
+            await _notificationRepository.AddRangeAsync(entities, cancellationToken);
+            await _unitOfWork.SaveChangesAsync(cancellationToken);
         }
-        catch
+        catch (Exception) when (!cancellationToken.IsCancellationRequested)
         {
-            // Bỏ qua lỗi đẩy real-time để không ảnh hưởng giao dịch nghiệp vụ chính
+            // Bỏ qua lỗi ghi thông báo để không ảnh hưởng giao dịch nghiệp vụ chính.
         }
     }
 
@@ -98,39 +91,56 @@ public class NotificationService : INotificationService
             return;
         }
 
-        var ownerIds = await _notificationRepository.GetOwnerUserIdsByTenantAsync(tenantId, cancellationToken);
-        if (ownerIds.Count == 0)
+        try
         {
-            return;
-        }
+            IReadOnlyList<string> ownerIds = await _notificationRepository.GetOwnerUserIdsByTenantAsync(
+                tenantId,
+                cancellationToken);
+            if (ownerIds.Count == 0)
+            {
+                return;
+            }
 
-        await CreateAndPushAsync(tenantId, ownerIds, type, title, message, actionUrl, cancellationToken);
+            await CreateAndPushAsync(tenantId, ownerIds, type, title, message, actionUrl, cancellationToken);
+        }
+        catch (Exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            // Bỏ qua lỗi ghi thông báo để không ảnh hưởng giao dịch nghiệp vụ chính.
+        }
     }
 
     public async Task<NotificationListResponse> GetMyNotificationsAsync(
         int limit = 20,
+        bool unreadOnly = false,
         CancellationToken cancellationToken = default)
     {
-        var tenantId = _tenantContext.CurrentTenantId;
-        var userId = _tenantContext.CurrentRawUserId;
+        string? tenantId = _tenantContext.CurrentTenantId;
+        string? userId = _tenantContext.CurrentRawUserId;
         if (string.IsNullOrWhiteSpace(tenantId) || string.IsNullOrWhiteSpace(userId))
         {
             return new NotificationListResponse(Array.Empty<NotificationDto>(), 0);
         }
 
-        var items = await _notificationRepository.GetByRecipientAsync(tenantId, userId, limit, cancellationToken);
-        var unreadCount = await _notificationRepository.CountUnreadAsync(tenantId, userId, cancellationToken);
+        int safeLimit = Math.Clamp(limit, 1, 100);
+        IReadOnlyList<Notification> items = await _notificationRepository.GetByRecipientAsync(
+            tenantId,
+            userId,
+            safeLimit,
+            unreadOnly,
+            cancellationToken);
+        int unreadCount = await _notificationRepository.CountUnreadAsync(tenantId, userId, cancellationToken);
 
-        return new NotificationListResponse(items.Select(NotificationDto.FromEntity).ToList(), unreadCount);
+        List<NotificationDto> dtos = items.Select(NotificationDto.FromEntity).ToList();
+        return new NotificationListResponse(dtos, unreadCount);
     }
 
     public async Task<bool> MarkAsReadAsync(
         Guid id,
         CancellationToken cancellationToken = default)
     {
-        var tenantId = _tenantContext.CurrentTenantId;
-        var userId = _tenantContext.CurrentRawUserId;
-        var notification = await _notificationRepository.GetByIdIgnoringFilterAsync(id, cancellationToken);
+        string? tenantId = _tenantContext.CurrentTenantId;
+        string? userId = _tenantContext.CurrentRawUserId;
+        Notification? notification = await _notificationRepository.GetByIdIgnoringFilterAsync(id, cancellationToken);
 
         if (notification == null || notification.IsDeleted)
         {
@@ -155,14 +165,18 @@ public class NotificationService : INotificationService
 
     public async Task<int> MarkAllAsReadAsync(CancellationToken cancellationToken = default)
     {
-        var tenantId = _tenantContext.CurrentTenantId;
-        var userId = _tenantContext.CurrentRawUserId;
+        string? tenantId = _tenantContext.CurrentTenantId;
+        string? userId = _tenantContext.CurrentRawUserId;
         if (string.IsNullOrWhiteSpace(tenantId) || string.IsNullOrWhiteSpace(userId))
         {
             return 0;
         }
 
-        var updated = await _notificationRepository.MarkAllAsReadAsync(tenantId, userId, DateTime.UtcNow, cancellationToken);
+        int updated = await _notificationRepository.MarkAllAsReadAsync(
+            tenantId,
+            userId,
+            DateTime.UtcNow,
+            cancellationToken);
         if (updated > 0)
         {
             await _unitOfWork.SaveChangesAsync(cancellationToken);
@@ -170,5 +184,4 @@ public class NotificationService : INotificationService
 
         return updated;
     }
-
 }

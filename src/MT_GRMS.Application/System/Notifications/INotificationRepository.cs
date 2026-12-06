@@ -8,6 +8,7 @@ public interface INotificationRepository
         string tenantId,
         string recipientUserId,
         int limit,
+        bool unreadOnly = false,
         CancellationToken cancellationToken = default);
 
     Task<int> CountUnreadAsync(

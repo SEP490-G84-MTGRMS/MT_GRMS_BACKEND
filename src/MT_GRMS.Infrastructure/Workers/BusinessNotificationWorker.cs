@@ -6,7 +6,6 @@ using Microsoft.Extensions.Logging;
 using MT_GRMS.Application.Auth;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Application.Notifications;
-using MT_GRMS.Application.Notifications.Dtos;
 using MT_GRMS.Domain.Entities.System;
 using MT_GRMS.Domain.Enums;
 using MT_GRMS.Infrastructure.Persistence;
@@ -94,7 +93,7 @@ public sealed class BusinessNotificationWorker(
         var services = scope.ServiceProvider;
         var db = services.GetRequiredService<AppDbContext>();
         var unitOfWork = services.GetRequiredService<IUnitOfWork>();
-        var notifications = await unitOfWork.ExecuteInTransactionAsync(async token =>
+        await unitOfWork.ExecuteInTransactionAsync(async token =>
         {
             // A competing worker waits for this transaction and then rechecks the pending state.
             // If this process exits before commit, both the claim and notifications roll back.
@@ -105,14 +104,14 @@ public sealed class BusinessNotificationWorker(
             if (db.Database.IsRelational())
             {
                 var claimed = await due.ExecuteUpdateAsync(update => update.SetProperty(item => item.Status, OutboxStatuses.Processing), token);
-                if (claimed == 0) return Array.Empty<Notification>();
+                if (claimed == 0) return;
                 message = await db.OutboxMessages.IgnoreQueryFilters().SingleAsync(item => item.Id == id, token);
             }
             else
             {
                 // The development in-memory database has one worker and no relational transactions.
                 message = await due.SingleOrDefaultAsync(token);
-                if (message == null) return Array.Empty<Notification>();
+                if (message == null) return;
             }
 
             var payload = JsonSerializer.Deserialize<BusinessNotification>(message.PayloadJson)
@@ -139,21 +138,7 @@ public sealed class BusinessNotificationWorker(
             message.LastError = null;
             message.NextAttemptAtUtc = null;
             await db.SaveChangesAsync(token);
-            return entries;
         }, ct);
-
-        var dispatcher = services.GetService<INotificationRealtimeDispatcher>();
-        if (notifications.Length == 0 || dispatcher == null) return;
-
-        try
-        {
-            var payloads = notifications.ToDictionary(item => item.RecipientUserId, NotificationDto.FromEntity);
-            await dispatcher.PushToUsersAsync(notifications[0].TenantId, payloads.Keys, payloads, ct);
-        }
-        catch (Exception ex) when (!ct.IsCancellationRequested)
-        {
-            logger.LogWarning(ex, "Realtime push failed for business notification outbox {EventId}.", id);
-        }
     }
 
     private static IQueryable<OutboxMessage> Pending(AppDbContext db) => db.OutboxMessages.IgnoreQueryFilters()

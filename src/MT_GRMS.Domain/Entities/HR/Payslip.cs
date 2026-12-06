@@ -89,7 +89,7 @@ public class Payslip : ITenantEntity
     public string? Note { get; set; }                                   // Ghi chú đính kèm trên phiếu lương
 
     public Guid? CreatedBy { get; set; }                                // ID người khởi tạo phiếu lương
-    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;          // Thời điểm tạo phiếu lương (UTC)
+    public DateTime CreatedAt { get; set; } = VietnamTime.Now;          // Thời điểm tạo phiếu lương (UTC+7)
     public DateTime? UpdatedAt { get; set; }                            // Thời điểm cập nhật phiếu lương gần nhất
     public bool IsDeleted { get; set; } = false;                        // Cờ xóa mềm (true: phiếu lương đã xóa)
 

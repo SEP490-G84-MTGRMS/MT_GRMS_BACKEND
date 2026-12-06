@@ -37,7 +37,7 @@ public class ShiftConfig : ITenantEntity
 
     // ─── Thông tin kiểm toán (Audit) & Xóa mềm ───
     public Guid? CreatedBy { get; set; }                        // ID người dùng tạo cấu hình ca mẫu
-    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;  // Thời điểm tạo cấu hình ca (UTC)
+    public DateTime CreatedAt { get; set; } = VietnamTime.Now;  // Thời điểm tạo cấu hình ca (UTC+7)
     public DateTime? UpdatedAt { get; set; }                    // Thời điểm cập nhật cấu hình ca gần nhất
     public bool IsDeleted { get; set; } = false;                // Cờ xóa mềm (true: ca mẫu đã xóa)
 

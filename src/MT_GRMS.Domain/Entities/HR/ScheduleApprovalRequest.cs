@@ -55,7 +55,7 @@ public class ScheduleApprovalRequest : ITenantEntity
 
     // ─── Thông tin kiểm toán (Audit) & Xóa mềm ───
     public Guid? CreatedBy { get; set; }                                    // ID người tạo bản ghi
-    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;              // Thời điểm gửi phiếu yêu cầu
+    public DateTime CreatedAt { get; set; } = VietnamTime.Now;              // Thời điểm gửi phiếu yêu cầu (UTC+7)
     public DateTime? UpdatedAt { get; set; }                                // Thời điểm cập nhật phiếu gần nhất
     public bool IsDeleted { get; set; } = false;                            // Cờ xóa mềm (true: phiếu đã hủy/xóa)
 

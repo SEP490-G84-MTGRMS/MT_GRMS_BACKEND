@@ -534,9 +534,9 @@ public class ScheduleApprovalServiceTests
         };
         _scheduleRepo.Schedules.Add(schedule);
 
-        var date = DateTime.UtcNow.Date;
-        var checkIn = date.AddHours(8).AddMinutes(5);
-        var checkOut = date.AddHours(17);
+        DateTime date = DateTime.SpecifyKind(DateTime.UtcNow.Date, DateTimeKind.Unspecified);
+        DateTime checkIn = date.AddHours(8).AddMinutes(5);
+        DateTime checkOut = date.AddHours(17);
 
         var request = new ScheduleApprovalRequest
         {

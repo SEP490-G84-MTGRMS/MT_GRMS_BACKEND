@@ -83,7 +83,7 @@ public class Employee : ITenantEntity
 
     // ─── 5. Thông tin kiểm toán (Audit) & Xóa mềm ───
     public Guid? CreatedBy { get; set; }                                    // ID người dùng tạo hồ sơ nhân viên
-    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;              // Thời điểm tạo hồ sơ (UTC)
+    public DateTime CreatedAt { get; set; } = VietnamTime.Now;              // Thời điểm tạo hồ sơ (UTC+7)
     public DateTime? UpdatedAt { get; set; }                                // Thời điểm cập nhật hồ sơ gần nhất
     public bool IsDeleted { get; set; } = false;                            // Cờ xóa mềm (true: đã xóa khỏi danh sách đang dùng)
 
