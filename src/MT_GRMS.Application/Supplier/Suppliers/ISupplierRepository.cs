@@ -108,4 +108,11 @@ public interface ISupplierRepository : IRepository<Supplier>
         int pageSize,
         CancellationToken cancellationToken = default)
         => Task.FromResult<(IReadOnlyList<SupplierTransactionDto>, int)>((Array.Empty<SupplierTransactionDto>(), 0));
+
+    /// <summary>Lấy toàn bộ phiếu nhập hàng đã hoàn thành (COMPLETED) của NCC theo thứ tự cũ đến mới để đối soát dư nợ từng phiếu.</summary>
+    Task<List<SupplierTransactionDto>> GetCompletedReceiptsForOpenBillsAsync(
+        Guid supplierId,
+        Guid? branchId,
+        CancellationToken cancellationToken = default)
+        => Task.FromResult(new List<SupplierTransactionDto>());
 }

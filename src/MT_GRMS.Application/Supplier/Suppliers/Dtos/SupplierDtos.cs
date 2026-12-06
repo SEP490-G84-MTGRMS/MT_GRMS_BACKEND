@@ -229,6 +229,24 @@ public class SupplierAPLedgerDto
     public DateTime CreatedAt { get; set; }
 }
 
+/// <summary>Một dòng phân bổ tiền thanh toán công nợ vào phiếu nhập hàng cụ thể.</summary>
+public class SupplierPaymentAllocationItemDto
+{
+    public Guid GoodsReceiptId { get; set; }
+    public decimal Amount { get; set; }
+}
+
+/// <summary>Thông tin một phiếu nhập hàng còn dư nợ chưa thanh toán hết của Nhà cung cấp.</summary>
+public class SupplierOpenBillDto
+{
+    public Guid GoodsReceiptId { get; set; }
+    public string DocNo { get; set; } = string.Empty;
+    public DateTime TransactionDate { get; set; }
+    public decimal TotalAmount { get; set; }
+    public decimal PreviouslyPaid { get; set; }
+    public decimal RemainingDue { get; set; }
+}
+
 /// <summary>Yêu cầu ghi nhận biến động công nợ thủ công (thanh toán trả nợ, chiết khấu, điều chỉnh công nợ).</summary>
 public class RecordAPTransactionCommand
 {
@@ -246,6 +264,7 @@ public class RecordAPTransactionCommand
     public string? ReferenceNo { get; set; }
     public Guid? PaymentSourceAccountId { get; set; }
     public int? PaymentSourceType { get; set; }
+    public List<SupplierPaymentAllocationItemDto>? Allocations { get; set; }
 }
 
 /// <summary>Tóm tắt một chứng từ nhập hàng trong tab Lịch sử giao dịch của Nhà cung cấp.</summary>

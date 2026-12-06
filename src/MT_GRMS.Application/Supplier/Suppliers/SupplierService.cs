@@ -555,7 +555,6 @@ public class SupplierService : ISupplierService
             var currentDebt = balances.GetValueOrDefault(supplier.Id, 0m);
 
             var amount = Math.Round(command.Amount, 2, MidpointRounding.AwayFromZero);
-            var balanceAfter = currentDebt + (amount * command.Direction);
             var nowUtc = DateTime.UtcNow;
             var txDate = command.TransactionDate.HasValue
                 ? DateTime.SpecifyKind(command.TransactionDate.Value, DateTimeKind.Utc)
@@ -569,27 +568,132 @@ public class SupplierService : ISupplierService
                 ? command.CreatedByName.Trim()
                 : (!string.IsNullOrWhiteSpace(_tenantContext.CurrentUserName) ? _tenantContext.CurrentUserName!.Trim() : "Chủ cửa hàng");
 
-            var entry = new SupplierDebtHistory
-            {
-                TenantId = _tenantContext.CurrentTenantId,
-                SupplierId = supplier.Id,
-                BranchId = effectiveBranchId,
-                TransactionDate = txDate,
-                DocType = docType,
-                DocNo = docNo,
-                Description = command.Description.Trim(),
-                Amount = amount,
-                Direction = command.Direction,
-                BalanceAfter = balanceAfter,
-                CreatedByName = actorName,
-                IdempotencyKey = idempotencyKey,
-                PaymentMethod = normalizedPaymentMethod,
-                ReferenceNo = string.IsNullOrWhiteSpace(command.ReferenceNo) ? null : command.ReferenceNo.Trim(),
-                CreatedBy = _tenantContext.CurrentUserId != Guid.Empty ? _tenantContext.CurrentUserId : null,
-                CreatedAt = nowUtc
-            };
+            var baseDescription = command.Description.Trim();
+            var normalizedRefNo = string.IsNullOrWhiteSpace(command.ReferenceNo) ? null : command.ReferenceNo.Trim();
+            var actorId = _tenantContext.CurrentUserId != Guid.Empty ? _tenantContext.CurrentUserId : (Guid?)null;
 
-            // Nếu chi trả nợ NCC bằng Tiền mặt hoặc Chuyển khoản -> đồng bộ ghi phiếu chi vào Sổ quỹ Cashbook
+            // Chuẩn hóa và đối soát phân bổ vào từng phiếu nhập còn nợ (khi thanh toán công nợ)
+            var requestedAllocations = (command.Allocations ?? new List<SupplierPaymentAllocationItemDto>())
+                .Where(a => a != null && a.Amount > 0m)
+                .Select(a => (a.GoodsReceiptId, Amount: Math.Round(a.Amount, 2, MidpointRounding.AwayFromZero)))
+                .Where(a => a.Amount > 0m)
+                .ToList();
+
+            var entriesToSave = new List<SupplierDebtHistory>();
+
+            if (docType == APDocType.PaymentVoucher && command.Direction == -1 && requestedAllocations.Count > 0)
+            {
+                if (requestedAllocations.Any(a => a.GoodsReceiptId == Guid.Empty))
+                    throw new BusinessException("VALIDATION_ERROR", "Thiếu mã phiếu nhập trong danh sách phân bổ thanh toán.");
+
+                if (requestedAllocations.Select(a => a.GoodsReceiptId).Distinct().Count() != requestedAllocations.Count)
+                    throw new BusinessException("VALIDATION_ERROR", "Danh sách phân bổ không được chứa trùng phiếu nhập.");
+
+                var allocatedSum = requestedAllocations.Sum(a => a.Amount);
+                if (allocatedSum > amount)
+                    throw new BusinessException("VALIDATION_ERROR", $"Tổng tiền phân bổ ({allocatedSum:N0} đ) vượt quá số tiền thanh toán ({amount:N0} đ).");
+
+                var completedReceipts = await _supplierRepository.GetCompletedReceiptsForOpenBillsAsync(supplier.Id, effectiveBranchId, token);
+                var histories = await _supplierRepository.GetDebtHistoriesForAgingAsync(supplier.Id, effectiveBranchId, token);
+                var openBillsById = ComputeOpenBills(completedReceipts, histories)
+                    .ToDictionary(b => b.GoodsReceiptId);
+
+                var runningDebt = currentDebt;
+                var idx = 0;
+
+                foreach (var alloc in requestedAllocations)
+                {
+                    if (!openBillsById.TryGetValue(alloc.GoodsReceiptId, out var bill))
+                        throw new BusinessException("INVALID_ALLOCATION", "Phiếu nhập được chọn phân bổ không tồn tại hoặc đã thanh toán hết công nợ.");
+
+                    if (alloc.Amount > bill.RemainingDue)
+                        throw new BusinessException(
+                            "ALLOCATION_EXCEEDS_DUE",
+                            $"Số tiền phân bổ cho phiếu {bill.DocNo} ({alloc.Amount:N0} đ) vượt quá số còn cần trả ({bill.RemainingDue:N0} đ).");
+
+                    runningDebt -= alloc.Amount;
+                    var allocDesc = baseDescription.Contains(bill.DocNo, StringComparison.OrdinalIgnoreCase)
+                        ? baseDescription
+                        : $"{baseDescription} ({bill.DocNo})";
+                    if (allocDesc.Length > 500)
+                        allocDesc = allocDesc[..500];
+
+                    entriesToSave.Add(new SupplierDebtHistory
+                    {
+                        TenantId = _tenantContext.CurrentTenantId,
+                        SupplierId = supplier.Id,
+                        BranchId = effectiveBranchId,
+                        GoodsReceiptId = alloc.GoodsReceiptId,
+                        TransactionDate = txDate.AddMilliseconds(idx),
+                        DocType = docType,
+                        DocNo = docNo,
+                        Description = allocDesc,
+                        Amount = alloc.Amount,
+                        Direction = -1,
+                        BalanceAfter = runningDebt,
+                        CreatedByName = actorName,
+                        IdempotencyKey = idx == 0 ? idempotencyKey : null,
+                        PaymentMethod = normalizedPaymentMethod,
+                        ReferenceNo = normalizedRefNo,
+                        CreatedBy = actorId,
+                        CreatedAt = nowUtc.AddMilliseconds(idx)
+                    });
+                    idx++;
+                }
+
+                var unallocatedRemainder = Math.Round(amount - allocatedSum, 2, MidpointRounding.AwayFromZero);
+                if (unallocatedRemainder > 0m)
+                {
+                    runningDebt -= unallocatedRemainder;
+                    entriesToSave.Add(new SupplierDebtHistory
+                    {
+                        TenantId = _tenantContext.CurrentTenantId,
+                        SupplierId = supplier.Id,
+                        BranchId = effectiveBranchId,
+                        GoodsReceiptId = null,
+                        TransactionDate = txDate.AddMilliseconds(idx),
+                        DocType = docType,
+                        DocNo = docNo,
+                        Description = baseDescription,
+                        Amount = unallocatedRemainder,
+                        Direction = -1,
+                        BalanceAfter = runningDebt,
+                        CreatedByName = actorName,
+                        IdempotencyKey = null,
+                        PaymentMethod = normalizedPaymentMethod,
+                        ReferenceNo = normalizedRefNo,
+                        CreatedBy = actorId,
+                        CreatedAt = nowUtc.AddMilliseconds(idx)
+                    });
+                }
+            }
+            else
+            {
+                var balanceAfter = currentDebt + (amount * command.Direction);
+                entriesToSave.Add(new SupplierDebtHistory
+                {
+                    TenantId = _tenantContext.CurrentTenantId,
+                    SupplierId = supplier.Id,
+                    BranchId = effectiveBranchId,
+                    TransactionDate = txDate,
+                    DocType = docType,
+                    DocNo = docNo,
+                    Description = baseDescription,
+                    Amount = amount,
+                    Direction = command.Direction,
+                    BalanceAfter = balanceAfter,
+                    CreatedByName = actorName,
+                    IdempotencyKey = idempotencyKey,
+                    PaymentMethod = normalizedPaymentMethod,
+                    ReferenceNo = normalizedRefNo,
+                    CreatedBy = actorId,
+                    CreatedAt = nowUtc
+                });
+            }
+
+            var primaryEntry = entriesToSave[0];
+
+            // Nếu chi trả nợ NCC bằng Tiền mặt hoặc Chuyển khoản -> đồng bộ ghi 1 phiếu chi tổng vào Sổ quỹ Cashbook
             if (docType == APDocType.PaymentVoucher
                 && command.Direction == -1
                 && _cashbookService != null
@@ -608,17 +712,48 @@ public class SupplierService : ISupplierService
                     account.AccountType,
                     amount,
                     "SUPPLIER_AP_PAYMENT",
-                    entry.Id,
-                    entry.DocNo,
-                    $"Thanh toán công nợ NCC {supplier.Name}: {entry.Description}",
+                    primaryEntry.Id,
+                    primaryEntry.DocNo,
+                    $"Thanh toán công nợ NCC {supplier.Name}: {baseDescription}",
                     token);
             }
 
-            await _supplierRepository.AddDebtHistoryAsync(entry, token);
+            foreach (var entry in entriesToSave)
+            {
+                await _supplierRepository.AddDebtHistoryAsync(entry, token);
+            }
             await _unitOfWork.SaveChangesAsync(token);
 
-            return MapToAPLedgerDto(entry);
+            var responseDto = MapToAPLedgerDto(entriesToSave[^1]);
+            responseDto.Amount = amount;
+            responseDto.Description = baseDescription;
+            return responseDto;
         }, cancellationToken, System.Data.IsolationLevel.Serializable);
+    }
+
+    /// <summary>Lấy danh sách phiếu nhập hàng còn dư nợ thực tế của nhà cung cấp (đối soát trực tiếp theo GoodsReceiptId trên sổ công nợ).</summary>
+    public async Task<List<SupplierOpenBillDto>> GetOpenBillsAsync(
+        Guid supplierId,
+        CancellationToken cancellationToken = default)
+    {
+        var supplier = await _supplierRepository.GetByIdWithDetailsAsync(supplierId, cancellationToken);
+        if (supplier == null || !SupplierAccess.CanViewSupplier(_tenantContext, supplier))
+            throw new NotFoundException("Nhà cung cấp", supplierId);
+
+        if (!SupplierAccess.IsStoreOwner(_tenantContext))
+            return new List<SupplierOpenBillDto>();
+
+        var effectiveBranchId = supplier.BranchId ?? BranchScopeGuard.ResolveEffectiveBranchId(_tenantContext, null);
+        var completedReceipts = await _supplierRepository.GetCompletedReceiptsForOpenBillsAsync(
+            supplierId,
+            effectiveBranchId,
+            cancellationToken);
+        var histories = await _supplierRepository.GetDebtHistoriesForAgingAsync(
+            supplierId,
+            effectiveBranchId,
+            cancellationToken);
+
+        return ComputeOpenBills(completedReceipts, histories);
     }
 
     /// <summary>Lấy danh sách phiếu nhập hàng (GoodsReceipts) của nhà cung cấp có phân trang.</summary>
@@ -684,6 +819,80 @@ public class SupplierService : ISupplierService
 
         aging.TotalOverdue = aging.Days1To30 + aging.Days31To60 + aging.Days61To90 + aging.Over90Days;
         return (currentDebt, aging);
+    }
+
+    /// <summary>
+    /// Tính dư nợ thực tế của từng phiếu nhập đã hoàn thành (COMPLETED) bằng cách đối trừ trực tiếp các bút toán gắn GoodsReceiptId
+    /// (nhập hàng, thanh toán ngay, trả hàng nhập, hoàn tiền đảo nợ, phiếu chi đã phân bổ), rồi mới áp khoản giảm nợ chung (không gắn phiếu) theo FIFO.
+    /// </summary>
+    private static List<SupplierOpenBillDto> ComputeOpenBills(
+        IReadOnlyList<SupplierTransactionDto> completedReceipts,
+        IReadOnlyList<SupplierDebtHistory> histories)
+    {
+        if (completedReceipts.Count == 0)
+            return new List<SupplierOpenBillDto>();
+
+        var currentDebt = histories.Sum(h => h.Amount * h.Direction);
+        if (currentDebt <= 0m)
+            return new List<SupplierOpenBillDto>();
+
+        var receiptIds = completedReceipts.Select(r => r.Id).ToHashSet();
+        var linkedNetByReceiptId = histories
+            .Where(h => h.GoodsReceiptId.HasValue && receiptIds.Contains(h.GoodsReceiptId.Value))
+            .GroupBy(h => h.GoodsReceiptId!.Value)
+            .ToDictionary(g => g.Key, g => g.Sum(x => x.Amount * x.Direction));
+
+        decimal unallocatedCreditPool = 0m;
+        var unlinkedNet = histories
+            .Where(h => !h.GoodsReceiptId.HasValue || !receiptIds.Contains(h.GoodsReceiptId.Value))
+            .Sum(h => h.Amount * h.Direction);
+        if (unlinkedNet < 0m)
+            unallocatedCreditPool += Math.Abs(unlinkedNet);
+
+        var candidates = new List<(SupplierTransactionDto Receipt, decimal Due)>(completedReceipts.Count);
+        foreach (var receipt in completedReceipts)
+        {
+            var rawDue = linkedNetByReceiptId.TryGetValue(receipt.Id, out var linkedNet)
+                ? linkedNet
+                : Math.Max(0m, receipt.GrandTotal - receipt.PaidAmount);
+
+            if (rawDue > 0m)
+            {
+                candidates.Add((receipt, Math.Min(receipt.GrandTotal, rawDue)));
+            }
+            else if (rawDue < 0m)
+            {
+                unallocatedCreditPool += Math.Abs(rawDue);
+            }
+        }
+
+        var result = new List<SupplierOpenBillDto>(candidates.Count);
+        var remainingCredit = unallocatedCreditPool;
+
+        foreach (var (receipt, rawDue) in candidates)
+        {
+            var creditApplied = Math.Min(rawDue, remainingCredit);
+            remainingCredit = Math.Max(0m, remainingCredit - creditApplied);
+            var remainingDue = Math.Round(Math.Max(0m, rawDue - creditApplied), 2, MidpointRounding.AwayFromZero);
+
+            if (remainingDue <= 0m)
+                continue;
+
+            var totalAmount = Math.Round(Math.Max(0m, receipt.GrandTotal), 2, MidpointRounding.AwayFromZero);
+            var previouslyPaid = Math.Round(Math.Max(0m, totalAmount - remainingDue), 2, MidpointRounding.AwayFromZero);
+
+            result.Add(new SupplierOpenBillDto
+            {
+                GoodsReceiptId = receipt.Id,
+                DocNo = receipt.Code,
+                TransactionDate = receipt.CreatedAt,
+                TotalAmount = totalAmount,
+                PreviouslyPaid = previouslyPaid,
+                RemainingDue = remainingDue
+            });
+        }
+
+        return result;
     }
 
     private static APDocType ParseDocType(string? raw)

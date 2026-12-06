@@ -458,6 +458,37 @@ public class SupplierRepository : GenericRepository<Supplier>, ISupplierReposito
         return (items, totalCount);
     }
 
+    /// <summary>Lấy toàn bộ phiếu nhập hàng đã hoàn thành (COMPLETED) của NCC theo thứ tự cũ đến mới để đối soát dư nợ từng phiếu.</summary>
+    public async Task<List<SupplierTransactionDto>> GetCompletedReceiptsForOpenBillsAsync(
+        Guid supplierId,
+        Guid? branchId,
+        CancellationToken cancellationToken = default)
+    {
+        var query = _context.GoodsReceipts
+            .AsNoTracking()
+            .Where(g => !g.IsDeleted && g.SupplierId == supplierId && g.Status == "COMPLETED");
+
+        if (branchId.HasValue)
+            query = query.Where(g => g.BranchId == branchId.Value);
+
+        return await query
+            .OrderBy(g => g.CreatedAt)
+            .ThenBy(g => g.Id)
+            .Select(g => new SupplierTransactionDto
+            {
+                Id = g.Id,
+                Code = g.Code,
+                BranchId = g.BranchId,
+                Status = g.Status,
+                GrandTotal = g.GrandTotal,
+                PaidAmount = g.PaidAmount,
+                PaymentMethod = g.PaymentMethod,
+                Note = g.Note,
+                CreatedAt = g.CreatedAt
+            })
+            .ToListAsync(cancellationToken);
+    }
+
     /// <summary>Ghép điều kiện Contains bằng OR cho các từ khóa trong cùng nhóm lọc.</summary>
     private static IQueryable<T> WhereAnyContains<T>(
         IQueryable<T> query,
