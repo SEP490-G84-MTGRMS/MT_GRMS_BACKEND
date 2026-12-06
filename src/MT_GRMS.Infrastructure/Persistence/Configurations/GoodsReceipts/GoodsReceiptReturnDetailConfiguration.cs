@@ -14,7 +14,6 @@ public class GoodsReceiptReturnDetailConfiguration : IEntityTypeConfiguration<Go
 
         builder.Property(x => x.TenantId).HasMaxLength(50).IsRequired();
         builder.Property(x => x.GoodsReceiptReturnId).IsRequired();
-        builder.Property(x => x.GoodsReceiptDetailId).IsRequired();
         builder.Property(x => x.ProductId).IsRequired();
         builder.Property(x => x.UnitName).HasMaxLength(50).HasDefaultValue("").IsRequired();
         builder.Property(x => x.ConversionRate).HasColumnType("decimal(18,4)").HasDefaultValue(1.0000m);

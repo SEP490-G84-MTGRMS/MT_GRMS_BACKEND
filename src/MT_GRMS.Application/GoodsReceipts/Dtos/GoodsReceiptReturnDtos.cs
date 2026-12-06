@@ -4,16 +4,16 @@ using System.Linq;
 
 namespace MT_GRMS.Application.GoodsReceipts.Dtos;
 
-/// <summary>Request tạo và hoàn tất phiếu trả hàng nhập cho Nhà cung cấp (kế thừa từ phiếu nhập gốc).</summary>
+/// <summary>Request tạo và hoàn tất phiếu trả hàng nhập cho Nhà cung cấp (theo phiếu nhập gốc hoặc trả trực tiếp theo tồn kho/lô).</summary>
 public class CreateGoodsReceiptReturnRequest
 {
-    /// <summary>ID phiếu nhập hàng gốc (GoodsReceipts.Id) phát sinh trả hàng.</summary>
-    public Guid GoodsReceiptId { get; set; }
+    /// <summary>ID phiếu nhập hàng gốc (GoodsReceipts.Id). Null nếu lập phiếu trả trực tiếp theo sản phẩm &amp; lô tồn kho.</summary>
+    public Guid? GoodsReceiptId { get; set; }
 
-    /// <summary>ID chi nhánh (tùy chọn; Backend luôn kế thừa từ phiếu nhập gốc và đối soát quyền chi nhánh).</summary>
+    /// <summary>ID chi nhánh (bắt buộc khi trả trực tiếp; khi gắn phiếu nhập gốc sẽ kế thừa từ phiếu nhập).</summary>
     public Guid? BranchId { get; set; }
 
-    /// <summary>ID nhà cung cấp (tùy chọn; Backend luôn kế thừa từ phiếu nhập gốc).</summary>
+    /// <summary>ID nhà cung cấp (bắt buộc khi trả trực tiếp; khi gắn phiếu nhập gốc sẽ kế thừa từ phiếu nhập).</summary>
     public Guid? SupplierId { get; set; }
 
     /// <summary>Thời điểm trả hàng (tùy chọn; mặc định dùng UTC hiện tại trên máy chủ).</summary>
@@ -38,11 +38,14 @@ public class CreateGoodsReceiptReturnRequest
 /// <summary>Thông tin từng dòng sản phẩm / lô hàng xuất trả trong phiếu trả hàng nhập.</summary>
 public class CreateGoodsReceiptReturnLineRequest
 {
-    /// <summary>ID dòng chi tiết phiếu nhập gốc (GoodsReceiptDetails.Id) để đối soát trần số lượng, lô và giá vốn thực tế.</summary>
-    public Guid GoodsReceiptDetailId { get; set; }
+    /// <summary>ID dòng chi tiết phiếu nhập gốc (GoodsReceiptDetails.Id) khi trả theo GRN; null khi trả trực tiếp theo tồn kho/lô.</summary>
+    public Guid? GoodsReceiptDetailId { get; set; }
 
-    /// <summary>ID sản phẩm (tùy chọn; Backend tự xác thực và đọc thông tin lô/giá vốn từ dòng nhập gốc).</summary>
+    /// <summary>ID sản phẩm (bắt buộc khi trả trực tiếp; tùy chọn khi trả theo GRN).</summary>
     public Guid? ProductId { get; set; }
+
+    /// <summary>ID lớp tồn kho / lô cụ thể (BranchStocks.Id) cần xuất trả khi trả trực tiếp (bắt buộc với sản phẩm quản lý theo lô).</summary>
+    public Guid? BranchStockId { get; set; }
 
     /// <summary>ID đơn vị tính xuất trả (tùy chọn; cho phép trả theo Hộp/Lốc/Thùng thuộc sản phẩm; để trống sẽ dùng ĐVT của dòng nhập gốc).</summary>
     public Guid? UnitId { get; set; }
@@ -78,7 +81,7 @@ public class GoodsReceiptReturnDto
 {
     public Guid Id { get; set; }
     public string Code { get; set; } = string.Empty;
-    public Guid GoodsReceiptId { get; set; }
+    public Guid? GoodsReceiptId { get; set; }
     public string GoodsReceiptCode { get; set; } = string.Empty;
     public Guid BranchId { get; set; }
     public string BranchName { get; set; } = string.Empty;
@@ -115,7 +118,7 @@ public class GoodsReceiptReturnDto
 public class GoodsReceiptReturnLineDto
 {
     public Guid Id { get; set; }
-    public Guid GoodsReceiptDetailId { get; set; }
+    public Guid? GoodsReceiptDetailId { get; set; }
     public Guid ProductId { get; set; }
     public string ProductCode { get; set; } = string.Empty;
     public string ProductName { get; set; } = string.Empty;
