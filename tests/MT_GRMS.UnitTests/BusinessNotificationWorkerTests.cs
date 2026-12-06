@@ -4,7 +4,6 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Application.Notifications;
-using MT_GRMS.Application.Notifications.Dtos;
 using MT_GRMS.Application.Tax;
 using MT_GRMS.Domain.Entities.Finance;
 using MT_GRMS.Domain.Entities.HR;
@@ -25,14 +24,12 @@ public class BusinessNotificationWorkerTests
     {
         var name = Guid.NewGuid().ToString();
         var configuration = new ConfigurationBuilder().AddInMemoryCollection().Build();
-        var dispatcher = new TestDispatcher(1);
         await using var provider = new ServiceCollection()
             .AddDbContext<AppDbContext>(options => options.UseInMemoryDatabase(name))
             .AddSingleton<IConfiguration>(configuration)
             .AddScoped<IUnitOfWork, UnitOfWork>()
             .AddScoped<IRepository<OutboxMessage>, GenericRepository<OutboxMessage>>()
             .AddScoped<NotificationOutbox>()
-            .AddSingleton<INotificationRealtimeDispatcher>(dispatcher)
             .BuildServiceProvider();
         using var scope = provider.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
@@ -57,7 +54,7 @@ public class BusinessNotificationWorkerTests
         await db.SaveChangesAsync();
         using var worker = new BusinessNotificationWorker(factory, NullLogger<BusinessNotificationWorker>.Instance);
         await worker.StartAsync(CancellationToken.None);
-        try { await dispatcher.Delivered.Task.WaitAsync(TimeSpan.FromSeconds(10)); }
+        try { await WaitForAllProcessedAsync(outbox); }
         finally { await worker.StopAsync(CancellationToken.None); }
 
         var notice = await db.Notifications.IgnoreQueryFilters().AsNoTracking().SingleAsync();
@@ -85,11 +82,9 @@ public class BusinessNotificationWorkerTests
     public async Task RoutesToReceivingBranchAndFallsBackToOwnerWhenBranchHasNoStaff()
     {
         var name = Guid.NewGuid().ToString();
-        var dispatcher = new TestDispatcher();
         await using var provider = new ServiceCollection()
             .AddDbContext<AppDbContext>(options => options.UseInMemoryDatabase(name))
             .AddScoped<IUnitOfWork, UnitOfWork>()
-            .AddSingleton<INotificationRealtimeDispatcher>(dispatcher)
             .BuildServiceProvider();
         using var scope = provider.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
@@ -115,7 +110,7 @@ public class BusinessNotificationWorkerTests
         await worker.StartAsync(CancellationToken.None);
         try
         {
-            await dispatcher.Delivered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            await WaitForAllProcessedAsync(db.OutboxMessages.IgnoreQueryFilters().AsNoTracking());
         }
         finally
         {
@@ -143,16 +138,12 @@ public class BusinessNotificationWorkerTests
         BusinessNotificationTypes.TransferReceiveRequired, "Chờ nhận hàng", "Phiếu điều chuyển",
         "/store-owner/transfers/example", branchId, "/employee/transfers/example", IncludeOwners: false);
 
-    private sealed class TestDispatcher(int expectedCount = 2) : INotificationRealtimeDispatcher
+    private static async Task WaitForAllProcessedAsync(IQueryable<OutboxMessage> outbox)
     {
-        private int _count;
-        public TaskCompletionSource Delivered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        public Task PushToUsersAsync(string tenantId, IEnumerable<string> recipientUserIds,
-            IReadOnlyDictionary<string, NotificationDto> userNotifications, CancellationToken cancellationToken = default)
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        while (await outbox.AnyAsync(message => message.Status != "PROCESSED", timeout.Token))
         {
-            if (Interlocked.Increment(ref _count) == expectedCount) Delivered.TrySetResult();
-            return Task.CompletedTask;
+            await Task.Delay(25, timeout.Token);
         }
     }
 }

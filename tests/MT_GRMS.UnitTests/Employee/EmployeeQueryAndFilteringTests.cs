@@ -158,8 +158,6 @@ public class EmployeeQueryAndFilteringTests
 
         public void Update(EmployeeEntity employee) { }
         public void Delete(EmployeeEntity employee) => Employees.Remove(employee);
-        public void RemoveAllowances(IEnumerable<EmployeeAllowance> allowances) { }
-        public void SyncAllowances(EmployeeEntity employee, IEnumerable<EmployeeAllowanceDto> newAllowances, string tenantId) { }
         public Task<bool> HasWorkOrPayrollHistoryAsync(Guid employeeId, CancellationToken cancellationToken = default) =>
             Task.FromResult(false);
     }
@@ -184,7 +182,6 @@ public class EmployeeQueryAndFilteringTests
                 Status = EmployeeStatus.Active,
                 SalaryType = SalaryType.Monthly,
                 BaseRate = 9000000m,
-                FaceDescriptor = "[0.1, 0.2]",
                 UserId = "user_an_01"
             },
             new EmployeeEntity
@@ -198,8 +195,7 @@ public class EmployeeQueryAndFilteringTests
                 Branch = new Branch { Id = branchA, Name = "Chi nhánh Quận 1" },
                 Status = EmployeeStatus.Active,
                 SalaryType = SalaryType.Hourly,
-                BaseRate = 30000m,
-                FaceDescriptor = null
+                BaseRate = 30000m
             },
             new EmployeeEntity
             {
@@ -248,8 +244,6 @@ public class EmployeeQueryAndFilteringTests
         var activeBranchA = await service.GetEmployeesPagedAsync(
             new EmployeeQueryFilter(BranchId: branchA, Status: "active"));
         Assert.Equal(2, activeBranchA.TotalItems);
-        Assert.True(activeBranchA.Items.First(e => e.EmployeeCode == "NV0001").HasFaceId);
-        Assert.False(activeBranchA.Items.First(e => e.EmployeeCode == "NV0002").HasFaceId);
 
         var inactiveShift = await service.GetEmployeesPagedAsync(
             new EmployeeQueryFilter(BranchIds: new List<Guid> { branchB }, Status: "inactive", SalaryType: "shift"));

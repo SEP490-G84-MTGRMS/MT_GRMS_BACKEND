@@ -24,8 +24,6 @@ public record CreateEmployeeRequest(
     string? BankName = null,
     string? BankAccountHolder = null,
     string? AvatarUrl = null,
-    string? FaceDescriptor = null,
-    string? FaceImageUrls = null,
     string? UserId = null,
     string? UserName = null,
     string? Password = null,
@@ -55,8 +53,6 @@ public record UpdateEmployeeRequest(
     string? BankName = null,
     string? BankAccountHolder = null,
     string? AvatarUrl = null,
-    string? FaceDescriptor = null,
-    string? FaceImageUrls = null,
     string? UserId = null,
     string? UserName = null,
     string? Password = null,
@@ -117,9 +113,6 @@ public record EmployeeResponse(
     string? BankAccountHolder,
     DateTime CreatedAt,
     DateTime? UpdatedAt,
-    string? FaceDescriptor = null,
-    string? FaceImageUrls = null,
-    DateTime? FaceRegisteredAt = null,
     bool HasLaborContract = false,
     decimal? InsuranceBaseSalary = null
 );
@@ -144,6 +137,5 @@ public record EmployeeSummaryDto(
     decimal DebtAmount,
     string? UserId,
     string? UserName,
-    DateTime CreatedAt,
-    bool HasFaceId = false
+    DateTime CreatedAt
 );

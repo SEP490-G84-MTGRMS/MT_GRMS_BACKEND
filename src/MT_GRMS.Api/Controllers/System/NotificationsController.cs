@@ -24,9 +24,13 @@ public class NotificationsController : BaseApiController
     [HttpGet]
     public async Task<ActionResult<ApiResponse<NotificationListResponse>>> GetMyNotifications(
         [FromQuery] int limit = 20,
+        [FromQuery] bool unreadOnly = false,
         CancellationToken cancellationToken = default)
     {
-        var result = await _notificationService.GetMyNotificationsAsync(limit, cancellationToken);
+        NotificationListResponse result = await _notificationService.GetMyNotificationsAsync(
+            limit,
+            unreadOnly,
+            cancellationToken);
         return Ok(ApiResponse<NotificationListResponse>.Ok(result));
     }
 
@@ -37,7 +41,7 @@ public class NotificationsController : BaseApiController
     {
         try
         {
-            var result = await _notificationService.MarkAsReadAsync(id, cancellationToken);
+            bool result = await _notificationService.MarkAsReadAsync(id, cancellationToken);
             return Ok(ApiResponse<bool>.Ok(result));
         }
         catch (NotFoundException ex)
@@ -54,7 +58,7 @@ public class NotificationsController : BaseApiController
     public async Task<ActionResult<ApiResponse<int>>> MarkAllAsRead(
         CancellationToken cancellationToken = default)
     {
-        var updated = await _notificationService.MarkAllAsReadAsync(cancellationToken);
+        int updated = await _notificationService.MarkAllAsReadAsync(cancellationToken);
         return Ok(ApiResponse<int>.Ok(updated));
     }
 }

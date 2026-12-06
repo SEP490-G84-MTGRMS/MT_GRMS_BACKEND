@@ -11,6 +11,7 @@ public interface IShiftConfigRepository
     Task<(IReadOnlyList<ShiftConfig> Items, int TotalCount)> GetPagedListAsync(ShiftConfigQueryFilter filter, CancellationToken cancellationToken = default);
     Task<ShiftConfig?> GetByCodeAsync(Guid branchId, string shiftCode, CancellationToken cancellationToken = default);
     Task<bool> ExistsAsync(Expression<Func<ShiftConfig, bool>> predicate, CancellationToken cancellationToken = default);
+    Task<bool> HasReferencedSchedulesAsync(Guid shiftConfigId, CancellationToken cancellationToken = default) => Task.FromResult(false);
     Task AddAsync(ShiftConfig shiftConfig, CancellationToken cancellationToken = default);
     void Update(ShiftConfig shiftConfig);
     void Delete(ShiftConfig shiftConfig);

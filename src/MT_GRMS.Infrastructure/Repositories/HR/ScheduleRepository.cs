@@ -49,6 +49,10 @@ public class ScheduleRepository : IScheduleRepository
         {
             query = query.Where(s => s.EmployeeId == filter.EmployeeId.Value);
         }
+        else
+        {
+            query = query.Where(s => s.Employee == null || (!s.Employee.IsDeleted && s.Employee.Status == EmployeeStatus.Active));
+        }
 
         if (filter.FromDate.HasValue)
         {

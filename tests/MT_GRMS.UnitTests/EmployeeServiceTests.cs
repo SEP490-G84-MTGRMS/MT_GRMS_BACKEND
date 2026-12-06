@@ -203,15 +203,6 @@ public class EmployeeServiceTests
         public void Update(Employee employee) { }
         public void Delete(Employee employee) { Employees.Remove(employee); }
 
-        public List<EmployeeAllowance> RemovedAllowances { get; } = new();
-
-        public void RemoveAllowances(IEnumerable<EmployeeAllowance> allowances)
-        {
-            RemovedAllowances.AddRange(allowances);
-        }
-
-        public void SyncAllowances(Employee employee, IEnumerable<EmployeeAllowanceDto> newAllowances, string tenantId) { }
-
         public HashSet<Guid> EmployeesWithWorkHistory { get; } = new();
 
         public Task<bool> HasWorkOrPayrollHistoryAsync(Guid employeeId, CancellationToken cancellationToken = default)
@@ -821,28 +812,21 @@ public class EmployeeServiceTests
             Phone = "0912345678",
             BranchId = Guid.NewGuid(),
             Status = EmployeeStatus.Active,
-            Allowances = new List<EmployeeAllowance>
+            AllowancesJson = EmployeeService.SerializeAllowancesJson(new List<EmployeeAllowanceDto>
             {
-                new()
-                {
-                    EmployeeId = employeeId,
-                    TenantId = "tenant_test_01",
-                    Name = "Phụ cấp ăn trưa",
-                    Amount = 650000m
-                }
-            }
+                new EmployeeAllowanceDto("Phụ cấp ăn trưa", 650000m)
+            })
         };
         await empRepo.AddAsync(employee);
 
         // Act
-        var result = await service.DeleteEmployeeAsync(employeeId);
+        bool result = await service.DeleteEmployeeAsync(employeeId);
 
         // Assert
         Assert.True(result);
         Assert.True(employee.IsDeleted);
         Assert.Equal(EmployeeStatus.Inactive, employee.Status);
-        Assert.Single(empRepo.RemovedAllowances);
-        Assert.Equal("Phụ cấp ăn trưa", empRepo.RemovedAllowances[0].Name);
+        Assert.Null(employee.AllowancesJson);
         Assert.True(uow.SaveChangesCalled);
     }
 
@@ -1120,48 +1104,6 @@ public class EmployeeServiceTests
         Assert.Equal("Le Thi B (Manager)", user.FullName);
     }
 
-    [Fact]
-    public async Task RegisterFaceDescriptorAsync_ValidationsAndSuccess()
-    {
-        var empRepo = new FakeEmployeeRepository();
-        var userRepo = new FakeUserRepository();
-        var uow = new FakeUnitOfWork();
-        var tenantCtx = new FakeTenantContext();
-        var service = new EmployeeService(empRepo, userRepo, uow, tenantCtx);
-
-        // 1. Employee not found throws NotFoundException
-        await Assert.ThrowsAsync<NotFoundException>(() =>
-            service.RegisterFaceDescriptorAsync(Guid.NewGuid(), "[0.123, 0.456]"));
-
-        // 2. Success with face descriptor and URLs
-        var empId = Guid.NewGuid();
-        var employee = new Employee
-        {
-            Id = empId,
-            TenantId = "tenant_test_01",
-            EmployeeCode = "NV7777",
-            FullName = "Hoang Van C",
-            CitizenId = "001202007777",
-            Phone = "0912347777",
-            BranchId = Guid.NewGuid(),
-            Status = EmployeeStatus.Active
-        };
-        await empRepo.AddAsync(employee);
-
-        var success = await service.RegisterFaceDescriptorAsync(empId, "[0.1, 0.2, 0.3]", "[\"https://cloud.com/face.jpg\"]");
-        Assert.True(success);
-        Assert.Equal("[0.1, 0.2, 0.3]", employee.FaceDescriptor);
-        Assert.Equal("[\"https://cloud.com/face.jpg\"]", employee.FaceImageUrls);
-        Assert.NotNull(employee.FaceRegisteredAt);
-
-        // 3. Clear descriptor with empty/whitespace
-        var cleared = await service.RegisterFaceDescriptorAsync(empId, "   ", "   ");
-        Assert.True(cleared);
-        Assert.Null(employee.FaceDescriptor);
-        Assert.Null(employee.FaceImageUrls);
-        Assert.Null(employee.FaceRegisteredAt);
-    }
-
     [Theory]
     [InlineData("theothang", SalaryType.Monthly)]
     [InlineData("thang", SalaryType.Monthly)]
@@ -1266,44 +1208,6 @@ public class EmployeeServiceTests
         Assert.Contains("_del_", deletedEmp.CitizenId);
         Assert.Contains("_del_", deletedEmp.Phone);
         Assert.Contains("_del_", deletedEmp.EmployeeCode);
-    }
-
-    [Fact]
-    public async Task RegisterFaceDescriptorAsync_Success_And_NotFound()
-    {
-        var empRepo = new FakeEmployeeRepository();
-        var userRepo = new FakeUserRepository();
-        var uow = new FakeUnitOfWork();
-        var tenantCtx = new FakeTenantContext();
-        var service = new EmployeeService(empRepo, userRepo, uow, tenantCtx);
-
-        var empId = Guid.NewGuid();
-        var emp = new Employee
-        {
-            Id = empId,
-            TenantId = "tenant_test_01",
-            FullName = "Nguyen Face",
-            EmployeeCode = "NV-FACE-01",
-            Status = EmployeeStatus.Active
-        };
-        empRepo.Employees.Add(emp);
-
-        // 1. Success with descriptor and image urls
-        var ok = await service.RegisterFaceDescriptorAsync(empId, "[0.12, -0.45, 0.88]", "https://res.cloudinary.com/face.jpg");
-        Assert.True(ok);
-        Assert.Equal("[0.12, -0.45, 0.88]", emp.FaceDescriptor);
-        Assert.Equal("https://res.cloudinary.com/face.jpg", emp.FaceImageUrls);
-        Assert.NotNull(emp.FaceRegisteredAt);
-
-        // 2. Clear descriptor when empty string provided
-        var cleared = await service.RegisterFaceDescriptorAsync(empId, "   ", null);
-        Assert.True(cleared);
-        Assert.Null(emp.FaceDescriptor);
-        Assert.Null(emp.FaceRegisteredAt);
-
-        // 3. Not found throws
-        await Assert.ThrowsAsync<NotFoundException>(() =>
-            service.RegisterFaceDescriptorAsync(Guid.NewGuid(), "descriptor"));
     }
 
     [Fact]
@@ -1430,10 +1334,10 @@ public class EmployeeServiceTests
             EmployeeCode = "NV-FRESH-01",
             UserId = userId,
             Status = EmployeeStatus.Active,
-            Allowances = new List<EmployeeAllowance>
+            AllowancesJson = EmployeeService.SerializeAllowancesJson(new List<EmployeeAllowanceDto>
             {
-                new() { Name = "Xang xe", Amount = 500_000m }
-            }
+                new EmployeeAllowanceDto("Xang xe", 500_000m)
+            })
         };
         empRepo.Employees.Add(emp);
 

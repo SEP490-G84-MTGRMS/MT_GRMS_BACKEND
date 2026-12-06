@@ -96,7 +96,6 @@ public partial class AppDbContext : DbContext
     public virtual DbSet<Payslip> Payslips { get; set; } = null!;
     public virtual DbSet<EmployeeSchedule> EmployeeSchedules { get; set; } = null!;
     public virtual DbSet<ScheduleApprovalRequest> ScheduleApprovalRequests { get; set; } = null!;
-    public virtual DbSet<EmployeeAllowance> EmployeeAllowances { get; set; } = null!;
     public virtual DbSet<ShiftConfig> ShiftConfigs { get; set; } = null!;
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
@@ -110,10 +109,6 @@ public partial class AppDbContext : DbContext
         // Dự án áp dụng Soft Delete (IsDeleted) toàn diện nên an toàn 100%
         foreach (var foreignKey in modelBuilder.Model.GetEntityTypes().SelectMany(e => e.GetForeignKeys()))
         {
-            if (foreignKey.DeclaringEntityType.ClrType == typeof(EmployeeAllowance))
-            {
-                continue;
-            }
             if (foreignKey.DeleteBehavior == DeleteBehavior.Cascade)
             {
                 foreignKey.DeleteBehavior = DeleteBehavior.Restrict;

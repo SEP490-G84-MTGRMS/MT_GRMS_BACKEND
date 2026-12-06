@@ -9,11 +9,20 @@ public enum ManualAttendanceType
     UnpaidLeave = 3   // Nghỉ phép không lương
 }
 
+public record ScheduleAdjustmentItemDto(
+    ScheduleAdjustmentType Type,
+    string Name,
+    int Count,
+    decimal UnitAmount,
+    decimal TotalAmount = 0m
+);
+
 public record ManualAttendanceRequest(
     ManualAttendanceType AttendanceType,
     TimeSpan? CheckInTime = null,
     TimeSpan? CheckOutTime = null,
-    string? Note = null
+    string? Note = null,
+    List<ScheduleAdjustmentItemDto>? Adjustments = null
 );
 
 public record ResetAttendanceRequest(
@@ -160,10 +169,7 @@ public record ScheduleResponse(
     DateTime? CheckInTime,
     DateTime? CheckOutTime,
     string? CheckInMethod,
-    string? CheckInFaceImageUrl,
-    decimal? FaceMatchScore,
     string? CheckOutMethod,
-    string? CheckOutFaceImageUrl,
     int LateMinutes,
     int EarlyLeaveMinutes,
     int OvertimeMinutes,
@@ -176,46 +182,22 @@ public record ScheduleResponse(
     DateTime? ApprovedAt,
     DateTime CreatedAt,
     string? UserId = null,
-    decimal? WorkUnits = null
+    decimal? WorkUnits = null,
+    decimal BonusAmount = 0m,
+    decimal PenaltyAmount = 0m,
+    string? AdjustmentsJson = null
 );
 
-public record TodayStaffDescriptorDto(
-    Guid EmployeeId,
-    string EmployeeCode,
-    string FullName,
-    string? AvatarUrl,
-    string? FaceDescriptor,
-    Guid? ScheduleId,
-    string? ShiftCode,
-    string? ShiftName,
-    TimeSpan? PlannedStartTime,
-    TimeSpan? PlannedEndTime,
-    DateTime? CheckInTime,
-    DateTime? CheckOutTime,
-    string? Status,
-    string? FaceImageUrls = null
+public record SwapScheduleRequest(
+    Guid SourceScheduleId,
+    Guid TargetEmployeeId,
+    Guid? TargetScheduleId = null
 );
 
-public record FaceIdCheckInRequest(
-    Guid? ScheduleId,
-    Guid EmployeeId,
-    decimal FaceMatchScore,
-    string? SnapshotBase64
-);
-
-public record FaceIdCheckOutRequest(
-    Guid? ScheduleId,
-    Guid EmployeeId,
-    decimal FaceMatchScore,
-    string? SnapshotBase64
-);
-
-public record RegisterFaceDescriptorRequest(
-    string FaceDescriptor,
-    string? FaceImageUrls = null
-);
-
-public record SelfCheckInRequest(
-    string? Note = null
+public record SwapScheduleResponse(
+    ShiftSwapType SwapType,
+    ScheduleResponse SourceSchedule,
+    ScheduleResponse? TargetSchedule,
+    string Message
 );
 

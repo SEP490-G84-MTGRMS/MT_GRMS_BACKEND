@@ -1,8 +1,6 @@
 using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.SignalR;
-using MT_GRMS.Application.Notifications;
-using MT_GRMS.Application.Notifications.Dtos;
 
 namespace MT_GRMS.Api.Hubs;
 
@@ -20,9 +18,9 @@ public class NotificationHub : Hub
 
     public override async Task OnConnectedAsync()
     {
-        var tenantId = Context.User?.FindFirst("tenant_id")?.Value;
-        var userId = Context.User?.FindFirst(ClaimTypes.NameIdentifier)?.Value
-                  ?? Context.User?.FindFirst("sub")?.Value;
+        string? tenantId = Context.User?.FindFirst("tenant_id")?.Value;
+        string? userId = Context.User?.FindFirst(ClaimTypes.NameIdentifier)?.Value
+                      ?? Context.User?.FindFirst("sub")?.Value;
 
         if (!string.IsNullOrWhiteSpace(tenantId))
         {
@@ -50,33 +48,6 @@ public class NotificationHub : Hub
         if (!string.IsNullOrWhiteSpace(orderCode))
         {
             await Groups.RemoveFromGroupAsync(Context.ConnectionId, BuildOrderGroup(orderCode));
-        }
-    }
-}
-
-public class SignalRNotificationDispatcher : INotificationRealtimeDispatcher
-{
-    private readonly IHubContext<NotificationHub> _hubContext;
-
-    public SignalRNotificationDispatcher(IHubContext<NotificationHub> hubContext)
-    {
-        _hubContext = hubContext;
-    }
-
-    public async Task PushToUsersAsync(
-        string tenantId,
-        IEnumerable<string> recipientUserIds,
-        IReadOnlyDictionary<string, NotificationDto> userNotifications,
-        CancellationToken cancellationToken = default)
-    {
-        foreach (var userId in recipientUserIds)
-        {
-            if (userNotifications.TryGetValue(userId, out var dto))
-            {
-                await _hubContext.Clients
-                    .Group(NotificationHub.BuildUserGroup(tenantId, userId))
-                    .SendAsync("ReceiveNotification", dto, cancellationToken);
-            }
         }
     }
 }

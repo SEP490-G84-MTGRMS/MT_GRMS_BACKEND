@@ -25,9 +25,6 @@ public interface IScheduleService
     Task<PublishSchedulesResponse> PublishAsync(PublishSchedulesRequest request, CancellationToken cancellationToken = default);
     Task<ScheduleResponse> RecordManualAttendanceAsync(Guid id, ManualAttendanceRequest request, CancellationToken cancellationToken = default);
     Task<ResetAttendanceResponse> ResetManualAttendanceAsync(Guid id, ResetAttendanceRequest? request, CancellationToken cancellationToken = default);
-    Task<IReadOnlyList<TodayStaffDescriptorDto>> GetTodayStaffDescriptorsAsync(Guid branchId, CancellationToken cancellationToken = default);
-    Task<ScheduleResponse> CheckInFaceIdAsync(FaceIdCheckInRequest request, CancellationToken cancellationToken = default);
-    Task<ScheduleResponse> CheckOutFaceIdAsync(FaceIdCheckOutRequest request, CancellationToken cancellationToken = default);
-    Task<ScheduleResponse> SelfCheckInAsync(Guid scheduleId, SelfCheckInRequest? request, CancellationToken cancellationToken = default);
+    Task<SwapScheduleResponse> SwapScheduleAsync(SwapScheduleRequest request, CancellationToken cancellationToken = default);
 }
 

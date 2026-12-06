@@ -19,12 +19,20 @@ public class NotificationRepository : INotificationRepository
         string tenantId,
         string recipientUserId,
         int limit,
+        bool unreadOnly = false,
         CancellationToken cancellationToken = default)
     {
-        var take = Math.Clamp(limit, 1, 100);
-        return await _dbContext.Notifications
+        int take = Math.Clamp(limit, 1, 100);
+        IQueryable<Notification> query = _dbContext.Notifications
             .AsNoTracking()
-            .Where(n => n.TenantId == tenantId && n.RecipientUserId == recipientUserId)
+            .Where(n => n.TenantId == tenantId && n.RecipientUserId == recipientUserId);
+
+        if (unreadOnly)
+        {
+            query = query.Where(n => !n.IsRead);
+        }
+
+        return await query
             .OrderByDescending(n => n.CreatedAt)
             .Take(take)
             .ToListAsync(cancellationToken);

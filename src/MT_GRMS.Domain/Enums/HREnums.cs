@@ -87,3 +87,65 @@ public enum PayslipStatus
     Partial = 2,  // Thanh toán một phần (dự phòng khóa ca tương tự Paid, hiện chưa gán trực tiếp)
     Paid = 3      // Đã thanh toán (khóa phiếu lương và khóa toàn bộ ca trong kỳ)
 }
+
+/// <summary>
+/// Phương thức chi trả phiếu lương
+/// </summary>
+public enum PayslipPaymentMethod
+{
+    Cash = 1,          // Tiền mặt (CASH)
+    BankTransfer = 2,  // Chuyển khoản ngân hàng (BANK_TRANSFER)
+    VietQr = 3         // Quét mã VietQR (VIETQR)
+}
+
+/// <summary>
+/// Hàm tiện ích chuyển đổi qua lại giữa enum PayslipPaymentMethod và chuỗi mã lưu DB / API
+/// </summary>
+public static class PayslipPaymentMethodExtensions
+{
+    public static string ToCodeString(this PayslipPaymentMethod method)
+    {
+        if (method == PayslipPaymentMethod.BankTransfer)
+        {
+            return "BANK_TRANSFER";
+        }
+
+        if (method == PayslipPaymentMethod.VietQr)
+        {
+            return "VIETQR";
+        }
+
+        return "CASH";
+    }
+
+    public static string? ToCodeString(this PayslipPaymentMethod? method)
+    {
+        if (!method.HasValue)
+        {
+            return null;
+        }
+
+        return method.Value.ToCodeString();
+    }
+
+    public static PayslipPaymentMethod ParseOrDefault(string? rawValue)
+    {
+        if (string.IsNullOrWhiteSpace(rawValue))
+        {
+            return PayslipPaymentMethod.Cash;
+        }
+
+        string normalized = rawValue.Trim().ToUpperInvariant();
+        if (normalized == "BANK_TRANSFER" || normalized == "BANKTRANSFER" || normalized == "TRANSFER")
+        {
+            return PayslipPaymentMethod.BankTransfer;
+        }
+
+        if (normalized == "VIETQR" || normalized == "QR")
+        {
+            return PayslipPaymentMethod.VietQr;
+        }
+
+        return PayslipPaymentMethod.Cash;
+    }
+}

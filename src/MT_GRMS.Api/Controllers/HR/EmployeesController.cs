@@ -7,7 +7,6 @@ using MT_GRMS.Api.Middlewares;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Application.HR.Employees;
 using MT_GRMS.Application.HR.Employees.Dtos;
-using MT_GRMS.Application.HR.Schedules.Dtos;
 using MT_GRMS.Domain.Constants;
 using MT_GRMS.Domain.Exceptions;
 
@@ -37,7 +36,7 @@ public class EmployeesController : BaseApiController
         [FromQuery] EmployeeQueryFilter filter,
         CancellationToken cancellationToken)
     {
-        var result = await _employeeService.GetEmployeesPagedAsync(filter, cancellationToken);
+        PagedResult<EmployeeSummaryDto> result = await _employeeService.GetEmployeesPagedAsync(filter, cancellationToken);
         return Ok(ApiResponse<PagedResult<EmployeeSummaryDto>>.Ok(result));
     }
 
@@ -48,16 +47,13 @@ public class EmployeesController : BaseApiController
     [HttpGet("me")]
     public async Task<IActionResult> GetMyProfile(CancellationToken cancellationToken)
     {
-        var currentUserId = User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value
-                         ?? User.FindFirst("sub")?.Value
-                         ?? (_tenantContext != null && _tenantContext.CurrentUserId != Guid.Empty ? _tenantContext.CurrentUserId.ToString() : null);
-
+        string? currentUserId = GetCurrentUserId();
         if (string.IsNullOrWhiteSpace(currentUserId))
         {
             return Unauthorized(ApiResponse<object>.Fail("UNAUTHORIZED", "Không xác định được danh tính người dùng hiện tại."));
         }
 
-        var profile = await _employeeService.GetEmployeeByUserIdAsync(currentUserId, cancellationToken);
+        EmployeeResponse? profile = await _employeeService.GetEmployeeByUserIdAsync(currentUserId, cancellationToken);
         if (profile == null)
         {
             return NotFound(ApiResponse<object>.Fail("NOT_FOUND", "Không tìm thấy hồ sơ nhân viên liên kết với tài khoản này."));
@@ -78,25 +74,26 @@ public class EmployeesController : BaseApiController
     {
         try
         {
-            var result = await _employeeService.GetEmployeeByIdAsync(id, cancellationToken);
+            EmployeeResponse result = await _employeeService.GetEmployeeByIdAsync(id, cancellationToken);
 
-            var currentUserId = User.FindFirst(ClaimTypes.NameIdentifier)?.Value
-                             ?? User.FindFirst("sub")?.Value
-                             ?? (_tenantContext != null && _tenantContext.CurrentUserId != Guid.Empty ? _tenantContext.CurrentUserId.ToString() : null);
-
-            var currentRole = User.FindFirst(ClaimTypes.Role)?.Value
-                           ?? User.FindFirst("role")?.Value
-                           ?? _tenantContext?.CurrentRole;
-
-            var isOwnerOrAdmin = User.IsInRole(SystemRoles.StoreOwner)
-                              || string.Equals(currentRole, SystemRoles.StoreOwner, StringComparison.OrdinalIgnoreCase);
-
-            if (!isOwnerOrAdmin)
+            string? currentUserId = GetCurrentUserId();
+            string? currentRole = User.FindFirst(ClaimTypes.Role)?.Value;
+            if (currentRole == null)
             {
-                if (string.IsNullOrWhiteSpace(currentUserId) || result.UserId != currentUserId)
-                {
-                    return StatusCode(StatusCodes.Status403Forbidden, ApiResponse<object>.Fail(ErrorCodes.Forbidden, "Bạn không có quyền truy cập hồ sơ nhân sự của người khác."));
-                }
+                currentRole = User.FindFirst("role")?.Value;
+            }
+            if (currentRole == null)
+            {
+                currentRole = _tenantContext?.CurrentRole;
+            }
+
+            bool isOwnerOrAdmin = User.IsInRole(SystemRoles.StoreOwner)
+                || string.Equals(currentRole, SystemRoles.StoreOwner, StringComparison.OrdinalIgnoreCase);
+
+            bool isAccessingOtherProfile = string.IsNullOrWhiteSpace(currentUserId) || result.UserId != currentUserId;
+            if (!isOwnerOrAdmin && isAccessingOtherProfile)
+            {
+                return StatusCode(StatusCodes.Status403Forbidden, ApiResponse<object>.Fail(ErrorCodes.Forbidden, "Bạn không có quyền truy cập hồ sơ nhân sự của người khác."));
             }
 
             return Ok(ApiResponse<EmployeeResponse>.Ok(result));
@@ -119,40 +116,16 @@ public class EmployeesController : BaseApiController
     {
         try
         {
-            var result = await _employeeService.CreateEmployeeAsync(request, cancellationToken);
+            EmployeeResponse result = await _employeeService.CreateEmployeeAsync(request, cancellationToken);
             return CreatedAtAction(nameof(GetById), new { id = result.Id }, ApiResponse<EmployeeResponse>.Ok(result, "Tạo hồ sơ nhân viên thành công."));
         }
         catch (DbUpdateException dbEx) when (dbEx.InnerException is Npgsql.PostgresException pgEx && pgEx.SqlState == "23505")
         {
-            var constraint = pgEx.ConstraintName ?? string.Empty;
-            if (constraint.Contains("CitizenId", StringComparison.OrdinalIgnoreCase))
-            {
-                return Conflict(ApiResponse<object>.Fail("DUPLICATE_CITIZEN_ID", "Số CCCD đã tồn tại trong hệ thống. Vui lòng kiểm tra lại."));
-            }
-            if (constraint.Contains("EmployeeCode", StringComparison.OrdinalIgnoreCase))
-            {
-                return Conflict(ApiResponse<object>.Fail("DUPLICATE_CODE", "Mã nhân viên đã tồn tại trong hệ thống."));
-            }
-            if (constraint.Contains("UserName", StringComparison.OrdinalIgnoreCase))
-            {
-                return Conflict(ApiResponse<object>.Fail("DUPLICATE_USERNAME", "Tên đăng nhập đã tồn tại trong hệ thống."));
-            }
-            if (constraint.Contains("Email", StringComparison.OrdinalIgnoreCase))
-            {
-                return Conflict(ApiResponse<object>.Fail("DUPLICATE_EMAIL", "Địa chỉ email tài khoản đã tồn tại trong hệ thống."));
-            }
-            if (constraint.Contains("Phone", StringComparison.OrdinalIgnoreCase))
-            {
-                return Conflict(ApiResponse<object>.Fail("DUPLICATE_PHONE", "Số điện thoại đã tồn tại trong hệ thống."));
-            }
-            return Conflict(ApiResponse<object>.Fail("DUPLICATE_KEY", "Dữ liệu nhân viên bị trùng lặp trong hệ thống."));
+            return MapUniqueConstraintConflict(pgEx);
         }
         catch (BusinessException ex)
         {
-            var status = ex.ErrorCode.StartsWith("DUPLICATE") || ex.ErrorCode == "CONFLICT"
-                ? StatusCodes.Status409Conflict
-                : StatusCodes.Status422UnprocessableEntity;
-            return StatusCode(status, ApiResponse<object>.Fail(ex.ErrorCode, ex.Message));
+            return MapBusinessException(ex);
         }
         catch (ArgumentException ex)
         {
@@ -173,33 +146,8 @@ public class EmployeesController : BaseApiController
     {
         try
         {
-            var result = await _employeeService.UpdateEmployeeAsync(id, request, cancellationToken);
+            EmployeeResponse result = await _employeeService.UpdateEmployeeAsync(id, request, cancellationToken);
             return Ok(ApiResponse<EmployeeResponse>.Ok(result));
-        }
-        catch (DbUpdateException dbEx) when (dbEx.InnerException is Npgsql.PostgresException pgEx && pgEx.SqlState == "23505")
-        {
-            var constraint = pgEx.ConstraintName ?? string.Empty;
-            if (constraint.Contains("CitizenId", StringComparison.OrdinalIgnoreCase))
-            {
-                return Conflict(ApiResponse<object>.Fail("DUPLICATE_CITIZEN_ID", "Số CCCD đã tồn tại trong hệ thống. Vui lòng kiểm tra lại."));
-            }
-            if (constraint.Contains("EmployeeCode", StringComparison.OrdinalIgnoreCase))
-            {
-                return Conflict(ApiResponse<object>.Fail("DUPLICATE_CODE", "Mã nhân viên đã tồn tại trong hệ thống."));
-            }
-            if (constraint.Contains("UserName", StringComparison.OrdinalIgnoreCase))
-            {
-                return Conflict(ApiResponse<object>.Fail("DUPLICATE_USERNAME", "Tên đăng nhập đã tồn tại trong hệ thống."));
-            }
-            if (constraint.Contains("Email", StringComparison.OrdinalIgnoreCase))
-            {
-                return Conflict(ApiResponse<object>.Fail("DUPLICATE_EMAIL", "Địa chỉ email tài khoản đã tồn tại trong hệ thống."));
-            }
-            if (constraint.Contains("Phone", StringComparison.OrdinalIgnoreCase))
-            {
-                return Conflict(ApiResponse<object>.Fail("DUPLICATE_PHONE", "Số điện thoại đã tồn tại trong hệ thống."));
-            }
-            return Conflict(ApiResponse<object>.Fail("DUPLICATE_KEY", "Dữ liệu nhân viên bị trùng lặp trong hệ thống."));
         }
         catch (NotFoundException ex)
         {
@@ -207,27 +155,11 @@ public class EmployeesController : BaseApiController
         }
         catch (DbUpdateException dbEx) when (dbEx.InnerException is Npgsql.PostgresException pgEx && pgEx.SqlState == "23505")
         {
-            var constraint = pgEx.ConstraintName ?? string.Empty;
-            if (constraint.Contains("UserName", StringComparison.OrdinalIgnoreCase))
-            {
-                return Conflict(ApiResponse<object>.Fail("DUPLICATE_USERNAME", "Tên đăng nhập đã tồn tại trong hệ thống."));
-            }
-            if (constraint.Contains("Email", StringComparison.OrdinalIgnoreCase))
-            {
-                return Conflict(ApiResponse<object>.Fail("DUPLICATE_EMAIL", "Địa chỉ email tài khoản đã tồn tại trong hệ thống."));
-            }
-            if (constraint.Contains("Phone", StringComparison.OrdinalIgnoreCase))
-            {
-                return Conflict(ApiResponse<object>.Fail("DUPLICATE_PHONE", "Số điện thoại tài khoản đã tồn tại trong hệ thống."));
-            }
-            return Conflict(ApiResponse<object>.Fail("DUPLICATE_KEY", "Thông tin tài khoản đăng nhập bị trùng lặp trong hệ thống."));
+            return MapUniqueConstraintConflict(pgEx);
         }
         catch (BusinessException ex)
         {
-            var status = ex.ErrorCode.StartsWith("DUPLICATE") || ex.ErrorCode == "CONFLICT"
-                ? StatusCodes.Status409Conflict
-                : StatusCodes.Status422UnprocessableEntity;
-            return StatusCode(status, ApiResponse<object>.Fail(ex.ErrorCode, ex.Message));
+            return MapBusinessException(ex);
         }
         catch (ArgumentException ex)
         {
@@ -274,12 +206,8 @@ public class EmployeesController : BaseApiController
     {
         try
         {
-            var role = string.IsNullOrWhiteSpace(request.Role) || string.Equals(request.Role, "EMPLOYEE", StringComparison.OrdinalIgnoreCase)
-                ? SystemRoles.Staff
-                : request.Role.Trim().ToUpper();
-
-            var normalizedRequest = request with { Role = role };
-            var userId = await _employeeService.CreateIdentityAccountAsync(id, normalizedRequest, cancellationToken);
+            CreateIdentityAccountRequest normalizedRequest = request with { Role = NormalizeIdentityRole(request.Role) };
+            string userId = await _employeeService.CreateIdentityAccountAsync(id, normalizedRequest, cancellationToken);
             return Ok(ApiResponse<object>.Ok(new
             {
                 userId,
@@ -294,27 +222,11 @@ public class EmployeesController : BaseApiController
         }
         catch (DbUpdateException dbEx) when (dbEx.InnerException is Npgsql.PostgresException pgEx && pgEx.SqlState == "23505")
         {
-            var constraint = pgEx.ConstraintName ?? string.Empty;
-            if (constraint.Contains("UserName", StringComparison.OrdinalIgnoreCase))
-            {
-                return Conflict(ApiResponse<object>.Fail("DUPLICATE_USERNAME", "Tên đăng nhập đã tồn tại trong hệ thống."));
-            }
-            if (constraint.Contains("Email", StringComparison.OrdinalIgnoreCase))
-            {
-                return Conflict(ApiResponse<object>.Fail("DUPLICATE_EMAIL", "Địa chỉ email tài khoản đã tồn tại trong hệ thống."));
-            }
-            if (constraint.Contains("Phone", StringComparison.OrdinalIgnoreCase))
-            {
-                return Conflict(ApiResponse<object>.Fail("DUPLICATE_PHONE", "Số điện thoại tài khoản đã tồn tại trong hệ thống."));
-            }
-            return Conflict(ApiResponse<object>.Fail("DUPLICATE_KEY", "Thông tin tài khoản đăng nhập bị trùng lặp trong hệ thống."));
+            return MapUniqueConstraintConflict(pgEx, isIdentityAccount: true);
         }
         catch (BusinessException ex)
         {
-            var status = ex.ErrorCode.StartsWith("DUPLICATE") || ex.ErrorCode == "CONFLICT"
-                ? StatusCodes.Status409Conflict
-                : StatusCodes.Status422UnprocessableEntity;
-            return StatusCode(status, ApiResponse<object>.Fail(ex.ErrorCode, ex.Message));
+            return MapBusinessException(ex);
         }
         catch (ArgumentException ex)
         {
@@ -335,12 +247,8 @@ public class EmployeesController : BaseApiController
     {
         try
         {
-            var role = string.IsNullOrWhiteSpace(request.Role) || string.Equals(request.Role, "EMPLOYEE", StringComparison.OrdinalIgnoreCase)
-                ? SystemRoles.Staff
-                : request.Role.Trim().ToUpper();
-
-            var normalizedRequest = request with { Role = role };
-            var userId = await _employeeService.UpdateIdentityAccountAsync(id, normalizedRequest, cancellationToken);
+            CreateIdentityAccountRequest normalizedRequest = request with { Role = NormalizeIdentityRole(request.Role) };
+            string userId = await _employeeService.UpdateIdentityAccountAsync(id, normalizedRequest, cancellationToken);
             return Ok(ApiResponse<object>.Ok(new
             {
                 userId,
@@ -355,27 +263,11 @@ public class EmployeesController : BaseApiController
         }
         catch (DbUpdateException dbEx) when (dbEx.InnerException is Npgsql.PostgresException pgEx && pgEx.SqlState == "23505")
         {
-            var constraint = pgEx.ConstraintName ?? string.Empty;
-            if (constraint.Contains("UserName", StringComparison.OrdinalIgnoreCase))
-            {
-                return Conflict(ApiResponse<object>.Fail("DUPLICATE_USERNAME", "Tên đăng nhập đã tồn tại trong hệ thống."));
-            }
-            if (constraint.Contains("Email", StringComparison.OrdinalIgnoreCase))
-            {
-                return Conflict(ApiResponse<object>.Fail("DUPLICATE_EMAIL", "Địa chỉ email tài khoản đã tồn tại trong hệ thống."));
-            }
-            if (constraint.Contains("Phone", StringComparison.OrdinalIgnoreCase))
-            {
-                return Conflict(ApiResponse<object>.Fail("DUPLICATE_PHONE", "Số điện thoại tài khoản đã tồn tại trong hệ thống."));
-            }
-            return Conflict(ApiResponse<object>.Fail("DUPLICATE_KEY", "Thông tin tài khoản đăng nhập bị trùng lặp trong hệ thống."));
+            return MapUniqueConstraintConflict(pgEx, isIdentityAccount: true);
         }
         catch (BusinessException ex)
         {
-            var status = ex.ErrorCode.StartsWith("DUPLICATE") || ex.ErrorCode == "CONFLICT"
-                ? StatusCodes.Status409Conflict
-                : StatusCodes.Status422UnprocessableEntity;
-            return StatusCode(status, ApiResponse<object>.Fail(ex.ErrorCode, ex.Message));
+            return MapBusinessException(ex);
         }
         catch (ArgumentException ex)
         {
@@ -404,20 +296,7 @@ public class EmployeesController : BaseApiController
         }
         catch (DbUpdateException dbEx) when (dbEx.InnerException is Npgsql.PostgresException pgEx && pgEx.SqlState == "23505")
         {
-            var constraint = pgEx.ConstraintName ?? string.Empty;
-            if (constraint.Contains("UserName", StringComparison.OrdinalIgnoreCase))
-            {
-                return Conflict(ApiResponse<object>.Fail("DUPLICATE_USERNAME", "Tên đăng nhập đã tồn tại trong hệ thống."));
-            }
-            if (constraint.Contains("Email", StringComparison.OrdinalIgnoreCase))
-            {
-                return Conflict(ApiResponse<object>.Fail("DUPLICATE_EMAIL", "Địa chỉ email tài khoản đã tồn tại trong hệ thống."));
-            }
-            if (constraint.Contains("Phone", StringComparison.OrdinalIgnoreCase))
-            {
-                return Conflict(ApiResponse<object>.Fail("DUPLICATE_PHONE", "Số điện thoại tài khoản đã tồn tại trong hệ thống."));
-            }
-            return Conflict(ApiResponse<object>.Fail("DUPLICATE_KEY", "Thông tin tài khoản đăng nhập bị trùng lặp trong hệ thống."));
+            return MapUniqueConstraintConflict(pgEx, isIdentityAccount: true);
         }
         catch (BusinessException ex) when (ex.ErrorCode == "EMPLOYEE_HAS_WORK_HISTORY")
         {
@@ -431,34 +310,96 @@ public class EmployeesController : BaseApiController
         }
     }
 
-    /// <summary>
-    /// Đăng ký hoặc cập nhật vector khuôn mặt FaceID cho nhân viên
-    /// </summary>
-    [Authorize(Roles = SystemRoles.StoreOwner)]
-    [HttpPost("{id:guid}/face-descriptor")]
-    [RequiresStaffManagement]
-    public async Task<IActionResult> RegisterFaceDescriptor(
-        Guid id,
-        [FromBody] RegisterFaceDescriptorRequest request,
-        CancellationToken cancellationToken)
+    // ─── Helper dùng chung trong Controller ───
+
+    /// <summary>Lấy ID người dùng hiện tại từ JWT claims hoặc TenantContext.</summary>
+    private string? GetCurrentUserId()
     {
-        try
+        string? nameIdentifier = User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
+        if (nameIdentifier != null)
         {
-            if (string.IsNullOrWhiteSpace(request.FaceDescriptor))
+            return nameIdentifier;
+        }
+
+        string? subClaim = User.FindFirst("sub")?.Value;
+        if (subClaim != null)
+        {
+            return subClaim;
+        }
+
+        if (_tenantContext != null && _tenantContext.CurrentUserId != Guid.Empty)
+        {
+            return _tenantContext.CurrentUserId.ToString();
+        }
+
+        return null;
+    }
+
+    /// <summary>Chuẩn hóa role mặc định của tài khoản nhân viên (EMPLOYEE / rỗng -> STAFF).</summary>
+    private static string NormalizeIdentityRole(string? role)
+    {
+        if (string.IsNullOrWhiteSpace(role) || string.Equals(role, "EMPLOYEE", StringComparison.OrdinalIgnoreCase))
+        {
+            return SystemRoles.Staff;
+        }
+
+        return role.Trim().ToUpper();
+    }
+
+    /// <summary>Ánh xạ lỗi vi phạm Unique Index PostgreSQL (23505) sang HTTP 409 Conflict kèm mã lỗi tương ứng.</summary>
+    private IActionResult MapUniqueConstraintConflict(Npgsql.PostgresException pgEx, bool isIdentityAccount = false)
+    {
+        string constraint = pgEx.ConstraintName ?? string.Empty;
+
+        if (!isIdentityAccount && constraint.Contains("CitizenId", StringComparison.OrdinalIgnoreCase))
+            return Conflict(ApiResponse<object>.Fail("DUPLICATE_CITIZEN_ID", "Số CCCD đã tồn tại trong hệ thống. Vui lòng kiểm tra lại."));
+
+        if (!isIdentityAccount && constraint.Contains("EmployeeCode", StringComparison.OrdinalIgnoreCase))
+            return Conflict(ApiResponse<object>.Fail("DUPLICATE_CODE", "Mã nhân viên đã tồn tại trong hệ thống."));
+
+        if (constraint.Contains("UserName", StringComparison.OrdinalIgnoreCase))
+            return Conflict(ApiResponse<object>.Fail("DUPLICATE_USERNAME", "Tên đăng nhập đã tồn tại trong hệ thống."));
+
+        if (constraint.Contains("Email", StringComparison.OrdinalIgnoreCase))
+            return Conflict(ApiResponse<object>.Fail("DUPLICATE_EMAIL", "Địa chỉ email tài khoản đã tồn tại trong hệ thống."));
+
+        if (constraint.Contains("Phone", StringComparison.OrdinalIgnoreCase))
+        {
+            string phoneMessage;
+            if (isIdentityAccount)
             {
-                return BadRequest(ApiResponse<bool>.Fail("INVALID_FACE_DESCRIPTOR", "Vector khuôn mặt không được để trống."));
+                phoneMessage = "Số điện thoại tài khoản đã tồn tại trong hệ thống.";
+            }
+            else
+            {
+                phoneMessage = "Số điện thoại đã tồn tại trong hệ thống.";
             }
 
-            var result = await _employeeService.RegisterFaceDescriptorAsync(id, request.FaceDescriptor, request.FaceImageUrls, cancellationToken);
-            return Ok(ApiResponse<bool>.Ok(result, "Cập nhật vector khuôn mặt FaceID thành công."));
+            return Conflict(ApiResponse<object>.Fail("DUPLICATE_PHONE", phoneMessage));
         }
-        catch (NotFoundException ex)
+
+        string fallbackMessage;
+        if (isIdentityAccount)
         {
-            return NotFound(ApiResponse<bool>.Fail("NOT_FOUND", ex.Message));
+            fallbackMessage = "Thông tin tài khoản đăng nhập bị trùng lặp trong hệ thống.";
         }
-        catch (Exception ex)
+        else
         {
-            return BadRequest(ApiResponse<bool>.Fail("BAD_REQUEST", ex.Message));
+            fallbackMessage = "Dữ liệu nhân viên bị trùng lặp trong hệ thống.";
         }
+
+        return Conflict(ApiResponse<object>.Fail("DUPLICATE_KEY", fallbackMessage));
+    }
+
+    /// <summary>Ánh xạ BusinessException sang 409 Conflict (nếu trùng lặp/xung đột) hoặc 422 UnprocessableEntity.</summary>
+    private IActionResult MapBusinessException(BusinessException ex)
+    {
+        int statusCode = StatusCodes.Status422UnprocessableEntity;
+        if (ex.ErrorCode.StartsWith("DUPLICATE") || ex.ErrorCode == "CONFLICT")
+        {
+            statusCode = StatusCodes.Status409Conflict;
+        }
+
+        return StatusCode(statusCode, ApiResponse<object>.Fail(ex.ErrorCode, ex.Message));
     }
 }
