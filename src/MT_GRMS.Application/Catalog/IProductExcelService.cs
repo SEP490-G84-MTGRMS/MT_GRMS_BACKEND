@@ -12,51 +12,61 @@ public sealed record ProductExcelFileDto(
     string FileName
 );
 
-public sealed record ProductExcelImportSummaryDto(
-    int TotalRows,
+// ==================== DTO IMPORT TỒN KHO BAN ĐẦU ====================
+
+public sealed record InitialImportOptions(
+    bool ReplaceDuplicateName = false,
+    bool ReplaceDuplicateBarcode = false,
+    bool UpdateStock = false,
+    bool UpdateCostPrice = false,
+    bool UpdateDescription = false
+);
+
+public sealed record InitialImportRowDto(
+    int RowNumber,
+    string Action, // CREATE | UPDATE | ERROR
+    string ProductCode,
+    string ProductName,
+    string BaseUnit,
+    decimal? CostPrice,
+    decimal SellingPrice,
+    decimal InitialStock,
+    string? ExpiryDateDisplay,
+    decimal InitialStockValue,
+    string Message,
+    string? WarningMessage = null
+);
+
+public sealed record InitialImportResultDto(
+    string FileName,
+    bool IsPreview,
     int CreateCount,
     int UpdateCount,
-    int UnchangedCount,
-    int ErrorCount
+    int ErrorCount,
+    decimal TotalInitialStockQty,
+    decimal TotalInitialStockValue,
+    IReadOnlyList<InitialImportRowDto> Rows
 )
 {
-    public int ValidCount => CreateCount + UpdateCount + UnchangedCount;
     public int ApplicableCount => CreateCount + UpdateCount;
 }
 
-public sealed record ProductExcelImportRowDto(
-    int RowNumber,
-    string Action, // CREATE | UPDATE | UNCHANGED | ERROR
-    string ProductCode,
-    string ProductName,
-    string CategoryDisplay,
-    string BaseUnit,
-    string UnitsSummary,
-    decimal SellingPrice,
-    string StatusDisplay,
-    string Message
-);
-
-public sealed record ProductExcelImportResultDto(
-    string FileName,
-    bool IsPreview,
-    ProductExcelImportSummaryDto Summary,
-    IReadOnlyList<ProductExcelImportRowDto> Rows
-);
-
 public interface IProductExcelService
 {
+    // --- EXPORT ---
     Task<ProductExcelFileDto> ExportAsync(
         ProductQueryFilter? filter = null,
         CancellationToken cancellationToken = default);
 
-    Task<ProductExcelFileDto> GenerateTemplateAsync(
+    // --- IMPORT TỒN KHO BAN ĐẦU ---
+    Task<ProductExcelFileDto> GenerateInitialImportTemplateAsync(
         CancellationToken cancellationToken = default);
 
-    Task<ProductExcelImportResultDto> ImportAsync(
+    Task<InitialImportResultDto> ImportInitialInventoryAsync(
         Stream fileStream,
         string fileName,
+        Guid branchId,
         bool previewOnly = false,
+        InitialImportOptions? options = null,
         CancellationToken cancellationToken = default);
 }
-
