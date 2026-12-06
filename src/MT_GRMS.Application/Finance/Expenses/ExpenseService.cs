@@ -91,7 +91,6 @@ public class ExpenseService : IExpenseService
         ICashbookService cashbookService,
         ITenantContext tenantContext,
         IUnitOfWork unitOfWork,
-        Tax.ITaxPeriodLockGuard? taxPeriodLockGuard = null,
         ICloudinaryService? cloudinaryService = null,
         NotificationOutbox? notificationOutbox = null,
         IConfiguration? configuration = null)
@@ -100,7 +99,6 @@ public class ExpenseService : IExpenseService
         _cashbookService = cashbookService;
         _tenantContext = tenantContext;
         _unitOfWork = unitOfWork;
-        _ = taxPeriodLockGuard;
         _cloudinaryService = cloudinaryService;
         _notificationOutbox = notificationOutbox;
         _taxPolicy = Tax.TaxPolicy.Load(configuration);

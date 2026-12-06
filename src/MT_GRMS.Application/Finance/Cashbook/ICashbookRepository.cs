@@ -1,7 +1,30 @@
 using MT_GRMS.Application.Common;
 using MT_GRMS.Domain.Entities.Finance;
+using MT_GRMS.Domain.Enums;
 
 namespace MT_GRMS.Application.Cashbook;
+
+/// <summary>Bộ lọc chuẩn hóa đã quy đổi UTC để đẩy trực tiếp xuống truy vấn SQL phân trang CashbookEntries.</summary>
+public sealed record CashbookEntryPageFilter(
+    Guid? AccountId,
+    Guid? BranchId,
+    DateTime? FromUtc,
+    DateTime? ToUtc,
+    CashbookEntryType? EntryType,
+    string? SourceType,
+    string? Keyword,
+    string? Counterparty,
+    string? FundType,
+    string? AccountingMode,
+    string? Status,
+    int Page,
+    int PageSize);
+
+/// <summary>Kết quả 1 trang bút toán truy vấn trực tiếp từ DB kèm tập ID phiếu gốc đã bị đảo sổ trong trang đó.</summary>
+public sealed record CashbookEntryPageData(
+    IReadOnlyList<CashbookEntry> Items,
+    int TotalItems,
+    HashSet<Guid> VoidedIds);
 
 /// <summary>
 /// Repository chuyên biệt cho bảng Sổ quỹ (CashbookEntries) và khóa bi quan tài khoản quỹ khi ghi số dư.
@@ -17,20 +40,23 @@ public interface ICashbookRepository : IRepository<CashbookEntry>
     /// <summary>Lấy ca đóng gần nhất của một két quầy.</summary>
     Task<ShiftZReport?> GetLastClosedShiftByTillIdAsync(Guid tillId, CancellationToken ct = default);
 
-    /// <summary>Lấy các ca Open, Closing hoặc Closed chưa xác nhận bàn giao của chi nhánh để kiểm tra điều kiện chuyển 2 két.</summary>
+    /// <summary>Lấy các ca Open, Closing hoặc Closed chưa xác nhận bàn giao của chi nhánh để kiểm tra đồng bộ ca khi chuyển quỹ.</summary>
     Task<List<ShiftZReport>> GetBranchShiftsForDrawerCheckAsync(Guid branchId, CancellationToken ct = default) =>
         Task.FromResult(new List<ShiftZReport>());
 
-    /// <summary>Xác định ca POS có phải do nhân viên (không phải chủ cửa hàng/admin) mở hay không.</summary>
-    Task<bool> IsEmployeeShiftAsync(ShiftZReport shift, string tenantId, CancellationToken ct = default) =>
-        Task.FromResult(shift.OpenedScheduleId.HasValue || shift.CashierUserId != Guid.Empty);
-
-    /// <summary>Thêm phiếu biến động tiền mặt trong ca (dùng khi chủ bù két quầy TILL_TOP_UP).</summary>
+    /// <summary>Thêm phiếu biến động tiền mặt trong ca khi chủ nạp thêm tiền vào két quầy giữa ca mở.</summary>
     Task AddShiftCashMovementAsync(ShiftCashMovement movement, CancellationToken ct = default) =>
         Task.CompletedTask;
 
     /// <summary>
-    /// Tra cứu tên hiển thị (FullName / UserName) theo danh sách UserId của các phiếu Sổ quỹ.
+    /// Truy vấn phân trang CashbookEntries trực tiếp tại SQL (AsNoTracking + Include Account + CountAsync + Skip/Take).
+    /// Trả null nếu triển khai fake trong unit test không hỗ trợ EF Core IQueryable.
+    /// </summary>
+    Task<CashbookEntryPageData?> QueryEntriesPageAsync(CashbookEntryPageFilter filter, CancellationToken ct = default) =>
+        Task.FromResult<CashbookEntryPageData?>(null);
+
+    /// <summary>
+    /// Tra cứu hàng loạt tên người dùng từ bảng Users theo danh sách CreatedBy (Guid) để hiển thị người lập phiếu.
     /// Giúp Backend trả về CreatedByName thật từ bảng Users trong 1 câu truy vấn duy nhất (tránh N+1 query).
     /// </summary>
     Task<Dictionary<Guid, string>> GetUserNamesByIdsAsync(IEnumerable<Guid> userIds, CancellationToken ct = default) =>

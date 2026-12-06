@@ -94,9 +94,6 @@ public class ExpenseServiceTests
             return Task.FromResult(new CashbookEntryResponse(Guid.NewGuid(), "CB-01", accountId, accountType.ToString(), null, "Payment", amount, 100_000m, sourceType, sourceId, referenceCode, description, DateTime.UtcNow));
         }
 
-        public Task<ShiftResponse> OpenShiftAsync(OpenShiftRequest request, CancellationToken ct = default) => throw new NotImplementedException();
-        public Task<ShiftResponse> CloseShiftZReportAsync(CloseShiftRequest request, CancellationToken ct = default) => throw new NotImplementedException();
-        public Task<bool> ProcessCashDropAsync(CashDropRequest request, CancellationToken ct = default) => throw new NotImplementedException();
         public decimal ReceivedAmount { get; private set; }
         public string? LastReceivedReferenceCode { get; private set; }
         public int ManualReceiptCalls { get; private set; }

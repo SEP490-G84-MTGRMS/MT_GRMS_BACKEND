@@ -1,10 +1,8 @@
 using System.Text.Json;
-using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
-using MT_GRMS.Api.Controllers;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Application.Notifications;
 using MT_GRMS.Application.Reports;
@@ -45,7 +43,7 @@ public class OperationalReminderTests
     }
 
     [Fact]
-    public async Task QueuesWeeklyDropAndUnconfirmedTaxSnapshotOncePerSource()
+    public async Task QueuesWeeklyDropAndUnsubmittedQuarterReminderOncePerPeriod()
     {
         var settings = CreateSettings();
         var databaseName = Guid.NewGuid().ToString();
@@ -60,31 +58,24 @@ public class OperationalReminderTests
             .BuildServiceProvider();
         using var scope = services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        var snapshot = new HouseholdTaxSnapshot { TenantId = TenantId, Year = 2026, PeriodType = TaxPeriodType.Quarter, PeriodNumber = 3 };
-        var confirmed = new HouseholdTaxSnapshot { TenantId = TenantId, Year = 2026, PeriodType = TaxPeriodType.Month, PeriodNumber = 9 };
-        db.Tenants.Add(new Tenant { Id = TenantId });
-        db.HouseholdTaxSnapshots.AddRange(snapshot, confirmed);
+        db.Tenants.Add(new Tenant { Id = TenantId, Status = "ACTIVE" });
+        // Q1, Q2, Q4 đã nộp -> chỉ còn Q3 chưa nộp sát hạn 02/11/2026 (vì 31/10 là T7)
+        db.TaxPeriodFilings.AddRange(
+            new TaxPeriodFiling { TenantId = TenantId, Year = 2026, Quarter = 1, Status = TaxFilingStatus.Submitted },
+            new TaxPeriodFiling { TenantId = TenantId, Year = 2026, Quarter = 2, Status = TaxFilingStatus.Submitted },
+            new TaxPeriodFiling { TenantId = TenantId, Year = 2026, Quarter = 4, Status = TaxFilingStatus.Submitted });
         db.Orders.AddRange(
             new Order { TenantId = TenantId, Status = "Completed", PaymentStatus = "PAID", TotalAmount = 100m, CreatedAt = new DateTime(2026, 10, 7, 8, 0, 0, DateTimeKind.Utc) },
             new Order { TenantId = TenantId, Status = "Completed", PaymentStatus = "PAID", TotalAmount = 80m, CreatedAt = new DateTime(2026, 10, 14, 8, 0, 0, DateTimeKind.Utc) });
         await db.SaveChangesAsync();
-
-        var tenant = scope.ServiceProvider.GetRequiredService<ITenantContext>();
-        tenant.SetContext("other-tenant", Guid.NewGuid(), null);
-        tenant.SetRole("STORE_OWNER");
-        var controller = new TaxFilingConfirmationsController(db, tenant);
-        Assert.IsType<NotFoundResult>(await controller.Confirm(confirmed.Id, CancellationToken.None));
-        tenant.SetContext(TenantId, Guid.NewGuid(), null);
-        Assert.IsType<OkObjectResult>(await controller.Confirm(confirmed.Id, CancellationToken.None));
-        Assert.IsType<OkObjectResult>(await controller.Confirm(confirmed.Id, CancellationToken.None));
-        Assert.Single(await db.TaxFilingConfirmations.ToListAsync());
 
         await RunWorkerAsync();
         await RunWorkerAsync();
         var messages = await db.OutboxMessages.IgnoreQueryFilters().ToListAsync();
         var payloads = messages.Select(message => JsonSerializer.Deserialize<BusinessNotification>(message.PayloadJson)!).ToList();
         Assert.Equal(2, payloads.Count);
-        Assert.Equal(snapshot.Id, Assert.Single(payloads, item => item.Type == BusinessNotificationTypes.TaxFilingReminder).TaxFilingSnapshotId);
+        var reminder = Assert.Single(payloads, item => item.Type == BusinessNotificationTypes.TaxFilingReminder);
+        Assert.Equal(new TaxPeriodReminderSource(2026, 3), reminder.TaxFilingPeriod);
         Assert.Single(payloads, item => item.Type == BusinessNotificationTypes.WeeklyRevenueDrop);
 
         async Task RunWorkerAsync()
@@ -109,52 +100,5 @@ public class OperationalReminderTests
         public FixedClock() : this(new DateTimeOffset(2026, 10, 20, 8, 0, 0, TimeSpan.Zero)) { }
         public FixedClock(DateTimeOffset now) => _now = now;
         public override DateTimeOffset GetUtcNow() => _now;
-    }
-
-    [Fact]
-    public async Task QueuesAnnualDeclarationSettlementReminderAgainstMarch31Deadline()
-    {
-        var settings = CreateSettings();
-        var databaseName = Guid.NewGuid().ToString();
-        await using var services = new ServiceCollection()
-            .AddDbContext<AppDbContext>(options => options.UseInMemoryDatabase(databaseName))
-            .AddScoped<ITenantContext, TenantContext>()
-            .AddScoped<IUnitOfWork, UnitOfWork>()
-            .AddScoped<IRepository<OutboxMessage>, GenericRepository<OutboxMessage>>()
-            .AddScoped<IPnLReportRepository, PnLReportRepository>()
-            .AddScoped<NotificationOutbox>()
-            .AddSingleton<IConfiguration>(settings)
-            .BuildServiceProvider();
-        using var scope = services.CreateScope();
-        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        var annualDeclarationSnapshot = new HouseholdTaxSnapshot
-        {
-            TenantId = TenantId,
-            Year = 2026,
-            PeriodType = TaxPeriodType.Year,
-            PeriodNumber = 1,
-            IsTaxExempt = false,
-            AppliedPitMethod = TaxCalculationMethod.DeclarationBased,
-            Status = TaxSnapshotStatus.Finalized
-        };
-        db.Tenants.Add(new Tenant { Id = TenantId });
-        db.HouseholdTaxSnapshots.Add(annualDeclarationSnapshot);
-        await db.SaveChangesAsync();
-
-        // 2027-03-20 is 11 days before 31/03/2027 (within 14-day TaxReminderDaysBefore window)
-        using var worker = new OperationalReminderWorker(
-            services.GetRequiredService<IServiceScopeFactory>(),
-            settings,
-            NullLogger<OperationalReminderWorker>.Instance,
-            new FixedClock(new DateTimeOffset(2027, 3, 20, 8, 0, 0, TimeSpan.Zero)));
-        await worker.StartAsync(CancellationToken.None);
-        await worker.StopAsync(CancellationToken.None);
-
-        var messages = await db.OutboxMessages.IgnoreQueryFilters().ToListAsync();
-        var reminder = Assert.Single(messages
-            .Select(m => JsonSerializer.Deserialize<BusinessNotification>(m.PayloadJson)!)
-            .Where(n => n.Type == BusinessNotificationTypes.TaxFilingReminder));
-        Assert.Equal(annualDeclarationSnapshot.Id, reminder.TaxFilingSnapshotId);
-        Assert.Contains("31/03/2027", reminder.Message);
     }
 }

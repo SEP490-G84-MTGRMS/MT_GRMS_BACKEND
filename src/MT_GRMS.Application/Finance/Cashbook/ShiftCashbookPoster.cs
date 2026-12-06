@@ -26,7 +26,12 @@ internal static class ShiftCashbookPoster
             .ThenBy(m => m.Id)
             .ToList();
 
-        // Bỏ qua các khoản nạp đã được ghi sổ quỹ sẵn (như Chủ bù két TILL_TOP_UP) để tránh post trùng khi bàn giao
+        // Các khoản nạp tiền vào két quầy giữa ca từ Sổ quỹ đã cộng trực tiếp vào Till (PostedAtUtc != null),
+        // còn các phiếu CASH_DRAW từ Quản lý ca POS mới cộng vế Safe nên vẫn cần ShiftCashbookPoster ghi vế trừ Till bên dưới.
+        var prePostedIn = recordedMovements
+            .Where(m => m.MovementType == CashMovementType.IN && m.PostedAtUtc.HasValue)
+            .Sum(m => m.Amount);
+
         var cashDeposits = recordedMovements
             .Where(m => m.MovementType == CashMovementType.IN && !m.PostedAtUtc.HasValue)
             .ToList();
@@ -62,6 +67,7 @@ internal static class ShiftCashbookPoster
                     expenses,
                     returnRefunds,
                     cashDraws,
+                    prePostedIn,
                     actualCashCounted,
                     cancellationToken);
             }
@@ -93,13 +99,14 @@ internal static class ShiftCashbookPoster
         IReadOnlyList<ShiftCashMovement> expenses,
         IReadOnlyList<ShiftCashMovement> returnRefunds,
         IReadOnlyList<ShiftCashMovement> cashDraws,
+        decimal prePostedIn,
         decimal actualCashCounted,
         CancellationToken cancellationToken)
     {
         var runningBalance = till.CurrentBalance;
 
-        // 1. Đồng bộ tiền đầu ca với số dư hiện có của Két quầy (tránh cộng trùng nếu ca trước đã để lại đúng số tiền)
-        var openingDelta = shift.OpeningFloat - runningBalance;
+        // 1. Đồng bộ tiền đầu ca cộng phần nạp thêm vào két quầy đã ghi sổ trước (prePostedIn) với số dư Két quầy
+        var openingDelta = (shift.OpeningFloat + prePostedIn) - runningBalance;
         if (openingDelta > 0.005m)
         {
             await cashbookService.ReceiveCashAsync(

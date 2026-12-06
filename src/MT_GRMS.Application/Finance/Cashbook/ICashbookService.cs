@@ -10,10 +10,6 @@ namespace MT_GRMS.Application.Cashbook;
 /// </summary>
 public interface ICashbookService
 {
-    Task<ShiftResponse> OpenShiftAsync(OpenShiftRequest request, CancellationToken ct = default);
-    Task<ShiftResponse> CloseShiftZReportAsync(CloseShiftRequest request, CancellationToken ct = default);
-    Task<bool> ProcessCashDropAsync(CashDropRequest request, CancellationToken ct = default);
-
     /// <summary>Ghi một khoản chi tự động từ phân hệ gốc (POS, Chi phí, Lương, Chốt ca...).</summary>
     Task<CashbookEntryResponse> DisburseCashAsync(Guid accountId, FinanceAccountType accountType, decimal amount, string sourceType, Guid? sourceId, string referenceCode, string description, CancellationToken ct = default);
 
@@ -46,9 +42,6 @@ public interface ICashbookService
     Task<List<CashAccountResponse>> GetAccountsAsync(Guid? branchId = null, CancellationToken ct = default) =>
         throw new NotSupportedException();
 
-    Task<CashbookSummaryResponse> GetSummaryAsync(CashbookSummaryQuery? query = null, CancellationToken ct = default) =>
-        throw new NotSupportedException();
-
     Task<CashbookEntryResponse> CreateReceiptAsync(CreateReceiptRequest request, CancellationToken ct = default) =>
         throw new NotSupportedException();
 
@@ -56,14 +49,6 @@ public interface ICashbookService
         throw new NotSupportedException();
 
     Task<TransferFundResponse> TransferFundsAsync(TransferFundRequest request, CancellationToken ct = default) =>
-        throw new NotSupportedException();
-
-    /// <summary>Kiểm tra ngữ cảnh chuyển tiền 2 két của chi nhánh (Setup / Bù két / Bị chặn).</summary>
-    Task<DrawerTransferContextResponse> GetDrawerTransferContextAsync(Guid branchId, CancellationToken ct = default) =>
-        throw new NotSupportedException();
-
-    /// <summary>Thực hiện chuyển tiền nguyên tử giữa 2 két Safe &lt;-&gt; Till cùng chi nhánh.</summary>
-    Task<DrawerTransferResponse> TransferBetweenDrawersAsync(DrawerTransferRequest request, CancellationToken ct = default) =>
         throw new NotSupportedException();
 
     Task<CashbookEntryResponse> VoidTransactionAsync(Guid entryId, VoidEntryRequest request, CancellationToken ct = default) =>

@@ -103,6 +103,7 @@ public static class DependencyInjection
         services.AddScoped<Application.FinanceOverview.IFinanceOverviewRepository, FinanceOverviewRepository>();
         services.AddScoped<Application.Reports.IStoreOwnerDashboardService, StoreOwnerDashboardService>();
         services.AddScoped<Application.Tax.IHouseholdTaxRepository, HouseholdTaxRepository>();
+        services.AddScoped<Application.Tax.IEInvoiceRepository, EInvoiceRepository>();
         services.AddScoped<Application.Tax.ITaxExportService, Services.TaxExportService>();
         services.AddScoped<Application.Tax.ITaxPeriodLockGuard, Services.Tax.TaxPeriodLockGuard>();
         services.AddScoped<ISupplierRepository, SupplierRepository>();

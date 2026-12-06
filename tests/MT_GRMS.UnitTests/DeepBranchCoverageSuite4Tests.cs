@@ -153,19 +153,7 @@ public class DeepBranchCoverageSuite4Tests
         var accountRepo = new FakeRepository<FinanceAccount>();
         var shiftRepo = new FakeRepository<ShiftZReport>();
 
-        var service = new CashbookService(cashbookRepo, accountRepo, shiftRepo, tenantContext, uow);
-
-        // 1. CloseShiftZReportAsync: shift already closed -> SHIFT_ALREADY_CLOSED
-        var closedShift = new ShiftZReport { Id = Guid.NewGuid(), Status = ShiftState.Closed };
-        shiftRepo.Items.Add(closedShift);
-        var closeEx = await Assert.ThrowsAsync<BusinessException>(() =>
-            service.CloseShiftZReportAsync(new CloseShiftRequest(closedShift.Id, 100000m, 0m, "Chốt ca")));
-        Assert.Equal("SHIFT_ALREADY_CLOSED", closeEx.ErrorCode);
-
-        // 2. ProcessCashDropAsync: Amount <= 0 -> INVALID_AMOUNT
-        var dropEx = await Assert.ThrowsAsync<BusinessException>(() =>
-            service.ProcessCashDropAsync(new CashDropRequest(Guid.NewGuid(), 0m, Guid.NewGuid(), "Drop")));
-        Assert.Equal("INVALID_AMOUNT", dropEx.ErrorCode);
+        var service = new CashbookService(cashbookRepo, accountRepo, tenantContext, uow);
 
         var transferEx = await Assert.ThrowsAsync<BusinessException>(() =>
             service.TransferFundsAsync(new TransferFundRequest(Guid.NewGuid(), Guid.NewGuid(), -5000m, "Nop")));

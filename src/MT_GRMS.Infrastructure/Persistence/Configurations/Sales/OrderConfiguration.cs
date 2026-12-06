@@ -27,6 +27,7 @@ public class OrderConfiguration : IEntityTypeConfiguration<Order>
         builder.Property(x => x.Status).HasMaxLength(30).HasDefaultValue("Completed").IsConcurrencyToken();
         builder.Property(x => x.ExpectedPickupDate);
         builder.Property(x => x.Note).HasMaxLength(1000);
+        builder.Property(x => x.TaxExcludeReason).HasMaxLength(300);
         builder.Property(x => x.AppliedPromotionId);
         builder.Property(x => x.AppliedPromotionSummary).HasMaxLength(300);
         builder.Property(x => x.PromotionDiscountAmount).HasColumnType("decimal(18,2)").HasDefaultValue(0.00m);

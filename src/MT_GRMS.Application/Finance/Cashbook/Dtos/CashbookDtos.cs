@@ -2,43 +2,6 @@ using MT_GRMS.Domain.Enums;
 
 namespace MT_GRMS.Application.Cashbook.Dtos;
 
-public record OpenShiftRequest(
-    Guid TillId,
-    decimal CountedFloat,
-    string? Notes
-);
-
-public record CloseShiftRequest(
-    Guid ShiftId,
-    decimal ActualCashCounted,
-    decimal RetainedFloatAmount,
-    string? Notes
-);
-
-public record CashDropRequest(
-    Guid ShiftId,
-    decimal Amount,
-    Guid ManagerUserId,
-    string? Notes
-);
-
-public record ShiftResponse(
-    Guid Id,
-    Guid TillId,
-    Guid CashierUserId,
-    decimal OpeningFloat,
-    decimal TotalCashIn,
-    decimal TotalCashOut,
-    decimal ExpectedCash,
-    decimal? ActualCashCounted,
-    decimal? Discrepancy,
-    decimal RetainedFloatAmount,
-    decimal DroppedToSafeAmount,
-    string Status,
-    DateTime OpenedAtUtc,
-    DateTime? ClosedAtUtc
-);
-
 /// <summary>
 /// DTO trả về cho một dòng Sổ quỹ (CashbookEntries).
 /// Backend chủ động ghép sẵn AccountType, AccountName (từ FinanceAccounts) và CreatedByName (từ Users)
@@ -88,19 +51,6 @@ public record CashAccountResponse(
 );
 
 /// <summary>
-/// 4 chỉ số tổng hợp đầu trang Sổ quỹ: Quỹ đầu kỳ, Tổng thu, Tổng chi, Tồn quỹ cuối kỳ.
-/// </summary>
-public record CashbookSummaryResponse(
-    decimal TotalOpeningBalance,
-    decimal TotalReceipts,
-    decimal TotalPayments,
-    decimal TotalClosingBalance,
-    decimal TotalCashInDrawers,
-    decimal TotalBankDeposits,
-    decimal TotalSafeDepositBalance
-);
-
-/// <summary>
 /// Bộ tham số truy vấn danh sách bút toán Sổ quỹ (dùng chung cho Controller [FromQuery] và Service).
 /// </summary>
 public sealed record CashbookEntryQuery(
@@ -117,16 +67,6 @@ public sealed record CashbookEntryQuery(
     string? Counterparty = null,
     string? FundType = null,
     string? AccountingMode = null
-);
-
-/// <summary>
-/// Bộ tham số truy vấn tổng hợp 4 chỉ số KPI Sổ quỹ (dùng chung cho Controller [FromQuery] và Service).
-/// </summary>
-public sealed record CashbookSummaryQuery(
-    Guid? BranchId = null,
-    string? FundType = null,
-    DateTime? FromDate = null,
-    DateTime? ToDate = null
 );
 
 /// <summary>
@@ -198,45 +138,4 @@ public record VoidEntryRequest(
 public record TransferFundResponse(
     CashbookEntryResponse Payment,
     CashbookEntryResponse Receipt
-);
-
-/// <summary>
-/// Request chuyển tiền giữa 2 két cùng chi nhánh (SETUP trước ca hoặc TILL_TOP_UP bù két trong ca nhân viên).
-/// </summary>
-public record DrawerTransferRequest(
-    Guid BranchId,
-    Guid FromAccountId,
-    Guid ToAccountId,
-    decimal Amount,
-    string Purpose,
-    Guid? ShiftId = null,
-    string? Note = null
-);
-
-/// <summary>
-/// Kết quả chuyển tiền 2 két: trả về OperationId chung cùng cặp bút toán Payment &amp; Receipt.
-/// </summary>
-public record DrawerTransferResponse(
-    Guid OperationId,
-    string Purpose,
-    Guid BranchId,
-    Guid? ShiftId,
-    CashbookEntryResponse Payment,
-    CashbookEntryResponse Receipt
-);
-
-/// <summary>
-/// Trạng thái do Backend quyết định cho modal Chuyển giữa hai két (SETUP / TILL_TOP_UP / BLOCKED).
-/// </summary>
-public record DrawerTransferContextResponse(
-    Guid BranchId,
-    string Mode,
-    string StatusMessage,
-    bool CanTransfer,
-    bool AllowReverseDirection,
-    CashAccountResponse? SafeAccount,
-    CashAccountResponse? TillAccount,
-    Guid? ActiveShiftId,
-    string? ActiveShiftCode,
-    bool IsEmployeeShift
 );

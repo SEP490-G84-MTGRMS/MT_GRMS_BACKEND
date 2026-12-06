@@ -61,6 +61,9 @@ public class Order : ITenantEntity
     [MaxLength(1000)]
     public string? Note { get; set; }
 
+    [MaxLength(300)]
+    public string? TaxExcludeReason { get; set; }
+
     public Guid? AppliedPromotionId { get; set; }
 
     [MaxLength(500)]

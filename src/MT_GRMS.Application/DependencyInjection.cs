@@ -42,10 +42,7 @@ public static class DependencyInjection
         services.AddScoped<Reports.IPnLReportService, Reports.PnLReportService>();
         services.AddScoped<FinanceOverview.IFinanceOverviewService, FinanceOverview.FinanceOverviewService>();
         services.AddScoped<Tax.IHouseholdTaxService, Tax.HouseholdTaxService>();
-        services.AddScoped<Tax.Strategies.ITaxCalculationStrategy, Tax.Strategies.RevenuePercentageTaxStrategy>();
-        services.AddScoped<Tax.Strategies.ITaxCalculationStrategy, Tax.Strategies.DeclarationBasedTaxStrategy>();
-        services.AddScoped<Tax.Strategies.ITaxCalculationStrategyFactory, Tax.Strategies.TaxCalculationStrategyFactory>();
-        services.AddSingleton<Tax.Security.ITaxSnapshotSignatureService, Tax.Security.TaxSnapshotSignatureService>();
+        services.AddScoped<Tax.IEInvoiceService, Tax.EInvoiceService>();
         services.AddScoped<Suppliers.ISupplierService, Suppliers.SupplierService>();
         services.AddScoped<Branches.IBranchService, Branches.BranchService>();
         services.AddScoped<Branches.IBranchProductService, Branches.BranchProductService>();

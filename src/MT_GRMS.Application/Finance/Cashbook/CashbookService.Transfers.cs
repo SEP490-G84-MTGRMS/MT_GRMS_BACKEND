@@ -8,13 +8,18 @@ using MT_GRMS.Domain.Exceptions;
 namespace MT_GRMS.Application.Cashbook;
 
 /// <summary>
-/// Phần 3 của CashbookService: Điều chuyển tiền nội bộ (Safe &lt;-&gt; Bank / Bank &lt;-&gt; Bank) và Chuyển giữa 2 két cùng chi nhánh (Safe &lt;-&gt; Till).
+/// Phần 3 của CashbookService: Điều chuyển tiền nội bộ hợp nhất giữa các tài khoản quỹ cùng chi nhánh
+/// (Két sắt, Két quầy, Tài khoản ngân hàng) qua một API duy nhất.
 /// </summary>
 public partial class CashbookService
 {
     /// <summary>
-    /// Chuyển tiền nội bộ giữa các tài khoản Chủ quản lý (Safe &lt;-&gt; Bank hoặc Bank &lt;-&gt; Bank).
-    /// Chặn tài khoản Két quầy (Till) để buộc đi qua luồng TransferBetweenDrawersAsync có kiểm tra trạng thái ca.
+    /// Chuyển tiền nội bộ giữa hai tài khoản quỹ thuộc cùng chi nhánh (hoặc với tài khoản ngân hàng dùng chung).
+    /// Quy tắc tự động khi giao dịch có liên quan đến Két quầy:
+    /// - Không có ca mở: cho phép chuyển tự do 2 chiều (Két sắt &lt;-&gt; Két quầy, Ngân hàng &lt;-&gt; Két quầy).
+    /// - Đang chốt ca hoặc còn ca cũ chưa xác nhận bàn giao: chặn để tránh lệch số đối soát.
+    /// - Đang có ca mở (bất kể của chủ hay nhân viên): chỉ cho phép chiều nạp thêm vào Két quầy và tự động
+    ///   gắn ShiftId, cộng ExpectedCash &amp; ghi ShiftCashMovement; chiều rút từ Két quầy thực hiện ở Quản lý ca POS.
     /// </summary>
     public async Task<TransferFundResponse> TransferFundsAsync(TransferFundRequest request, CancellationToken ct = default)
     {
@@ -22,23 +27,22 @@ public partial class CashbookService
         if (request.Amount <= 0m)
             throw new BusinessException("INVALID_AMOUNT", "Số tiền chuyển quỹ phải lớn hơn 0.");
         if (request.FromAccountId == request.ToAccountId)
-            throw new BusinessException("INVALID_ACCOUNTS", "Tài khoản nguồn và tài khoản đích không được trùng nhau.");
+            throw new BusinessException("INVALID_ACCOUNTS", "Quỹ nguồn và quỹ đích không được trùng nhau.");
 
         return await _unitOfWork.ExecuteInTransactionAsync(async token =>
         {
             var (source, destination) = await LockAccountPairAsync(request.FromAccountId, request.ToAccountId, token);
-            if (source.AccountType == FinanceAccountType.Till || destination.AccountType == FinanceAccountType.Till)
-            {
-                throw new BusinessException(
-                    "DRAWER_TRANSFER_REQUIRED",
-                    "Chuyển tiền liên quan đến két quầy phải thực hiện qua chức năng Chuyển giữa hai két (Setup / Bù két).");
-            }
+            ValidateTransferAccounts(source, destination);
 
-            // Hai vế Chi/Thu mang chung OperationId để GetSummaryAsync tự đối trừ khi xem tổng hợp toàn phạm vi
+            // Nếu một trong hai quỹ là Két quầy, kiểm tra trạng thái ca và lấy ca đang mở (nếu có) để đồng bộ
+            var activeShift = await ResolveActiveTillShiftAsync(source, destination, token);
+
+            // Hai vế Chi/Thu mang chung OperationId để báo cáo tổng hợp tự đối trừ chuyển nội bộ
             var operationId = Uuid7.NewGuid();
             var refCode = $"CQ-{operationId:N}"[..15].ToUpperInvariant();
-            var note = string.IsNullOrWhiteSpace(request.Note) ? "Chuyển tiền nội bộ" : request.Note.Trim();
-            var classification = new EntryClassification(CashbookSourceTypes.InternalTransfer, "Chuyển/Rút nội bộ", false);
+            var note = string.IsNullOrWhiteSpace(request.Note) ? "Chuyển quỹ nội bộ" : request.Note.Trim();
+            var categoryName = activeShift != null ? "Bù tiền vào két quầy trong ca" : "Chuyển quỹ nội bộ";
+            var classification = new EntryClassification(CashbookSourceTypes.InternalTransfer, categoryName, false);
 
             var payment = await RecordCashMovementAsync(source, new CashMovementInput(
                 EntryType: CashbookEntryType.Payment,
@@ -48,8 +52,11 @@ public partial class CashbookService
                 Description: $"Chuyển sang {destination.AccountName} · {note}",
                 Classification: classification,
                 OperationId: operationId,
+                ShiftId: activeShift?.Id,
                 CounterpartyType: CounterpartyType.INTERNAL,
-                CounterpartyName: destination.AccountName), token);
+                CounterpartyName: destination.AccountName,
+                CustomEntryCode: $"PC-{refCode}",
+                InsufficientFundsErrorCode: "INSUFFICIENT_FUNDS"), token);
 
             var receipt = await RecordCashMovementAsync(destination, new CashMovementInput(
                 EntryType: CashbookEntryType.Receipt,
@@ -60,178 +67,6 @@ public partial class CashbookService
                 SourceId: payment.Id,
                 Classification: classification,
                 OperationId: operationId,
-                CounterpartyType: CounterpartyType.INTERNAL,
-                CounterpartyName: source.AccountName), token);
-
-            await _unitOfWork.SaveChangesAsync(token);
-            var creatorName = await ResolveCreatorDisplayNameAsync(payment, token);
-            return new TransferFundResponse(
-                CashbookMapper.ToEntryResponse(payment, source, creatorName),
-                CashbookMapper.ToEntryResponse(receipt, destination, creatorName));
-        }, ct);
-    }
-
-    /// <summary>
-    /// Kiểm tra ngữ cảnh thực tế từ DB (FinanceAccounts &amp; ShiftZReports) để quyết định chi nhánh đang ở chế độ SETUP, TILL_TOP_UP hay BLOCKED.
-    /// </summary>
-    public async Task<DrawerTransferContextResponse> GetDrawerTransferContextAsync(Guid branchId, CancellationToken ct = default)
-    {
-        RequireOwner();
-        if (branchId == Guid.Empty)
-            throw new BusinessException("BRANCH_REQUIRED", "Vui lòng chọn một chi nhánh cụ thể để chuyển giữa hai két.");
-
-        var accounts = await GetAccountsAsync(branchId, ct);
-        var safes = accounts.Where(a => a.AccountType == "CASH" && a.IsSafeDeposit && a.BranchId == branchId).ToList();
-        var tills = accounts.Where(a => a.AccountType == "CASH" && !a.IsSafeDeposit && a.BranchId == branchId).ToList();
-        var safe = safes.Count == 1 ? safes[0] : null;
-        var till = tills.Count == 1 ? tills[0] : null;
-
-        if (safe == null || till == null)
-        {
-            return new DrawerTransferContextResponse(
-                branchId, "BLOCKED", "Chi nhánh cần đúng một két sắt và một két quầy đang hoạt động.",
-                CanTransfer: false, AllowReverseDirection: false, safe, till, null, null, false);
-        }
-
-        var branchShifts = await _cashbookRepo.GetBranchShiftsForDrawerCheckAsync(branchId, ct);
-        var closingShift = branchShifts.FirstOrDefault(s => s.Status == ShiftState.Closing);
-        if (closingShift != null)
-        {
-            return new DrawerTransferContextResponse(
-                branchId, "BLOCKED", "Ca đang chốt. Hãy hoàn tất bàn giao trước khi chuyển két.",
-                false, false, safe, till, closingShift.Id, closingShift.ShiftCode, false);
-        }
-
-        var unconfirmedShift = branchShifts.FirstOrDefault(s =>
-            s.Status is ShiftState.Closed or ShiftState.ForceClosed && s.HandoverStatus != HandoverStatus.CONFIRMED);
-        if (unconfirmedShift != null)
-        {
-            return new DrawerTransferContextResponse(
-                branchId, "BLOCKED", "Chi nhánh còn ca chưa xác nhận bàn giao. Hãy đối soát ca trước khi thiết lập két.",
-                false, false, safe, till, null, null, false);
-        }
-
-        var openShifts = branchShifts.Where(s => s.Status == ShiftState.Open).ToList();
-        if (openShifts.Count > 1)
-        {
-            return new DrawerTransferContextResponse(
-                branchId, "BLOCKED", "Chi nhánh có nhiều hơn một ca đang mở, không thể xác định ca nhận tiền.",
-                false, false, safe, till, null, null, false);
-        }
-
-        if (openShifts.Count == 1)
-        {
-            var openShift = openShifts[0];
-            var isEmployeeShift = await _cashbookRepo.IsEmployeeShiftAsync(openShift, _tenantContext.CurrentTenantId, ct);
-            if (!isEmployeeShift || openShift.TillId != till.Id)
-            {
-                return new DrawerTransferContextResponse(
-                    branchId, "BLOCKED", "Bù két quầy yêu cầu ca nhân viên đang mở đúng két tại chi nhánh.",
-                    false, false, safe, till, openShift.Id, openShift.ShiftCode, isEmployeeShift);
-            }
-
-            return new DrawerTransferContextResponse(
-                branchId, "TILL_TOP_UP", $"Bù két quầy trong ca {openShift.ShiftCode}",
-                CanTransfer: true, AllowReverseDirection: false,
-                safe, till, openShift.Id, openShift.ShiftCode, true);
-        }
-
-        return new DrawerTransferContextResponse(
-            branchId, "SETUP", "Thiết lập két trước khi mở ca",
-            CanTransfer: true, AllowReverseDirection: true,
-            safe, till, null, null, false);
-    }
-
-    /// <summary>
-    /// Chuyển tiền nguyên tử giữa 2 két Safe &lt;-&gt; Till cùng chi nhánh trong một luồng tuyến tính:
-    /// - SETUP: 2 chiều khi không còn ca mở/chờ bàn giao.
-    /// - TILL_TOP_UP: 1 chiều Safe -&gt; Till khi có đúng 1 ca nhân viên đang mở; đồng thời cập nhật ExpectedCash &amp; ShiftCashMovement.
-    /// </summary>
-    public async Task<DrawerTransferResponse> TransferBetweenDrawersAsync(DrawerTransferRequest request, CancellationToken ct = default)
-    {
-        RequireOwner();
-        var purpose = (request.Purpose ?? string.Empty).Trim().ToUpperInvariant();
-        if (purpose is not ("SETUP" or "TILL_TOP_UP"))
-            throw new BusinessException("INVALID_PURPOSE", "Mục đích chuyển hai két chỉ nhận SETUP hoặc TILL_TOP_UP.");
-        if (request.BranchId == Guid.Empty)
-            throw new BusinessException("BRANCH_REQUIRED", "Chi nhánh chuyển két là bắt buộc.");
-        if (request.Amount <= 0m)
-            throw new BusinessException("INVALID_AMOUNT", "Số tiền chuyển két phải lớn hơn 0.");
-        if (request.FromAccountId == request.ToAccountId)
-            throw new BusinessException("INVALID_ACCOUNTS", "Két xuất và két nhận không được trùng nhau.");
-
-        return await _unitOfWork.ExecuteInTransactionAsync(async token =>
-        {
-            var (source, destination) = await LockAccountPairAsync(request.FromAccountId, request.ToAccountId, token);
-
-            // Kiểm tra quyền sở hữu cùng cửa hàng, cùng chi nhánh, đang hoạt động và đúng cặp Safe <-> Till
-            var tenantId = _tenantContext.CurrentTenantId;
-            if (!string.Equals(source.TenantId, tenantId, StringComparison.Ordinal) ||
-                !string.Equals(destination.TenantId, tenantId, StringComparison.Ordinal))
-                throw new BusinessException("INVALID_DRAWERS", "Hai két không thuộc cùng cửa hàng.");
-            if (!source.IsActive || source.IsDeleted || !destination.IsActive || destination.IsDeleted)
-                throw new BusinessException("ACCOUNT_INACTIVE", "Một trong hai két đã ngừng hoạt động.");
-            if (source.BranchId != request.BranchId || destination.BranchId != request.BranchId)
-                throw new BusinessException("INVALID_DRAWERS", "Hai két phải thuộc cùng chi nhánh đã chọn.");
-            var validPair =
-                (source.AccountType == FinanceAccountType.Safe && destination.AccountType == FinanceAccountType.Till) ||
-                (source.AccountType == FinanceAccountType.Till && destination.AccountType == FinanceAccountType.Safe);
-            if (!validPair)
-                throw new BusinessException("INVALID_DRAWERS", "Chỉ được chuyển giữa một Két sắt (Safe) và một Két quầy (Till).");
-
-            // Xác thực trạng thái ca trực tiếp trên DB (chống race condition từ UI)
-            var branchShifts = await _cashbookRepo.GetBranchShiftsForDrawerCheckAsync(request.BranchId, token);
-            ShiftZReport? activeShift = null;
-            if (purpose == "SETUP")
-            {
-                if (request.ShiftId.HasValue || branchShifts.Count > 0)
-                    throw new BusinessException("UNSETTLED_SHIFT", "Chỉ thiết lập két khi không có ca đang mở, không gắn ShiftId và toàn bộ ca cũ đã bàn giao.");
-            }
-            else
-            {
-                if (source.AccountType != FinanceAccountType.Safe || destination.AccountType != FinanceAccountType.Till)
-                    throw new BusinessException("INVALID_DIRECTION", "Bù két trong ca chỉ được chuyển một chiều từ Két sắt (Safe) sang Két quầy (Till).");
-
-                var openShifts = branchShifts.Where(s => s.Status == ShiftState.Open).ToList();
-                if (branchShifts.Any(s => s.Status == ShiftState.Closing) || openShifts.Count != 1)
-                    throw new BusinessException("OPEN_STAFF_SHIFT_REQUIRED", "Bù két cần đúng một ca nhân viên đang mở tại chi nhánh.");
-
-                activeShift = openShifts[0];
-                if (!request.ShiftId.HasValue || activeShift.Id != request.ShiftId.Value || activeShift.TillId != destination.Id)
-                    throw new BusinessException("OPEN_STAFF_SHIFT_REQUIRED", "Ca làm việc không khớp với két quầy đang hoạt động.");
-                if (!await _cashbookRepo.IsEmployeeShiftAsync(activeShift, tenantId, token))
-                    throw new BusinessException("OPEN_STAFF_SHIFT_REQUIRED", "Bù két quầy chỉ áp dụng cho ca có nhân viên trực.");
-            }
-
-            // Ghi cặp bút toán kép cùng OperationId (kiểm tra số dư két xuất thực hiện 1 lần duy nhất trong RecordCashMovementAsync)
-            var operationId = Uuid7.NewGuid();
-            var refCode = $"CQ-{operationId:N}"[..15].ToUpperInvariant();
-            var categoryName = purpose == "SETUP" ? "Phân bổ tiền khi thiết lập két" : "Bù tiền vào két quầy trong ca";
-            var classification = new EntryClassification(purpose, categoryName, false);
-            var noteSuffix = string.IsNullOrWhiteSpace(request.Note) ? string.Empty : $" · {request.Note.Trim()}";
-
-            var payment = await RecordCashMovementAsync(source, new CashMovementInput(
-                EntryType: CashbookEntryType.Payment,
-                Amount: request.Amount,
-                SourceType: CashbookSourceTypes.InternalTransfer,
-                ReferenceCode: refCode,
-                Description: $"Chuyển sang {destination.AccountName}{noteSuffix}",
-                Classification: classification,
-                OperationId: operationId,
-                ShiftId: activeShift?.Id,
-                CounterpartyType: CounterpartyType.INTERNAL,
-                CounterpartyName: destination.AccountName,
-                CustomEntryCode: $"PC-{refCode}"), token);
-
-            var receipt = await RecordCashMovementAsync(destination, new CashMovementInput(
-                EntryType: CashbookEntryType.Receipt,
-                Amount: request.Amount,
-                SourceType: CashbookSourceTypes.InternalTransfer,
-                ReferenceCode: refCode,
-                Description: $"Nhận từ {source.AccountName}{noteSuffix}",
-                SourceId: payment.Id,
-                Classification: classification,
-                OperationId: operationId,
                 ShiftId: activeShift?.Id,
                 CounterpartyType: CounterpartyType.INTERNAL,
                 CounterpartyName: source.AccountName,
@@ -239,35 +74,142 @@ public partial class CashbookService
 
             var creatorName = await ResolveCreatorDisplayNameAsync(payment, token);
 
-            // Nếu là TILL_TOP_UP (bù tiền lẻ vào ca đang mở), cộng luôn ExpectedCash của ca và lưu ShiftCashMovement
             if (activeShift != null)
             {
-                activeShift.TotalCashIn += request.Amount;
-                activeShift.ExpectedCash += request.Amount;
-                var reason = $"Bù tiền lẻ vào két quầy từ két sắt{noteSuffix}";
-                await _cashbookRepo.AddShiftCashMovementAsync(new ShiftCashMovement
-                {
-                    Id = Uuid7.NewGuid(),
-                    TenantId = activeShift.TenantId,
-                    ShiftId = activeShift.Id,
-                    MovementType = CashMovementType.IN,
-                    Category = CashMovementCategory.CASH_DEPOSIT,
-                    Amount = request.Amount,
-                    Reason = reason.Length > 500 ? reason[..500] : reason,
-                    CreatedByName = creatorName ?? string.Empty,
-                    OccurredAtUtc = DateTime.UtcNow,
-                    Status = CashMovementStatus.Recorded,
-                    IsConfirmedByOwner = true,
-                    ConfirmedByOwnerAtUtc = DateTime.UtcNow,
-                    PostedAtUtc = DateTime.UtcNow
-                }, token);
+                await SyncOpenShiftDepositAsync(activeShift, source, request.Amount, note, creatorName, token);
             }
 
             await _unitOfWork.SaveChangesAsync(token);
-            return new DrawerTransferResponse(
-                operationId, purpose, request.BranchId, activeShift?.Id,
+            return new TransferFundResponse(
                 CashbookMapper.ToEntryResponse(payment, source, creatorName),
                 CashbookMapper.ToEntryResponse(receipt, destination, creatorName));
+        }, ct);
+    }
+
+    /// <summary>
+    /// Kiểm tra hai tài khoản chuyển quỹ thuộc cùng cửa hàng, cùng chi nhánh (trừ ngân hàng dùng chung),
+    /// đang hoạt động và không phải cặp hai két quầy trực tiếp.
+    /// </summary>
+    private void ValidateTransferAccounts(FinanceAccount source, FinanceAccount destination)
+    {
+        var tenantId = _tenantContext.CurrentTenantId;
+        if ((!string.IsNullOrWhiteSpace(source.TenantId) && !string.Equals(source.TenantId, tenantId, StringComparison.Ordinal)) ||
+            (!string.IsNullOrWhiteSpace(destination.TenantId) && !string.Equals(destination.TenantId, tenantId, StringComparison.Ordinal)))
+        {
+            throw new BusinessException("INVALID_ACCOUNTS", "Hai tài khoản quỹ không thuộc cùng cửa hàng.");
+        }
+
+        if (!source.IsActive || source.IsDeleted || !destination.IsActive || destination.IsDeleted)
+        {
+            throw new BusinessException("ACCOUNT_INACTIVE", "Một trong hai tài khoản quỹ đã ngừng hoạt động.");
+        }
+
+        if (source.AccountType == FinanceAccountType.Till && destination.AccountType == FinanceAccountType.Till)
+        {
+            throw new BusinessException(
+                "INVALID_TRANSFER_PAIR",
+                "Không thể chuyển trực tiếp giữa hai két quầy. Hãy chuyển qua két sắt hoặc tài khoản ngân hàng.");
+        }
+
+        // Q3-B: Chỉ cho phép chuyển tiền giữa các quỹ trong cùng 1 chi nhánh (ngoại trừ tài khoản ngân hàng dùng chung BranchId == null)
+        if (source.BranchId.HasValue && destination.BranchId.HasValue && source.BranchId.Value != destination.BranchId.Value)
+        {
+            throw new BusinessException(
+                "CROSS_BRANCH_TRANSFER_BLOCKED",
+                "Chỉ được chuyển tiền giữa các quỹ thuộc cùng một chi nhánh.");
+        }
+    }
+
+    /// <summary>
+    /// Kiểm tra trạng thái ca của Két quầy tham gia chuyển quỹ (nếu có):
+    /// - Chặn nếu đang chốt ca (Closing) hoặc còn ca trước chưa xác nhận bàn giao.
+    /// - Q2-B: Nếu đang có ca mở, chỉ cho phép nạp thêm vào két quầy (trả về ca để tự động đồng bộ);
+    ///   chặn chiều rút từ két quầy (rút tiền giữa ca thực hiện tại Rút két nộp chủ bên Quản lý ca POS).
+    /// </summary>
+    private async Task<ShiftZReport?> ResolveActiveTillShiftAsync(
+        FinanceAccount source,
+        FinanceAccount destination,
+        CancellationToken ct)
+    {
+        var till = source.AccountType == FinanceAccountType.Till
+            ? source
+            : destination.AccountType == FinanceAccountType.Till
+                ? destination
+                : null;
+
+        if (till == null || !till.BranchId.HasValue)
+        {
+            return null;
+        }
+
+        var branchShifts = await _cashbookRepo.GetBranchShiftsForDrawerCheckAsync(till.BranchId.Value, ct);
+        var tillShifts = branchShifts.Where(s => s.TillId == till.Id).ToList();
+
+        if (tillShifts.Any(s => s.Status == ShiftState.Closing))
+        {
+            throw new BusinessException(
+                "SHIFT_CLOSING_BLOCKED",
+                "Két quầy đang trong quá trình chốt ca. Vui lòng hoàn tất chốt ca trước khi chuyển tiền.");
+        }
+
+        if (tillShifts.Any(s => s.Status is ShiftState.Closed or ShiftState.ForceClosed && s.HandoverStatus != HandoverStatus.CONFIRMED))
+        {
+            throw new BusinessException(
+                "UNCONFIRMED_SHIFT_BLOCKED",
+                "Két quầy còn ca trước chưa xác nhận bàn giao. Vui lòng xác nhận bàn giao ca trước khi chuyển tiền.");
+        }
+
+        var openShifts = tillShifts.Where(s => s.Status == ShiftState.Open).ToList();
+        if (openShifts.Count > 1)
+        {
+            throw new BusinessException(
+                "MULTIPLE_OPEN_SHIFTS",
+                "Két quầy đang có nhiều ca mở cùng lúc, không thể tự động đồng bộ số liệu ca.");
+        }
+
+        var activeShift = openShifts.FirstOrDefault();
+        if (activeShift != null && source.Id == till.Id)
+        {
+            throw new BusinessException(
+                "TILL_WITHDRAW_IN_SHIFT_BLOCKED",
+                "Két quầy đang có ca bán hàng mở. Để rút bớt tiền khỏi két quầy giữa ca, vui lòng thực hiện Rút két nộp chủ tại mục Quản lý ca.");
+        }
+
+        return activeShift;
+    }
+
+    /// <summary>
+    /// Đồng bộ khoản nạp thêm tiền vào két quầy (TotalCashIn, ExpectedCash và ShiftCashMovement đã đánh dấu PostedAtUtc)
+    /// cho ca đang mở để cuối ca đối soát không bị lệch số liệu.
+    /// </summary>
+    private async Task SyncOpenShiftDepositAsync(
+        ShiftZReport activeShift,
+        FinanceAccount source,
+        decimal amount,
+        string note,
+        string? creatorName,
+        CancellationToken ct)
+    {
+        var now = DateTime.UtcNow;
+        activeShift.TotalCashIn += amount;
+        activeShift.ExpectedCash += amount;
+
+        var rawReason = $"Bù tiền vào két quầy từ {source.AccountName} · {note}";
+        await _cashbookRepo.AddShiftCashMovementAsync(new ShiftCashMovement
+        {
+            Id = Uuid7.NewGuid(),
+            TenantId = activeShift.TenantId,
+            ShiftId = activeShift.Id,
+            MovementType = CashMovementType.IN,
+            Category = CashMovementCategory.CASH_DEPOSIT,
+            Amount = amount,
+            Reason = rawReason.Length > 500 ? rawReason[..500] : rawReason,
+            CreatedByName = creatorName ?? string.Empty,
+            OccurredAtUtc = now,
+            Status = CashMovementStatus.Recorded,
+            IsConfirmedByOwner = true,
+            ConfirmedByOwnerAtUtc = now,
+            PostedAtUtc = now
         }, ct);
     }
 
@@ -281,9 +223,9 @@ public partial class CashbookService
     {
         var sourceFirst = fromId.CompareTo(toId) < 0;
         var first = await _cashbookRepo.GetAccountWithLockAsync(sourceFirst ? fromId : toId, ct)
-            ?? throw new NotFoundException($"Không tìm thấy tài khoản quỹ: {(sourceFirst ? fromId : toId)}");
+            ?? throw new NotFoundException("Không tìm thấy tài khoản quỹ nguồn hoặc đích.");
         var second = await _cashbookRepo.GetAccountWithLockAsync(sourceFirst ? toId : fromId, ct)
-            ?? throw new NotFoundException($"Không tìm thấy tài khoản quỹ: {(sourceFirst ? toId : fromId)}");
+            ?? throw new NotFoundException("Không tìm thấy tài khoản quỹ nguồn hoặc đích.");
         return sourceFirst ? (first, second) : (second, first);
     }
 }

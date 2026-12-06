@@ -946,9 +946,6 @@ namespace MT_GRMS.Infrastructure.Persistence.Migrations
                     b.Property<DateTime>("ExpenseDate")
                         .HasColumnType("timestamp without time zone");
 
-                    b.Property<Guid?>("HouseholdTaxSnapshotId")
-                        .HasColumnType("uuid");
-
                     b.Property<string>("InvoiceNumber")
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
@@ -1015,10 +1012,6 @@ namespace MT_GRMS.Infrastructure.Persistence.Migrations
                         .HasColumnType("character varying(50)");
 
                     b.HasKey("Id");
-
-                    b.HasIndex("HouseholdTaxSnapshotId");
-
-                    b.HasIndex("TenantId", "HouseholdTaxSnapshotId");
 
                     b.HasIndex("TenantId", "Nature");
 
@@ -1138,29 +1131,162 @@ namespace MT_GRMS.Infrastructure.Persistence.Migrations
                     b.ToTable("FinanceAccounts", (string)null);
                 });
 
-            modelBuilder.Entity("MT_GRMS.Domain.Entities.Finance.HouseholdTaxSnapshot", b =>
+            modelBuilder.Entity("MT_GRMS.Domain.Entities.Finance.EInvoice", b =>
                 {
                     b.Property<Guid>("Id")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
 
-                    b.Property<decimal>("AnnualAccumulatedRevenue")
-                        .HasPrecision(18, 2)
-                        .HasColumnType("numeric(18,2)");
+                    b.Property<string>("AdjustmentReason")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
 
-                    b.Property<int?>("AppliedPitMethod")
-                        .HasColumnType("integer");
+                    b.Property<string>("AdjustmentType")
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
 
-                    b.Property<string>("AuditSignatureHash")
-                        .HasMaxLength(256)
-                        .HasColumnType("character varying(256)")
-                        .HasColumnName("AuditSignature");
+                    b.Property<decimal>("Amount")
+                        .HasColumnType("decimal(18,2)");
 
-                    b.Property<string>("BookDataJson")
+                    b.Property<Guid>("BranchId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("BuyerAddress")
+                        .HasMaxLength(400)
+                        .HasColumnType("character varying(400)");
+
+                    b.Property<string>("BuyerCode")
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)");
+
+                    b.Property<string>("BuyerEmail")
+                        .HasMaxLength(150)
+                        .HasColumnType("character varying(150)");
+
+                    b.Property<string>("BuyerLegalName")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<string>("BuyerName")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<string>("BuyerNationalId")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<string>("BuyerPhone")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<string>("BuyerTaxCode")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<string>("BuyerType")
                         .IsRequired()
-                        .HasColumnType("text");
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
 
-                    b.Property<Guid?>("BranchId")
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<Guid?>("CreatedBy")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateOnly>("InvoiceDate")
+                        .HasColumnType("date");
+
+                    b.Property<string>("InvoiceNumber")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<string>("InvoiceSymbol")
+                        .IsRequired()
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)");
+
+                    b.Property<bool>("IsDeleted")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("Nature")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
+                    b.Property<Guid?>("OrderId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("OriginalInvoiceId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("PaymentMethod")
+                        .IsRequired()
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)");
+
+                    b.Property<string>("ReferenceCode")
+                        .IsRequired()
+                        .HasMaxLength(80)
+                        .HasColumnType("character varying(80)");
+
+                    b.Property<byte[]>("RowVersion")
+                        .IsConcurrencyToken()
+                        .HasColumnType("bytea");
+
+                    b.Property<string>("SubmissionStatus")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
+                    b.Property<DateTime?>("SubmittedAtUtc")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<string>("TenantId")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)");
+
+                    b.Property<DateTime?>("UpdatedAt")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<bool>("VatTaxable")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(true);
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("BranchId");
+
+                    b.HasIndex("OrderId");
+
+                    b.HasIndex("OriginalInvoiceId")
+                        .HasDatabaseName("IX_EInvoices_OriginalInvoiceId");
+
+                    b.HasIndex("TenantId", "OrderId")
+                        .HasDatabaseName("IX_EInvoices_Tenant_OrderId");
+
+                    b.HasIndex("TenantId", "OrderId")
+                        .IsUnique()
+                        .HasDatabaseName("UX_EInvoices_Tenant_OrderId_Original")
+                        .HasFilter("\"OrderId\" IS NOT NULL AND \"Nature\" = 'Original' AND NOT \"IsDeleted\"");
+
+                    b.HasIndex("TenantId", "ReferenceCode")
+                        .IsUnique()
+                        .HasDatabaseName("UX_EInvoices_Tenant_ReferenceCode")
+                        .HasFilter("NOT \"IsDeleted\"");
+
+                    b.HasIndex("TenantId", "InvoiceDate", "SubmissionStatus")
+                        .HasDatabaseName("IX_EInvoices_Tenant_Date_Status");
+
+                    b.ToTable("EInvoices", (string)null);
+                });
+
+            modelBuilder.Entity("MT_GRMS.Domain.Entities.Finance.TaxPeriodFiling", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
 
                     b.Property<DateTime>("CreatedAt")
@@ -1169,102 +1295,43 @@ namespace MT_GRMS.Infrastructure.Persistence.Migrations
                     b.Property<Guid?>("CreatedBy")
                         .HasColumnType("uuid");
 
-                    b.Property<DateTime>("FinalizedAtUtc")
+                    b.Property<DateTime?>("FiledAtUtc")
                         .HasColumnType("timestamp without time zone");
-
-                    b.Property<string>("FinalizedBy")
-                        .IsRequired()
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
-
-                    b.Property<int>("HouseholdGroup")
-                        .HasColumnType("integer");
 
                     b.Property<bool>("IsDeleted")
                         .HasColumnType("boolean");
 
-                    b.Property<bool>("IsTaxExempt")
-                        .HasColumnType("boolean");
-
-                    b.Property<string>("Notes")
-                        .HasMaxLength(500)
-                        .HasColumnType("character varying(500)");
-
-                    b.Property<int>("PeriodNumber")
+                    b.Property<int>("Quarter")
                         .HasColumnType("integer");
 
-                    b.Property<int>("PeriodType")
-                        .HasColumnType("integer");
+                    b.Property<byte[]>("RowVersion")
+                        .IsConcurrencyToken()
+                        .HasColumnType("bytea");
 
-                    b.Property<decimal>("PitAmount")
-                        .HasPrecision(18, 2)
-                        .HasColumnType("numeric(18,2)");
-
-                    b.Property<decimal>("PitRate")
-                        .HasPrecision(5, 2)
-                        .HasColumnType("numeric(5,2)");
-
-                    b.Property<string>("RectificationReason")
-                        .HasMaxLength(1000)
-                        .HasColumnType("character varying(1000)");
-
-                    b.Property<int>("RevisionNumber")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("integer")
-                        .HasDefaultValue(0);
-
-                    b.Property<int>("Status")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("integer")
-                        .HasDefaultValue(1);
-
-                    b.Property<Guid?>("SupersededSnapshotId")
-                        .HasColumnType("uuid");
-
-                    b.Property<string>("TaxPolicyJson")
+                    b.Property<string>("Status")
                         .IsRequired()
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("jsonb")
-                        .HasDefaultValueSql("'{}'::jsonb");
-
-                    b.Property<decimal>("TaxableRevenueInPeriod")
-                        .HasPrecision(18, 2)
-                        .HasColumnType("numeric(18,2)");
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
 
                     b.Property<string>("TenantId")
                         .IsRequired()
-                        .HasColumnType("text");
-
-                    b.Property<decimal>("TotalTaxAmount")
-                        .HasPrecision(18, 2)
-                        .HasColumnType("numeric(18,2)");
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)");
 
                     b.Property<DateTime?>("UpdatedAt")
                         .HasColumnType("timestamp without time zone");
-
-                    b.Property<decimal>("VatAmount")
-                        .HasPrecision(18, 2)
-                        .HasColumnType("numeric(18,2)");
-
-                    b.Property<decimal>("VatRate")
-                        .HasPrecision(5, 2)
-                        .HasColumnType("numeric(5,2)");
 
                     b.Property<int>("Year")
                         .HasColumnType("integer");
 
                     b.HasKey("Id");
 
-                    b.HasIndex("TenantId", "BranchId", "PeriodType", "Year", "PeriodNumber")
+                    b.HasIndex("TenantId", "Year", "Quarter")
                         .IsUnique()
-                        .HasDatabaseName("IX_HouseholdTaxSnapshots_Tenant_Period_Active")
-                        .HasFilter("\"Status\" = 1");
+                        .HasDatabaseName("UX_TaxPeriodFilings_Tenant_Year_Quarter")
+                        .HasFilter("NOT \"IsDeleted\"");
 
-                    b.HasIndex("TenantId", "BranchId", "PeriodType", "Year", "PeriodNumber", "RevisionNumber")
-                        .IsUnique()
-                        .HasDatabaseName("IX_HouseholdTaxSnapshots_Tenant_Period_Revision");
-
-                    b.ToTable("HouseholdTaxSnapshots", (string)null);
+                    b.ToTable("TaxPeriodFilings", (string)null);
                 });
 
             modelBuilder.Entity("MT_GRMS.Domain.Entities.Finance.PaymentAccount", b =>
@@ -4076,6 +4143,21 @@ namespace MT_GRMS.Infrastructure.Persistence.Migrations
                         .HasMaxLength(50)
                         .HasColumnType("character varying(50)");
 
+                    b.Property<DateOnly?>("TaxApprovedDate")
+                        .HasColumnType("date");
+
+                    b.Property<string>("TaxAuthorityName")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<string>("TaxSignerName")
+                        .HasMaxLength(150)
+                        .HasColumnType("character varying(150)");
+
+                    b.Property<string>("DefaultInvoiceSymbol")
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)");
+
                     b.Property<DateTime?>("TrialExpiresAt")
                         .HasColumnType("timestamp without time zone");
 
@@ -4555,6 +4637,10 @@ namespace MT_GRMS.Infrastructure.Persistence.Migrations
                     b.Property<string>("Note")
                         .HasMaxLength(1000)
                         .HasColumnType("character varying(1000)");
+
+                    b.Property<string>("TaxExcludeReason")
+                        .HasMaxLength(300)
+                        .HasColumnType("character varying(300)");
 
                     b.Property<string>("OrderCode")
                         .IsRequired()
@@ -5700,6 +5786,21 @@ namespace MT_GRMS.Infrastructure.Persistence.Migrations
                         .HasMaxLength(50)
                         .HasColumnType("character varying(50)");
 
+                    b.Property<DateOnly?>("TaxApprovedDate")
+                        .HasColumnType("date");
+
+                    b.Property<string>("TaxAuthorityName")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<string>("TaxSignerName")
+                        .HasMaxLength(150)
+                        .HasColumnType("character varying(150)");
+
+                    b.Property<string>("DefaultInvoiceSymbol")
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)");
+
                     b.Property<string>("TenantId")
                         .IsRequired()
                         .HasColumnType("text");
@@ -6426,19 +6527,6 @@ namespace MT_GRMS.Infrastructure.Persistence.Migrations
                     b.ToTable("IdempotencyRecords", (string)null);
                 });
 
-            modelBuilder.Entity("MT_GRMS.Domain.Entities.Finance.TaxFilingConfirmation", b =>
-                {
-                    b.Property<Guid>("SnapshotId").HasColumnType("uuid");
-                    b.Property<DateTime>("ConfirmedAtUtc").HasColumnType("timestamp without time zone");
-                    b.Property<string>("ConfirmedBy").IsRequired().HasMaxLength(64).HasColumnType("character varying(64)");
-                    b.Property<string>("TenantId").IsRequired().HasMaxLength(50).HasColumnType("character varying(50)");
-                    b.HasKey("SnapshotId");
-                    b.ToTable("TaxFilingConfirmations", (string)null);
-                    b.HasOne("MT_GRMS.Domain.Entities.Finance.HouseholdTaxSnapshot", null)
-                        .WithOne().HasForeignKey("MT_GRMS.Domain.Entities.Finance.TaxFilingConfirmation", "SnapshotId")
-                        .OnDelete(DeleteBehavior.Cascade).IsRequired();
-                });
-
             modelBuilder.Entity("MT_GRMS.Domain.Entities.System.Notification", b =>
                 {
                     b.Property<Guid>("Id")
@@ -6752,12 +6840,29 @@ namespace MT_GRMS.Infrastructure.Persistence.Migrations
                     b.Navigation("SupersedesClosing");
                 });
 
-            modelBuilder.Entity("MT_GRMS.Domain.Entities.Finance.ExpenseVoucher", b =>
+            modelBuilder.Entity("MT_GRMS.Domain.Entities.Finance.EInvoice", b =>
                 {
-                    b.HasOne("MT_GRMS.Domain.Entities.Finance.HouseholdTaxSnapshot", null)
+                    b.HasOne("MT_GRMS.Domain.Entities.SaaS.Branch", "Branch")
                         .WithMany()
-                        .HasForeignKey("HouseholdTaxSnapshotId")
+                        .HasForeignKey("BranchId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("MT_GRMS.Domain.Entities.Sales.Order", "Order")
+                        .WithMany()
+                        .HasForeignKey("OrderId")
                         .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("MT_GRMS.Domain.Entities.Finance.EInvoice", "OriginalInvoice")
+                        .WithMany("Adjustments")
+                        .HasForeignKey("OriginalInvoiceId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.Navigation("Branch");
+
+                    b.Navigation("Order");
+
+                    b.Navigation("OriginalInvoice");
                 });
 
             modelBuilder.Entity("MT_GRMS.Domain.Entities.Finance.CashbookEntry", b =>

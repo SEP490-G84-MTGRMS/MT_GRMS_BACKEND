@@ -56,7 +56,7 @@ public class CashbookEntry : ITenantEntity
     [Required, MaxLength(50)]
     public string SourceType { get; set; } = CashbookSourceTypes.Manual;
 
-    /// <summary>Mã loại nghiệp vụ phục vụ tổng hợp báo cáo (VD: OWNER_DEPOSIT, OFF_POS_SALE, OTHER_PAYMENT, SETUP, TILL_TOP_UP...).</summary>
+    /// <summary>Mã loại nghiệp vụ phục vụ tổng hợp báo cáo (VD: OWNER_DEPOSIT, OFF_POS_SALE, OTHER_PAYMENT, TAX_PAYMENT, INTERNAL_TRANSFER...).</summary>
     [Required, MaxLength(50)]
     public string CategoryCode { get; set; } = "OTHER";
 

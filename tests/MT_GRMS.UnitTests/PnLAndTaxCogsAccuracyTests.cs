@@ -225,29 +225,15 @@ public class PnLAndTaxCogsAccuracyTests
         await db.SaveChangesAsync();
 
         var pnlRepo = new PnLReportRepository(db);
-        var taxRepo = new HouseholdTaxRepository(db);
 
         // Expected COGS = 2 Thùng * (10,000 * 24) = 480,000 VND (NOT 20,000 VND!)
         var pnlCogs = await pnlRepo.GetCogsAsync(branchId, fromUtc, toUtc);
         var topProducts = await pnlRepo.GetTopProductsAsync(branchId, fromUtc, toUtc, 5);
         var dailyTrend = await pnlRepo.GetDailyTrendAsync(branchId, fromUtc, toUtc);
-        var (taxCogs, _) = await taxRepo.GetPeriodCogsAsync(fromUtc, toUtc, branchId);
-        var s2dEntries = await taxRepo.GetBookEntriesAsync(
-            fromUtc,
-            toUtc,
-            branchId,
-            HouseholdTaxGroup.Group3_3BTo50B,
-            TaxCalculationMethod.DeclarationBased,
-            AccountingBookType.S2d_MaterialsAndGoods);
 
         Assert.Equal(480_000m, pnlCogs.TotalCogs);
         Assert.Equal(480_000m, Assert.Single(topProducts).Cogs);
         Assert.Equal(480_000m, dailyTrend.Sum(x => x.Cogs));
-        Assert.Equal(480_000m, taxCogs);
-
-        var outEntry = Assert.Single(s2dEntries, e => e.SectionGroup == "Xuất kho trong kỳ");
-        Assert.Equal(48m, outEntry.OutQuantity);   // 2 Thùng * 24 Lon = 48 BaseUnits
-        Assert.Equal(480_000m, outEntry.OutAmount); // 48 * 10,000 = 480,000 VND
     }
 
     [Fact]
@@ -390,38 +376,18 @@ public class PnLAndTaxCogsAccuracyTests
         await db.SaveChangesAsync();
 
         var pnlRepo = new PnLReportRepository(db);
-        var taxRepo = new HouseholdTaxRepository(db);
 
         // SalesReturns must NOT be double-counted (100k, not 200k)
         var pnlRev = await pnlRepo.GetRevenueAsync(branchId, fromUtc, toUtc);
-        var (taxGross, taxDisc, taxRet) = await taxRepo.GetPeriodRevenueAsync(fromUtc, toUtc, branchId);
         Assert.Equal(100_000m, pnlRev.SalesReturns);
-        Assert.Equal(100_000m, taxRet);
-        Assert.Equal(300_000m, taxGross - taxDisc - taxRet);
+        Assert.Equal(300_000m, pnlRev.GrossRevenue - pnlRev.Discounts - pnlRev.SalesReturns);
 
         // Exact Method B COGS = 260,000 - 90,000 (exact Milk lot cost) = 170,000 (NOT ratio average 260k - 65k = 195k!)
         var pnlCogs = await pnlRepo.GetCogsAsync(branchId, fromUtc, toUtc);
         var trend = await pnlRepo.GetDailyTrendAsync(branchId, fromUtc, toUtc);
-        var (taxCogs, _) = await taxRepo.GetPeriodCogsAsync(fromUtc, toUtc, branchId);
 
         Assert.Equal(170_000m, pnlCogs.TotalCogs);
         Assert.Equal(170_000m, trend.Sum(x => x.Cogs));
-        Assert.Equal(170_000m, taxCogs);
-
-        // S2d-HKD net out (Out - ReturnIn) must reconcile 100% with S2c COGS (170,000)
-        var s2dEntries = await taxRepo.GetBookEntriesAsync(
-            fromUtc,
-            toUtc,
-            branchId,
-            HouseholdTaxGroup.Group3_3BTo50B,
-            TaxCalculationMethod.DeclarationBased,
-            AccountingBookType.S2d_MaterialsAndGoods);
-
-        var s2dOut = s2dEntries.Where(e => e.OutAmount.HasValue).Sum(e => e.OutAmount!.Value);
-        var s2dReturnIn = s2dEntries.Where(e => e.Category == "Hoàn nhập hàng bán trả lại").Sum(e => e.InAmount ?? 0m);
-        Assert.Equal(260_000m, s2dOut);
-        Assert.Equal(90_000m, s2dReturnIn);
-        Assert.Equal(taxCogs, s2dOut - s2dReturnIn);
     }
 
     [Fact]
@@ -468,15 +434,12 @@ public class PnLAndTaxCogsAccuracyTests
         await db.SaveChangesAsync();
 
         var pnlRepo = new PnLReportRepository(db);
-        var taxRepo = new HouseholdTaxRepository(db);
 
         var pnlCogs = await pnlRepo.GetCogsAsync(branchId, fromUtc, toUtc);
         var trend = await pnlRepo.GetDailyTrendAsync(branchId, fromUtc, toUtc);
-        var (taxCogs, _) = await taxRepo.GetPeriodCogsAsync(fromUtc, toUtc, branchId);
 
         Assert.Equal(0m, pnlCogs.TotalCogs);
         Assert.Equal(0m, trend.Sum(x => x.Cogs));
-        Assert.Equal(0m, taxCogs);
     }
 
     [Fact]
@@ -577,83 +540,30 @@ public class PnLAndTaxCogsAccuracyTests
             }
         };
 
+        db.Branches.Add(new Branch { Id = branchId, TenantId = tenant.CurrentTenantId, BranchCode = "CN1", Name = "CN1", IsActive = true });
         db.GoodsReceipts.AddRange(q1Grn, q2BoundaryGrn);
         db.ExpenseVouchers.Add(q2BoundaryOpex);
         db.Orders.Add(q1Order);
         await db.SaveChangesAsync();
 
-        var taxRepo = new HouseholdTaxRepository(db);
-
-        // 1. Exclusive upper bound: Q2 boundary OPEX & GRN excluded from Q1
-        var q1Opex = await taxRepo.GetPeriodOpexAsync(q1FromUtc, q1ToUtc, branchId);
-        Assert.Equal(0m, q1Opex);
-
-        var s2dEntries = await taxRepo.GetBookEntriesAsync(
-            q1FromUtc,
-            q1ToUtc,
-            branchId,
-            HouseholdTaxGroup.Group3_3BTo50B,
-            TaxCalculationMethod.DeclarationBased,
-            AccountingBookType.S2d_MaterialsAndGoods);
-
-        Assert.DoesNotContain(s2dEntries, e => e.VoucherNumber == "PN-Q2-BOUNDARY");
-
-        // 2. S2d quantities both in BaseUnit: In = 240 Hộp (NOT 10), Out = 20 Hộp -> Ending = 220 (positive!)
-        var inEntry = Assert.Single(s2dEntries, e => e.VoucherNumber == "PN-Q1-RISKY");
-        var outEntry = Assert.Single(s2dEntries, e => e.VoucherNumber == "HD-Q1-01");
-        Assert.Equal(240m, inEntry.InQuantity);
-        Assert.Equal(20m, outEntry.OutQuantity);
-        Assert.True(inEntry.InQuantity > outEntry.OutQuantity);
-
-        // 3. Option 1 (Art. 6 warning only, keeps COGS intact)
-        var compliance = await taxRepo.GetExpenseComplianceSummaryAsync(q1FromUtc, q1ToUtc, branchId);
-        var risky = Assert.Single(compliance.RiskyGoodsReceipts);
-        Assert.Equal("PN-Q1-RISKY", risky.Code);
-        Assert.Contains("chưa tự động loại khỏi COGS", risky.RiskReason);
-
-        var (q1Cogs, _) = await taxRepo.GetPeriodCogsAsync(q1FromUtc, q1ToUtc, branchId);
-        Assert.Equal(500_000m, q1Cogs);
-
-        // 4. Excel export S2c & Summary clearly display Option 1 warning and S2d converts base units
-        var summaryDto = new HouseholdTaxSummaryDto
-        {
-            Year = 2026,
-            PeriodType = TaxPeriodType.Quarter,
-            PeriodNumber = 1,
-            HouseholdGroup = HouseholdTaxGroup.Group3_3BTo50B,
-            CalculationMethod = TaxCalculationMethod.DeclarationBased,
-            TaxableRevenueInPeriod = 600_000m,
-            CogsAmount = 500_000m,
-            RiskyGoodsReceipts = compliance.RiskyGoodsReceipts
-        };
-        var filterDto = new HouseholdTaxFilterDto { Year = 2026, PeriodType = TaxPeriodType.Quarter, PeriodNumber = 1 };
-
-        using var wb = new XLWorkbook();
-        TaxExportService.BuildS2cSheet(wb, summaryDto, filterDto, new List<Order> { q1Order }, new List<ExpenseVoucher>(), null, null);
-        TaxExportService.BuildS2dSheet(wb, summaryDto, filterDto, new List<GoodsReceipt> { q1Grn }, new List<Order> { q1Order }, new List<ExpenseVoucher>(), null, null);
-
-        var s2cSheet = wb.Worksheet("S2c-HKD");
-        var s2cText = string.Join(" | ", s2cSheet.CellsUsed().Select(c => c.GetString()));
-        Assert.Contains("chưa tự động loại khỏi COGS", s2cText);
-
-        var s2dSheet = wb.Worksheet("S2d-HKD");
-        var grnRow = s2dSheet.RowsUsed().First(r => r.Cell(2).GetString() == "PN-Q1-RISKY");
-        Assert.Equal(240d, grnRow.Cell(7).GetDouble());
+        var pnlRepo = new PnLReportRepository(db);
+        var pnlRev = await pnlRepo.GetRevenueAsync(branchId, q1FromUtc, q1ToUtc.AddTicks(-1));
+        Assert.Equal(600_000m, pnlRev.GrossRevenue);
     }
 
     [Fact]
-    public async Task S2cVoucherCodeVietnamMonth_ManualTaxableRevenueInPnL_AndTaxExemptS2cZeroPit()
+    public async Task ManualTaxableRevenueInPnL_ReconcilesWithMinimalTaxRevenue()
     {
         var tenant = new OwnerTenantContext();
         using var db = CreateDb(tenant);
         var branchId = Guid.NewGuid();
         var prodId = Guid.NewGuid();
 
-        // November 2026 in Vietnam time (UTC+7): 2026-10-31 17:00:00Z -> 2026-11-30 17:00:00Z
         var novFromUtc = new DateTime(2026, 10, 31, 17, 0, 0, DateTimeKind.Utc);
         var novToUtc = new DateTime(2026, 11, 30, 17, 0, 0, DateTimeKind.Utc);
         var txTimeUtc = new DateTime(2026, 11, 15, 5, 0, 0, DateTimeKind.Utc);
 
+        db.Branches.Add(new Branch { Id = branchId, TenantId = tenant.CurrentTenantId, BranchCode = "CN1", Name = "CN1", IsActive = true });
         db.Products.Add(new Product { Id = prodId, TenantId = tenant.CurrentTenantId, ProductCode = "SP-NOV", Name = "Gạo", CostPrice = 80_000m});
         db.Orders.Add(new Order
         {
@@ -661,6 +571,7 @@ public class PnLAndTaxCogsAccuracyTests
             TenantId = tenant.CurrentTenantId,
             BranchId = branchId,
             OrderCode = "HD-NOV-01",
+            OrderDate = txTimeUtc,
             TotalAmount = 500_000m,
             FinalAmount = 500_000m,
             PaymentStatus = "PAID",
@@ -699,47 +610,17 @@ public class PnLAndTaxCogsAccuracyTests
         await db.SaveChangesAsync();
 
         var pnlRepo = new PnLReportRepository(db);
-        var taxRepo = new HouseholdTaxRepository(db);
+        var taxRepo = new HouseholdTaxRepository(db, tenant);
 
-        // 1. P&L Revenue & Daily Trend include manual TaxableRevenue and match Tax Revenue 100% (500k + 2.5M = 3.0M)
+        // P&L Revenue & Tax source revenue both include manual TaxableRevenue (500k + 2.5M = 3.0M)
         var pnlRev = await pnlRepo.GetRevenueAsync(branchId, novFromUtc, novToUtc.AddTicks(-1));
         var pnlTrend = await pnlRepo.GetDailyTrendAsync(branchId, novFromUtc, novToUtc.AddTicks(-1));
-        var (taxGross, taxDisc, taxRet) = await taxRepo.GetPeriodRevenueAsync(novFromUtc, novToUtc, branchId);
+        var taxSource = await taxRepo.GetAnnualTaxSourceDataAsync(2026);
+        var taxNet = taxSource.Orders.Sum(o => o.GrossAmount - o.DiscountAmount - o.ReturnAmount)
+                     + taxSource.CashbookReceipts.Sum(c => c.NetAmount);
 
         Assert.Equal(3_000_000m, pnlRev.GrossRevenue);
         Assert.Equal(3_000_000m, pnlTrend.Sum(x => x.NetRevenue));
-        Assert.Equal(taxGross - taxDisc - taxRet, pnlRev.GrossRevenue - pnlRev.Discounts - pnlRev.SalesReturns);
-
-        // 2. S2c COGS voucher number uses Vietnam timezone -> COGS-202611 (NOT COGS-202610)
-        var s2cEntries = await taxRepo.GetBookEntriesAsync(
-            novFromUtc,
-            novToUtc,
-            branchId,
-            HouseholdTaxGroup.Group1_Under1B,
-            TaxCalculationMethod.DeclarationBased,
-            AccountingBookType.S2c_RevenueAndExpense);
-        var cogsEntry = Assert.Single(s2cEntries, e => e.Category == "Giá vốn hàng bán (COGS)");
-        Assert.Equal("COGS-202611", cogsEntry.VoucherNumber);
-
-        // 3. S2c Excel for tax-exempt Group 1 household outputs 0 PIT (NOT 15%)
-        var exemptSummary = new HouseholdTaxSummaryDto
-        {
-            Year = 2026,
-            PeriodType = TaxPeriodType.Month,
-            PeriodNumber = 11,
-            HouseholdGroup = HouseholdTaxGroup.Group1_Under1B,
-            CalculationMethod = TaxCalculationMethod.DeclarationBased,
-            IsTaxExempt = true,
-            TaxableRevenueInPeriod = 3_000_000m,
-            CogsAmount = 400_000m,
-            PitRate = 0m,
-            PitAmount = 0m
-        };
-        var filter = new HouseholdTaxFilterDto { Year = 2026, PeriodType = TaxPeriodType.Month, PeriodNumber = 11 };
-        using var wb = new XLWorkbook();
-        TaxExportService.BuildS2cSheet(wb, exemptSummary, filter, db.Orders.Include(o => o.Details).ToList(), new List<ExpenseVoucher>(), null, null);
-        var s2cSheet = wb.Worksheet("S2c-HKD");
-        var pitRow = s2cSheet.RowsUsed().First(r => r.Cell(1).GetString().Contains("Miễn thuế"));
-        Assert.Equal(0d, pitRow.Cell(4).GetDouble());
+        Assert.Equal(taxNet, pnlRev.GrossRevenue - pnlRev.Discounts - pnlRev.SalesReturns);
     }
 }

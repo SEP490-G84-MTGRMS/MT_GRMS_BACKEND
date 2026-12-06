@@ -24,6 +24,17 @@ public class Tenant : IAuditableEntity, ISoftDeletable
     [MaxLength(50)]
     public string? TaxCode { get; set; }
 
+    [MaxLength(200)]
+    public string? TaxAuthorityName { get; set; }
+
+    [MaxLength(150)]
+    public string? TaxSignerName { get; set; }
+
+    [MaxLength(10)]
+    public string? DefaultInvoiceSymbol { get; set; }
+
+    public DateOnly? TaxApprovedDate { get; set; }
+
     [MaxLength(30)]
     public string? Hotline { get; set; }
 

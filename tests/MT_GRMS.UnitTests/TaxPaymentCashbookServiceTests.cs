@@ -131,7 +131,6 @@ public class TaxPaymentCashbookServiceTests
         return new CashbookService(
             cashbookRepo,
             accountRepo,
-            new FakeRepository<ShiftZReport>(),
             tenantContext,
             new FakeUnitOfWork());
     }

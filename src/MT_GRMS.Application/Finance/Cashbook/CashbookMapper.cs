@@ -7,7 +7,7 @@ namespace MT_GRMS.Application.Cashbook;
 
 /// <summary>
 /// Mapper sinh code lúc biên dịch bằng Riok.Mapperly (không reflection, kiểm tra lệch field ngay khi build)
-/// dùng để chuyển đổi giữa thực thể DB (CashbookEntry, FinanceAccount, ShiftZReport) và Response DTO của phân hệ Sổ quỹ.
+/// dùng để chuyển đổi giữa thực thể DB (CashbookEntry, FinanceAccount) và Response DTO của phân hệ Sổ quỹ.
 /// </summary>
 [Mapper(RequiredMappingStrategy = RequiredMappingStrategy.Target)]
 internal static partial class CashbookMapper
@@ -62,10 +62,6 @@ internal static partial class CashbookMapper
             isBank && account.IsDefaultForVietQr);
     }
 
-    /// <summary>Ánh xạ 1 bản ghi chốt ca ShiftZReport sang ShiftResponse.</summary>
-    [MapProperty(nameof(ShiftZReport.Status), nameof(ShiftResponse.Status), Use = nameof(FormatShiftState))]
-    public static partial ShiftResponse ToShiftResponse(ShiftZReport shift);
-
     /// <summary>
     /// Chuẩn hóa tên hiển thị của tài khoản quỹ (dùng chung cho cả /accounts và /entries để khớp 100%).
     /// </summary>
@@ -109,6 +105,4 @@ internal static partial class CashbookMapper
 
     private static string? FormatCounterpartyType(CounterpartyType? counterpartyType) =>
         counterpartyType?.ToString();
-
-    private static string FormatShiftState(ShiftState status) => status.ToString();
 }

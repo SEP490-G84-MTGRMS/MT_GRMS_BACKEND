@@ -111,31 +111,34 @@ public sealed class OperationalReminderWorker(
     private static async Task QueueTaxRemindersAsync(AppDbContext db, NotificationOutbox outbox, string tenantId,
         DateOnly today, int daysBefore, CancellationToken ct)
     {
-        var snapshots = await db.HouseholdTaxSnapshots.AsNoTracking()
-            .Where(row => row.TenantId == tenantId && row.BranchId == null && row.Status == TaxSnapshotStatus.Finalized
-                && row.Year >= today.Year - 1 && row.Year <= today.Year
-                && !db.TaxFilingConfirmations.Any(receipt => receipt.TenantId == tenantId && receipt.SnapshotId == row.Id))
-            .Select(row => new { row.Id, row.Year, row.PeriodType, row.PeriodNumber, row.IsTaxExempt, row.AppliedPitMethod }).ToListAsync(ct);
+        var years = new[] { today.Year - 1, today.Year };
+        var submittedKeys = (await db.TaxPeriodFilings.AsNoTracking()
+            .Where(row => row.TenantId == tenantId && years.Contains(row.Year) && row.Status == TaxFilingStatus.Submitted)
+            .Select(row => new { row.Year, row.Quarter })
+            .ToListAsync(ct))
+            .Select(x => (x.Year, x.Quarter))
+            .ToHashSet();
 
-        foreach (var row in snapshots)
+        foreach (var year in years)
         {
-            var isAnnualPitSettlement = row.PeriodType == TaxPeriodType.Year
-                && !row.IsTaxExempt
-                && row.AppliedPitMethod == TaxCalculationMethod.DeclarationBased;
-            var deadline = DateOnly.FromDateTime(HouseholdTaxService.GetFilingDeadlineLocal(
-                row.Year, row.PeriodType, row.PeriodNumber, isAnnualPitSettlement));
-            if (deadline < today || deadline > today.AddDays(daysBefore)) continue;
-            if (await AlreadyQueuedAsync(db, tenantId, BusinessNotificationTypes.TaxFilingReminder, row.Id, ct)) continue;
-
-            var period = row.PeriodType switch
+            for (var quarter = 0; quarter <= 4; quarter++)
             {
-                TaxPeriodType.Month => $"tháng {row.PeriodNumber}/{row.Year}",
-                TaxPeriodType.Quarter => $"quý {row.PeriodNumber}/{row.Year}",
-                _ => $"năm {row.Year}"
-            };
-            await outbox.EnqueueAsync(tenantId, row.Id, new BusinessNotification(BusinessNotificationTypes.TaxFilingReminder,
-                "Kiểm tra hồ sơ thuế sắp đến hạn", $"Hồ sơ {period} có ngày nộp dự kiến {deadline:dd/MM/yyyy}. Hãy đối chiếu lịch áp dụng của cửa hàng.",
-                $"/store-owner/tax-snapshots?snapshotId={row.Id}", TaxFilingSnapshotId: row.Id), ct);
+                if (submittedKeys.Contains((year, quarter))) continue;
+
+                var deadline = HouseholdTaxService.GetFilingDeadlineLocal(year, quarter);
+                if (deadline < today || deadline > today.AddDays(daysBefore)) continue;
+
+                var sourceId = new Guid(year, (short)quarter, 0, new byte[8]);
+                if (await AlreadyQueuedAsync(db, tenantId, BusinessNotificationTypes.TaxFilingReminder, sourceId, ct)) continue;
+
+                var periodText = quarter == 0 ? $"cả năm {year}" : $"quý {quarter}/{year}";
+                await outbox.EnqueueAsync(tenantId, sourceId, new BusinessNotification(
+                    BusinessNotificationTypes.TaxFilingReminder,
+                    "Kỳ kê khai thuế sắp đến hạn",
+                    $"Kỳ thuế {periodText} có hạn nộp dự kiến {deadline:dd/MM/yyyy}. Hãy kiểm tra và đánh dấu đã nộp sau khi kê khai.",
+                    $"/store-owner/tax?year={year}&quarter={quarter}",
+                    TaxFilingPeriod: new TaxPeriodReminderSource(year, quarter)), ct);
+            }
         }
     }
 

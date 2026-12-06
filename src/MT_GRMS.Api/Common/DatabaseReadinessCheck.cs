@@ -17,7 +17,9 @@ public sealed class DatabaseReadinessCheck(AppDbContext database) : IHealthCheck
                 .Take(1).ToListAsync(cancellationToken);
             await database.ExpenseVouchers.IgnoreQueryFilters().Select(voucher => voucher.DueDate)
                 .Take(1).ToListAsync(cancellationToken);
-            await database.TaxFilingConfirmations.Select(confirmation => confirmation.ConfirmedAtUtc)
+            await database.TaxPeriodFilings.Select(filing => filing.FiledAtUtc)
+                .Take(1).ToListAsync(cancellationToken);
+            await database.EInvoices.IgnoreQueryFilters().Select(invoice => invoice.Id)
                 .Take(1).ToListAsync(cancellationToken);
             await database.Notifications.IgnoreQueryFilters().Select(notification => notification.Id)
                 .Take(1).ToListAsync(cancellationToken);

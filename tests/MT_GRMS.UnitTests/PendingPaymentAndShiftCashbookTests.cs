@@ -350,7 +350,6 @@ public class PendingPaymentAndShiftCashbookTests
         var cashbookService = new CashbookService(
             cashbookRepo,
             cashbookRepo.AccountRepo,
-            new TestGenericRepo<ShiftZReport>(),
             tenant,
             uow);
 
@@ -453,7 +452,6 @@ public class PendingPaymentAndShiftCashbookTests
         var cashbookService = new CashbookService(
             cashbookRepo,
             cashbookRepo.AccountRepo,
-            new TestGenericRepo<ShiftZReport>(),
             tenant,
             uow);
 

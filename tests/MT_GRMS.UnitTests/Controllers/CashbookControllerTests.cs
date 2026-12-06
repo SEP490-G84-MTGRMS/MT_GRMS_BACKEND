@@ -26,86 +26,6 @@ public class CashbookControllerTests
     }
 
     [Fact]
-    public async Task OpenShift_ShouldReturnOk_WithShiftResponse()
-    {
-        var request = new OpenShiftRequest(Guid.NewGuid(), 1_000_000m, "Dau ca");
-        var shiftResponse = new ShiftResponse(
-            Guid.NewGuid(),
-            request.TillId,
-            Guid.NewGuid(),
-            request.CountedFloat,
-            0m,
-            0m,
-            1_000_000m,
-            null,
-            null,
-            0m,
-            0m,
-            "OPEN",
-            DateTime.UtcNow,
-            null);
-
-        _mockCashbookService
-            .Setup(s => s.OpenShiftAsync(request, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(shiftResponse);
-
-        var actionResult = await _controller.OpenShift(request, CancellationToken.None);
-
-        var okResult = Assert.IsType<OkObjectResult>(actionResult.Result);
-        var apiResponse = Assert.IsType<ApiResponse<ShiftResponse>>(okResult.Value);
-        Assert.True(apiResponse.Success);
-        Assert.Equal("OPEN", apiResponse.Data?.Status);
-    }
-
-    [Fact]
-    public async Task CloseShift_ShouldReturnOk_WithClosedShift()
-    {
-        var request = new CloseShiftRequest(Guid.NewGuid(), 1_500_000m, 500_000m, "Chot ca");
-        var shiftResponse = new ShiftResponse(
-            request.ShiftId,
-            Guid.NewGuid(),
-            Guid.NewGuid(),
-            1_000_000m,
-            500_000m,
-            0m,
-            1_500_000m,
-            request.ActualCashCounted,
-            0m,
-            request.RetainedFloatAmount,
-            1_000_000m,
-            "CLOSED",
-            DateTime.UtcNow.AddHours(-8),
-            DateTime.UtcNow);
-
-        _mockCashbookService
-            .Setup(s => s.CloseShiftZReportAsync(request, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(shiftResponse);
-
-        var actionResult = await _controller.CloseShift(request, CancellationToken.None);
-
-        var okResult = Assert.IsType<OkObjectResult>(actionResult.Result);
-        var apiResponse = Assert.IsType<ApiResponse<ShiftResponse>>(okResult.Value);
-        Assert.True(apiResponse.Success);
-        Assert.Equal("CLOSED", apiResponse.Data?.Status);
-    }
-
-    [Fact]
-    public async Task CashDrop_ShouldReturnOk()
-    {
-        var request = new CashDropRequest(Guid.NewGuid(), 2_000_000m, Guid.NewGuid(), "Drop bot tien");
-        _mockCashbookService
-            .Setup(s => s.ProcessCashDropAsync(request, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(true);
-
-        var actionResult = await _controller.CashDrop(request, CancellationToken.None);
-
-        var okResult = Assert.IsType<OkObjectResult>(actionResult.Result);
-        var apiResponse = Assert.IsType<ApiResponse<bool>>(okResult.Value);
-        Assert.True(apiResponse.Success);
-        Assert.True(apiResponse.Data);
-    }
-
-    [Fact]
     public async Task GetEntries_ShouldReturnOk_WithEntries()
     {
         var entries = new List<CashbookEntryResponse>
@@ -140,30 +60,6 @@ public class CashbookControllerTests
     }
 
     [Fact]
-    public async Task GetOrCreateTill_ShouldReturnOk()
-    {
-        var branchId = Guid.NewGuid();
-        var till = new FinanceAccount
-        {
-            Id = Guid.NewGuid(),
-            BranchId = branchId,
-            AccountName = "Két Thu Ngân #1",
-            AccountType = FinanceAccountType.Till
-        };
-
-        _mockCashbookService
-            .Setup(s => s.GetOrCreateTillAsync(branchId, "Két Thu Ngân #1", It.IsAny<CancellationToken>()))
-            .ReturnsAsync(till);
-
-        var actionResult = await _controller.GetOrCreateTill(branchId, "Két Thu Ngân #1", CancellationToken.None);
-
-        var okResult = Assert.IsType<OkObjectResult>(actionResult.Result);
-        var apiResponse = Assert.IsType<ApiResponse<Guid>>(okResult.Value);
-        Assert.True(apiResponse.Success);
-        Assert.Equal(till.Id, apiResponse.Data);
-    }
-
-    [Fact]
     public async Task GetAccounts_ShouldReturnOk()
     {
         var accounts = new List<CashAccountResponse>
@@ -181,22 +77,6 @@ public class CashbookControllerTests
         var apiResponse = Assert.IsType<ApiResponse<List<CashAccountResponse>>>(okResult.Value);
         Assert.True(apiResponse.Success);
         Assert.Single(apiResponse.Data!);
-    }
-
-    [Fact]
-    public async Task GetSummary_ShouldReturnOk()
-    {
-        var summary = new CashbookSummaryResponse(10_000_000m, 5_000_000m, 2_000_000m, 13_000_000m, 10_000_000m, 2_000_000m, 1_000_000m);
-        _mockCashbookService
-            .Setup(s => s.GetSummaryAsync(It.IsAny<CashbookSummaryQuery?>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(summary);
-
-        var actionResult = await _controller.GetSummary(new CashbookSummaryQuery(), CancellationToken.None);
-
-        var okResult = Assert.IsType<OkObjectResult>(actionResult.Result);
-        var apiResponse = Assert.IsType<ApiResponse<CashbookSummaryResponse>>(okResult.Value);
-        Assert.True(apiResponse.Success);
-        Assert.Equal(13_000_000m, apiResponse.Data?.TotalClosingBalance);
     }
 
     [Fact]

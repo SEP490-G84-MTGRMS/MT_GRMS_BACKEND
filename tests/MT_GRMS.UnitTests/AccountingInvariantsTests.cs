@@ -135,7 +135,7 @@ public class AccountingInvariantsTests
         cashbookRepo.Accounts.Add(safeAccount);
         accountRepo.Items.Add(safeAccount);
 
-        var service = new CashbookService(cashbookRepo, accountRepo, shiftRepo, tenantContext, uow);
+        var service = new CashbookService(cashbookRepo, accountRepo, tenantContext, uow);
 
         var request = new CreatePaymentRequest(
             safeAccount.Id, 150_000m, "Chi mua đá", "Chi quá tiền két", null,
@@ -163,13 +163,13 @@ public class AccountingInvariantsTests
         cashbookRepo.Accounts.AddRange(new[] { till, safe, bank });
         accountRepo.Items.AddRange(new[] { till, safe, bank });
 
-        var service = new CashbookService(cashbookRepo, accountRepo, shiftRepo, tenantContext, uow);
-        var summary = await service.GetSummaryAsync();
+        var service = new CashbookService(cashbookRepo, accountRepo, tenantContext, uow);
+        var accounts = await service.GetAccountsAsync();
 
-        Assert.Equal(67_000_000m, summary.TotalClosingBalance);
-        Assert.Equal(2_000_000m, summary.TotalCashInDrawers);
-        Assert.Equal(15_000_000m, summary.TotalSafeDepositBalance);
-        Assert.Equal(50_000_000m, summary.TotalBankDeposits);
+        Assert.Equal(67_000_000m, accounts.Sum(a => a.CurrentBalance));
+        Assert.Equal(2_000_000m, accounts.Where(a => a.AccountType == "CASH" && !a.IsSafeDeposit).Sum(a => a.CurrentBalance));
+        Assert.Equal(15_000_000m, accounts.Where(a => a.IsSafeDeposit).Sum(a => a.CurrentBalance));
+        Assert.Equal(50_000_000m, accounts.Where(a => a.AccountType == "BANK").Sum(a => a.CurrentBalance));
     }
 
     [Fact]
@@ -187,7 +187,7 @@ public class AccountingInvariantsTests
         cashbookRepo.Accounts.AddRange(new[] { safe, bank });
         accountRepo.Items.AddRange(new[] { safe, bank });
 
-        var service = new CashbookService(cashbookRepo, accountRepo, shiftRepo, tenantContext, uow);
+        var service = new CashbookService(cashbookRepo, accountRepo, tenantContext, uow);
 
         var transferAmount = 2_000_000m;
         var transferReq = new TransferFundRequest(safe.Id, bank.Id, transferAmount, "Nộp tiền két sắt vào ngân hàng");
@@ -308,7 +308,7 @@ public class AccountingInvariantsTests
         };
         cashbookRepo.Entries.Add(originalEntry);
 
-        var service = new CashbookService(cashbookRepo, accountRepo, shiftRepo, tenantContext, uow);
+        var service = new CashbookService(cashbookRepo, accountRepo, tenantContext, uow);
 
         var voidReq = new VoidEntryRequest("Thu nhầm tiền của khách");
         var compResult = await service.VoidTransactionAsync(originalEntry.Id, voidReq);
@@ -335,7 +335,7 @@ public class AccountingInvariantsTests
         cashbookRepo.Accounts.AddRange(new[] { safe, bank });
         accountRepo.Items.AddRange(new[] { safe, bank });
 
-        var service = new CashbookService(cashbookRepo, accountRepo, shiftRepo, tenantContext, uow);
+        var service = new CashbookService(cashbookRepo, accountRepo, tenantContext, uow);
         var transfer = await service.TransferFundsAsync(new TransferFundRequest(safe.Id, bank.Id, 500_000m, "Chuyển ngân hàng"));
 
         Assert.NotNull(transfer.Payment.OperationId);

@@ -1,29 +1,61 @@
+using MT_GRMS.Application.Common;
 using MT_GRMS.Application.Tax.Dtos;
 using MT_GRMS.Domain.Entities.Finance;
-using MT_GRMS.Domain.Enums;
+using MT_GRMS.Domain.Entities.SaaS;
+using MT_GRMS.Domain.Entities.Sales;
 
 namespace MT_GRMS.Application.Tax;
 
+/// <summary>Đầu vào nguyên bản từ POS, Sổ quỹ và HĐĐT điều chỉnh để tính thuế động theo năm.</summary>
+public sealed record AnnualTaxSourceData(
+    IReadOnlyList<TaxOrderRevenueRow> Orders,
+    IReadOnlyList<TaxCashbookReceiptRow> CashbookReceipts,
+    IReadOnlyList<TaxAdjustmentInvoiceRow> Adjustments,
+    decimal TotalTaxPaidFromCashbook,
+    IReadOnlyList<TaxPeriodFiling> Filings
+);
+
+public sealed record TaxOrderRevenueRow(
+    Guid Id,
+    Guid BranchId,
+    string BranchCode,
+    string BranchName,
+    DateTime OrderDateUtc,
+    decimal GrossAmount,
+    decimal DiscountAmount,
+    decimal ReturnAmount,
+    decimal VatTaxableAmount,
+    decimal VatNonTaxableAmount
+);
+
+public sealed record TaxCashbookReceiptRow(
+    Guid Id,
+    Guid? BranchId,
+    string BranchCode,
+    string BranchName,
+    DateTime OccurredAtUtc,
+    decimal NetAmount
+);
+
+public sealed record TaxAdjustmentInvoiceRow(
+    Guid Id,
+    Guid BranchId,
+    string BranchCode,
+    string BranchName,
+    DateOnly OriginInvoiceDate,
+    Domain.Enums.EInvoiceAdjustmentType AdjustmentType,
+    decimal Amount,
+    bool VatTaxable
+);
+
 public interface IHouseholdTaxRepository
 {
-    Task<decimal> GetAnnualAccumulatedRevenueAsync(int year, DateTime upToDateUtc, CancellationToken cancellationToken = default);
-    Task<(decimal GrossRevenue, decimal DiscountAmount, decimal ReturnAmount)> GetPeriodRevenueAsync(DateTime fromDateUtc, DateTime toDateUtc, Guid? branchId, CancellationToken cancellationToken = default);
-    Task<(decimal ReducedVatRevenue, decimal StandardVatRevenue)> GetPeriodRevenueSplitAsync(DateTime fromDateUtc, DateTime toDateUtc, Guid? branchId, CancellationToken cancellationToken = default);
-    Task<decimal> GetPeriodDeductibleExpensesAsync(DateTime fromDateUtc, DateTime toDateUtc, Guid? branchId, CancellationToken cancellationToken = default);
-    Task<List<ExpenseVoucher>> GetDeductibleExpenseVouchersAsync(DateTime fromDateUtc, DateTime toDateUtc, Guid? branchId, CancellationToken cancellationToken = default);
-    Task<(decimal TotalCogs, bool IsEstimated)> GetPeriodCogsAsync(DateTime fromDateUtc, DateTime toDateUtc, Guid? branchId, CancellationToken cancellationToken = default);
-    Task<(decimal DocumentedCogs, bool HasMissingCostItems, decimal EstimatedMissingCogsWarning)> GetPeriodCogsDetailedAsync(DateTime fromDateUtc, DateTime toDateUtc, Guid? branchId, CancellationToken cancellationToken = default)
-        => GetPeriodCogsAsync(fromDateUtc, toDateUtc, branchId, cancellationToken)
-            .ContinueWith(t => (t.Result.TotalCogs, t.Result.IsEstimated, 0m), cancellationToken);
-    Task<decimal> GetPeriodOpexAsync(DateTime fromDateUtc, DateTime toDateUtc, Guid? branchId, CancellationToken cancellationToken = default);
-    Task<TaxExpenseComplianceSummaryDto> GetExpenseComplianceSummaryAsync(DateTime fromDateUtc, DateTime toDateUtc, Guid? branchId, decimal cashlessThreshold = 5_000_000m, CancellationToken cancellationToken = default)
-        => Task.FromResult(new TaxExpenseComplianceSummaryDto());
-    Task<List<AccountingBookEntryDto>> GetBookEntriesAsync(DateTime fromDateUtc, DateTime toDateUtc, Guid? branchId, HouseholdTaxGroup group, TaxCalculationMethod method, AccountingBookType? bookType, CancellationToken cancellationToken = default);
-    Task<HouseholdTaxSnapshot?> GetSnapshotAsync(int year, TaxPeriodType periodType, int periodNumber, Guid? branchId, CancellationToken cancellationToken = default);
-    Task<HouseholdTaxSnapshot?> GetSnapshotByIdAsync(Guid id, CancellationToken cancellationToken = default);
-    Task<HouseholdTaxSnapshot?> GetSnapshotForUpdateAsync(Guid id, CancellationToken cancellationToken = default);
-    Task<List<HouseholdTaxSnapshot>> GetSnapshotsAsync(int? year, Guid? branchId, CancellationToken cancellationToken = default);
-    Task<HouseholdTaxSnapshot> AddSnapshotAsync(HouseholdTaxSnapshot snapshot, CancellationToken cancellationToken = default);
-    Task UpdateSnapshotAsync(HouseholdTaxSnapshot snapshot, CancellationToken cancellationToken = default);
-    Task<HouseholdTaxpayerProfileDto> GetTaxpayerProfileAsync(Guid? branchId, CancellationToken cancellationToken = default);
+    Task<Tenant?> GetCurrentTenantAsync(CancellationToken cancellationToken = default);
+    Task<Branch?> GetPrimaryActiveBranchAsync(CancellationToken cancellationToken = default);
+    Task<AnnualTaxSourceData> GetAnnualTaxSourceDataAsync(int year, CancellationToken cancellationToken = default);
+    Task<PagedResult<TaxRevenueBookRowDto>> GetRevenueBookPageAsync(TaxRevenueBookQuery query, CancellationToken cancellationToken = default);
+    Task<Order?> GetOrderByIdForUpdateAsync(Guid orderId, CancellationToken cancellationToken = default);
+    Task<TaxPeriodFiling?> GetPeriodFilingAsync(int year, int quarter, CancellationToken cancellationToken = default);
+    Task AddPeriodFilingAsync(TaxPeriodFiling filing, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<TaxPeriodFiling>> GetPeriodFilingsByYearAsync(int year, CancellationToken cancellationToken = default);
 }

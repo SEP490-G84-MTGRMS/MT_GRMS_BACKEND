@@ -22,10 +22,10 @@ using Xunit;
 namespace MT_GRMS.UnitTests;
 
 /// <summary>
-/// Bộ unit test kiểm chứng thiết kế 2 két (TILL / SAFE) + BANK và Sổ quỹ kiểu KiotViet:
-/// - Két quầy (Till) chặn lập phiếu thu/chi thủ công và chặn đi vòng qua /transfers
-/// - Chuyển tiền 2 két (SETUP 2 chiều khi không có ca mở/chờ bàn giao; TILL_TOP_UP 1 chiều Safe -> Till khi có ca nhân viên mở)
-/// - Chống ghi trùng giữa TILL_TOP_UP và kết chuyển ca ShiftCashbookPoster
+/// Bộ unit test kiểm chứng thiết kế 2 két (TILL / SAFE) + BANK và Sổ quỹ:
+/// - Két quầy (Till) chặn lập phiếu thu/chi thủ công
+/// - Chuyển quỹ nội bộ hợp nhất qua TransferFundsAsync (Safe / Till / Bank), tự động đồng bộ ca mở cả 2 chiều
+/// - Chống ghi trùng và không sinh bút toán điều chỉnh thừa khi bàn giao ca qua ShiftCashbookPoster
 /// - Lọc tổng hợp Sổ quỹ, đồng bộ chi phí P&L và tự động tạo 2 két khi tạo chi nhánh
 /// </summary>
 public class TwoDrawerCashbookTests
@@ -72,7 +72,6 @@ public class TwoDrawerCashbookTests
         public List<FinanceAccount> Accounts { get; } = [];
         public List<ShiftZReport> Shifts { get; } = [];
         public List<ShiftCashMovement> ShiftMovements { get; } = [];
-        public HashSet<Guid> EmployeeShiftIds { get; } = [];
         public Dictionary<Guid, string> UserNames { get; } = [];
 
         public Task<FinanceAccount?> GetAccountWithLockAsync(Guid accountId, CancellationToken ct = default) =>
@@ -87,10 +86,7 @@ public class TwoDrawerCashbookTests
         public Task<List<ShiftZReport>> GetBranchShiftsForDrawerCheckAsync(Guid branchId, CancellationToken ct = default) =>
             Task.FromResult(Shifts.Where(s => s.BranchId == branchId && !s.IsDeleted &&
                 (s.Status == ShiftState.Open || s.Status == ShiftState.Closing ||
-                 (s.Status == ShiftState.Closed && s.HandoverStatus == HandoverStatus.PENDING))).ToList());
-
-        public Task<bool> IsEmployeeShiftAsync(ShiftZReport shift, string tenantId, CancellationToken ct = default) =>
-            Task.FromResult(EmployeeShiftIds.Contains(shift.Id) || shift.OpenedScheduleId.HasValue);
+                 ((s.Status == ShiftState.Closed || s.Status == ShiftState.ForceClosed) && s.HandoverStatus != HandoverStatus.CONFIRMED))).ToList());
 
         public Task AddShiftCashMovementAsync(ShiftCashMovement movement, CancellationToken ct = default)
         {
@@ -115,7 +111,10 @@ public class TwoDrawerCashbookTests
         FakeGenericRepo<FinanceAccount> accountRepo,
         FakeGenericRepo<ShiftZReport> shiftRepo,
         FakeTenantContext tenant)
-        => new(cashbookRepo, accountRepo, shiftRepo, tenant, new FakeUnitOfWork());
+    {
+        _ = shiftRepo;
+        return new(cashbookRepo, accountRepo, tenant, new FakeUnitOfWork());
+    }
 
     [Fact]
     public async Task ManualVouchers_BlockedOnTill_AllowedOnSafeAndBankWithKiotVietMetadata()
@@ -182,7 +181,7 @@ public class TwoDrawerCashbookTests
     }
 
     [Fact]
-    public async Task TransferFundsAsync_BlocksTillToPreventBypassingTwoDrawerRules()
+    public async Task TransferFundsAsync_AllowsTwoWayBetweenSafeTillBank_WhenNoOpenShift_AndBlocksTwoTills()
     {
         var branchId = Guid.NewGuid();
         var tenant = new FakeTenantContext { CurrentBranchId = branchId };
@@ -190,21 +189,47 @@ public class TwoDrawerCashbookTests
         var accountRepo = new FakeGenericRepo<FinanceAccount>();
         var shiftRepo = new FakeGenericRepo<ShiftZReport>();
 
-        var till = new FinanceAccount { Id = Guid.NewGuid(), TenantId = tenant.CurrentTenantId, BranchId = branchId, AccountType = FinanceAccountType.Till, AccountName = "Két quầy", CurrentBalance = 1_000_000m, IsActive = true };
         var safe = new FinanceAccount { Id = Guid.NewGuid(), TenantId = tenant.CurrentTenantId, BranchId = branchId, AccountType = FinanceAccountType.Safe, AccountName = "Két sắt", CurrentBalance = 5_000_000m, IsActive = true };
-        cashbookRepo.Accounts.AddRange([till, safe]);
-        accountRepo.Items.AddRange([till, safe]);
+        var till = new FinanceAccount { Id = Guid.NewGuid(), TenantId = tenant.CurrentTenantId, BranchId = branchId, AccountType = FinanceAccountType.Till, AccountName = "Két quầy 1", CurrentBalance = 500_000m, IsActive = true };
+        var till2 = new FinanceAccount { Id = Guid.NewGuid(), TenantId = tenant.CurrentTenantId, BranchId = branchId, AccountType = FinanceAccountType.Till, AccountName = "Két quầy 2", CurrentBalance = 500_000m, IsActive = true };
+        var bank = new FinanceAccount { Id = Guid.NewGuid(), TenantId = tenant.CurrentTenantId, BranchId = branchId, AccountType = FinanceAccountType.Bank, AccountName = "Vietcombank", CurrentBalance = 2_000_000m, IsActive = true };
+        cashbookRepo.Accounts.AddRange([safe, till, till2, bank]);
+        accountRepo.Items.AddRange([safe, till, till2, bank]);
 
         var service = CreateService(cashbookRepo, accountRepo, shiftRepo, tenant);
 
-        var ex = await Assert.ThrowsAsync<BusinessException>(() =>
-            service.TransferFundsAsync(new TransferFundRequest(safe.Id, till.Id, 200_000m, "Đi vòng")));
+        // 1. Chuyển 2 chiều Safe <-> Till không cần truyền purpose hay shiftId
+        var toTill = await service.TransferFundsAsync(new TransferFundRequest(safe.Id, till.Id, 1_000_000m, "Cấp tiền lẻ đầu ngày"));
+        Assert.Equal(4_000_000m, safe.CurrentBalance);
+        Assert.Equal(1_500_000m, till.CurrentBalance);
+        Assert.Null(toTill.Payment.ShiftId);
+        Assert.Equal(toTill.Payment.OperationId, toTill.Receipt.OperationId);
+        Assert.False(toTill.Payment.IsTaxApplicable);
 
-        Assert.Equal("DRAWER_TRANSFER_REQUIRED", ex.ErrorCode);
+        var toSafe = await service.TransferFundsAsync(new TransferFundRequest(till.Id, safe.Id, 300_000m, "Thu hồi bớt về két sắt"));
+        Assert.Equal(4_300_000m, safe.CurrentBalance);
+        Assert.Equal(1_200_000m, till.CurrentBalance);
+        Assert.Null(toSafe.Payment.ShiftId);
+
+        // 2. Chuyển Safe -> Bank qua cùng 1 API duy nhất
+        await service.TransferFundsAsync(new TransferFundRequest(safe.Id, bank.Id, 1_000_000m, "Nộp ngân hàng"));
+        Assert.Equal(3_300_000m, safe.CurrentBalance);
+        Assert.Equal(3_000_000m, bank.CurrentBalance);
+
+        // 3. Chặn chuyển trực tiếp giữa 2 két quầy với nhau
+        var pairEx = await Assert.ThrowsAsync<BusinessException>(() =>
+            service.TransferFundsAsync(new TransferFundRequest(till.Id, till2.Id, 100_000m, "Chuyển chéo 2 két quầy")));
+        Assert.Equal("INVALID_TRANSFER_PAIR", pairEx.ErrorCode);
+
+        // 4. Vượt số dư trả mã INSUFFICIENT_FUNDS (không rơi về InsufficientStockException của kho)
+        var fundsEx = await Assert.ThrowsAsync<BusinessException>(() =>
+            service.TransferFundsAsync(new TransferFundRequest(safe.Id, bank.Id, 99_000_000m, "Vượt số dư")));
+        Assert.Equal("INSUFFICIENT_FUNDS", fundsEx.ErrorCode);
+        Assert.IsNotType<InsufficientStockException>(fundsEx);
     }
 
     [Fact]
-    public async Task TransferBetweenDrawers_Setup_AllowsTwoWayWhenNoOpenOrPendingShift_AndBlocksWhenShiftOpen()
+    public async Task TransferFundsAsync_BlocksTillWhenShiftClosingOrUnconfirmedHandover()
     {
         var branchId = Guid.NewGuid();
         var tenant = new FakeTenantContext { CurrentBranchId = branchId };
@@ -217,46 +242,29 @@ public class TwoDrawerCashbookTests
         cashbookRepo.Accounts.AddRange([safe, till]);
         accountRepo.Items.AddRange([safe, till]);
 
-        var service = CreateService(cashbookRepo, accountRepo, shiftRepo, tenant);
-
-        // 1. Setup chiều Safe -> Till
-        var ctx = await service.GetDrawerTransferContextAsync(branchId);
-        Assert.Equal("SETUP", ctx.Mode);
-        Assert.True(ctx.CanTransfer);
-        Assert.True(ctx.AllowReverseDirection);
-
-        var setupIn = await service.TransferBetweenDrawersAsync(new DrawerTransferRequest(
-            branchId, safe.Id, till.Id, 1_000_000m, "SETUP", Note: "Cấp tiền lẻ đầu ngày"));
-
-        Assert.Equal(4_000_000m, safe.CurrentBalance);
-        Assert.Equal(1_500_000m, till.CurrentBalance);
-        Assert.Null(setupIn.ShiftId);
-        Assert.Equal(setupIn.OperationId, setupIn.Payment.OperationId);
-        Assert.Equal(setupIn.OperationId, setupIn.Receipt.OperationId);
-        Assert.False(setupIn.Payment.IsTaxApplicable);
-
-        // 2. Setup chiều ngược Till -> Safe
-        var setupOut = await service.TransferBetweenDrawersAsync(new DrawerTransferRequest(
-            branchId, till.Id, safe.Id, 300_000m, "SETUP", Note: "Thu hồi bớt về két sắt"));
-        Assert.Equal(4_300_000m, safe.CurrentBalance);
-        Assert.Equal(1_200_000m, till.CurrentBalance);
-
-        // 3. Khi có ca nhân viên đang mở, SETUP bị chặn
-        var openShift = new ShiftZReport
+        var closingShift = new ShiftZReport
         {
             Id = Guid.NewGuid(), TenantId = tenant.CurrentTenantId, BranchId = branchId,
-            TillId = till.Id, ShiftCode = "CA-01", Status = ShiftState.Open, OpenedScheduleId = Guid.NewGuid()
+            TillId = till.Id, ShiftCode = "CA-CLOSING", Status = ShiftState.Closing
         };
-        cashbookRepo.Shifts.Add(openShift);
-        shiftRepo.Items.Add(openShift);
+        cashbookRepo.Shifts.Add(closingShift);
 
-        var ex = await Assert.ThrowsAsync<BusinessException>(() => service.TransferBetweenDrawersAsync(
-            new DrawerTransferRequest(branchId, safe.Id, till.Id, 100_000m, "SETUP")));
-        Assert.Equal("UNSETTLED_SHIFT", ex.ErrorCode);
+        var service = CreateService(cashbookRepo, accountRepo, shiftRepo, tenant);
+
+        var closingEx = await Assert.ThrowsAsync<BusinessException>(() =>
+            service.TransferFundsAsync(new TransferFundRequest(safe.Id, till.Id, 100_000m, "Đang chốt ca")));
+        Assert.Equal("SHIFT_CLOSING_BLOCKED", closingEx.ErrorCode);
+
+        closingShift.Status = ShiftState.Closed;
+        closingShift.HandoverStatus = HandoverStatus.PENDING;
+
+        var pendingEx = await Assert.ThrowsAsync<BusinessException>(() =>
+            service.TransferFundsAsync(new TransferFundRequest(safe.Id, till.Id, 100_000m, "Chưa bàn giao")));
+        Assert.Equal("UNCONFIRMED_SHIFT_BLOCKED", pendingEx.ErrorCode);
     }
 
     [Fact]
-    public async Task TransferBetweenDrawers_TillTopUp_OnlyAllowsSafeToTill_AndAvoidsDoublePostOnHandover()
+    public async Task TransferFundsAsync_WithOpenShift_AllowsDepositBlocksWithdraw_AndSyncsHandoverWithoutBug1()
     {
         var branchId = Guid.NewGuid();
         var tenant = new FakeTenantContext { CurrentBranchId = branchId };
@@ -266,11 +274,11 @@ public class TwoDrawerCashbookTests
 
         var safe = new FinanceAccount { Id = Guid.NewGuid(), TenantId = tenant.CurrentTenantId, BranchId = branchId, AccountType = FinanceAccountType.Safe, AccountName = "Két sắt", CurrentBalance = 5_000_000m, IsActive = true };
         var till = new FinanceAccount { Id = Guid.NewGuid(), TenantId = tenant.CurrentTenantId, BranchId = branchId, AccountType = FinanceAccountType.Till, AccountName = "Két quầy", CurrentBalance = 500_000m, IsActive = true };
+        // Ca mở bởi Chủ cửa hàng (OpenedScheduleId == null) vẫn được nạp tiền lẻ từ Sổ quỹ
         var openShift = new ShiftZReport
         {
             Id = Guid.NewGuid(), TenantId = tenant.CurrentTenantId, BranchId = branchId, TillId = till.Id,
-            ShiftCode = "CA-EMP-01", Status = ShiftState.Open, OpeningFloat = 500_000m, ExpectedCash = 500_000m,
-            OpenedScheduleId = Guid.NewGuid()
+            ShiftCode = "CA-OWNER-01", Status = ShiftState.Open, OpeningFloat = 500_000m, ExpectedCash = 500_000m
         };
         cashbookRepo.Accounts.AddRange([safe, till]);
         accountRepo.Items.AddRange([safe, till]);
@@ -279,38 +287,45 @@ public class TwoDrawerCashbookTests
 
         var service = CreateService(cashbookRepo, accountRepo, shiftRepo, tenant);
 
-        var ctx = await service.GetDrawerTransferContextAsync(branchId);
-        Assert.Equal("TILL_TOP_UP", ctx.Mode);
-        Assert.False(ctx.AllowReverseDirection);
-        Assert.Equal(openShift.Id, ctx.ActiveShiftId);
-
-        // Chặn chiều ngược Till -> Safe trong lúc bù két giữa ca
-        var exReverse = await Assert.ThrowsAsync<BusinessException>(() => service.TransferBetweenDrawersAsync(
-            new DrawerTransferRequest(branchId, till.Id, safe.Id, 100_000m, "TILL_TOP_UP", openShift.Id)));
-        Assert.Equal("INVALID_DIRECTION", exReverse.ErrorCode);
-
-        // Bù két 400k từ Safe -> Till thành công và gắn ShiftId + OperationId
-        var topUp = await service.TransferBetweenDrawersAsync(new DrawerTransferRequest(
-            branchId, safe.Id, till.Id, 400_000m, "TILL_TOP_UP", openShift.Id, "Bù tiền lẻ giờ cao điểm"));
-
+        // 1. Nạp thêm 400k từ Két sắt -> Két quầy trong ca đang mở thành công và đồng bộ ca
+        var deposit = await service.TransferFundsAsync(new TransferFundRequest(safe.Id, till.Id, 400_000m, "Bù tiền lẻ giờ cao điểm"));
         Assert.Equal(4_600_000m, safe.CurrentBalance);
         Assert.Equal(900_000m, till.CurrentBalance);
-        Assert.Equal(openShift.Id, topUp.ShiftId);
+        Assert.Equal(openShift.Id, deposit.Payment.ShiftId);
+        Assert.Equal(openShift.Id, deposit.Receipt.ShiftId);
         Assert.Equal(400_000m, openShift.TotalCashIn);
         Assert.Equal(900_000m, openShift.ExpectedCash);
 
-        var movement = Assert.Single(cashbookRepo.ShiftMovements);
-        Assert.Equal(CashMovementType.IN, movement.MovementType);
-        Assert.Equal(CashMovementCategory.CASH_DEPOSIT, movement.Category);
-        Assert.NotNull(movement.PostedAtUtc);
+        // 2. Q2-B: Chặn chiều rút từ Két quầy -> Két sắt trên Sổ quỹ khi ca đang mở (buộc rút qua Quản lý ca POS)
+        var withdrawEx = await Assert.ThrowsAsync<BusinessException>(() =>
+            service.TransferFundsAsync(new TransferFundRequest(till.Id, safe.Id, 150_000m, "Rút giữa ca")));
+        Assert.Equal("TILL_WITHDRAW_IN_SHIFT_BLOCKED", withdrawEx.ErrorCode);
 
-        // Mô phỏng chốt ca và xác nhận bàn giao qua ShiftService -> ShiftCashbookPoster: KHÔNG được post trùng khoản nạp 400k này
+        // 3. Mô phỏng nhân viên rút két nộp chủ 150k qua Quản lý ca POS (ConfirmCashDropCoreAsync chỉ cộng Safe & gắn PostedAtUtc, chưa trừ Till)
+        var posDropMovement = new ShiftCashMovement
+        {
+            Id = Guid.NewGuid(), TenantId = tenant.CurrentTenantId, ShiftId = openShift.Id,
+            MovementType = CashMovementType.OUT, Category = CashMovementCategory.CASH_DRAW,
+            Amount = 150_000m, Reason = "Rút két nộp chủ từ POS", Status = CashMovementStatus.Recorded,
+            IsConfirmedByOwner = true, ConfirmedByOwnerAtUtc = DateTime.UtcNow, PostedAtUtc = DateTime.UtcNow
+        };
+        openShift.CashMovements.Add(posDropMovement);
+        openShift.TotalCashOut += 150_000m;
+        openShift.ExpectedCash -= 150_000m;
+        await service.ReceiveCashAsync(safe.Id, FinanceAccountType.Safe, 150_000m, "CASH_DROP", posDropMovement.Id, "DROP-POS", "Nhận tiền rút két từ POS");
+        Assert.Equal(4_750_000m, safe.CurrentBalance);
+        Assert.Equal(900_000m, till.CurrentBalance); // Till chưa trừ khoản 150k cho tới khi bàn giao cuối ca
+
+        // 4. Chốt ca & bàn giao qua ShiftService -> ShiftCashbookPoster:
+        //    - KHÔNG post trùng khoản nạp 400k (SHIFT_CASH_IN)
+        //    - KHÔNG sinh bút toán ADJUSTMENT giả (OPEN-ADJ / ADJ) — kiểm chứng Bug #1 đã sạch 100%
+        //    - VẪN ghi đúng vế trừ CASH_DROP (DROP-OUT) 150k trên Till cho khoản rút két POS
         openShift.Status = ShiftState.Closed;
         openShift.HandoverStatus = HandoverStatus.PENDING;
         openShift.CashbookPostingStatus = CashbookPostingStatus.NotPosted;
-        openShift.ActualCashCounted = 900_000m;
+        openShift.ActualCashCounted = 750_000m;
         openShift.RetainedFloatAmount = 500_000m;
-        openShift.DroppedToSafeAmount = 400_000m;
+        openShift.DroppedToSafeAmount = 250_000m;
 
         var shiftRepoMock = new Mock<IShiftRepository>();
         shiftRepoMock.Setup(r => r.GetByIdAsync(openShift.Id, It.IsAny<CancellationToken>())).ReturnsAsync(openShift);
@@ -319,45 +334,52 @@ public class TwoDrawerCashbookTests
         await shiftService.ConfirmHandoverAsync(openShift.Id, new ConfirmHandoverRequest(HandoverStatus.CONFIRMED), "owner-1");
 
         Assert.DoesNotContain(cashbookRepo.Items, e => e.SourceType == "SHIFT_CASH_IN");
+        Assert.DoesNotContain(cashbookRepo.Items, e => e.SourceType == "ADJUSTMENT");
+        Assert.Contains(cashbookRepo.Items, e => e.AccountId == till.Id && e.SourceType == "CASH_DROP" && e.Amount == 150_000m && e.EntryType == CashbookEntryType.Payment);
         Assert.Equal(500_000m, till.CurrentBalance);
         Assert.Equal(5_000_000m, safe.CurrentBalance);
     }
 
     [Fact]
-    public async Task Summary_FiltersByFundTypeAndDate_AndExcludesInternalTransfersFromRevenueTotals()
+    public async Task CashbookRules_Q1A_FutureDate_Q3B_CrossBranch_And_InvalidFilter_AreRejected()
     {
-        var branchId = Guid.NewGuid();
-        var tenant = new FakeTenantContext { CurrentBranchId = branchId };
+        var branch1 = Guid.NewGuid();
+        var branch2 = Guid.NewGuid();
+        var tenant = new FakeTenantContext { CurrentBranchId = branch1 };
         var cashbookRepo = new FakeCashbookRepo();
         var accountRepo = new FakeGenericRepo<FinanceAccount>();
         var shiftRepo = new FakeGenericRepo<ShiftZReport>();
 
-        var safe = new FinanceAccount { Id = Guid.NewGuid(), TenantId = tenant.CurrentTenantId, BranchId = branchId, AccountType = FinanceAccountType.Safe, AccountName = "Két sắt", CurrentBalance = 4_000_000m, IsActive = true };
-        var till = new FinanceAccount { Id = Guid.NewGuid(), TenantId = tenant.CurrentTenantId, BranchId = branchId, AccountType = FinanceAccountType.Till, AccountName = "Két quầy", CurrentBalance = 1_000_000m, IsActive = true };
-        var bank = new FinanceAccount { Id = Guid.NewGuid(), TenantId = tenant.CurrentTenantId, BranchId = branchId, AccountType = FinanceAccountType.Bank, AccountName = "Ngân hàng", CurrentBalance = 8_000_000m, IsActive = true };
-        cashbookRepo.Accounts.AddRange([safe, till, bank]);
-        accountRepo.Items.AddRange([safe, till, bank]);
-
-        var d1 = new DateTime(2026, 12, 2, 10, 0, 0, DateTimeKind.Utc);
-        var transferOperationId = Guid.NewGuid();
-        cashbookRepo.Items.AddRange([
-            new CashbookEntry { Id = Guid.NewGuid(), TenantId = tenant.CurrentTenantId, AccountId = safe.Id, Account = safe, BranchId = branchId, EntryType = CashbookEntryType.Receipt, Amount = 5_000_000m, BalanceAfter = 5_000_000m, CategoryCode = "OFF_POS_SALE", IsTaxApplicable = true, SourceType = "MANUAL", OccurredAtUtc = d1 },
-            new CashbookEntry { Id = Guid.NewGuid(), TenantId = tenant.CurrentTenantId, AccountId = safe.Id, Account = safe, BranchId = branchId, EntryType = CashbookEntryType.Payment, Amount = 1_000_000m, BalanceAfter = 4_000_000m, CategoryCode = "DRAWER_SETUP", IsTaxApplicable = false, SourceType = "INTERNAL_TRANSFER", OperationId = transferOperationId, OccurredAtUtc = d1 },
-            new CashbookEntry { Id = Guid.NewGuid(), TenantId = tenant.CurrentTenantId, AccountId = till.Id, Account = till, BranchId = branchId, EntryType = CashbookEntryType.Receipt, Amount = 1_000_000m, BalanceAfter = 1_000_000m, CategoryCode = "DRAWER_SETUP", IsTaxApplicable = false, SourceType = "INTERNAL_TRANSFER", OperationId = transferOperationId, OccurredAtUtc = d1 },
-            new CashbookEntry { Id = Guid.NewGuid(), TenantId = tenant.CurrentTenantId, AccountId = bank.Id, Account = bank, BranchId = branchId, EntryType = CashbookEntryType.Payment, Amount = 2_000_000m, BalanceAfter = 8_000_000m, CategoryCode = "UTILITY_ELECTRIC", IsTaxApplicable = true, SourceType = "MANUAL", OccurredAtUtc = d1 }
-        ]);
+        var safe1 = new FinanceAccount { Id = Guid.NewGuid(), TenantId = tenant.CurrentTenantId, BranchId = branch1, AccountType = FinanceAccountType.Safe, AccountName = "Két sắt CN1", CurrentBalance = 5_000_000m, IsActive = true };
+        var safe2 = new FinanceAccount { Id = Guid.NewGuid(), TenantId = tenant.CurrentTenantId, BranchId = branch2, AccountType = FinanceAccountType.Safe, AccountName = "Két sắt CN2", CurrentBalance = 3_000_000m, IsActive = true };
+        var sharedBank = new FinanceAccount { Id = Guid.NewGuid(), TenantId = tenant.CurrentTenantId, BranchId = null, AccountType = FinanceAccountType.Bank, AccountName = "Ngân hàng chung", CurrentBalance = 1_000_000m, IsActive = true };
+        cashbookRepo.Accounts.AddRange([safe1, safe2, sharedBank]);
+        accountRepo.Items.AddRange([safe1, safe2, sharedBank]);
 
         var service = CreateService(cashbookRepo, accountRepo, shiftRepo, tenant);
 
-        var cashSummary = await service.GetSummaryAsync(new CashbookSummaryQuery(branchId, "CASH", d1.Date, d1.Date));
-        Assert.Equal(5_000_000m, cashSummary.TotalClosingBalance); // Safe 4M + Till 1M
-        Assert.Equal(5_000_000m, cashSummary.TotalReceipts);       // Chuyển nội bộ 1M không cộng ảo vào Tổng thu
-        Assert.Equal(0m, cashSummary.TotalPayments);
+        // Q3-B: Chặn chuyển quỹ khác chi nhánh (CN1 -> CN2)
+        var crossEx = await Assert.ThrowsAsync<BusinessException>(() =>
+            service.TransferFundsAsync(new TransferFundRequest(safe1.Id, safe2.Id, 500_000m, "Chuyển khác CN")));
+        Assert.Equal("CROSS_BRANCH_TRANSFER_BLOCKED", crossEx.ErrorCode);
 
-        var bankSummary = await service.GetSummaryAsync(new CashbookSummaryQuery(branchId, "BANK", d1.Date, d1.Date));
-        Assert.Equal(8_000_000m, bankSummary.TotalClosingBalance);
-        Assert.Equal(0m, bankSummary.TotalReceipts);
-        Assert.Equal(2_000_000m, bankSummary.TotalPayments);
+        // Q3-B: Cho phép chuyển với Ngân hàng dùng chung (BranchId == null)
+        var toBank = await service.TransferFundsAsync(new TransferFundRequest(safe1.Id, sharedBank.Id, 500_000m, "Nộp ngân hàng chung"));
+        Assert.Equal(4_500_000m, safe1.CurrentBalance);
+        Assert.Equal(1_500_000m, sharedBank.CurrentBalance);
+        Assert.Equal(500_000m, toBank.Payment.Amount);
+
+        // Q1-A: Chặn lập phiếu với thời gian tương lai
+        var futureEx = await Assert.ThrowsAsync<BusinessException>(() =>
+            service.CreatePaymentAsync(new CreatePaymentRequest(
+                safe1.Id, 100_000m, "Chi phí điện", "Tiền điện", "EVN-1", "UTILITY_ELECTRIC", true,
+                OccurredAtUtc: DateTime.UtcNow.AddDays(2))));
+        Assert.Equal("FUTURE_DATE_NOT_ALLOWED", futureEx.ErrorCode);
+
+        // Checklist 8.5: Chặn tham số lọc không hợp lệ thay vì fallback im lặng
+        var filterEx = await Assert.ThrowsAsync<BusinessException>(() =>
+            service.GetEntriesPageAsync(new CashbookEntryQuery(FundType: "UNKNOWN_FUND")));
+        Assert.Equal("INVALID_FILTER", filterEx.ErrorCode);
     }
 
     [Fact]

@@ -25,7 +25,7 @@ public partial class CashbookService
     /// (1) Kiểm tra quyền Chủ + hợp lệ đầu vào, (2) Khóa tài khoản trong transaction + chặn Két quầy Till,
     /// (3) Ghi sổ cái và kiểm tra số dư 1 lần duy nhất trong RecordCashMovementAsync, (4) Lưu DB và trả DTO.
     /// </summary>
-    private Task<CashbookEntryResponse> CreateManualVoucherAsync(
+    private async Task<CashbookEntryResponse> CreateManualVoucherAsync(
         CashbookEntryType entryType,
         CreateManualVoucherRequest request,
         CancellationToken ct)
@@ -43,13 +43,24 @@ public partial class CashbookService
         var code = request.CategoryCode.Trim().ToUpperInvariant();
         var label = string.IsNullOrWhiteSpace(request.Category) ? code : request.Category.Trim();
 
-        // Nộp thuế HKD vào NSNN không phải chi phí được trừ khi tính thuế
+        // T3: Đồng bộ cứng quy tắc IsTaxApplicable giữa Backend và UI CashVoucherDialog (chống gọi API bypass)
+        var effectiveTaxApplicable = request.IsTaxApplicable;
         if (isPayment && code == CashbookSourceTypes.TaxPayment && request.IsTaxApplicable)
             throw new BusinessException("INVALID_TAX_FLAG", "Khoản nộp thuế nhà nước không được đánh dấu là chi phí tính thuế.");
+        if (code is "OWNER_DRAW" or "OWNER_DEPOSIT" or "INTERNAL_REIMBURSEMENT" or "BANK_INTEREST")
+        {
+            if (request.IsTaxApplicable)
+                throw new BusinessException("INVALID_TAX_FLAG", "Khoản thu chi vốn, lãi ngân hàng hoặc thanh toán nội bộ không được đánh dấu tính thuế.");
+            effectiveTaxApplicable = false;
+        }
+        if (!isPayment && code == "OFF_POS_SALE")
+        {
+            effectiveTaxApplicable = true;
+        }
 
         // Chi nộp thuế hoặc Chi khác có tính thuế bắt buộc đính kèm mã/số chứng từ
         if (isPayment &&
-            (code == CashbookSourceTypes.TaxPayment || (code == "OTHER_PAYMENT" && request.IsTaxApplicable)) &&
+            (code == CashbookSourceTypes.TaxPayment || (code == "OTHER_PAYMENT" && effectiveTaxApplicable)) &&
             string.IsNullOrWhiteSpace(request.ReferenceCode))
         {
             throw new BusinessException("EVIDENCE_REQUIRED", "Khoản chi này bắt buộc có số hoặc mã chứng từ tham chiếu.");
@@ -73,20 +84,33 @@ public partial class CashbookService
                     : DateTime.SpecifyKind(request.OccurredAtUtc.Value, DateTimeKind.Utc))
             : (DateTime?)null;
 
+        // Chặn lập phiếu với thời gian tương lai (cho dung sai 5 phút lệch đồng hồ máy khách)
+        if (occurredAtUtc.HasValue && occurredAtUtc.Value > DateTime.UtcNow.AddMinutes(5))
+            throw new BusinessException("FUTURE_DATE_NOT_ALLOWED", "Thời gian giao dịch không được ở tương lai.");
+
+        // T1: Khóa lập phiếu thủ công có tính thuế lùi ngày về kỳ đã đánh dấu Đã nộp (TaxPeriodFilings)
+        if (effectiveTaxApplicable && _taxPeriodLockGuard != null)
+        {
+            await _taxPeriodLockGuard.ValidateTaxPeriodUnlockedAsync(
+                occurredAtUtc ?? DateTime.UtcNow,
+                isPayment ? "lập phiếu chi có tính thuế" : "lập phiếu thu có tính thuế",
+                ct);
+        }
+
         var movement = new CashMovementInput(
             EntryType: entryType,
             Amount: request.Amount,
             SourceType: CashbookSourceTypes.Manual,
             ReferenceCode: refCode,
             Description: description,
-            Classification: new EntryClassification(code, label, request.IsTaxApplicable),
+            Classification: new EntryClassification(code, label, effectiveTaxApplicable),
             CounterpartyType: counterpartyType,
             CounterpartyName: request.CounterpartyName,
             CustomEntryCode: string.IsNullOrWhiteSpace(request.EntryCode) ? null : request.EntryCode.Trim(),
             OccurredAtUtc: occurredAtUtc,
             InsufficientFundsErrorCode: isPayment ? "INSUFFICIENT_FUNDS" : null);
 
-        return _unitOfWork.ExecuteInTransactionAsync(async token =>
+        return await _unitOfWork.ExecuteInTransactionAsync(async token =>
         {
             // Khóa bi quan dòng tài khoản (FOR UPDATE) chống ghi đè số dư đồng thời
             var account = await _cashbookRepo.GetAccountWithLockAsync(request.AccountId, token)
@@ -97,7 +121,7 @@ public partial class CashbookService
             {
                 throw new BusinessException(
                     "TILL_MANUAL_VOUCHER_DENIED",
-                    "Két quầy (Till) chỉ dùng cho bán hàng và chi trong ca nhân viên. Chủ cửa hàng vui lòng chọn Két sắt chi nhánh (Safe) hoặc Tài khoản ngân hàng.");
+                    "Két quầy chỉ dùng cho bán hàng và chi trong ca nhân viên. Vui lòng chọn Két sắt chi nhánh hoặc Tài khoản ngân hàng.");
             }
 
             // Kiểm tra số dư (GBR-CSH-03) + cộng/trừ CurrentBalance + thêm dòng CashbookEntry thực hiện trọn gói tại đây
@@ -117,15 +141,15 @@ public partial class CashbookService
     {
         RequireOwner();
         if (string.IsNullOrWhiteSpace(request.Reason))
-            throw new BusinessException("REASON_REQUIRED", "Lý do gạch bỏ bút toán là bắt buộc.");
+            throw new BusinessException("REASON_REQUIRED", "Vui lòng nhập lý do đảo bút toán.");
 
         return await _unitOfWork.ExecuteInTransactionAsync(async token =>
         {
             var origEntry = await _cashbookRepo.GetByIdAsync(entryId, token)
-                ?? throw new NotFoundException($"Không tìm thấy bút toán sổ cái với Id: {entryId}");
+                ?? throw new NotFoundException("Không tìm thấy phiếu thu/chi này trong sổ quỹ.");
 
             if (CashbookSourceTypes.IsReversal(origEntry.SourceType))
-                throw new BusinessException("CANNOT_VOID_REVERSAL", "Không thể gạch bỏ bút toán bù trừ/đảo ngược.");
+                throw new BusinessException("CANNOT_VOID_REVERSAL", "Không thể đảo lại một bút toán đảo.");
 
             // Chặn gạch bỏ trực tiếp phiếu tự động từ POS/Chi phí/Lương để tránh lệch công nợ và kho
             if (!string.IsNullOrWhiteSpace(origEntry.SourceType) &&
@@ -133,11 +157,20 @@ public partial class CashbookService
             {
                 throw new BusinessException(
                     "CANNOT_VOID_SYSTEM_ENTRY",
-                    $"Không thể gạch bỏ trực tiếp bút toán hệ thống ({origEntry.SourceType}) tại Sổ quỹ để tránh lệch công nợ/kho/lương/chi phí. Vui lòng xử lý từ phân hệ gốc.");
+                    "Không thể đảo trực tiếp bút toán phát sinh tự động tại Sổ quỹ để tránh lệch công nợ, kho, lương hoặc chi phí. Vui lòng xử lý tại chức năng phát sinh gốc.");
             }
 
             var lockedAccount = await _cashbookRepo.GetAccountWithLockAsync(origEntry.AccountId, token)
-                ?? throw new NotFoundException($"Không tìm thấy tài khoản quỹ với Id: {origEntry.AccountId}");
+                ?? throw new NotFoundException("Không tìm thấy tài khoản quỹ của phiếu này.");
+
+            // T1: Chặn đảo phiếu có tính thuế hoặc phiếu nộp thuế của kỳ đã đánh dấu Đã nộp
+            if ((origEntry.IsTaxApplicable || origEntry.CategoryCode == CashbookSourceTypes.TaxPayment) && _taxPeriodLockGuard != null)
+            {
+                await _taxPeriodLockGuard.ValidateTaxPeriodUnlockedAsync(
+                    origEntry.OccurredAtUtc,
+                    "đảo bút toán sổ quỹ",
+                    token);
+            }
 
             // Chống gạch bỏ 2 lần trên cùng 1 phiếu gốc
             var existingReversal = await _cashbookRepo.FindAsync(
@@ -145,7 +178,7 @@ public partial class CashbookService
                      (e.SourceId == entryId || e.ReversedEntryId == entryId),
                 token);
             if (existingReversal.Count > 0)
-                throw new BusinessException("ALREADY_VOIDED", "Bút toán này đã được gạch bỏ trước đó.");
+                throw new BusinessException("ALREADY_VOIDED", "Phiếu này đã được đảo sổ trước đó.");
 
             var reverseType = origEntry.EntryType == CashbookEntryType.Receipt
                 ? CashbookEntryType.Payment

@@ -24,7 +24,7 @@ public class CashbookController : BaseApiController
         _cashbookService = cashbookService;
     }
 
-    #region 1. Truy vấn Sổ quỹ & KPI
+    #region 1. Truy vấn Sổ quỹ
 
     /// <summary>Tra cứu danh sách bút toán Sổ quỹ có lọc theo quỹ, chi nhánh, phân loại thuế, trạng thái và từ khóa.</summary>
     [HttpGet("entries")]
@@ -49,16 +49,6 @@ public class CashbookController : BaseApiController
     {
         var result = await _cashbookService.GetAccountsAsync(branchId, ct);
         return Ok(ApiResponse<List<CashAccountResponse>>.Ok(result));
-    }
-
-    /// <summary>Tính 4 KPI Sổ quỹ (Đầu kỳ, Tổng thu, Tổng chi, Tồn cuối kỳ) và đối trừ chuyển quỹ nội bộ.</summary>
-    [HttpGet("summary")]
-    public async Task<ActionResult<ApiResponse<CashbookSummaryResponse>>> GetSummary(
-        [FromQuery] CashbookSummaryQuery query,
-        CancellationToken ct = default)
-    {
-        var result = await _cashbookService.GetSummaryAsync(query, ct);
-        return Ok(ApiResponse<CashbookSummaryResponse>.Ok(result));
     }
 
     #endregion
@@ -99,14 +89,14 @@ public class CashbookController : BaseApiController
         CancellationToken ct)
     {
         var result = await _cashbookService.VoidTransactionAsync(id, request, ct);
-        return Ok(ApiResponse<CashbookEntryResponse>.Ok(result, "Đã tạo bút toán bù trừ gạch bỏ phiếu thành công."));
+        return Ok(ApiResponse<CashbookEntryResponse>.Ok(result, "Đã đảo bút toán và hoàn lại số dư thành công."));
     }
 
     #endregion
 
-    #region 3. Chuyển quỹ & Chuyển hai két
+    #region 3. Chuyển quỹ nội bộ
 
-    /// <summary>Chuyển quỹ nội bộ giữa Két sắt &lt;-&gt; Ngân hàng hoặc giữa hai Tài khoản ngân hàng.</summary>
+    /// <summary>Chuyển quỹ nội bộ giữa hai tài khoản quỹ bất kỳ (Két sắt, Két quầy, Ngân hàng).</summary>
     [HttpPost("transfers")]
     [RequireIdempotency(transactional: true)]
     [Authorize(Roles = SystemRoles.StoreOwner)]
@@ -115,73 +105,7 @@ public class CashbookController : BaseApiController
         CancellationToken ct)
     {
         var result = await _cashbookService.TransferFundsAsync(request, ct);
-        return Ok(ApiResponse<TransferFundResponse>.Ok(result, "Điều chuyển tiền nội bộ thành công."));
-    }
-
-    /// <summary>Lấy trạng thái kiểm tra điều kiện chuyển 2 két (SETUP / TILL_TOP_UP / BLOCKED) cho chi nhánh.</summary>
-    [HttpGet("drawer-transfers/context")]
-    [Authorize(Roles = SystemRoles.StoreOwner)]
-    public async Task<ActionResult<ApiResponse<DrawerTransferContextResponse>>> GetDrawerTransferContext(
-        [FromQuery] Guid branchId,
-        CancellationToken ct)
-    {
-        var result = await _cashbookService.GetDrawerTransferContextAsync(branchId, ct);
-        return Ok(ApiResponse<DrawerTransferContextResponse>.Ok(result));
-    }
-
-    /// <summary>Chuyển tiền nguyên tử giữa Két sắt (Safe) và Két quầy (Till) cùng một chi nhánh.</summary>
-    [HttpPost("drawer-transfers")]
-    [RequireIdempotency(transactional: true)]
-    [Authorize(Roles = SystemRoles.StoreOwner)]
-    public async Task<ActionResult<ApiResponse<DrawerTransferResponse>>> TransferBetweenDrawers(
-        [FromBody] DrawerTransferRequest request,
-        CancellationToken ct)
-    {
-        var result = await _cashbookService.TransferBetweenDrawersAsync(request, ct);
-        return Ok(ApiResponse<DrawerTransferResponse>.Ok(result, "Chuyển tiền giữa hai két thành công."));
-    }
-
-    #endregion
-
-    #region 4. Tương thích Ca thu ngân cũ (Legacy / Tests)
-
-    /// <summary>Khởi tạo hoặc lấy ID két quầy của chi nhánh.</summary>
-    [HttpPost("tills/init")]
-    [Authorize(Roles = SystemRoles.StoreOwner)]
-    public async Task<ActionResult<ApiResponse<Guid>>> GetOrCreateTill([FromQuery] Guid branchId, [FromQuery] string tillName = "Két Thu Ngân #1", CancellationToken ct = default)
-    {
-        var till = await _cashbookService.GetOrCreateTillAsync(branchId, tillName, ct);
-        return Ok(ApiResponse<Guid>.Ok(till.Id, "Khởi tạo/lấy két quầy thành công."));
-    }
-
-    /// <summary>Mở ca thu ngân trên két quầy (legacy/test).</summary>
-    [HttpPost("shifts/open")]
-    [RequireIdempotency]
-    [Authorize(Roles = SystemRoles.StoreOwner)]
-    public async Task<ActionResult<ApiResponse<ShiftResponse>>> OpenShift([FromBody] OpenShiftRequest request, CancellationToken ct)
-    {
-        var result = await _cashbookService.OpenShiftAsync(request, ct);
-        return Ok(ApiResponse<ShiftResponse>.Ok(result, "Mở ca thu ngân thành công."));
-    }
-
-    /// <summary>Chốt ca Z-Report và bàn giao tiền về két sắt (legacy/test).</summary>
-    [HttpPost("shifts/close")]
-    [RequireIdempotency]
-    [Authorize(Roles = SystemRoles.StoreOwner)]
-    public async Task<ActionResult<ApiResponse<ShiftResponse>>> CloseShift([FromBody] CloseShiftRequest request, CancellationToken ct)
-    {
-        var result = await _cashbookService.CloseShiftZReportAsync(request, ct);
-        return Ok(ApiResponse<ShiftResponse>.Ok(result, "Chốt ca Z-Report thành công."));
-    }
-
-    /// <summary>Rút tiền giữa ca từ két quầy sang két sắt (Cash drop).</summary>
-    [HttpPost("cash-drop")]
-    [RequireIdempotency]
-    [Authorize(Roles = SystemRoles.StoreOwner)]
-    public async Task<ActionResult<ApiResponse<bool>>> CashDrop([FromBody] CashDropRequest request, CancellationToken ct)
-    {
-        var result = await _cashbookService.ProcessCashDropAsync(request, ct);
-        return Ok(ApiResponse<bool>.Ok(result, "Thực hiện cash drop bàn giao tiền sang két sắt thành công."));
+        return Ok(ApiResponse<TransferFundResponse>.Ok(result, "Chuyển quỹ nội bộ thành công."));
     }
 
     #endregion

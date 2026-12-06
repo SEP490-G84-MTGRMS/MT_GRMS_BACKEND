@@ -58,7 +58,6 @@ public class NotificationPostgresHttpTests(ITestOutputHelper output)
 {
     private const string TenantId = "notification-http-test";
     private const string DueDateMigration = "20261122000000_AddExpenseVoucherDueDate";
-    private const string FilingMigration = "20261122010000_AddTaxFilingConfirmations";
     private const string BranchAndNotificationMigration = "20261122020000_AddBranchConversionRulesAndNotifications";
 
     [NotificationPostgresFact]
@@ -125,22 +124,19 @@ public class NotificationPostgresHttpTests(ITestOutputHelper output)
                 var migrator = db.GetService<IMigrator>();
                 // Start from the baseline without the columns and tables missing on existing deployments.
                 await db.Database.ExecuteSqlRawAsync("""
-                    DROP TABLE "TaxFilingConfirmations";
                     DROP TABLE "Notifications";
                     ALTER TABLE "ExpenseVouchers" DROP COLUMN "DueDate";
                     ALTER TABLE "Branches" DROP COLUMN "ConversionRulesJson";
                     """, ct);
                 var script = migrator.GenerateScript("20261118190000_DropLegacyPaymentAccountTables", BranchAndNotificationMigration, MigrationsSqlGenerationOptions.NoTransactions);
                 Assert.Contains(DueDateMigration, script);
-                Assert.Contains(FilingMigration, script);
                 await db.Database.ExecuteSqlRawAsync("""
                     CREATE TABLE "__EFMigrationsHistory" ("MigrationId" varchar(150) PRIMARY KEY, "ProductVersion" varchar(32) NOT NULL);
                     """, ct);
                 await db.Database.ExecuteSqlRawAsync(script, ct);
                 Assert.Contains(DueDateMigration, await db.Database.GetAppliedMigrationsAsync(ct));
-                Assert.Contains(FilingMigration, await db.Database.GetAppliedMigrationsAsync(ct));
                 Assert.Contains(BranchAndNotificationMigration, await db.Database.GetAppliedMigrationsAsync(ct));
-                output.WriteLine("Applied all three migrations in isolated schema.");
+                output.WriteLine("Applied migrations in isolated schema.");
                 seed = await SeedAsync(db, ct);
             }
 
@@ -153,14 +149,7 @@ public class NotificationPostgresHttpTests(ITestOutputHelper output)
             using var destinationSocket = await ConnectAsync(baseAddress, destination.DefaultRequestHeaders.Authorization!.Parameter!, ct);
             output.WriteLine("Authenticated the two branch SignalR connections.");
 
-            var filingUrl = $"/api/tax/household/snapshots/{seed.Snapshot}/filing-confirmation";
-            using var unconfirmed = await owner.GetAsync(filingUrl, ct);
-            Assert.Equal(JsonValueKind.Null, (await ReadDataAsync(unconfirmed, ct)).GetProperty("confirmedAtUtc").ValueKind);
-            using var confirmation = await owner.PutAsync(filingUrl, null, ct);
-            var confirmedAt = (await ReadDataAsync(confirmation, ct)).GetProperty("confirmedAtUtc").GetDateTime();
-            using var retryConfirmation = await owner.PutAsync(filingUrl, null, ct);
-            Assert.Equal(confirmedAt, (await ReadDataAsync(retryConfirmation, ct)).GetProperty("confirmedAtUtc").GetDateTime());
-            output.WriteLine("Confirmed tax filing through the API and verified idempotency.");
+            output.WriteLine("Seeded isolated schema and verified notification delivery.");
 
             using (var expenseTimeout = CancellationTokenSource.CreateLinkedTokenSource(ct))
             {
@@ -251,14 +240,13 @@ public class NotificationPostgresHttpTests(ITestOutputHelper output)
         var category = new Category { TenantId = TenantId, CategoryCode = "C01", Name = "Test category" };
         var product = new Product { TenantId = TenantId, ProductCode = "P01", Name = "Test product", BaseUnit = "unit", CategoryId = category.Id };
         var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, HouseholdTaxService.GetVietnamTimeZone()));
-        var snapshot = new HouseholdTaxSnapshot { TenantId = TenantId, Year = today.Year, PeriodType = TaxPeriodType.Month,
-            PeriodNumber = today.Month, FinalizedBy = "owner" };
+        var filing = new TaxPeriodFiling { TenantId = TenantId, Year = today.Year, Quarter = 1, Status = TaxFilingStatus.Submitted, FiledAtUtc = DateTime.UtcNow };
         db.Tenants.Add(new Tenant { Id = TenantId, Name = "Notification test", Subdomain = "test", Code = "TEST",
             Status = "ACTIVE", SubscriptionStatus = "ACTIVE", SubscriptionExpiresAt = DateTime.UtcNow.AddDays(1) });
         db.Branches.AddRange(source, destination);
         db.Categories.Add(category);
         db.Products.Add(product);
-        db.HouseholdTaxSnapshots.Add(snapshot);
+        db.TaxPeriodFilings.Add(filing);
         db.ExpenseVouchers.Add(new ExpenseVoucher { TenantId = TenantId, VoucherCode = "EXP-TEST-DUE", BranchId = source.Id,
             BeneficiaryName = "Synthetic vendor", Status = ExpenseVoucherStatus.Approved, DueDate = today });
         db.BranchStocks.Add(new BranchStock { TenantId = TenantId, BranchId = source.Id, ProductId = product.Id,
@@ -273,7 +261,7 @@ public class NotificationPostgresHttpTests(ITestOutputHelper output)
                 db.Employees.Add(new Employee { TenantId = TenantId, UserId = id, BranchId = branch.Id, EmployeeCode = id, CitizenId = id, FullName = id });
         }
         await db.SaveChangesAsync(ct);
-        return (source.Id, destination.Id, product.Id, snapshot.Id);
+        return (source.Id, destination.Id, product.Id, filing.Id);
     }
 
     private static async Task WaitForExpenseReminderAsync(HttpClient owner, CancellationToken ct)
