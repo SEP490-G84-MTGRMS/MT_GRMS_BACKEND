@@ -10,6 +10,7 @@ using MT_GRMS.Domain.Entities.Catalog;
 using MT_GRMS.Domain.Entities.Finance;
 using MT_GRMS.Domain.Entities.SaaS;
 using MT_GRMS.Domain.Entities.Sales;
+using MT_GRMS.Domain.Entities.GoodsReceipts;
 using MT_GRMS.Domain.Entities.Supplier;
 using MT_GRMS.Domain.Enums;
 using MT_GRMS.Infrastructure.Persistence;
@@ -82,7 +83,10 @@ public class PnLAndTaxCogsAccuracyTests
             SupplierId = supplierId,
             Code = "PN-CN1-01",
             Status = "COMPLETED",
-            ReceivedAtUtc = now.AddDays(-2),
+            CreatedAt = now.AddDays(-2),
+            SubTotal = 2_000_000m,
+            DiscountAmount = 100_000m,
+            SupplierExpenseAmount = 190_000m,
             GrandTotal = 2_090_000m,
             Lines = new List<GoodsReceiptDetail>
             {
@@ -91,13 +95,11 @@ public class PnLAndTaxCogsAccuracyTests
                     Id = Guid.NewGuid(),
                     TenantId = tenant.CurrentTenantId,
                     ProductId = productId,
-                    DeliveredQty = 10m,
-                    AcceptedQty = 10m,
+                    ConversionRate = 24m,
+                    ReceivedQty = 10m,
                     UnitPrice = 200_000m,
                     LineAmount = 2_000_000m,
-                    DiscountAllocated = 100_000m,
-                    VatAllocated = 190_000m,
-                    PurchaseUnitCost = 200_000m
+                    PurchaseUnitCost = 8_708.3333m
                 }
             }
         };
@@ -111,7 +113,7 @@ public class PnLAndTaxCogsAccuracyTests
             SupplierId = supplierId,
             Code = "PN-CN2-01",
             Status = "COMPLETED",
-            ReceivedAtUtc = now.AddDays(-2),
+            CreatedAt = now.AddDays(-2),
             GrandTotal = 5_000_000m,
             Lines = new List<GoodsReceiptDetail>
             {
@@ -120,8 +122,8 @@ public class PnLAndTaxCogsAccuracyTests
                     Id = Guid.NewGuid(),
                     TenantId = tenant.CurrentTenantId,
                     ProductId = productId,
-                    DeliveredQty = 10m,
-                    AcceptedQty = 10m,
+                    ConversionRate = 1m,
+                    ReceivedQty = 10m,
                     UnitPrice = 500_000m,
                     LineAmount = 5_000_000m,
                     PurchaseUnitCost = 500_000m
@@ -480,13 +482,14 @@ public class PnLAndTaxCogsAccuracyTests
             SupplierId = supplierId,
             Code = "PN-Q1-RISKY",
             Status = "COMPLETED",
-            ReceivedAtUtc = new DateTime(2026, 2, 10, 5, 0, 0, DateTimeKind.Utc),
+            CreatedAt = new DateTime(2026, 2, 10, 5, 0, 0, DateTimeKind.Utc),
             GrandTotal = 6_000_000m,
+            PaidAmount = 6_000_000m,
             PaymentMethod = "CASH",
             InvoiceNo = null,
             Lines = new List<GoodsReceiptDetail>
             {
-                new() { Id = Guid.NewGuid(), TenantId = tenant.CurrentTenantId, ProductId = prodId, AcceptedQty = 10m, DeliveredQty = 10m }
+                new() { Id = Guid.NewGuid(), TenantId = tenant.CurrentTenantId, ProductId = prodId, ReceivedQty = 10m }
             }
         };
 
@@ -499,13 +502,14 @@ public class PnLAndTaxCogsAccuracyTests
             SupplierId = supplierId,
             Code = "PN-Q2-BOUNDARY",
             Status = "COMPLETED",
-            ReceivedAtUtc = q1ToUtc,
+            CreatedAt = q1ToUtc,
             GrandTotal = 1_000_000m,
-            PaymentMethod = "BANK",
+            PaidAmount = 1_000_000m,
+            PaymentMethod = "BANK_TRANSFER",
             InvoiceNo = "HD-Q2",
             Lines = new List<GoodsReceiptDetail>
             {
-                new() { Id = Guid.NewGuid(), TenantId = tenant.CurrentTenantId, ProductId = prodId, AcceptedQty = 1m }
+                new() { Id = Guid.NewGuid(), TenantId = tenant.CurrentTenantId, ProductId = prodId, ReceivedQty = 1m }
             }
         };
         var q2BoundaryOpex = new ExpenseVoucher

@@ -240,8 +240,7 @@ public class PosDbSyncOwnerShiftlessAndBranchCatalogTests
             ProductId = _productId,
             BatchCode = "B01",
             ExpiryDate = DateTime.UtcNow.AddMonths(6),
-            QuantityOnHand = 20m,
-            LandedCostPerUnit = 35000m
+            QuantityOnHand = 20m
         };
 
         orderRepoMock.Setup(r => r.GetBranchByIdAsync(_branchId, It.IsAny<CancellationToken>())).ReturnsAsync(branch);
@@ -311,14 +310,11 @@ public class PosDbSyncOwnerShiftlessAndBranchCatalogTests
 
         Assert.NotNull(savedOrder);
         Assert.Null(savedOrder!.ShiftId);
-        // Per-order creation must NOT record individual cashbook entries; instead, EOD settlement aggregates and records into Safe!
+        // Owner sales post directly to Safe without a daily settlement step.
         cashbookMock.Verify(c => c.GetOrCreateTillAsync(It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
 
         orderRepoMock.Setup(r => r.GetAllOrdersForSummaryAsync(_branchId, null, null, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new List<Order> { savedOrder });
-        var settleResult = await orderService.SettleOwnerDailyOrdersAsync(new SettleOwnerDailyRequest(_branchId, "Chốt cuối ngày"));
-        Assert.Equal(1, settleResult.SettledOrdersCount);
-        Assert.Equal(50000m, settleResult.CashSettledAmount);
         cashbookMock.Verify(c => c.GetOrCreateSafeAsync(_branchId, It.IsAny<CancellationToken>()), Times.Once);
         cashbookMock.Verify(c => c.ReceiveCashAsync(safeAccount.Id, FinanceAccountType.Safe, 50000m, "POS_SALE", It.IsAny<Guid?>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Once);
 

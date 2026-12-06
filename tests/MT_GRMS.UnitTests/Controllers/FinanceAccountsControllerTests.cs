@@ -172,31 +172,8 @@ public class FinanceAccountsControllerTests
         Assert.Equal("FINANCE_ACCOUNT_SHIFT_OPEN", body.ErrorCode);
     }
 
-    [Fact]
-    public async Task BusinessDayClosingRepository_GetPostedPosSaleOrderIdsAsync_IncludesPreOrderDepositAndPickup()
-    {
-        using var db = CreateDbContext();
-        var branchId = Guid.NewGuid();
-        var posOrderId = Guid.NewGuid();
-        var preOrderId = Guid.NewGuid();
-        var unpostedOrderId = Guid.NewGuid();
 
-        var safeAcc = new FinanceAccount { Id = Guid.NewGuid(), TenantId = TenantId, BranchId = branchId, AccountType = FinanceAccountType.Safe, AccountName = "Safe", IsActive = true };
-        db.FinanceAccounts.Add(safeAcc);
-        db.CashbookEntries.AddRange(
-            new CashbookEntry { Id = Guid.NewGuid(), TenantId = TenantId, BranchId = branchId, AccountId = safeAcc.Id, Account = safeAcc, EntryType = CashbookEntryType.Receipt, SourceType = "POS_SALE", SourceId = posOrderId, Amount = 50_000m, EntryCode = "CB-1", Description = "POS" },
-            new CashbookEntry { Id = Guid.NewGuid(), TenantId = TenantId, BranchId = branchId, AccountId = safeAcc.Id, Account = safeAcc, EntryType = CashbookEntryType.Receipt, SourceType = "PREORDER_DEPOSIT", SourceId = preOrderId, Amount = 5_990m, EntryCode = "CB-2", Description = "Deposit" },
-            new CashbookEntry { Id = Guid.NewGuid(), TenantId = TenantId, BranchId = branchId, AccountId = safeAcc.Id, Account = safeAcc, EntryType = CashbookEntryType.Receipt, SourceType = "PREORDER_PICKUP", SourceId = preOrderId, Amount = 23_960m, EntryCode = "CB-3", Description = "Pickup" }
-        );
-        await db.SaveChangesAsync();
 
-        var repo = new BusinessDayClosingRepository(db);
-        var postedIds = await repo.GetPostedPosSaleOrderIdsAsync(TenantId, branchId, [posOrderId, preOrderId, unpostedOrderId]);
-
-        Assert.Contains(posOrderId, postedIds);
-        Assert.Contains(preOrderId, postedIds);
-        Assert.DoesNotContain(unpostedOrderId, postedIds);
-    }
 
     private static (AppDbContext Db, TenantContext Tenant, Guid BranchId) CreateSeededContext()
     {

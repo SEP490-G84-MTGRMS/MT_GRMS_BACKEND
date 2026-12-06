@@ -106,6 +106,17 @@ public class ExceptionHandlingMiddleware
                 _logger.LogWarning(unauthEx, "Access denied ({StatusCode}): {Message}", statusCode, unauthEx.Message);
                 break;
 
+            case FluentValidation.ValidationException valEx:
+                statusCode = (int)HttpStatusCode.BadRequest;
+                var firstValidationMsg = valEx.Errors?.FirstOrDefault()?.ErrorMessage;
+                if (string.IsNullOrWhiteSpace(firstValidationMsg))
+                {
+                    firstValidationMsg = valEx.Message;
+                }
+                apiResponse = ApiResponse<object>.Fail("VALIDATION_ERROR", firstValidationMsg, statusCode);
+                _logger.LogWarning(valEx, "Validation exception occurred: {Message}", firstValidationMsg);
+                break;
+
             case KeyNotFoundException keyNotFoundEx:
                 statusCode = (int)HttpStatusCode.NotFound;
                 apiResponse = ApiResponse<object>.Fail(ErrorCodes.NotFound, keyNotFoundEx.Message, statusCode);

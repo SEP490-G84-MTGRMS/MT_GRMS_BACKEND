@@ -56,4 +56,19 @@ public class BranchStockConcurrencyTests
             Assert.Equal(2, existingStock.RowVersion);
         }
     }
+
+    [Fact]
+    public void ResolveLotIdentity_ShouldUseExpiryDateForBatchManaged_AndUidForNonBatch()
+    {
+        var stockId = Guid.NewGuid();
+        var expiry = new DateTime(2026, 12, 31, 15, 30, 0, DateTimeKind.Utc);
+
+        var (batchExpiry, batchCode) = MT_GRMS.Application.Inventory.BranchStockAvailability.ResolveLotIdentity(true, expiry, stockId);
+        Assert.Equal(new DateTime(2026, 12, 31), batchExpiry);
+        Assert.Equal("20261231", batchCode);
+
+        var (nonBatchExpiry, nonBatchCode) = MT_GRMS.Application.Inventory.BranchStockAvailability.ResolveLotIdentity(false, expiry, stockId);
+        Assert.Null(nonBatchExpiry);
+        Assert.Equal(stockId.ToString("N"), nonBatchCode);
+    }
 }

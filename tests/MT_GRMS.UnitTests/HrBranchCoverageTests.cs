@@ -714,6 +714,8 @@ public class HrBranchCoverageTests
             .ReturnsAsync((1500000m, 800000m, 5));
         shiftRepo.Setup(r => r.GetPendingMovementsAsync(It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new List<ShiftCashMovement>());
+        shiftRepo.Setup(r => r.GetUnrefundedOverpaymentOrderCodesAsync(shiftId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Array.Empty<string>());
 
         cashbookService.Setup(c => c.GetEntriesAsync(It.IsAny<Guid?>(), It.IsAny<Guid?>(), It.IsAny<DateTime?>(), It.IsAny<DateTime?>(), It.IsAny<int>(), It.IsAny<int>(), It.IsAny<CashbookEntryType?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new List<CashbookEntryResponse>());

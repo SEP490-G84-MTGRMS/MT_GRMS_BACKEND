@@ -38,6 +38,17 @@ public class TenantConfiguration : IEntityTypeConfiguration<Tenant>
         builder.Property(x => x.CashOutApprovalThreshold).HasColumnType("decimal(18,2)");
         builder.Property(x => x.CashOutShiftTotalLimit).HasColumnType("decimal(18,2)");
 
+        // Cấu hình tích điểm & tiêu điểm thành viên (gộp từ LoyaltySettings)
+        builder.Property(x => x.LoyaltyIsEnabled).HasDefaultValue(true);
+        builder.Property(x => x.LoyaltyEarningRateAmount).HasPrecision(18, 2).HasDefaultValue(10000.00m);
+        builder.Property(x => x.LoyaltyEarningPoints).HasDefaultValue(1);
+        builder.Property(x => x.LoyaltyRedemptionRatePoints).HasDefaultValue(1);
+        builder.Property(x => x.LoyaltyRedemptionRateAmount).HasPrecision(18, 2).HasDefaultValue(1000.00m);
+        builder.Property(x => x.LoyaltyMinRedemptionPoints).HasDefaultValue(20);
+        builder.Property(x => x.LoyaltyPointsExpiryMonths).HasDefaultValue(12);
+        builder.Property(x => x.LoyaltyMaxRedemptionPercent).HasDefaultValue(50);
+        builder.Property(x => x.LoyaltyAllowPointsWithPromotions).HasDefaultValue(true);
+
         builder.HasIndex(x => x.Subdomain).IsUnique();
         builder.HasIndex(x => x.Code).IsUnique();
 

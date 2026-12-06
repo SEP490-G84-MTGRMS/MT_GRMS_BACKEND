@@ -1019,7 +1019,7 @@ public class DeepBranchCoverageSuite3Tests
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
             service.ReceiveTransferAsync(createdTransfer.Id, badReceiveReq, CancellationToken.None));
 
-        // 3. ReceiveTransferAsync: valid with damaged items -> updates dest stock quarantined
+        // 3. ReceiveTransferAsync: valid with damaged items -> adds only good received qty to dest stock; tracks damaged qty on TransferDetail
         var goodReceiveReq = new ReceiveTransferRequest(
             Note: "Đã nhận có hàng hỏng",
             Items: new List<ReceiveTransferLineRequest>
@@ -1031,10 +1031,11 @@ public class DeepBranchCoverageSuite3Tests
         Assert.Equal(nameof(TransferStatus.Completed), receivedDto.Status);
         Assert.Equal(nameof(TransferCompletionResult.ReceivedWithDiscrepancy), receivedDto.CompletionResult);
 
-        // Verify destination stock was created with quarantined amount
+        // Verify destination stock only received good units (8) and damaged qty (2) is recorded on TransferDetail
         var destStock = stocksRepo.Items.FirstOrDefault(s => s.BranchId == bTo.Id && s.ProductId == product.Id);
         Assert.NotNull(destStock);
-        Assert.Equal(10m, destStock.QuantityOnHand);
-        Assert.Equal(2m, destStock.QuantityQuarantined);
+        Assert.Equal(8m, destStock.QuantityOnHand);
+        Assert.Equal(2m, lineDetail.DamagedQuantity);
+        Assert.Equal(TransferDetailStatus.Damaged, lineDetail.LineStatus);
     }
 }

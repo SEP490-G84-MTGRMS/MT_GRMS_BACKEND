@@ -238,7 +238,7 @@ public class NotificationPostgresHttpTests(ITestOutputHelper output)
         var source = new Branch { TenantId = TenantId, BranchCode = "A", Name = "Source" };
         var destination = new Branch { TenantId = TenantId, BranchCode = "B", Name = "Destination" };
         var category = new Category { TenantId = TenantId, CategoryCode = "C01", Name = "Test category" };
-        var product = new Product { TenantId = TenantId, ProductCode = "P01", Name = "Test product", BaseUnit = "unit", CategoryId = category.Id };
+        var product = new Product { TenantId = TenantId, ProductCode = "P01", Name = "Test product", BaseUnit = "unit", CategoryId = category.Id, CostPrice = 500m };
         var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, HouseholdTaxService.GetVietnamTimeZone()));
         var filing = new TaxPeriodFiling { TenantId = TenantId, Year = today.Year, Quarter = 1, Status = TaxFilingStatus.Submitted, FiledAtUtc = DateTime.UtcNow };
         db.Tenants.Add(new Tenant { Id = TenantId, Name = "Notification test", Subdomain = "test", Code = "TEST",
@@ -250,7 +250,7 @@ public class NotificationPostgresHttpTests(ITestOutputHelper output)
         db.ExpenseVouchers.Add(new ExpenseVoucher { TenantId = TenantId, VoucherCode = "EXP-TEST-DUE", BranchId = source.Id,
             BeneficiaryName = "Synthetic vendor", Status = ExpenseVoucherStatus.Approved, DueDate = today });
         db.BranchStocks.Add(new BranchStock { TenantId = TenantId, BranchId = source.Id, ProductId = product.Id,
-            BatchCode = "B01", QuantityOnHand = 5m, LandedCostPerUnit = 500m });
+            BatchCode = "B01", QuantityOnHand = 5m });
         foreach (var (id, role, branch) in new (string, string, Branch?)[]
                  { ("owner", "STORE_OWNER", null), ("source", "STAFF", source), ("destination", "STAFF", destination) })
         {

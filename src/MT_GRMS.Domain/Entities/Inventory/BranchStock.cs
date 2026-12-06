@@ -7,7 +7,10 @@ using MT_GRMS.Domain.Entities.SaaS;
 namespace MT_GRMS.Domain.Entities.Inventory;
 
 /// <summary>
-/// Bảng BranchStocks (Tồn kho chi nhánh theo Lô - FEFO)
+/// Bảng BranchStocks (Tồn kho chi nhánh tối giản):
+/// - Sản phẩm quản lý theo lô (HasBatches = true): phân biệt theo ExpiryDate, BatchCode chuẩn hóa từ HSD (yyyyMMdd).
+/// - Sản phẩm không theo lô (HasBatches = false): ExpiryDate = null, BatchCode dùng UID (Id.ToString("N")), duy nhất 1 dòng / sản phẩm / chi nhánh.
+/// - Giá vốn lấy thống nhất từ Product.CostPrice (bình quân gia quyền).
 /// </summary>
 public class BranchStock : ITenantEntity
 {
@@ -19,31 +22,18 @@ public class BranchStock : ITenantEntity
 
     public Guid BranchId { get; set; }
     public Guid ProductId { get; set; }
-    public Guid? SupplierId { get; set; }
 
-    [MaxLength(100)]
-    public string? BatchCode { get; set; }
+    [Required, MaxLength(64)]
+    public string BatchCode { get; set; } = string.Empty;
 
-    public DateTime? ManufactureDate { get; set; }
     public DateTime? ExpiryDate { get; set; }
     public decimal QuantityOnHand { get; set; } = 0.000m;
-    public decimal QuantityReserved { get; set; } = 0.000m;
-    public decimal QuantityQuarantined { get; set; } = 0.000m;
-    public decimal LandedCostPerUnit { get; set; } = 0.00m;
-    public decimal? RetailPrice { get; set; }
+
+    // Giảm giá cận hạn FEFO
     public decimal FefoDiscountPercent { get; set; } = 0.00m;
     public bool IsFefoDiscountActive { get; set; } = false;
     public DateTime? FefoDiscountStartAtUtc { get; set; }
     public DateTime? FefoDiscountEndAtUtc { get; set; }
-
-    [Required, MaxLength(30)]
-    public string Status { get; set; } = "Active";
-
-    [MaxLength(100)]
-    public string? ShelfLocation { get; set; }
-
-    [MaxLength(100)]
-    public string? ZoneArea { get; set; }
 
     public int RowVersion { get; set; } = 1;
 
@@ -58,7 +48,4 @@ public class BranchStock : ITenantEntity
 
     [ForeignKey(nameof(ProductId))]
     public Product? Product { get; set; }
-
-    [ForeignKey(nameof(SupplierId))]
-    public Supplier.Supplier? Supplier { get; set; }
 }

@@ -8,8 +8,6 @@ using Xunit;
 using MT_GRMS.Application.Cashbook;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Application.Common.Interfaces;
-using MT_GRMS.Application.GoodsReceipts;
-using MT_GRMS.Application.GoodsReceipts.Dtos;
 using MT_GRMS.Application.PosOrders;
 using MT_GRMS.Application.PosOrders.Dtos;
 using MT_GRMS.Application.PosShifts;
@@ -155,9 +153,7 @@ public class DeepBranchCoverageSuite2Tests
             BranchId = branchId,
             ProductId = prodId,
             BatchCode = "LOT-SHORT-01",
-            QuantityOnHand = 5m,
-            QuantityReserved = 3m,
-            QuantityQuarantined = 1m, // Available: 5 - 3 - 1 = 1
+            QuantityOnHand = 1m, // Available: 1
             ExpiryDate = DateTime.UtcNow.AddDays(30)
         });
 
@@ -198,7 +194,6 @@ public class DeepBranchCoverageSuite2Tests
             ProductId = prodId,
             BatchCode = "LOT-OK-01",
             QuantityOnHand = 20m,
-            QuantityReserved = 2m,
             ExpiryDate = DateTime.UtcNow.AddDays(60)
         };
         fakeOrderRepo.BranchStocks.Add(stock);
@@ -363,73 +358,6 @@ public class DeepBranchCoverageSuite2Tests
         Assert.NotNull(res);
         Assert.Equal(employeeName, res.CashierName);
         shiftServiceMock.Verify(r => r.RecordParticipantAsync(shiftId, userId, employeeName, employeeName, It.IsAny<CancellationToken>()), Times.Once);
-    }
-
-    [Fact]
-    public async Task OrderService_CreatePreOrderAsync_NegativeDeposit_ThrowsInvalidOperationException()
-    {
-        var tenantContext = new FakeTenantContext();
-        var fakeOrderRepo = new FakeOrderRepository();
-        var uow = new LocalUnitOfWork();
-        var printMock = new Mock<IThermalPrintService>();
-
-        var branchId = tenantContext.CurrentBranchId!.Value;
-        var customerId = Guid.NewGuid();
-        var prodId = Guid.NewGuid();
-
-        fakeOrderRepo.Branches.Add(new Branch { Id = branchId, TenantId = tenantContext.CurrentTenantId, Name = "Branch 1", IsActive = true });
-        fakeOrderRepo.Customers.Add(new Customer { Id = customerId, Name = "Khach Hang A" });
-        fakeOrderRepo.Products.Add(new Product { Id = prodId, Name = "SP Pre", Units = { new ProductUnit { UnitName = "Cái", ConversionRate = 1m, Price = 100000m, IsBaseUnit = true } }, Status = ProductStatus.Active });
-
-        var service = new OrderService(fakeOrderRepo, uow, printMock.Object, tenantContext: tenantContext);
-
-        var req = new PreOrderCreateRequest(
-            BranchId: branchId,
-            CustomerId: customerId,
-            Items: new List<OrderItemCreateDto> { new OrderItemCreateDto(ProductId: prodId, Quantity: 1, UnitPrice: 100000m) },
-            DepositAmount: -5000m, // Negative deposit!
-            ExpectedPickupDate: DateTime.UtcNow.AddDays(3)
-        );
-
-        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => service.CreatePreOrderAsync(req));
-        Assert.Contains("Tiền đặt cọc không được là số âm", ex.Message);
-    }
-
-    [Fact]
-    public async Task OrderService_CreatePreOrderAsync_PromoSummaryLongerThan300Chars_Truncated()
-    {
-        var tenantContext = new FakeTenantContext();
-        var fakeOrderRepo = new FakeOrderRepository();
-        var uow = new LocalUnitOfWork();
-        var printMock = new Mock<IThermalPrintService>();
-
-        var branchId = tenantContext.CurrentBranchId!.Value;
-        var customerId = Guid.NewGuid();
-        var prodId = Guid.NewGuid();
-
-        fakeOrderRepo.Branches.Add(new Branch { Id = branchId, TenantId = tenantContext.CurrentTenantId, Name = "Branch 1", IsActive = true });
-        fakeOrderRepo.Customers.Add(new Customer { Id = customerId, Name = "Khach Hang A" });
-        fakeOrderRepo.Products.Add(new Product { Id = prodId, Name = "SP Pre 2", Units = { new ProductUnit { UnitName = "Cái", ConversionRate = 1m, Price = 100000m, IsBaseUnit = true } }, Status = ProductStatus.Active });
-        fakeOrderRepo.BranchStocks.Add(new BranchStock { Id = Guid.NewGuid(), BranchId = branchId, ProductId = prodId, QuantityOnHand = 10m });
-
-        var service = new OrderService(fakeOrderRepo, uow, printMock.Object, tenantContext: tenantContext);
-
-        var longSummary = new string('A', 350);
-        var req = new PreOrderCreateRequest(
-            BranchId: branchId,
-            CustomerId: customerId,
-            Items: new List<OrderItemCreateDto> { new OrderItemCreateDto(ProductId: prodId, Quantity: 1, UnitPrice: 100000m) },
-            DepositAmount: 20000m,
-            ExpectedPickupDate: DateTime.UtcNow.AddDays(3),
-            AppliedPromotionId: Guid.NewGuid(),
-            AppliedPromotionSummary: longSummary
-        );
-
-        var res = await service.CreatePreOrderAsync(req);
-        Assert.NotNull(res);
-        var savedOrder = fakeOrderRepo.Orders.Last();
-        Assert.NotNull(savedOrder.AppliedPromotionSummary);
-        Assert.Equal(300, savedOrder.AppliedPromotionSummary.Length);
     }
 
     [Fact]

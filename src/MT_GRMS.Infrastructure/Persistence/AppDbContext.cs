@@ -9,6 +9,7 @@ using MT_GRMS.Domain.Entities.Identity;
 using MT_GRMS.Domain.Entities.Inventory;
 using MT_GRMS.Domain.Entities.SaaS;
 using MT_GRMS.Domain.Entities.Sales;
+using MT_GRMS.Domain.Entities.GoodsReceipts;
 using MT_GRMS.Domain.Entities.Supplier;
 using MT_GRMS.Domain.Entities.System;
 
@@ -68,22 +69,19 @@ public partial class AppDbContext : DbContext
     public virtual DbSet<OutboxMessage> OutboxMessages { get; set; } = null!;
     public virtual DbSet<Notification> Notifications { get; set; } = null!;
 
-    // 5. Phân hệ Khách hàng, Khuyến mãi & Bán lẻ POS (4 bảng)
+    // 5. Phân hệ Khách hàng, Khuyến mãi & Bán lẻ POS (6 bảng; cấu hình tích điểm đã gộp vào Tenants)
     public virtual DbSet<Customer> Customers { get; set; } = null!;
     public virtual DbSet<Promotion> Promotions { get; set; } = null!;
     public virtual DbSet<PromotionCondition> PromotionConditions { get; set; } = null!;
     public virtual DbSet<VoucherCode> VoucherCodes { get; set; } = null!;
     public virtual DbSet<Domain.Entities.Sales.Order> Orders { get; set; } = null!;
     public virtual DbSet<OrderDetail> OrderDetails { get; set; } = null!;
-    public virtual DbSet<LoyaltySetting> LoyaltySettings { get; set; } = null!;
-    public virtual DbSet<LoyaltyPointAdjustment> LoyaltyPointAdjustments { get; set; } = null!;
 
     // 6. Phân hệ Tài chính, Sổ quỹ & Chi phí (FE-07, FE-17) - Đã hợp nhất FinanceAccounts
     public virtual DbSet<CashbookEntry> CashbookEntries { get; set; } = null!;
     public virtual DbSet<FinanceAccount> FinanceAccounts { get; set; } = null!;
     public virtual DbSet<ShiftZReport> ShiftZReports { get; set; } = null!;
     public virtual DbSet<ShiftCashMovement> ShiftCashMovements { get; set; } = null!;
-    public virtual DbSet<BusinessDayClosing> BusinessDayClosings { get; set; } = null!;
     public virtual DbSet<ExpenseVoucher> ExpenseVouchers { get; set; } = null!;
     public virtual DbSet<PaymentTransaction> PaymentTransactions { get; set; } = null!;
     public virtual DbSet<IdempotencyRecord> IdempotencyRecords { get; set; } = null!;

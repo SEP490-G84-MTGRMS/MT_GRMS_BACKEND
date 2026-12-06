@@ -119,75 +119,6 @@ public class UpdateSupplierStatusRequest
     public string? Reason { get; set; } // Lý do thay đổi trạng thái nếu người dùng cung cấp.
 }
 
-
-/// <summary>Công nợ được phân nhóm theo số ngày quá hạn.</summary>
-public class SupplierApAgingDto
-{
-    public decimal Current { get; set; } // Dư nợ chưa quá hạn, bao gồm khoản chưa có ngày đến hạn.
-    public decimal Days1To30 { get; set; } // Dư nợ quá hạn từ 1 đến 30 ngày.
-    public decimal Days31To60 { get; set; } // Dư nợ quá hạn từ 31 đến 60 ngày.
-    public decimal Days61To90 { get; set; } // Dư nợ quá hạn từ 61 đến 90 ngày.
-    public decimal Over90Days { get; set; } // Dư nợ quá hạn trên 90 ngày.
-    public decimal TotalOverdue => Days1To30 + Days31To60 + Days61To90 + Over90Days; // Tổng dư nợ của tất cả nhóm quá hạn.
-    public decimal TotalDebt => Current + TotalOverdue; // Tổng dư nợ chưa quá hạn và quá hạn.
-}
-
-/// <summary>Tổng hợp dư nợ và tuổi nợ của một nhà cung cấp.</summary>
-public class SupplierApSummaryDto
-{
-    public Guid SupplierId { get; set; } // ID nhà cung cấp có liên quan đến dữ liệu hoặc giao dịch này.
-    public decimal CurrentDebt { get; set; } // Dư nợ hiện tại tính từ tổng Amount nhân Direction của lịch sử công nợ; không lưu trên Supplier.
-    public decimal OverdueDebt { get; set; } // Phần dư nợ quá hạn tính theo lịch sử và ngày đến hạn của phiếu nhập.
-    public int OpenPurchaseOrderCount { get; set; } // Số đơn mua chưa hoàn tất; luồng hiện tại chưa tính và đang trả 0.
-    public SupplierApAgingDto Aging { get; set; } = new(); // Chi tiết công nợ chia theo các nhóm tuổi nợ.
-}
-
-/// <summary>Một dòng lịch sử biến động công nợ trả cho FE.</summary>
-public class SupplierAPLedgerDto
-{
-    public Guid Id { get; set; } // ID bản ghi giao dịch.
-    public Guid SupplierId { get; set; } // ID nhà cung cấp có liên quan đến dữ liệu hoặc giao dịch này.
-    public Guid? GoodsReceiptId { get; set; } // ID phiếu nhập kho phát sinh giao dịch; có thể để trống với giao dịch ghi riêng.
-    public DateTime TransactionDate { get; set; } // Ngày phát sinh giao dịch; command để trống sẽ dùng thời điểm UTC hiện tại.
-    public APDocType DocType { get; set; } // Loại chứng từ công nợ, ví dụ hóa đơn nhập hàng hoặc phiếu thanh toán.
-    public string DocTypeName => DocType switch // Tên loại chứng từ bằng tiếng Việt, tính từ DocType.
-    {
-        APDocType.PurchaseInvoice => "Nhập hàng",
-        APDocType.ServiceInvoice => "Hóa đơn dịch vụ",
-        APDocType.PaymentVoucher => "Phiếu chi trả nợ",
-        _ => "Khác"
-    };
-    public string DocNo { get; set; } = string.Empty; // Mã chứng từ; phiếu thanh toán có thể được tự sinh mã khi không nhập.
-    public string Description { get; set; } = string.Empty; // Nội dung diễn giải giao dịch công nợ.
-    public decimal Amount { get; set; } // Số tiền của giao dịch; chiều tăng hoặc giảm được xác định bằng Direction.
-    public int Direction { get; set; } // Chiều biến động: 1 = tăng công nợ, -1 = giảm công nợ.
-    public decimal BalanceAfter { get; set; } // Dư nợ ngay sau khi ghi nhận giao dịch.
-    public string CreatedByName { get; set; } = string.Empty; // Tên hiển thị người ghi nhận; service có thể lấy từ tài khoản đang đăng nhập.
-    public string? IdempotencyKey { get; set; } // Khóa nhận diện yêu cầu để retry cùng giao dịch không bị ghi công nợ lần nữa.
-    public string? PaymentMethod { get; set; } // Hình thức thanh toán: CASH, BANK_TRANSFER hoặc OTHER.
-    public string? ReferenceNo { get; set; } // Mã tham chiếu giao dịch chuyển khoản hoặc số phiếu giấy.
-    public DateTime CreatedAt { get; set; } // Thời điểm tạo bản ghi, sử dụng giờ UTC.
-}
-
-/// <summary>Dữ liệu ghi tăng nợ hoặc thanh toán giảm nợ nhà cung cấp.</summary>
-public class RecordAPTransactionCommand
-{
-    public Guid SupplierId { get; set; } // ID nhà cung cấp có liên quan đến dữ liệu hoặc giao dịch này.
-    public Guid? GoodsReceiptId { get; set; } // ID phiếu nhập kho phát sinh giao dịch; có thể để trống với giao dịch ghi riêng.
-    public DateTime? TransactionDate { get; set; } // Ngày phát sinh giao dịch; command để trống sẽ dùng thời điểm UTC hiện tại.
-    public APDocType DocType { get; set; } = APDocType.PurchaseInvoice; // Loại chứng từ công nợ, ví dụ hóa đơn nhập hàng hoặc phiếu thanh toán.
-    public string DocNo { get; set; } = string.Empty; // Mã chứng từ; phiếu thanh toán có thể được tự sinh mã khi không nhập.
-    public string Description { get; set; } = string.Empty; // Nội dung diễn giải giao dịch công nợ.
-    public decimal Amount { get; set; } // Số tiền của giao dịch; chiều tăng hoặc giảm được xác định bằng Direction.
-    public int Direction { get; set; } = 1; // Chiều biến động: 1 = tăng công nợ, -1 = giảm công nợ.
-    public string CreatedByName { get; set; } = "Hệ thống"; // Tên hiển thị người ghi nhận; service có thể lấy từ tài khoản đang đăng nhập.
-    public string? IdempotencyKey { get; set; } // Khóa nhận diện yêu cầu để retry cùng giao dịch không bị ghi công nợ lần nữa.
-    public string? PaymentMethod { get; set; } // Hình thức thanh toán: CASH, BANK_TRANSFER hoặc OTHER.
-    public string? ReferenceNo { get; set; } // Mã tham chiếu giao dịch chuyển khoản hoặc số phiếu giấy.
-    public Guid? PaymentSourceAccountId { get; set; } // ID tài khoản quỹ nguồn dùng để ghi phiếu chi thanh toán nhà cung cấp.
-    public FinanceAccountType? PaymentSourceType { get; set; } // Loại tài khoản quỹ nguồn; cần khớp với hình thức thanh toán.
-}
-
 /// <summary>Điều kiện tìm kiếm và phân trang danh sách nhà cung cấp.</summary>
 public class SupplierQueryFilter
 {
@@ -252,18 +183,4 @@ public class PhoneSuggestionItemDto
     public string Phone { get; set; } = string.Empty; // Số điện thoại liên hệ.
     public Guid SupplierId { get; set; } // ID nhà cung cấp có liên quan đến dữ liệu hoặc giao dịch này.
     public string SupplierName { get; set; } = string.Empty; // Tên nhà cung cấp liên quan đến gợi ý.
-}
-
-/// <summary>Một dòng lịch sử nhập hàng của nhà cung cấp.</summary>
-public class SupplierTransactionDto
-{
-    public Guid Id { get; set; } // ID bản ghi giao dịch.
-    public string TransactionCode { get; set; } = string.Empty; // Mã phiếu giao dịch, hiện là mã phiếu nhập kho.
-    public string TransactionType { get; set; } = string.Empty; // Loại giao dịch; hiện là GRN (phiếu nhập kho).
-    public DateTime TransactionDate { get; set; } // Ngày phát sinh giao dịch; command để trống sẽ dùng thời điểm UTC hiện tại.
-    public DateTime? DeliveryDate { get; set; } // Thời điểm hoàn tất nhập kho; nếu chưa có thì dùng thời điểm nhận hàng.
-    public decimal Amount { get; set; } // Số tiền của giao dịch; chiều tăng hoặc giảm được xác định bằng Direction.
-    public string Status { get; set; } = string.Empty; // Trạng thái phiếu nhập kho, ví dụ COMPLETED hoặc CANCELLED.
-    public Guid? BranchId { get; set; } // ID chi nhánh thực hiện giao dịch.
-    public string? BranchName { get; set; } // Tên chi nhánh thực hiện giao dịch.
 }

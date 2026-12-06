@@ -179,25 +179,37 @@ public class PaymentsController : BaseApiController
             .Where(x => x.TenantId == tenantId && x.AccountType == MT_GRMS.Domain.Enums.FinanceAccountType.Bank && !x.IsDeleted)
             .OrderBy(x => x.CreatedAt).ToListAsync(ct);
         var branches = await _context.Branches.AsNoTracking().Where(x => x.TenantId == tenantId && !x.IsDeleted).ToListAsync(ct);
-        var paymentAccounts = banks.Select(x => new {
-            paymentAccountId = x.Id, financeAccountId = x.Id, x.BankCode, x.BankName,
-            bankAccountNumber = x.AccountNumber, bankAccountName = x.AccountHolderName,
-            x.IsActive, branchIds = branches.Where(b => b.CurrentBankFinanceAccountId == x.Id).Select(b => b.Id).ToList()
+        var paymentAccounts = banks.Select(x => new
+        {
+            paymentAccountId = x.Id,
+            financeAccountId = x.Id,
+            x.BankCode,
+            x.BankName,
+            bankAccountNumber = x.AccountNumber,
+            bankAccountName = x.AccountHolderName,
+            x.IsActive,
+            branchIds = branches.Where(b => b.CurrentBankFinanceAccountId == x.Id).Select(b => b.Id).ToList()
         }).ToList();
         var selected = banks.FirstOrDefault(x => branches.Any(b => b.CurrentBankFinanceAccountId == x.Id));
         var key = DecryptSecret(tenant.SepayApiKeyEncrypted);
         var hasKey = !string.IsNullOrWhiteSpace(key);
-        return Ok(new {
-            tenantId, tenantPrefix = GetTenantPrefix(tenantId),
-            bankCode = selected?.BankCode ?? "MB", bankName = selected?.BankName ?? "",
-            bankAccountNumber = selected?.AccountNumber ?? "", bankAccountName = selected?.AccountHolderName ?? "",
-            hasApiKey = hasKey, isEncryptedAtRest = hasKey,
+        return Ok(new
+        {
+            tenantId,
+            tenantPrefix = GetTenantPrefix(tenantId),
+            bankCode = selected?.BankCode ?? "MB",
+            bankName = selected?.BankName ?? "",
+            bankAccountNumber = selected?.AccountNumber ?? "",
+            bankAccountName = selected?.AccountHolderName ?? "",
+            hasApiKey = hasKey,
+            isEncryptedAtRest = hasKey,
             sepayApiKeyMasked = MaskSecret(key, "sepay_apikey_"),
             sepayWebhookSecretMasked = MaskSecret(tenant.SepayWebhookSecret, "whsec_"),
             webhookUrl = $"{Request.Scheme}://{Request.Host}/api/payments/sepay-webhook",
             cashOutApprovalThreshold = tenant.CashOutApprovalThreshold,
             cashOutShiftTotalLimit = tenant.CashOutShiftTotalLimit,
-            isActive = tenant.IsSepayEnabled, paymentAccounts,
+            isActive = tenant.IsSepayEnabled,
+            paymentAccounts,
             updatedAt = tenant.UpdatedAt ?? tenant.CreatedAt,
             securityLayers = BuildSecurityLayersStatus(hasKey, hasKey, tenant.IsSepayEnabled)
         });
@@ -242,11 +254,18 @@ public class PaymentsController : BaseApiController
             return Conflict(new { message = "Số tài khoản đã thuộc chi nhánh khác." });
         if (bank == null)
         {
-            bank = new FinanceAccount {
-                TenantId = tenantId, BranchId = branch.Id, AccountType = MT_GRMS.Domain.Enums.FinanceAccountType.Bank,
-                AccountName = $"{request.BankName ?? bankCode} · {accountNumber}", BankCode = bankCode,
-                BankName = request.BankName?.Trim(), AccountNumber = accountNumber,
-                AccountHolderName = holder, CurrentBalance = 0m, IsActive = request.IsActive
+            bank = new FinanceAccount
+            {
+                TenantId = tenantId,
+                BranchId = branch.Id,
+                AccountType = MT_GRMS.Domain.Enums.FinanceAccountType.Bank,
+                AccountName = $"{request.BankName ?? bankCode} · {accountNumber}",
+                BankCode = bankCode,
+                BankName = request.BankName?.Trim(),
+                AccountNumber = accountNumber,
+                AccountHolderName = holder,
+                CurrentBalance = 0m,
+                IsActive = request.IsActive
             };
             _context.FinanceAccounts.Add(bank);
         }
@@ -262,12 +281,20 @@ public class PaymentsController : BaseApiController
         await _context.SaveChangesAsync(ct);
         await transaction.CommitAsync(ct);
         var key = DecryptSecret(tenant.SepayApiKeyEncrypted);
-        return Ok(new { success = true, message = "Đã lưu tài khoản nhận VietQR của chi nhánh.",
-            tenantId, tenantPrefix = GetTenantPrefix(tenantId), paymentAccountId = bank.Id,
-            financeAccountId = bank.Id, branchIds, hasApiKey = !string.IsNullOrWhiteSpace(key),
+        return Ok(new
+        {
+            success = true,
+            message = "Đã lưu tài khoản nhận VietQR của chi nhánh.",
+            tenantId,
+            tenantPrefix = GetTenantPrefix(tenantId),
+            paymentAccountId = bank.Id,
+            financeAccountId = bank.Id,
+            branchIds,
+            hasApiKey = !string.IsNullOrWhiteSpace(key),
             sepayApiKeyMasked = MaskSecret(key, "sepay_apikey_"),
             sepayWebhookSecretMasked = MaskSecret(tenant.SepayWebhookSecret, "whsec_"),
-            updatedAt = tenant.UpdatedAt });
+            updatedAt = tenant.UpdatedAt
+        });
     }
 
     /// <summary>
@@ -966,22 +993,40 @@ public class PaymentsController : BaseApiController
         };
         await _context.PaymentTransactions.AddAsync(paymentTx, ct);
 
-        // Tính toán lũy kế thanh toán của đơn hàng (Hỗ trợ chuyển thiếu tiền / nhiều lần)
+        // Tính toán lũy kế thanh toán của đơn hàng (Hỗ trợ chuyển thiếu tiền, chuyển thừa tiền và đơn MIXED)
         bool wasPendingPayment = string.Equals(order.Status, "PendingPayment", StringComparison.OrdinalIgnoreCase) ||
             string.Equals(order.Status, "PENDING_PAYMENT", StringComparison.OrdinalIgnoreCase);
+        decimal expectedBankAmount = OrderPaymentSplitHelper.GetExpectedBankAmount(order);
+        if (expectedBankAmount <= 0m)
+        {
+            expectedBankAmount = order.FinalAmount;
+        }
+        decimal cashSplitAmount = OrderPaymentSplitHelper.GetCashAmount(order);
+        decimal creditSplitAmount = OrderPaymentSplitHelper.GetDebtAmount(order);
+
         decimal previousDeposit = order.DepositAmount;
         decimal totalPaidSoFar = previousDeposit + verifiedAmountIn;
-        bool isFullPayment = totalPaidSoFar >= order.FinalAmount;
-        decimal remainingAmount = Math.Max(0m, order.FinalAmount - totalPaidSoFar);
+        bool isFullPayment = totalPaidSoFar >= expectedBankAmount;
+        decimal remainingAmount = Math.Max(0m, expectedBankAmount - totalPaidSoFar);
+        decimal overpaidAmount = Math.Max(0m, totalPaidSoFar - expectedBankAmount);
 
         if (isFullPayment)
         {
-            order.PaymentStatus = "PAID";
+            order.PaymentStatus = creditSplitAmount > 0m ? "PARTIALLY_PAID" : "PAID";
             if (wasPendingPayment)
             {
                 order.Status = "Completed";
             }
-            order.DepositAmount = order.FinalAmount;
+            order.DepositAmount = cashSplitAmount + expectedBankAmount;
+            if (overpaidAmount > 0m)
+            {
+                order.OverpaidAmount = overpaidAmount;
+                order.OverpaidRefunded = false;
+                var overpaidTag = $"[CHUYỂN THỪA VIETQR: +{overpaidAmount:N0}đ - Cần thối lại tiền mặt]";
+                order.Note = string.IsNullOrWhiteSpace(order.Note)
+                    ? overpaidTag
+                    : $"{order.Note} {overpaidTag}";
+            }
             if (order.Note == null || !order.Note.Contains("[ĐÃ VÀO NGÂN HÀNG]"))
             {
                 order.Note = string.IsNullOrWhiteSpace(order.Note)
@@ -989,25 +1034,57 @@ public class PaymentsController : BaseApiController
                     : $"{order.Note} [ĐÃ VÀO NGÂN HÀNG]";
             }
 
-            // Cộng điểm thưởng & tổng chi tiêu cho khách thành viên ngay khi thanh toán đủ qua SePay
+            // Cộng điểm thưởng (không cộng khách lẻ), tổng chi tiêu & công nợ ngay khi thanh toán đủ qua SePay
             if (wasPendingPayment && order.CustomerId.HasValue && order.FinalAmount > 0m)
             {
                 var customer = await _context.Customers.IgnoreQueryFilters()
                     .FirstOrDefaultAsync(c => c.Id == order.CustomerId.Value && c.TenantId == order.TenantId && !c.IsDeleted, ct);
                 if (customer != null)
                 {
-                    var loyaltySetting = await _context.LoyaltySettings.IgnoreQueryFilters().AsNoTracking()
-                        .FirstOrDefaultAsync(ls => ls.TenantId == order.TenantId && !ls.IsDeleted, ct);
-                    bool isLoyaltyEnabled = loyaltySetting?.IsEnabled ?? true;
-                    decimal earningRate = (loyaltySetting != null && loyaltySetting.EarningRateAmount > 0m)
-                        ? loyaltySetting.EarningRateAmount : 10000m;
-                    int earningPoints = (loyaltySetting != null && loyaltySetting.EarningPoints > 0)
-                        ? loyaltySetting.EarningPoints : 1;
+                    bool isWalkInCustomer =
+                        string.Equals(customer.CustomerCode, "KHACHLE", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(customer.Name?.Trim(), "Khách lẻ", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(customer.Name?.Trim(), "Khách hàng lẻ", StringComparison.OrdinalIgnoreCase);
 
-                    if (isLoyaltyEnabled)
+                    if (!isWalkInCustomer && creditSplitAmount > 0m)
                     {
-                        int pointsEarned = (int)(order.FinalAmount / earningRate) * earningPoints;
-                        customer.RewardPoints += pointsEarned;
+                        customer.TotalDebt += creditSplitAmount;
+                        customer.LastDebtIncurredAtUtc = DateTime.UtcNow;
+                    }
+
+                    if (!isWalkInCustomer)
+                    {
+                        var tenantLoyalty = await _context.Tenants.IgnoreQueryFilters().AsNoTracking()
+                            .Where(t => t.Id == order.TenantId && !t.IsDeleted)
+                            .Select(t => new
+                            {
+                                t.LoyaltyIsEnabled,
+                                t.LoyaltyEarningRateAmount,
+                                t.LoyaltyEarningPoints
+                            })
+                            .FirstOrDefaultAsync(ct);
+
+                        bool isLoyaltyEnabled = true;
+                        decimal earningRate = 10000m;
+                        int earningPoints = 1;
+                        if (tenantLoyalty != null)
+                        {
+                            isLoyaltyEnabled = tenantLoyalty.LoyaltyIsEnabled;
+                            if (tenantLoyalty.LoyaltyEarningRateAmount > 0m)
+                            {
+                                earningRate = tenantLoyalty.LoyaltyEarningRateAmount;
+                            }
+                            if (tenantLoyalty.LoyaltyEarningPoints > 0)
+                            {
+                                earningPoints = tenantLoyalty.LoyaltyEarningPoints;
+                            }
+                        }
+
+                        if (isLoyaltyEnabled)
+                        {
+                            int pointsEarned = (int)(order.FinalAmount / earningRate) * earningPoints;
+                            customer.RewardPoints += pointsEarned;
+                        }
                     }
                     customer.TotalSpending += order.FinalAmount;
                     customer.UpdatedAt = DateTime.UtcNow;
@@ -1025,9 +1102,19 @@ public class PaymentsController : BaseApiController
         bankAccount.CurrentBalance += verifiedAmountIn;
         bankAccount.UpdatedAt = DateTime.UtcNow;
 
-        var entryDescription = isFullPayment
-            ? $"SePay thanh toán đơn {order.OrderCode}"
-            : $"SePay thanh toán một phần đơn {order.OrderCode} (thiếu {remainingAmount:N0}đ)";
+        string entryDescription;
+        if (isFullPayment && overpaidAmount > 0m)
+        {
+            entryDescription = $"SePay thanh toán đơn {order.OrderCode} (khách chuyển thừa {overpaidAmount:N0}đ)";
+        }
+        else if (isFullPayment)
+        {
+            entryDescription = $"SePay thanh toán đơn {order.OrderCode}";
+        }
+        else
+        {
+            entryDescription = $"SePay thanh toán một phần đơn {order.OrderCode} (thiếu {remainingAmount:N0}đ)";
+        }
 
         var entry = new CashbookEntry {
             TenantId = order.TenantId, EntryCode = $"CB-SEPAY-{payload.Id}",
@@ -1040,10 +1127,70 @@ public class PaymentsController : BaseApiController
             OccurredAtUtc = DateTime.UtcNow
         };
         _context.CashbookEntries.Add(entry);
+
+        // Nếu là đơn kết hợp (MIXED) Chủ cửa hàng bán không ca: ghi luôn phần tiền mặt vào Két sắt chi nhánh ngay khi chốt SePay
+        bool shouldCreditShiftlessCash = isFullPayment
+            && !order.ShiftId.HasValue
+            && cashSplitAmount > 0m
+            && (order.Note == null || !order.Note.Contains("[ĐÃ VÀO KÉT SẮT]"));
+        if (shouldCreditShiftlessCash)
+        {
+            var safeAccount = await _context.FinanceAccounts.IgnoreQueryFilters()
+                .FirstOrDefaultAsync(
+                    a => a.TenantId == order.TenantId
+                         && a.BranchId == order.BranchId
+                         && a.AccountType == FinanceAccountType.Safe
+                         && !a.IsDeleted,
+                    ct);
+            if (safeAccount == null)
+            {
+                safeAccount = new FinanceAccount
+                {
+                    Id = Guid.NewGuid(),
+                    TenantId = order.TenantId,
+                    BranchId = order.BranchId,
+                    AccountType = FinanceAccountType.Safe,
+                    AccountName = "Két sắt chi nhánh",
+                    CurrentBalance = 0m,
+                    IsActive = true,
+                    CreatedAt = DateTime.UtcNow,
+                    UpdatedAt = DateTime.UtcNow
+                };
+                await _context.FinanceAccounts.AddAsync(safeAccount, ct);
+            }
+
+            safeAccount.CurrentBalance += cashSplitAmount;
+            safeAccount.UpdatedAt = DateTime.UtcNow;
+
+            var safeEntry = new CashbookEntry
+            {
+                TenantId = order.TenantId,
+                EntryCode = $"CB-SEPAY-CASH-{payload.Id}",
+                AccountId = safeAccount.Id,
+                BranchId = order.BranchId,
+                EntryType = CashbookEntryType.Receipt,
+                Amount = cashSplitAmount,
+                BalanceAfter = safeAccount.CurrentBalance,
+                SourceType = "POS_SALE",
+                CategoryCode = "POS_SALE",
+                CategoryName = "Bán hàng POS",
+                IsTaxApplicable = true,
+                SourceId = order.Id,
+                ReferenceCode = order.OrderCode,
+                Description = $"Thu tiền mặt đơn kết hợp '{order.OrderCode}' (Chủ cửa hàng)",
+                OccurredAtUtc = DateTime.UtcNow
+            };
+            _context.CashbookEntries.Add(safeEntry);
+
+            order.Note = string.IsNullOrWhiteSpace(order.Note)
+                ? "[ĐÃ VÀO KÉT SẮT]"
+                : $"{order.Note} [ĐÃ VÀO KÉT SẮT]";
+        }
+
         await _context.SaveChangesAsync(ct);
         await settlement.CommitAsync(ct);
 
-        // Bắn SignalR realtime cho màn hình POS
+        // Bắn SignalR realtime cho màn hình POS (kèm thông tin chuyển thừa nếu có)
         var paymentRealtimePayload = new
         {
             orderCode = order.OrderCode,
@@ -1051,7 +1198,9 @@ public class PaymentsController : BaseApiController
             isFullPayment,
             amountIn = verifiedAmountIn,
             totalPaid = totalPaidSoFar,
+            expectedBankAmount,
             remaining = remainingAmount,
+            overpaidAmount,
             finalAmount = order.FinalAmount,
             gateway = paymentTx.Gateway,
             bankTransactionId = paymentTx.BankTransactionId,
@@ -1073,13 +1222,23 @@ public class PaymentsController : BaseApiController
         // Bắn Notification chuông thông báo In-App cho Chủ cửa hàng & Thu ngân
         try
         {
-            if (isFullPayment)
+            if (isFullPayment && overpaidAmount > 0m)
+            {
+                await _notificationService.NotifyTenantOwnersAsync(
+                    order.TenantId,
+                    "PAYMENT_OVERPAID",
+                    $"⚠️ Khách chuyển thừa tiền VietQR đơn {order.OrderCode}",
+                    $"Đơn hàng {order.OrderCode} cần chuyển {expectedBankAmount:N0} đ nhưng khách đã chuyển {totalPaidSoFar:N0} đ (thừa {overpaidAmount:N0} đ). Vui lòng thối lại tiền mặt cho khách và xác nhận trên hóa đơn.",
+                    "/pos",
+                    ct);
+            }
+            else if (isFullPayment)
             {
                 await _notificationService.NotifyTenantOwnersAsync(
                     order.TenantId,
                     "PAYMENT_SUCCESS",
                     $"[VietQR] Thanh toán thành công {order.OrderCode}",
-                    $"Đơn hàng {order.OrderCode} đã thanh toán đủ {order.FinalAmount:N0} đ (nhận {verifiedAmountIn:N0} đ qua VietQR).",
+                    $"Đơn hàng {order.OrderCode} đã thanh toán đủ {expectedBankAmount:N0} đ (nhận {verifiedAmountIn:N0} đ qua VietQR).",
                     "/pos/invoices",
                     ct);
             }
@@ -1089,7 +1248,7 @@ public class PaymentsController : BaseApiController
                     order.TenantId,
                     "PAYMENT_UNDERPAID",
                     $"⚠️ Thiếu tiền VietQR đơn {order.OrderCode}",
-                    $"Khách chuyển {verifiedAmountIn:N0} đ (tổng nhận {totalPaidSoFar:N0} đ), còn thiếu {remainingAmount:N0} đ cho hóa đơn {order.FinalAmount:N0} đ. Vui lòng nhắc khách chuyển thêm hoặc thu tiền mặt.",
+                    $"Khách chuyển {verifiedAmountIn:N0} đ (tổng nhận {totalPaidSoFar:N0} đ), còn thiếu {remainingAmount:N0} đ cho phần chuyển khoản {expectedBankAmount:N0} đ. Vui lòng nhắc khách chuyển thêm hoặc thu tiền mặt.",
                     "/pos",
                     ct);
             }

@@ -1,3 +1,4 @@
+using MT_GRMS.Domain.Exceptions;
 using System.Linq.Expressions;
 using System.Security.Claims;
 using System.Text.Json;
@@ -438,6 +439,15 @@ public class PendingPaymentAndShiftCashbookTests
         Assert.Single(cashbookRepo.Items, e => e.SourceType == "SHIFT_OPENING_FLOAT");
         Assert.Equal(400_000m, till.CurrentBalance);
         Assert.Equal(1_630_000m, safe.CurrentBalance);
+
+        // Repeated approval must not create a second set of ledger entries.
+        var entryCount = cashbookRepo.Items.Count;
+        var error = await Assert.ThrowsAsync<BusinessException>(() => shiftService.ConfirmHandoverAsync(
+            shift2Id, new ConfirmHandoverRequest(HandoverStatus.CONFIRMED), "owner-1"));
+        Assert.Equal("HANDOVER_ALREADY_CONFIRMED", error.ErrorCode);
+        Assert.Equal(entryCount, cashbookRepo.Items.Count);
+        Assert.Equal(1_630_000m, safe.CurrentBalance);
+
     }
 
     [Fact]

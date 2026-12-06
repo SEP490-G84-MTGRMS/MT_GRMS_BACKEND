@@ -20,7 +20,6 @@ using MT_GRMS.Application.Auth;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Application.Common.Interfaces;
 using MT_GRMS.Application.Notifications;
-using MT_GRMS.Application.GoodsReceipts.Dtos;
 using MT_GRMS.Application.HR.Employees;
 using MT_GRMS.Application.HR.Employees.Dtos;
 using MT_GRMS.Application.Promotions;
@@ -94,10 +93,6 @@ public class DeepBranchCoverageSuite6Tests
         var tenantContext = new FakeTenantContext();
         var uow = new FakeUnitOfWork();
         var supplierRepoMock = new Mock<ISupplierRepository>();
-        supplierRepoMock.Setup(r => r.GetAllLedgersForSupplierAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(Array.Empty<SupplierDebtHistory>());
-        supplierRepoMock.Setup(r => r.GetConfirmedGrnDueDatesByCodesAsync(It.IsAny<Guid>(), It.IsAny<IEnumerable<string>>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new Dictionary<string, DateTime?>());
 
         var service = new SupplierService(supplierRepoMock.Object, uow, tenantContext);
 
@@ -126,18 +121,7 @@ public class DeepBranchCoverageSuite6Tests
         var updated = await service.UpdateStatusAsync(supplier.Id, new UpdateSupplierStatusRequest { Status = SupplierStatus.Inactive });
         Assert.Equal(SupplierStatus.Inactive, updated.Status);
 
-        // 3. GetApSummaryAsync: non-owner throws BusinessException("FORBIDDEN")
-        tenantContext.SetRole("STAFF");
-        var exForbidden = await Assert.ThrowsAsync<BusinessException>(() => service.GetApSummaryAsync(supplier.Id));
-        Assert.Equal("FORBIDDEN", exForbidden.ErrorCode);
-
-        // When STORE_OWNER, returns summary
-        tenantContext.SetRole("STORE_OWNER");
-        var apSummary = await service.GetApSummaryAsync(supplier.Id);
-        Assert.NotNull(apSummary);
-        Assert.Equal(0m, apSummary.CurrentDebt);
-
-        // 5. GetSearchSuggestionsAsync returns matches
+        // 3. GetSearchSuggestionsAsync returns matches
         supplierRepoMock.Setup(r => r.GetSearchSuggestionsAsync("Test", 10, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new SupplierSearchSuggestionsDto
             {

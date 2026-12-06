@@ -215,43 +215,4 @@ public class SupplierValidatorsTests
 
 
     }
-
-    [Fact]
-    public void RecordAPTransactionCommandValidator_ShouldValidate()
-    {
-        var validator = new RecordAPTransactionCommandValidator();
-
-        var valid = new RecordAPTransactionCommand
-        {
-            SupplierId = Guid.NewGuid(),
-            DocType = APDocType.PurchaseInvoice,
-            DocNo = "INV-001",
-            Amount = 5000000m,
-            Direction = 1,
-            PaymentMethod = "BANK_TRANSFER",
-            ReferenceNo = "REF-001",
-            Description = "Goods receipt payment"
-        };
-        validator.TestValidate(valid).ShouldNotHaveAnyValidationErrors();
-
-        var invalid = new RecordAPTransactionCommand
-        {
-            SupplierId = Guid.Empty,
-            DocType = APDocType.PurchaseInvoice,
-            DocNo = "", // Required when not PaymentVoucher
-            Amount = 0m,
-            Direction = 2, // Must be 1 or -1
-            PaymentMethod = "CRYPTO", // Not allowed
-            ReferenceNo = new string('R', 101),
-            Description = new string('D', 501)
-        };
-        var res = validator.TestValidate(invalid);
-        res.ShouldHaveValidationErrorFor(x => x.SupplierId);
-        res.ShouldHaveValidationErrorFor(x => x.DocNo);
-        res.ShouldHaveValidationErrorFor(x => x.Amount);
-        res.ShouldHaveValidationErrorFor(x => x.Direction);
-        res.ShouldHaveValidationErrorFor(x => x.PaymentMethod);
-        res.ShouldHaveValidationErrorFor(x => x.ReferenceNo);
-        res.ShouldHaveValidationErrorFor(x => x.Description);
-    }
 }

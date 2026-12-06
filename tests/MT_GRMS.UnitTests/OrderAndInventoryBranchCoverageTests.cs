@@ -14,8 +14,6 @@ using MT_GRMS.Application.PosOrders.Dtos;
 using PosShiftDtos = MT_GRMS.Application.PosShifts.Dtos;
 using MT_GRMS.Application.PosShifts;
 using MT_GRMS.Application.Promotions;
-using MT_GRMS.Application.GoodsReceipts;
-using MT_GRMS.Application.GoodsReceipts.Dtos;
 using MT_GRMS.Application.Stocktakes;
 using MT_GRMS.Application.Stocktakes.Dtos;
 using MT_GRMS.Application.Suppliers;
@@ -165,8 +163,7 @@ public class OrderAndInventoryBranchCoverageTests
             TenantId = tenantContext.CurrentTenantId,
             BranchId = branchId,
             ProductId = prodId,
-            QuantityOnHand = 200m,
-            QuantityReserved = 0m
+            QuantityOnHand = 200m
         };
         orderRepo.BranchStocks.Add(stock);
 
@@ -242,81 +239,6 @@ public class OrderAndInventoryBranchCoverageTests
         Assert.Equal("PENDING_PAYMENT", res.PaymentStatus);
         Assert.Equal(bankAccountId, Assert.Single(orderRepo.Orders).FinanceAccountId);
         Assert.True(res.AppliedPromotionSummary?.Length <= 300);
-    }
-
-    [Fact]
-    public async Task CreatePreOrderAsync_NegativeDeposit_ThrowsInvalidOperationException()
-    {
-        var tenantContext = new FakeTenantContext();
-        var orderRepo = new FakeOrderRepository();
-        var uow = new LocalUnitOfWork();
-        var printMock = new Mock<IThermalPrintService>();
-        var orderService = new OrderService(orderRepo, uow, printMock.Object, tenantContext: tenantContext);
-
-        var branchId = tenantContext.CurrentBranchId!.Value;
-        var custId = Guid.NewGuid();
-
-        var req = new PreOrderCreateRequest(
-            BranchId: branchId,
-            CustomerId: custId,
-            DepositAmount: -10000m, // Negative deposit
-            ExpectedPickupDate: DateTime.UtcNow.AddDays(2),
-            Items: new List<OrderItemCreateDto>
-            {
-                new OrderItemCreateDto(Guid.NewGuid(), 1, 50000m)
-            }
-        );
-
-        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => orderService.CreatePreOrderAsync(req));
-        Assert.Contains("Tiền đặt cọc không được là số âm", ex.Message);
-    }
-
-    [Fact]
-    public async Task CreatePreOrderAsync_GiftInactiveAndLimitedStock_AddsWarnings()
-    {
-        var tenantContext = new FakeTenantContext();
-        var orderRepo = new FakeOrderRepository();
-        var uow = new LocalUnitOfWork();
-        var printMock = new Mock<IThermalPrintService>();
-
-        var branchId = tenantContext.CurrentBranchId!.Value;
-        var custId = Guid.NewGuid();
-        orderRepo.Branches.Add(new Branch { Id = branchId, TenantId = tenantContext.CurrentTenantId, Name = "Branch 1" });
-        orderRepo.Customers.Add(new Customer { Id = custId, TenantId = tenantContext.CurrentTenantId, Name = "Khach Test" });
-
-        var pMain = new Product { Id = Guid.NewGuid(), TenantId = tenantContext.CurrentTenantId, Name = "Banh Mi", BaseUnit = "Cai", Units = { new ProductUnit { UnitName = "Cái", ConversionRate = 1m, Price = 20000m , IsBaseUnit = true } }};
-        var pGiftInactive = new Product { Id = Guid.NewGuid(), TenantId = tenantContext.CurrentTenantId, Name = "Qua Inactive", BaseUnit = "Cai", Units = { new ProductUnit { UnitName = "Cái", ConversionRate = 1m, Price = 5000m , IsBaseUnit = true } }};
-        var pGiftLimited = new Product { Id = Guid.NewGuid(), TenantId = tenantContext.CurrentTenantId, Name = "Qua Limited", BaseUnit = "Cai", Units = { new ProductUnit { UnitName = "Cái", ConversionRate = 1m, Price = 5000m , IsBaseUnit = true } }};
-
-        pMain.BranchId = branchId;
-        pGiftLimited.BranchId = branchId;
-        pGiftInactive.Status = ProductStatus.Inactive;
-        orderRepo.Products.Add(pMain);
-        orderRepo.Products.Add(pGiftInactive);
-        orderRepo.Products.Add(pGiftLimited);
-
-        // BranchStock for pGiftLimited has only 1 available, while requested 5
-        orderRepo.BranchStocks.Add(new BranchStock { Id = Guid.NewGuid(), TenantId = tenantContext.CurrentTenantId, BranchId = branchId, ProductId = pMain.Id, QuantityOnHand = 100m });
-        orderRepo.BranchStocks.Add(new BranchStock { Id = Guid.NewGuid(), TenantId = tenantContext.CurrentTenantId, BranchId = branchId, ProductId = pGiftLimited.Id, QuantityOnHand = 1m, QuantityReserved = 0m });
-
-        var orderService = new OrderService(orderRepo, uow, printMock.Object, tenantContext: tenantContext);
-
-        var req = new PreOrderCreateRequest(
-            BranchId: branchId,
-            CustomerId: custId,
-            DepositAmount: 10000m,
-            ExpectedPickupDate: DateTime.UtcNow.AddDays(2),
-            Items: new List<OrderItemCreateDto>
-            {
-                new OrderItemCreateDto(pMain.Id, 2, 20000m, IsGift: false),
-                new OrderItemCreateDto(pGiftInactive.Id, 1, 0m, IsGift: true),
-                new OrderItemCreateDto(pGiftLimited.Id, 5, 0m, IsGift: true)
-            }
-        );
-
-        var res = await orderService.CreatePreOrderAsync(req);
-        Assert.NotNull(res);
-        Assert.NotNull(res.GiftStockWarning);
     }
 
     // =========================================================================

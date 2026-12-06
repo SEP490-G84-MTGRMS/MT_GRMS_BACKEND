@@ -22,6 +22,7 @@ using MT_GRMS.Domain.Entities.Finance;
 using MT_GRMS.Domain.Entities.Inventory;
 using MT_GRMS.Domain.Entities.SaaS;
 using MT_GRMS.Domain.Entities.Sales;
+using MT_GRMS.Domain.Entities.GoodsReceipts;
 using MT_GRMS.Domain.Entities.Supplier;
 using MT_GRMS.Domain.Enums;
 using MT_GRMS.Domain.Exceptions;
@@ -194,12 +195,11 @@ public class EndToEndBusinessFlowIntegrationTests
             SupplierId = supplierId,
             BranchId = branchId,
             Status = "COMPLETED",
-            ReceivedAtUtc = testTxDate,
             SubTotal = 1_000_000m,      // 100 * 10.000 đ
             DiscountAmount = 0m,
-            VatAmount = 0m,
             GrandTotal = 1_000_000m,
-            PaymentMethod = "AP",
+            PaidAmount = 0m,
+            PaymentMethod = null,
             CreatedAt = testTxDate,
             Lines = new List<GoodsReceiptDetail>
             {
@@ -209,12 +209,10 @@ public class EndToEndBusinessFlowIntegrationTests
                     ProductId = prodAId,
                     UnitName = "Chai",
                     ConversionRate = 1m,
-                    DeliveredQty = 100,
-                    AcceptedQty = 100,
+                    ReceivedQty = 100,
                     UnitPrice = 10_000m,
                     LineAmount = 1_000_000m,
                     PurchaseUnitCost = 10_000m,
-                    QualityStatus = "ACCEPTED",
                     CreatedAt = testTxDate
                 }
             }
@@ -226,12 +224,7 @@ public class EndToEndBusinessFlowIntegrationTests
             Id = Guid.NewGuid(),
             BranchId = branchId,
             ProductId = prodAId,
-            SupplierId = supplierId,
             QuantityOnHand = 100,
-            QuantityReserved = 0,
-            LandedCostPerUnit = 10_000m,
-            RetailPrice = 15_000m,
-            Status = "Active",
             CreatedAt = testTxDate
         };
 
@@ -422,12 +415,7 @@ public class EndToEndBusinessFlowIntegrationTests
             Id = Guid.NewGuid(),
             BranchId = branchId,
             ProductId = prodAId,
-            SupplierId = supplierId,
-            QuantityOnHand = 100m,
-            QuantityReserved = 0m,
-            LandedCostPerUnit = 10_000m,
-            RetailPrice = 15_000m,
-            Status = "Active"
+            QuantityOnHand = 100m
         };
         context.BranchStocks.Add(branchStock);
         await context.SaveChangesAsync();
@@ -491,9 +479,7 @@ public class EndToEndBusinessFlowIntegrationTests
         Assert.NotNull(updatedStock);
         Assert.Equal(80m, updatedStock.QuantityOnHand);
 
-        // Kiểm tra tự động đổ vào Sổ quỹ Cashbook qua SettleOwnerDailyOrdersAsync (FE-17 Consolidated)
         tenantContext.SetRole("STORE_OWNER");
-        await orderService.SettleOwnerDailyOrdersAsync(new SettleOwnerDailyRequest(branchId, "Chốt doanh thu cuối ngày"));
 
         var cashEntries = await context.CashbookEntries.Where(c => c.SourceType == "POS_SALE").ToListAsync();
         Assert.Single(cashEntries);
@@ -546,12 +532,7 @@ public class EndToEndBusinessFlowIntegrationTests
             Id = Guid.NewGuid(),
             BranchId = branchId,
             ProductId = prodAId,
-            SupplierId = supplierId,
-            QuantityOnHand = 50m,
-            QuantityReserved = 0m,
-            LandedCostPerUnit = 10_000m,
-            RetailPrice = 15_000m,
-            Status = "Active"
+            QuantityOnHand = 50m
         });
         await context.SaveChangesAsync();
 

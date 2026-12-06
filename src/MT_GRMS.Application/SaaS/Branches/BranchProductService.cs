@@ -222,20 +222,19 @@ public class BranchProductService : IBranchProductService
             }
 
             var existingStocks = await _repository.GetBranchStocksByProductAsync(branchId, targetProduct.Id, cancellationToken);
-            if (!existingStocks.Any())
+            if (!existingStocks.Any() && !targetProduct.HasBatches)
             {
+                var stockId = Domain.Common.Uuid7.NewGuid();
+                var (_, batchCode) = BranchStockAvailability.ResolveLotIdentity(false, null, stockId);
                 await _repository.AddBranchStockAsync(new BranchStock
                 {
+                    Id = stockId,
                     TenantId = _tenantContext.CurrentTenantId,
                     BranchId = branchId,
                     ProductId = targetProduct.Id,
-                    QuantityOnHand = 0.000m,
-                    QuantityReserved = 0.000m,
-                    LandedCostPerUnit = latestCost,
-                    RetailPrice = effectiveRetail,
-                    Status = "Active",
-                    ShelfLocation = shelfLocation,
-                    ZoneArea = "Khu vực trưng bày"
+                    BatchCode = batchCode,
+                    ExpiryDate = null,
+                    QuantityOnHand = 0.000m
                 }, cancellationToken);
             }
 
@@ -396,10 +395,10 @@ public class BranchProductService : IBranchProductService
             productId,
             product.GetBaseSellingPrice(),
             normalizedStatus,
-            stocks.FirstOrDefault()?.ShelfLocation,
+            null,
             cancellationToken);
 
-        return await BuildDtoAsync(branch, product, stocks.FirstOrDefault()?.ShelfLocation, stocks, cancellationToken);
+        return await BuildDtoAsync(branch, product, null, stocks, cancellationToken);
     }
 
     public async Task RemoveProductAsync(
@@ -432,14 +431,6 @@ public class BranchProductService : IBranchProductService
                 $"Không thể gỡ sản phẩm '{productName}' khỏi chi nhánh '{branch.Name}' khi tồn kho thực tế vẫn còn ({totalCurrentStock} {baseUnit}). Vui lòng điều chuyển hoặc xuất kho hết trước.");
         }
 
-        var totalReserved = stocks.Sum(s => s.QuantityReserved);
-        if (totalReserved > 0)
-        {
-            throw new BusinessException(
-                "CANNOT_REMOVE_PRODUCT_WITH_RESERVED_STOCK",
-                $"Không thể gỡ sản phẩm '{productName}' khỏi chi nhánh '{branch.Name}' khi đang có {totalReserved} {baseUnit} tạm giữ trong các đơn hàng chờ xuất.");
-        }
-
         if (product != null)
         {
             _repository.RemoveProduct(product);
@@ -460,13 +451,6 @@ public class BranchProductService : IBranchProductService
         IReadOnlyList<BranchStock> stocks,
         CancellationToken cancellationToken)
     {
-        var uniqueLotSupplierIds = stocks
-            .Where(s => s.SupplierId.HasValue)
-            .Select(s => s.SupplierId!.Value)
-            .Distinct()
-            .ToList();
-        Guid? displaySupplierId = uniqueLotSupplierIds.Count == 1 ? uniqueLotSupplierIds[0] : null;
-
         var latestImportCost = await _repository.GetLatestImportCostAsync(branch.Id, product.Id, cancellationToken)
             ?? (product.CostPrice ?? 0m);
 
@@ -476,11 +460,7 @@ public class BranchProductService : IBranchProductService
         var purchaseUnitName = purchaseUnit?.UnitName?.Trim() ?? stockUnit;
         var purchaseRate = purchaseUnit != null && purchaseUnit.ConversionRate > 0m ? purchaseUnit.ConversionRate : 1m;
         var sellable = stocks.Sum(s => BranchStockAvailability.GetSellableAvailable(s));
-        var physicalQty = stocks.Sum(s => s.QuantityOnHand);
-        var stockAvgCost = physicalQty > 0m
-            ? Math.Round(stocks.Sum(s => s.QuantityOnHand * s.LandedCostPerUnit) / physicalQty, 2)
-            : 0m;
-        var averageCost = stockAvgCost > 0m ? stockAvgCost : latestImportCost;
+        var averageCost = (product.CostPrice ?? 0m) > 0m ? product.CostPrice!.Value : latestImportCost;
 
         return new BranchProductDto
         {
@@ -501,11 +481,11 @@ public class BranchProductService : IBranchProductService
             AverageCost = averageCost,
             CurrentStock = sellable,
             MinStockLevel = product.MinStock,
-            SupplierId = displaySupplierId,
+            SupplierId = null,
             HasActiveSupplierSource = true,
             LostSupplierSource = false,
-            PrimarySupplierCode = stocks.FirstOrDefault()?.Supplier?.Code ?? string.Empty,
-            PrimarySupplierName = stocks.FirstOrDefault()?.Supplier?.Name ?? string.Empty,
+            PrimarySupplierCode = string.Empty,
+            PrimarySupplierName = string.Empty,
             MinOrderQuantity = 0,
             Status = product.Status.ToString(),
             ShelfLocation = shelfLocation,

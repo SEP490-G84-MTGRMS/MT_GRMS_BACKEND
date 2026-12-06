@@ -181,20 +181,6 @@ public class LoyaltyConfigControllerTests
             Status = "Completed",
             CreatedAt = DateTime.UtcNow
         });
-
-        context.LoyaltyPointAdjustments.Add(new LoyaltyPointAdjustment
-        {
-            Id = Guid.NewGuid(),
-            CustomerId = customer.Id,
-            Customer = customer,
-            TransactionCode = "LP-ADJ-001",
-            Type = "MANUAL_ADJUST_ADD",
-            PointsChanged = 20,
-            BalanceAfter = 100,
-            Reason = "Tang diem",
-            PerformedBy = "Owner",
-            CreatedAt = DateTime.UtcNow
-        });
         await context.SaveChangesAsync();
 
         var config = new LoyaltyConfigDto(true, 10_000m, 1, 1, 1_000m, 100, false);
@@ -231,7 +217,7 @@ public class LoyaltyConfigControllerTests
 
         var orderUtcInstant = new DateTime(2026, 11, 25, 13, 46, 41, DateTimeKind.Utc);
         var orderAsLocal = orderUtcInstant.ToLocalTime();
-        var newerAdjustmentUtc = new DateTime(2026, 11, 25, 17, 50, 0, DateTimeKind.Unspecified);
+        var newerOrderUtc = new DateTime(2026, 11, 25, 17, 50, 0, DateTimeKind.Unspecified);
 
         context.Orders.Add(new Order
         {
@@ -245,18 +231,17 @@ public class LoyaltyConfigControllerTests
             Status = "Completed",
             CreatedAt = orderAsLocal
         });
-        context.LoyaltyPointAdjustments.Add(new LoyaltyPointAdjustment
+        context.Orders.Add(new Order
         {
             Id = Guid.NewGuid(),
+            TenantId = TenantId,
+            OrderCode = "HD2003",
             CustomerId = customer.Id,
             Customer = customer,
-            TransactionCode = "LP-ADJ-NEW",
-            Type = "MANUAL_ADJUST_ADD",
-            PointsChanged = 10,
-            BalanceAfter = 50,
-            Reason = "Newer manual adjust",
-            PerformedBy = "Owner",
-            CreatedAt = newerAdjustmentUtc
+            FinalAmount = 50_000m,
+            PointsRedeemed = 0,
+            Status = "Completed",
+            CreatedAt = newerOrderUtc
         });
         await context.SaveChangesAsync();
 
@@ -274,10 +259,54 @@ public class LoyaltyConfigControllerTests
         var rows = Assert.IsType<ApiResponse<IReadOnlyList<LoyaltyLedgerDto>>>(ok.Value).Data!;
 
         Assert.Equal(2, rows.Count);
-        Assert.Equal("LP-ADJ-NEW", rows[0].TransactionCode);
+        Assert.Equal("LP-HD2003-E", rows[0].TransactionCode);
         Assert.Equal(DateTimeKind.Utc, rows[0].CreatedAt.Kind);
         Assert.Equal("LP-HD2002-E", rows[1].TransactionCode);
         Assert.Equal(DateTimeKind.Utc, rows[1].CreatedAt.Kind);
         Assert.Equal(orderUtcInstant, rows[1].CreatedAt);
+    }
+
+    [Fact]
+    public async Task PromotionRepository_LoyaltyConfig_ShouldPersistDirectlyOnTenantsTable()
+    {
+        using var context = CreateDbContext();
+        context.Tenants.Add(new MT_GRMS.Domain.Entities.SaaS.Tenant
+        {
+            Id = TenantId,
+            Name = "Cửa hàng test Loyalty",
+            Subdomain = "loyalty-test",
+            Code = "LOY01"
+        });
+        await context.SaveChangesAsync();
+
+        var repo = new MT_GRMS.Infrastructure.Repositories.PromotionRepository(context);
+        var initial = await repo.GetLoyaltySettingAsync(TenantId);
+        Assert.NotNull(initial);
+        Assert.True(initial!.IsEnabled);
+        Assert.Equal(10000m, initial.EarningRateAmount);
+
+        var updated = new LoyaltyConfigDto(
+            IsEnabled: false,
+            EarningRateAmount: 25000m,
+            EarningPoints: 3,
+            RedemptionRatePoints: 2,
+            RedemptionRateAmount: 2000m,
+            MinRedemptionPoints: 50,
+            AllowPointsWithPromotions: false,
+            PointsExpiryMonths: 6,
+            MaxRedemptionPercent: 30);
+        await repo.SaveLoyaltySettingAsync(TenantId, updated);
+
+        var reloaded = await repo.GetLoyaltySettingAsync(TenantId);
+        Assert.NotNull(reloaded);
+        Assert.False(reloaded!.IsEnabled);
+        Assert.Equal(25000m, reloaded.EarningRateAmount);
+        Assert.Equal(3, reloaded.EarningPoints);
+        Assert.Equal(2, reloaded.RedemptionRatePoints);
+        Assert.Equal(2000m, reloaded.RedemptionRateAmount);
+        Assert.Equal(50, reloaded.MinRedemptionPoints);
+        Assert.False(reloaded.AllowPointsWithPromotions);
+        Assert.Equal(6, reloaded.PointsExpiryMonths);
+        Assert.Equal(30, reloaded.MaxRedemptionPercent);
     }
 }

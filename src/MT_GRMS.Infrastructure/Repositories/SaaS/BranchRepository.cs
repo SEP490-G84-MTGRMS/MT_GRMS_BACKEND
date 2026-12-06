@@ -189,16 +189,18 @@ public class BranchRepository : GenericRepository<Branch>, IBranchRepository
                             Barcode = s.Product.Barcode,
                             ProductName = s.Product.Name,
                             Unit = s.Product.BaseUnit,
-                            SellingPrice = s.RetailPrice ?? s.Product.GetBaseSellingPrice(),
-                            Status = s.Status
+                            SellingPrice = s.Product.GetBaseSellingPrice(),
+                            Status = s.Product.Status.ToString()
                         })
                         .ToList();
                 }
             }
 
+            var todayVn = Application.Inventory.BranchStockAvailability.StoreToday;
             lowStockCount = catalogProductIds.Count(pid =>
             {
-                var qty = branchStocks.Where(s => s.ProductId == pid).Sum(s => s.QuantityOnHand);
+                var qty = branchStocks.Where(s => s.ProductId == pid)
+                    .Sum(s => Application.Inventory.BranchStockAvailability.GetSellableAvailable(s, todayVn));
                 var min = branchStocks.FirstOrDefault(s => s.ProductId == pid)?.Product?.MinStock ?? 0m;
                 return qty <= min;
             });

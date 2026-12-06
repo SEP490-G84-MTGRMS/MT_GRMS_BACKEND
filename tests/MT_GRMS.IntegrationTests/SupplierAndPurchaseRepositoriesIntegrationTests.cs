@@ -4,12 +4,12 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.EntityFrameworkCore;
 using MT_GRMS.Application.Common;
-using MT_GRMS.Application.GoodsReceipts.Dtos;
 using MT_GRMS.Application.Suppliers.Dtos;
 using MT_GRMS.Application.Suppliers;
 using MT_GRMS.Domain.Entities.Catalog;
 using MT_GRMS.Domain.Entities.Inventory;
 using MT_GRMS.Domain.Entities.SaaS;
+using MT_GRMS.Domain.Entities.GoodsReceipts;
 using MT_GRMS.Domain.Entities.Supplier;
 using MT_GRMS.Domain.Enums;
 using MT_GRMS.Infrastructure.Persistence;
@@ -99,15 +99,12 @@ public class SupplierAndPurchaseRepositoriesIntegrationTests
                 new SupplierDebtHistory { TenantId = TenantId, SupplierId = first.Id, BranchId = b.Id, DocNo = "WRONG-B", Amount = 9000, Direction = 1 },
                 new SupplierDebtHistory { TenantId = TenantId, SupplierId = second.Id, BranchId = b.Id, DocNo = "B", Amount = 2000, Direction = 1 });
             await db.SaveChangesAsync();
-            // Hồ sơ có lịch sử giao dịch vẫn sửa được, công nợ không thay đổi khi bỏ phân loại NCC.
+            // Hồ sơ có lịch sử giao dịch vẫn sửa được.
             var updated = await service.UpdateSupplierAsync(first.Id, new UpdateSupplierCommand {
                 Name = "Updated supplier", Phone = first.Phone, Email = "a@example.com" });
             Assert.Equal("Updated supplier", updated.Name);
-            Assert.Equal(1000m, (await service.GetApSummaryAsync(first.Id)).CurrentDebt);
-            Assert.Equal(2000m, (await service.GetApSummaryAsync(second.Id)).CurrentDebt);
-            Assert.Single((await service.GetAPLedgerAsync(first.Id, null, null)).Items);
             var page = await service.GetSuppliersAsync(new SupplierQueryFilter { BranchId = a.Id });
-            Assert.Equal(1000m, Assert.Single(page.Items).CurrentDebt);
+            Assert.Single(page.Items);
         }
     }
 
@@ -226,7 +223,7 @@ public class SupplierAndPurchaseRepositoriesIntegrationTests
     }
 
     [Fact]
-    public async Task Supplier_List_UsesLedgerAndReceiptDueDates_WithTenantIsolation()
+    public async Task Supplier_List_RespectsTenantAndRoleIsolation()
     {
         var (db, tenant) = CreateDbContext();
         using (db)
@@ -235,23 +232,14 @@ public class SupplierAndPurchaseRepositoriesIntegrationTests
             var supplier = new Supplier { BranchId = branchId, TenantId = TenantId, Code = "NCC-LEDGER", Name = "Ledger", Phone = "0901234567" };
             var other = new Supplier { TenantId = "other-tenant", Code = "OTHER", Name = "Other", Phone = "0901234567" };
             db.Suppliers.AddRange(supplier, other);
-            var receipt = new GoodsReceipt { BranchId = branchId, TenantId = TenantId, SupplierId = supplier.Id, Code = "GRN-LIST", Status = "COMPLETED", PaymentDueDate = DateTime.UtcNow.Date.AddDays(-5) };
-            db.GoodsReceipts.Add(receipt);
-            db.SupplierDebtHistories.AddRange(
-                new SupplierDebtHistory { BranchId = branchId, TenantId = TenantId, SupplierId = supplier.Id, DocNo = receipt.Code, DocType = APDocType.PurchaseInvoice, Amount = 1000m, Direction = 1, TransactionDate = DateTime.UtcNow.AddDays(-10) },
-                new SupplierDebtHistory { BranchId = branchId, TenantId = TenantId, SupplierId = supplier.Id, DocNo = "PAY", DocType = APDocType.PaymentVoucher, Amount = 300m, Direction = -1 },
-                new SupplierDebtHistory { BranchId = branchId, TenantId = TenantId, SupplierId = supplier.Id, DocNo = "DELETED", Amount = 9000m, Direction = 1, IsDeleted = true });
             await db.SaveChangesAsync();
             var service = new SupplierService(new SupplierRepository(db, tenant), new UnitOfWork(db), tenant);
             var listed = await service.GetSuppliersAsync(new SupplierQueryFilter());
             var item = Assert.Single(listed.Items);
-            Assert.Equal(700m, item.CurrentDebt);
-            Assert.Equal(700m, item.OverdueDebt);
-            var summary = await service.GetApSummaryAsync(supplier.Id);
-            Assert.Equal(summary.CurrentDebt, item.CurrentDebt);
-            Assert.Equal(summary.OverdueDebt, item.OverdueDebt);
+            Assert.Equal("NCC-LEDGER", item.Code);
+            Assert.Equal(0m, item.CurrentDebt);
+            Assert.Equal(0m, item.OverdueDebt);
             tenant.CurrentBranchId = supplier.BranchId;
-            await db.SaveChangesAsync();
             tenant.SetRole("EMPLOYEE");
             var masked = Assert.Single((await service.GetSuppliersAsync(new SupplierQueryFilter())).Items);
             Assert.Equal(0m, masked.CurrentDebt);
@@ -369,37 +357,7 @@ public class SupplierAndPurchaseRepositoriesIntegrationTests
             var contactSuggestions = await repo.GetSearchSuggestionsAsync("Nguyen");
             Assert.NotEmpty(contactSuggestions.ContactPersons);
 
-            // 6. Ledger methods
-            var ledger = new SupplierDebtHistory
-            {
-                Id = Guid.NewGuid(),
-                TenantId = TenantId,
-                SupplierId = supplier1.Id,
-                BranchId = supplier1.BranchId,
-                DocNo = "DOC-001",
-                DocType = APDocType.PurchaseInvoice,
-                IdempotencyKey = "key-001",
-                Amount = 100000,
-                Direction = 1,
-                BalanceAfter = 100000,
-                TransactionDate = DateTime.UtcNow
-            };
-            await repo.AddLedgerAsync(ledger);
-            await context.SaveChangesAsync();
-
-            Assert.True(await repo.HasLedgerTransactionsAsync(supplier1.Id, APDocType.PurchaseInvoice));
-            Assert.False(await repo.HasLedgerTransactionsAsync(supplier1.Id, APDocType.PaymentVoucher));
-            Assert.NotNull(await repo.GetLedgerByIdempotencyKeyAsync("key-001"));
-            Assert.Null(await repo.GetLedgerByIdempotencyKeyAsync("key-unknown"));
-
-            var (ledgers, ledgerCount) = await repo.GetPagedLedgerAsync(supplier1.Id, DateTime.UtcNow.AddDays(-1), DateTime.UtcNow.AddDays(1), 1, 10, default, APDocType.PurchaseInvoice);
-            Assert.Equal(1, ledgerCount);
-            Assert.Single(ledgers);
-
-            var docCount = await repo.CountLedgersByDocNoPrefixAsync("DOC");
-            Assert.Equal(1, docCount);
-
-            // 7. Products
+            // 6. Products
             var cat = new Category
             {
                 Id = Guid.NewGuid(),
@@ -531,205 +489,6 @@ public class SupplierAndPurchaseRepositoriesIntegrationTests
 
             var (s12, c12) = await repo.GetPagedListAsync(null, SupplierStatus.Active, null, 1, 10);
             Assert.Equal(1, c12);
-        }
-    }
-
-    [Fact]
-    public async Task GoodsReceiptRepository_AllMethods_ShouldWork()
-    {
-        var (context, tenant) = CreateDbContext();
-        using (context)
-        {
-            var repo = new GoodsReceiptRepository(context);
-
-            var supplier = new Supplier
-            {
-                Id = Guid.NewGuid(),
-                TenantId = TenantId,
-                Code = "NCC-GRN",
-                Name = "NCC GRN",
-                CreatedAt = DateTime.UtcNow
-            };
-            var branch = new Branch
-            {
-                Id = Guid.NewGuid(),
-                TenantId = TenantId,
-                BranchCode = "BR-GRN",
-                Name = "Chi nhánh GRN",
-                CreatedAt = DateTime.UtcNow
-            };
-            var cat = new Category
-            {
-                Id = Guid.NewGuid(),
-                TenantId = TenantId,
-                CategoryCode = "CAT-GRN",
-                Name = "Thực phẩm",
-                CreatedAt = DateTime.UtcNow
-            };
-            var product = new Product
-            {
-                Id = Guid.NewGuid(),
-                TenantId = TenantId,
-                ProductCode = "SP-GRN",
-                Name = "Dầu ăn",
-                CategoryId = cat.Id,
-                BaseUnit = "Chai",
-                CreatedAt = DateTime.UtcNow
-            };
-            var grn = new GoodsReceipt
-            {
-                Id = Guid.NewGuid(),
-                TenantId = TenantId,
-                Code = "GRN001",
-                BranchId = branch.Id,
-                SupplierId = supplier.Id,
-                Status = "COMPLETED",
-                Supplier = supplier,
-                Branch = branch,
-                ReceivedAtUtc = DateTime.UtcNow,
-                Lines = new List<GoodsReceiptDetail>
-                {
-                    new()
-                    {
-                        Id = Guid.NewGuid(),
-                        TenantId = TenantId,
-                        ProductId = product.Id,
-                        Product = product,
-                        UnitName = "Chai",
-                        ConversionRate = 1m,
-                        DeliveredQty = 9,
-                        AcceptedQty = 8,
-                        UnitPrice = 25000,
-                        CreatedAt = DateTime.UtcNow
-                    }
-                },
-                CreatedAt = DateTime.UtcNow
-            };
-            await context.Suppliers.AddAsync(supplier);
-            await context.Branches.AddAsync(branch);
-            await context.Categories.AddAsync(cat);
-            await context.Products.AddAsync(product);
-            await repo.AddAsync(grn);
-            await context.SaveChangesAsync();
-
-            // 1. GetByIdAsync
-            var found = await repo.GetByIdAsync(TenantId, grn.Id);
-            Assert.NotNull(found);
-            Assert.Equal("GRN001", found!.Code);
-
-            // 2. GenerateCodeAsync
-            var code = await repo.GenerateCodeAsync(TenantId);
-            Assert.NotNull(code);
-
-            // 3. GetPagedAsync with various filters
-            var paged = await repo.GetPagedAsync(TenantId, new GoodsReceiptFilterQuery
-            {
-                Keyword = "GRN001",
-                PageIndex = 1,
-                PageSize = 10
-            });
-            Assert.Equal(1, paged.TotalItems);
-            Assert.NotEmpty(paged.Items[0].Lines);
-
-            var pagedBranch = await repo.GetPagedAsync(TenantId, new GoodsReceiptFilterQuery { BranchId = branch.Id });
-            Assert.Equal(1, pagedBranch.TotalItems);
-
-            var pagedSupplier = await repo.GetPagedAsync(TenantId, new GoodsReceiptFilterQuery { SupplierId = supplier.Id });
-            Assert.Equal(1, pagedSupplier.TotalItems);
-
-            var pagedStatus = await repo.GetPagedAsync(TenantId, new GoodsReceiptFilterQuery { Status = "COMPLETED" });
-            Assert.Equal(1, pagedStatus.TotalItems);
-
-            var pagedDates = await repo.GetPagedAsync(TenantId, new GoodsReceiptFilterQuery
-            {
-                FromDate = DateTime.UtcNow.AddDays(-1),
-                ToDate = DateTime.UtcNow.AddDays(1)
-            });
-            Assert.Equal(1, pagedDates.TotalItems);
-
-            // 4. Branch stock & batch
-            var bStock = new BranchStock
-            {
-                Id = Guid.NewGuid(),
-                TenantId = TenantId,
-                BranchId = branch.Id,
-                ProductId = product.Id,
-                BatchCode = "LOT-GRN-1",
-                QuantityOnHand = 100,
-                CreatedAt = DateTime.UtcNow
-            };
-            await repo.AddBranchStockAsync(bStock);
-
-            await context.SaveChangesAsync();
-
-            var foundStock = await repo.GetBranchStockAsync(TenantId, branch.Id, product.Id, "LOT-GRN-1");
-            Assert.NotNull(foundStock);
-
-            var productNoBatch = new Product
-            {
-                Id = Guid.NewGuid(),
-                TenantId = TenantId,
-                ProductCode = "SP-NOBATCH",
-                Name = "Gạo ST25",
-                CategoryId = cat.Id,
-                BaseUnit = "Kg",
-                CreatedAt = DateTime.UtcNow
-            };
-            await context.Products.AddAsync(productNoBatch);
-
-            var nonBatchStock = new BranchStock
-            {
-                Id = Guid.NewGuid(),
-                TenantId = TenantId,
-                BranchId = branch.Id,
-                ProductId = productNoBatch.Id,
-                BatchCode = null,
-                QuantityOnHand = 50,
-                CreatedAt = DateTime.UtcNow
-            };
-            await repo.AddBranchStockAsync(nonBatchStock);
-            await context.SaveChangesAsync();
-
-            var foundNonBatch = await repo.GetBranchStockAsync(TenantId, branch.Id, productNoBatch.Id, null);
-            Assert.NotNull(foundNonBatch);
-            Assert.Equal(50, foundNonBatch.QuantityOnHand);
-
-            var totalStock = await repo.GetTotalProductStockAsync(TenantId, product.Id);
-            Assert.Equal(100, totalStock);
-
-            // 5. Product by Id & by multiple IDs
-            var prodMap = await repo.GetProductsByIdsAsync(new[] { product.Id });
-            Assert.Single(prodMap);
-
-            var emptyProdMap = await repo.GetProductsByIdsAsync(Array.Empty<Guid>());
-            Assert.Empty(emptyProdMap);
-
-            var fetchedProd = await repo.GetProductByIdAsync(TenantId, product.Id);
-            Assert.NotNull(fetchedProd);
-
-            // 6. Supplier & Ledger
-            var fetchedSup = await repo.GetSupplierByIdAsync(TenantId, supplier.Id);
-            Assert.NotNull(fetchedSup);
-
-            var supLedger = new SupplierDebtHistory
-            {
-                Id = Guid.NewGuid(),
-                TenantId = TenantId,
-                SupplierId = supplier.Id,
-                DocNo = "DOC-GRN-01",
-                DocType = APDocType.PurchaseInvoice,
-                Amount = 500000,
-                CreatedAt = DateTime.UtcNow
-            };
-            await repo.AddSupplierLedgerAsync(supLedger);
-            await context.SaveChangesAsync();
-
-            // 7. UserExists & UpdateAsync
-            Assert.False(await repo.UserExistsAsync(""));
-            Assert.False(await repo.UserExistsAsync("unknown-user"));
-
-            grn.Status = "Completed";
-            await repo.UpdateAsync(grn);
         }
     }
 }

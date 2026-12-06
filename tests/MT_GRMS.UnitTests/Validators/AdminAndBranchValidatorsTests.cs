@@ -3,12 +3,8 @@ using System.Collections.Generic;
 using FluentValidation.TestHelper;
 using MT_GRMS.Application.Admin.Dtos;
 using MT_GRMS.Application.Admin.Validators;
-using MT_GRMS.Application.Batches.Dtos;
-using MT_GRMS.Application.Batches.Validators;
 using MT_GRMS.Application.Branches.Dtos;
 using MT_GRMS.Application.Branches.Validators;
-using MT_GRMS.Application.BusinessDays.Dtos;
-using MT_GRMS.Application.BusinessDays.Validators;
 using MT_GRMS.Application.Inventory.Dtos;
 using MT_GRMS.Application.Inventory.Validators;
 using MT_GRMS.Domain.Enums;
@@ -238,49 +234,11 @@ public class AdminAndBranchValidatorsTests
             Assert.False(result.IsValid);
     }
 
-    [Fact]
-    public void CloseBusinessDayRequestValidator_ShouldValidate()
-    {
-        var validator = new CloseBusinessDayRequestValidator();
-        var fundId = Guid.NewGuid();
 
-        var valid = new CloseBusinessDayRequest(
-            BranchId: Guid.NewGuid(),
-            BusinessDate: new DateOnly(2026, 11, 15),
-            FundCounts: new List<BusinessDayFundCount>
-            {
-                new(fundId, 500000m)
-            },
-            PreviewToken: "valid-token-123",
-            Note: "All good"
-        );
-        validator.TestValidate(valid).ShouldNotHaveAnyValidationErrors();
-
-        var invalid = new CloseBusinessDayRequest(
-            BranchId: Guid.Empty,
-            BusinessDate: default,
-            FundCounts: new List<BusinessDayFundCount>
-            {
-                new(fundId, -100m),
-                new(fundId, 1_000_000_000_000m)
-            },
-            PreviewToken: "",
-            Note: new string('A', 501)
-        );
-        var result = validator.TestValidate(invalid);
-        result.ShouldHaveValidationErrorFor(x => x.BranchId);
-        result.ShouldHaveValidationErrorFor(x => x.BusinessDate);
-        result.ShouldHaveValidationErrorFor(x => x.PreviewToken);
-        result.ShouldHaveValidationErrorFor(x => x.Note);
-        result.ShouldHaveValidationErrorFor(x => x.FundCounts); // Duplicate fund id
-    }
 
     [Fact]
     public void EmptyValidators_ShouldExecuteSuccessfully()
     {
-        var batchValidator = new BatchCreateRequestValidator();
-        var batchReq = new BatchCreateRequest(Guid.NewGuid(), Guid.NewGuid(), "B01", DateTime.UtcNow, DateTime.UtcNow.AddDays(10), 10, 5000);
-        batchValidator.TestValidate(batchReq).ShouldNotHaveAnyValidationErrors();
 
         var stockAdjValidator = new StockAdjustmentRequestValidator();
         var stockAdjReq = new StockAdjustmentRequest(Guid.NewGuid(), Guid.NewGuid(), null, 15m, "Reason");

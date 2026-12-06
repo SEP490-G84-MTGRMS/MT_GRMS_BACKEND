@@ -8,8 +8,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using Moq;
 using MT_GRMS.Application.Auth;
-using MT_GRMS.Application.BusinessDays;
-using MT_GRMS.Application.BusinessDays.Dtos;
 using MT_GRMS.Application.Cashbook;
 using MT_GRMS.Application.Cashbook.Dtos;
 using MT_GRMS.Application.Common;
@@ -401,88 +399,9 @@ public class DeepBranchCoverageSuite4Tests
     }
 
     // =========================================================================
-    // SECTION 6: BusinessDayClosingService - Missing Invariants & Version History
     // =========================================================================
 
-    [Fact]
-    public async Task BusinessDayClosingService_MissingInvariants_And_VersionHistory_Branches()
-    {
-        var tenant = new FakeTenantContext();
-        var uow = new FakeUnitOfWork();
-        var repoMock = new Mock<IBusinessDayClosingRepository>();
-        var cashbookMock = new Mock<ICashbookService>();
 
-        var service = new BusinessDayClosingService(repoMock.Object, cashbookMock.Object, uow, tenant);
-
-        var branchId = Guid.NewGuid();
-        var bDate = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(-1));
-
-        // 1. Branch not accessible -> BRANCH_NOT_FOUND
-        repoMock.Setup(r => r.IsBranchAccessibleAsync(It.IsAny<string>(), branchId, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(false);
-
-        var exBranch = await Assert.ThrowsAsync<BusinessException>(() => service.PreviewAsync(branchId, bDate));
-        Assert.Equal("BRANCH_NOT_FOUND", exBranch.ErrorCode);
-
-        // 2. Business date default -> BUSINESS_DATE_REQUIRED
-        repoMock.Setup(r => r.IsBranchAccessibleAsync(It.IsAny<string>(), branchId, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(true);
-
-        var exDate = await Assert.ThrowsAsync<BusinessException>(() => service.PreviewAsync(branchId, default));
-        Assert.Equal("BUSINESS_DATE_REQUIRED", exDate.ErrorCode);
-
-        // 3. CloseAsync: CurrentUserId empty -> UnauthorizedAccessException
-        tenant.CurrentUserId = Guid.Empty;
-        var validReq = new CloseBusinessDayRequest(branchId, bDate, new List<BusinessDayFundCount>(), "PreviewTok");
-        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => service.CloseAsync(validReq));
-        tenant.CurrentUserId = Guid.NewGuid();
-
-        // 4. CloseAsync: PreviewToken empty -> PREVIEW_TOKEN_REQUIRED
-        var reqNoTok = new CloseBusinessDayRequest(branchId, bDate, new List<BusinessDayFundCount>(), "");
-        var exTok = await Assert.ThrowsAsync<BusinessException>(() => service.CloseAsync(reqNoTok));
-        Assert.Equal("PREVIEW_TOKEN_REQUIRED", exTok.ErrorCode);
-
-        // 5. CloseAsync: Open shifts exist -> OPEN_SHIFTS_EXIST
-        repoMock.Setup(r => r.GetShiftsAsync(It.IsAny<string>(), branchId, bDate, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new List<ShiftZReport>
-            {
-                new() { Id = Guid.NewGuid(), Status = ShiftState.Open }
-            });
-        repoMock.Setup(r => r.GetShiftlessOrdersAsync(It.IsAny<string>(), branchId, bDate, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new List<Order>());
-
-        var reqWithCounts = new CloseBusinessDayRequest(branchId, bDate, new List<BusinessDayFundCount>
-        {
-            new(Guid.NewGuid(), 100000m)
-        }, "tok_123");
-        repoMock.Setup(r => r.GetFundsAsync(It.IsAny<string>(), branchId, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new List<FinanceAccount>
-            {
-                new() { Id = reqWithCounts.FundCounts.First().FundId, IsActive = true, BranchId = branchId }
-            });
-
-        var exOpen = await Assert.ThrowsAsync<BusinessException>(() => service.CloseAsync(reqWithCounts));
-        Assert.Equal("OPEN_SHIFTS_EXIST", exOpen.ErrorCode);
-
-        // 6. GetHistoryAsync returns version responses
-        repoMock.Setup(r => r.GetHistoryAsync(It.IsAny<string>(), branchId, bDate, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new List<BusinessDayClosing>
-            {
-                new()
-                {
-                    Id = Guid.NewGuid(),
-                    BranchId = branchId,
-                    BusinessDate = bDate,
-                    Version = 1,
-                    Status = BusinessDayClosingStatus.Closed,
-                    ClosedAtUtc = DateTime.UtcNow
-                }
-            });
-
-        var historyList = await service.GetHistoryAsync(branchId, bDate);
-        Assert.Single(historyList);
-        Assert.Equal(1, historyList[0].Version);
-    }
 
     // =========================================================================
     // SECTION 7: ExpenseService - Reason Validations, Rejection & Scope Checks
