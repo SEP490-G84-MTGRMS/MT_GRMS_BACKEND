@@ -3,7 +3,6 @@ using MT_GRMS.Application.Tax;
 using MT_GRMS.Domain.Entities.Finance;
 using MT_GRMS.Domain.Enums;
 using MT_GRMS.Domain.Exceptions;
-using MT_GRMS.Infrastructure.Services.Tax;
 
 namespace MT_GRMS.UnitTests;
 
@@ -25,8 +24,6 @@ public class TaxPeriodLockGuardTests
         _repoMock.Setup(r => r.GetPeriodFilingsByYearAsync(2026, It.IsAny<CancellationToken>()))
             .ReturnsAsync([new TaxPeriodFiling { Year = 2026, Quarter = 1, Status = TaxFilingStatus.Submitted }]);
 
-        Assert.True(await _guard.IsPeriodFinalizedAsync(dateUtc));
-
         var ex = await Assert.ThrowsAsync<BusinessException>(() =>
             _guard.ValidateTaxPeriodUnlockedAsync(dateUtc, "lập phiếu thu có tính thuế"));
         Assert.Equal("TAX_PERIOD_LOCKED", ex.ErrorCode);
@@ -40,7 +37,6 @@ public class TaxPeriodLockGuardTests
         _repoMock.Setup(r => r.GetPeriodFilingsByYearAsync(2026, It.IsAny<CancellationToken>()))
             .ReturnsAsync([new TaxPeriodFiling { Year = 2026, Quarter = 1, Status = TaxFilingStatus.Submitted }]);
 
-        Assert.False(await _guard.IsPeriodFinalizedAsync(dateUtc));
         await _guard.ValidateTaxPeriodUnlockedAsync(dateUtc, "lập phiếu thu có tính thuế");
     }
 }

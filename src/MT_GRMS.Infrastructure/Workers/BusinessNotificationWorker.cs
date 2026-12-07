@@ -158,14 +158,16 @@ public sealed class BusinessNotificationWorker(
 
     private static async Task<bool> IsStillApplicableAsync(AppDbContext db, string tenantId, BusinessNotification payload, CancellationToken ct)
     {
-        if (payload.ExpenseReminder is { } reminder)
-            return await ExpenseReminderWorker.OpenExpenses(db).AnyAsync(voucher => voucher.TenantId == tenantId
-                && voucher.Id == reminder.VoucherId && voucher.DueDate == reminder.DueDate, ct);
-
         if (payload.TaxFilingPeriod is { } period)
-            return !await db.TaxPeriodFilings.IgnoreQueryFilters().AnyAsync(row => row.TenantId == tenantId
+        {
+            var alreadySubmitted = await db.TaxPeriodFilings.IgnoreQueryFilters().AnyAsync(row => row.TenantId == tenantId
                 && !row.IsDeleted && row.Year == period.Year && row.Quarter == period.Quarter
                 && row.Status == TaxFilingStatus.Submitted, ct);
+            if (alreadySubmitted) return false;
+
+            var isGroup2 = await OperationalReminderWorker.IsGroup2TaxpayerAsync(db, tenantId, period.Year, ct);
+            return isGroup2 ? period.Quarter is >= 1 and <= 4 : period.Quarter == 0;
+        }
 
         return true;
     }

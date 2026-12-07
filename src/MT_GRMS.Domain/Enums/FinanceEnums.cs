@@ -7,9 +7,7 @@ public enum FinanceAccountType
 {
     Till = 1,      // Két tiền mặt tại quầy
     Safe = 2,      // Két sắt chi nhánh
-    Bank = 3,      // Tài khoản ngân hàng
-    Transit = 4,   // Tiền đang chuyển (Cash in Transit)
-    Suspense = 5   // Tài khoản treo chờ xử lý
+    Bank = 3       // Tài khoản ngân hàng
 }
 
 /// <summary>
@@ -19,22 +17,6 @@ public enum CashbookEntryType
 {
     Receipt = 1, // Thu tiền (Cash In)
     Payment = 2  // Chi tiền (Cash Out)
-}
-
-/// <summary>
-/// 5-step lifecycle for operational expense vouchers.
-/// </summary>
-public enum ExpenseVoucherStatus
-{
-    Draft = 1,             // Bản nháp
-    PendingApproval = 2,   // Chờ duyệt
-    Approved = 3,          // Đã duyệt (chưa xuất quỹ)
-    Paid = 4,              // Đã xuất quỹ thành công
-    PaymentFailed = 5,     // Xuất quỹ thất bại (thiếu tiền mặt)
-    Cancelled = 6,         // Đã hủy trước khi duyệt
-    Expired = 7,           // Quá hạn duyệt
-    Reversed = 8,          // Đã bị đảo bút toán
-    Unresolved = 9         // Treo tạm chờ phân loại (Triage Inbox)
 }
 
 /// <summary>

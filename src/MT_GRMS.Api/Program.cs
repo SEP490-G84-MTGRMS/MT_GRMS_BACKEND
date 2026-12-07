@@ -11,6 +11,7 @@ using MT_GRMS.Application;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Infrastructure;
 using MT_GRMS.Infrastructure.Persistence;
+using MT_GRMS.Infrastructure.Services.SePay;
 
 // 0. Nạp biến môi trường từ file .env (nếu có)
 EnvLoader.Load();
@@ -72,7 +73,6 @@ builder.Services.AddInfrastructureServices(builder.Configuration, allowInMemory:
 builder.Services.AddHealthChecks().AddCheck<DatabaseReadinessCheck>("database", timeout: TimeSpan.FromSeconds(5));
 builder.Services.AddSignalR();
 builder.Services.AddScoped<MT_GRMS.Application.PosOrders.IPosStockRealtimeNotifier, MT_GRMS.Api.Hubs.PosStockRealtimeNotifier>();
-builder.Services.AddScoped<MT_GRMS.Application.Finance.FinanceAccounts.ISepayGateway, MT_GRMS.Api.Services.SepayGatewayAdapter>();
 
 // 5. Cấu hình CORS (cho phép frontend gọi API từ localhost bất kỳ port nào)
 builder.Services.AddCors(options =>

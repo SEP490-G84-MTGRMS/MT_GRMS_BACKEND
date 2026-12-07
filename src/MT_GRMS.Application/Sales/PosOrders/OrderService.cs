@@ -42,6 +42,8 @@ public class OrderService : IOrderService
     private readonly Notifications.NotificationOutbox? _notificationOutbox;
     private readonly IStocktakeRepository? _stocktakeRepository;
     private readonly Tax.ITaxPeriodLockGuard? _taxPeriodLockGuard;
+    private readonly Tax.IHouseholdTaxRepository? _householdTaxRepository;
+    private readonly Tax.IEInvoiceRepository? _eInvoiceRepository;
     private readonly IPosStockRealtimeNotifier? _posStockNotifier;
     private readonly Tax.TaxPolicy _taxPolicy;
 
@@ -59,6 +61,8 @@ public class OrderService : IOrderService
         Notifications.NotificationOutbox? notificationOutbox = null,
         IStocktakeRepository? stocktakeRepository = null,
         IConfiguration? configuration = null,
+        Tax.IHouseholdTaxRepository? householdTaxRepository = null,
+        Tax.IEInvoiceRepository? eInvoiceRepository = null,
         IPosStockRealtimeNotifier? posStockNotifier = null)
     {
         _orderRepository = orderRepository;
@@ -73,6 +77,8 @@ public class OrderService : IOrderService
         _ = notificationService;
         _notificationOutbox = notificationOutbox;
         _stocktakeRepository = stocktakeRepository;
+        _householdTaxRepository = householdTaxRepository;
+        _eInvoiceRepository = eInvoiceRepository;
         _posStockNotifier = posStockNotifier;
         _taxPolicy = Tax.TaxPolicy.Load(configuration);
     }
@@ -1756,6 +1762,9 @@ public class OrderService : IOrderService
         if (_taxPeriodLockGuard != null)
             await _taxPeriodLockGuard.ValidateTaxPeriodUnlockedAsync(order.OrderDate, "hủy đơn hàng", cancellationToken);
 
+        // Q2: Chặn hủy đơn đã có HĐĐT (Submitted cấm tuyệt đối; Unsubmitted yêu cầu xóa nháp trước)
+        await ValidateOrderHasNoActiveEInvoiceAsync(order.Id, "hủy đơn hàng", cancellationToken);
+
         EnsureNotSystemAdmin();
 
         var effectiveRole = !string.IsNullOrWhiteSpace(request.UserRole) ? request.UserRole : _tenantContext?.CurrentRole;
@@ -1867,6 +1876,21 @@ public class OrderService : IOrderService
 
         if (originalOrder.Status != "Completed")
             throw new InvalidOperationException($"Chỉ có thể đổi/trả cho đơn hàng đã hoàn thành (Trạng thái hiện tại: {originalOrder.Status}).");
+
+        // Q2: Kiểm tra khóa kỳ thuế (ngày đơn gốc & ngày ghi nhận đổi/trả) và HĐĐT đang hiệu lực
+        if (_taxPeriodLockGuard != null)
+        {
+            await _taxPeriodLockGuard.ValidateTaxPeriodUnlockedAsync(
+                originalOrder.OrderDate,
+                "đổi/trả đơn hàng",
+                cancellationToken);
+            await _taxPeriodLockGuard.ValidateTaxPeriodUnlockedAsync(
+                DateTime.UtcNow,
+                "ghi nhận phiếu đổi/trả hàng",
+                cancellationToken);
+        }
+
+        await ValidateOrderHasNoActiveEInvoiceAsync(originalOrder.Id, "đổi/trả đơn hàng", cancellationToken);
 
         bool hasReturned = request.ReturnedItems != null && request.ReturnedItems.Count > 0;
         bool hasNew = request.NewItems != null && request.NewItems.Count > 0;
@@ -2291,7 +2315,37 @@ public class OrderService : IOrderService
         await _stocktakeRepository.AddAsync(stocktake, cancellationToken);
     }
 
-    /// <summary>Thống kê tổng hợp số lượng đơn và doanh thu Tiền mặt / Chuyển khoản (tính đúng cả đơn MIXED).</summary>
+    private async Task ValidateOrderHasNoActiveEInvoiceAsync(
+        Guid orderId,
+        string actionDescription,
+        CancellationToken cancellationToken)
+    {
+        if (_eInvoiceRepository != null)
+        {
+            if (await _eInvoiceRepository.HasSubmittedEInvoiceForOrderAsync(orderId, cancellationToken))
+            {
+                throw new BusinessException(
+                    "ORDER_HAS_SUBMITTED_EINVOICE",
+                    $"Đơn hàng đã xuất hóa đơn điện tử gửi cơ quan thuế nên không thể {actionDescription}. Vui lòng lập hóa đơn điều chỉnh giảm.");
+            }
+
+            if (await _eInvoiceRepository.HasActiveEInvoiceForOrderAsync(orderId, cancellationToken))
+            {
+                throw new BusinessException(
+                    "ORDER_HAS_ACTIVE_EINVOICE",
+                    $"Đơn hàng đang có bản nháp hóa đơn điện tử chưa nộp. Vui lòng xóa bản nháp hóa đơn trước khi {actionDescription}.");
+            }
+        }
+        else if (_householdTaxRepository != null &&
+                 await _householdTaxRepository.HasActiveEInvoiceForOrderAsync(orderId, cancellationToken))
+        {
+            throw new BusinessException(
+                "ORDER_HAS_ACTIVE_EINVOICE",
+                $"Đơn hàng đang có hóa đơn điện tử nên không thể {actionDescription}.");
+        }
+    }
+
+    /// <summary>Thống kê tổng hợp số lượng đơn và doanh thu Tiền mặt / Chuyển khoản (tính đúng cả đơn MIXED và trả trước).</summary>
     public async Task<OrderSummaryResponse> GetOrderSummaryAsync(Guid? branchId, DateTime? fromDate, DateTime? toDate, CancellationToken cancellationToken = default)
     {
         var orders = await _orderRepository.GetAllOrdersForSummaryAsync(branchId, fromDate, toDate, cancellationToken);
@@ -2359,6 +2413,15 @@ public class OrderService : IOrderService
         if (order.Status == "Completed" && (order.PaymentStatus == "PAID" || order.PaymentStatus == "PARTIALLY_PAID"))
         {
             return MapToOrderResponse(order, order.DepositAmount, 0m);
+        }
+
+        // Q2: Chặn xác nhận thanh toán hoàn tất đơn thuộc kỳ thuế đã nộp
+        if (_taxPeriodLockGuard != null)
+        {
+            await _taxPeriodLockGuard.ValidateTaxPeriodUnlockedAsync(
+                order.OrderDate,
+                "xác nhận thanh toán đơn hàng",
+                cancellationToken);
         }
 
         var wasPendingPayment = string.Equals(order.Status, "PendingPayment", StringComparison.OrdinalIgnoreCase);

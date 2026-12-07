@@ -170,7 +170,5 @@ public class TaxPaymentCashbookServiceTests
         public List<FinanceAccount> Accounts { get; } = [];
         public List<CashbookEntry> Entries => Items;
         public Task<FinanceAccount?> GetAccountWithLockAsync(Guid accountId, CancellationToken ct = default) => Task.FromResult(Accounts.SingleOrDefault(a => a.Id == accountId));
-        public Task<ShiftZReport?> GetActiveShiftByTillIdAsync(Guid tillId, CancellationToken ct = default) => Task.FromResult<ShiftZReport?>(null);
-        public Task<ShiftZReport?> GetLastClosedShiftByTillIdAsync(Guid tillId, CancellationToken ct = default) => Task.FromResult<ShiftZReport?>(null);
     }
 }

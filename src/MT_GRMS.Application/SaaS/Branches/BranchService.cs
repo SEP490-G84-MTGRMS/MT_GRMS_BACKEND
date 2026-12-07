@@ -323,6 +323,13 @@ public class BranchService : IBranchService
             throw new BusinessException("CANNOT_DISABLE_ONLY_BRANCH", "Không thể ngừng hoạt động chi nhánh duy nhất của gian hàng.");
         }
 
+        if (!request.IsActive && await _branchRepo.HasOpenTransfersAsync(id, cancellationToken))
+        {
+            throw new BusinessException(
+                "BRANCH_HAS_OPEN_TRANSFERS",
+                "Chi nhánh đang có phiếu điều chuyển kho chờ xuất hoặc đang vận chuyển. Vui lòng hoàn tất hoặc hủy phiếu trước khi tạm dừng chi nhánh.");
+        }
+
         // Kiểm tra hạn mức nếu kích hoạt lại chi nhánh
         if (request.IsActive && !branch.IsActive)
         {
@@ -364,6 +371,13 @@ public class BranchService : IBranchService
         if (await IsOnlyBranchAsync(cancellationToken))
         {
             throw new BusinessException("CANNOT_DELETE_ONLY_BRANCH", "Không thể xóa chi nhánh duy nhất của gian hàng.");
+        }
+
+        if (await _branchRepo.HasOpenTransfersAsync(id, cancellationToken))
+        {
+            throw new BusinessException(
+                "BRANCH_HAS_OPEN_TRANSFERS",
+                "Chi nhánh đang có phiếu điều chuyển kho chờ xuất hoặc đang vận chuyển. Vui lòng hoàn tất hoặc hủy phiếu trước khi xóa chi nhánh.");
         }
 
         branch.IsDeleted = true;

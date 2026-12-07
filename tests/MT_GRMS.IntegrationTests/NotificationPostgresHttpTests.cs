@@ -99,7 +99,6 @@ public class NotificationPostgresHttpTests(ITestOutputHelper output)
             builder.Services.AddScoped<INotificationService, NotificationService>();
             builder.Services.AddScoped<NotificationOutbox>();
             builder.Services.AddHostedService<BusinessNotificationWorker>();
-            builder.Services.AddHostedService<ExpenseReminderWorker>();
             builder.Services.AddSignalR();
             builder.Services.AddSessionAuthentication(builder.Configuration);
             builder.Services.AddAuthorization();
@@ -113,7 +112,7 @@ public class NotificationPostgresHttpTests(ITestOutputHelper output)
             app.MapControllers();
             app.MapHub<NotificationHub>("/hubs/notifications");
 
-            (Guid Source, Guid Destination, Guid Product, Guid Snapshot) seed;
+            (Guid Source, Guid Destination, Guid SourceStockId, Guid Filing) seed;
             await using (var scope = app.Services.CreateAsyncScope())
             {
                 var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
@@ -124,7 +123,6 @@ public class NotificationPostgresHttpTests(ITestOutputHelper output)
                 // Start from the baseline without the columns and tables missing on existing deployments.
                 await db.Database.ExecuteSqlRawAsync("""
                     DROP TABLE "Notifications";
-                    ALTER TABLE "ExpenseVouchers" DROP COLUMN "DueDate";
                     ALTER TABLE "Branches" DROP COLUMN "ConversionRulesJson";
                     """, ct);
                 var script = migrator.GenerateScript("20261118190000_DropLegacyPaymentAccountTables", BranchAndNotificationMigration, MigrationsSqlGenerationOptions.NoTransactions);
@@ -150,15 +148,8 @@ public class NotificationPostgresHttpTests(ITestOutputHelper output)
 
             output.WriteLine("Seeded isolated schema and verified notification delivery.");
 
-            using (var expenseTimeout = CancellationTokenSource.CreateLinkedTokenSource(ct))
-            {
-                expenseTimeout.CancelAfter(TimeSpan.FromSeconds(30));
-                await WaitForExpenseReminderAsync(owner, expenseTimeout.Token);
-            }
-            output.WriteLine("Received the FE07 expense reminder through the REST inbox.");
-
-            var create = new CreateTransferRequest(seed.Source, seed.Destination, false, null, "Isolated PostgreSQL flow",
-                new[] { new TransferLineRequest(seed.Product, 2m, "unit", "B01", null, 500m) });
+            var create = new CreateTransferRequest(seed.Source, seed.Destination, "Isolated PostgreSQL flow",
+                new[] { new TransferLineRequest(seed.SourceStockId, 2m, "unit") });
             using var createReq = new HttpRequestMessage(HttpMethod.Post, "/api/transfers")
             {
                 Content = JsonContent.Create(create)
@@ -168,16 +159,15 @@ public class NotificationPostgresHttpTests(ITestOutputHelper output)
             var transfer = await ReadDataAsync(created, ct);
             var id = transfer.GetProperty("id").GetGuid();
 
-            using var submitReq = new HttpRequestMessage(HttpMethod.Post, $"/api/transfers/{id}/submit");
-            submitReq.Headers.Add("Idempotency-Key", Guid.NewGuid().ToString());
-            using var submitted = await owner.SendAsync(submitReq, ct);
-            submitted.EnsureSuccessStatusCode();
             await AssertPushAsync(sourceSocket, BusinessNotificationTypes.TransferDispatchRequired, ct);
-            output.WriteLine("Source branch received the submit notification.");
+            output.WriteLine("Source branch received the create notification.");
             using var emptyInbox = await destination.GetAsync("/api/notifications", ct);
             Assert.Equal(0, (await ReadDataAsync(emptyInbox, ct)).GetProperty("unreadCount").GetInt32());
 
-            using var dispatchReq = new HttpRequestMessage(HttpMethod.Post, $"/api/transfers/{id}/dispatch");
+            using var dispatchReq = new HttpRequestMessage(HttpMethod.Post, $"/api/transfers/{id}/dispatch")
+            {
+                Content = JsonContent.Create(new DispatchTransferRequest(1))
+            };
             dispatchReq.Headers.Add("Idempotency-Key", Guid.NewGuid().ToString());
             using var dispatched = await source.SendAsync(dispatchReq, ct);
             var dispatch = await ReadDataAsync(dispatched, ct);
@@ -197,11 +187,11 @@ public class NotificationPostgresHttpTests(ITestOutputHelper output)
             await using var returnScope = app.Services.CreateAsyncScope();
             returnScope.ServiceProvider.GetRequiredService<ITenantContext>().SetContext(TenantId, Guid.Empty, seed.Source);
             var returnDb = returnScope.ServiceProvider.GetRequiredService<AppDbContext>();
-            var staleTransfer = await returnDb.Transfers.SingleAsync(transfer => transfer.Id == id, ct);
+            var staleTransfer = await returnDb.Transfers.SingleAsync(t => t.Id == id, ct);
 
             using var receiveReq = new HttpRequestMessage(HttpMethod.Put, $"/api/transfers/{id}/receive")
             {
-                Content = JsonContent.Create(new ReceiveTransferRequest("Short shipment", new[] { new ReceiveTransferLineRequest(lineId, 1, 0, null) }))
+                Content = JsonContent.Create(new ReceiveTransferRequest("Short shipment", new[] { new ReceiveTransferLineRequest(lineId, 1m, null) }))
             };
             receiveReq.Headers.Add("Idempotency-Key", Guid.NewGuid().ToString());
             using var received = await destination.SendAsync(receiveReq, ct);
@@ -213,14 +203,13 @@ public class NotificationPostgresHttpTests(ITestOutputHelper output)
             await using var staleReturn = await returnDb.Database.BeginTransactionAsync(ct);
             var sourceStock = await returnDb.BranchStocks.SingleAsync(stock => stock.BranchId == seed.Source, ct);
             sourceStock.QuantityOnHand += 2m;
-            staleTransfer.Status = TransferStatus.Completed;
-            staleTransfer.CompletionResult = TransferCompletionResult.Returned;
+            staleTransfer.Status = TransferStatus.Returned;
             await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() => returnDb.SaveChangesAsync(ct));
             await staleReturn.RollbackAsync(ct);
             await returnDb.Entry(sourceStock).ReloadAsync(ct);
             await returnDb.Entry(staleTransfer).ReloadAsync(ct);
             Assert.Equal(3m, sourceStock.QuantityOnHand);
-            Assert.Equal(TransferCompletionResult.ReceivedWithDiscrepancy, staleTransfer.CompletionResult);
+            Assert.Equal(TransferStatus.Completed, staleTransfer.Status);
         }
         finally
         {
@@ -232,12 +221,12 @@ public class NotificationPostgresHttpTests(ITestOutputHelper output)
         }
     }
 
-    private static async Task<(Guid, Guid, Guid, Guid)> SeedAsync(AppDbContext db, CancellationToken ct)
+    private static async Task<(Guid Source, Guid Destination, Guid SourceStockId, Guid Filing)> SeedAsync(AppDbContext db, CancellationToken ct)
     {
         var source = new Branch { TenantId = TenantId, BranchCode = "A", Name = "Source" };
         var destination = new Branch { TenantId = TenantId, BranchCode = "B", Name = "Destination" };
         var category = new Category { TenantId = TenantId, CategoryCode = "C01", Name = "Test category" };
-        var product = new Product { TenantId = TenantId, ProductCode = "P01", Name = "Test product", BaseUnit = "unit", CategoryId = category.Id, CostPrice = 500m };
+        var product = new Product { TenantId = TenantId, BranchId = source.Id, ProductCode = "P01", Name = "Test product", BaseUnit = "unit", CategoryId = category.Id, CostPrice = 500m };
         var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, HouseholdTaxService.GetVietnamTimeZone()));
         var filing = new TaxPeriodFiling { TenantId = TenantId, Year = today.Year, Quarter = 1, Status = TaxFilingStatus.Submitted, FiledAtUtc = DateTime.UtcNow };
         db.Tenants.Add(new Tenant { Id = TenantId, Name = "Notification test", Subdomain = "test", Code = "TEST",
@@ -246,10 +235,9 @@ public class NotificationPostgresHttpTests(ITestOutputHelper output)
         db.Categories.Add(category);
         db.Products.Add(product);
         db.TaxPeriodFilings.Add(filing);
-        db.ExpenseVouchers.Add(new ExpenseVoucher { TenantId = TenantId, VoucherCode = "EXP-TEST-DUE", BranchId = source.Id,
-            BeneficiaryName = "Synthetic vendor", Status = ExpenseVoucherStatus.Approved, DueDate = today });
-        db.BranchStocks.Add(new BranchStock { TenantId = TenantId, BranchId = source.Id, ProductId = product.Id,
-            BatchCode = "B01", QuantityOnHand = 5m });
+        var sourceStock = new BranchStock { TenantId = TenantId, BranchId = source.Id, ProductId = product.Id,
+            BatchCode = "B01", QuantityOnHand = 5m };
+        db.BranchStocks.Add(sourceStock);
         foreach (var (id, role, branch) in new (string, string, Branch?)[]
                  { ("owner", "STORE_OWNER", null), ("source", "STAFF", source), ("destination", "STAFF", destination) })
         {
@@ -260,19 +248,7 @@ public class NotificationPostgresHttpTests(ITestOutputHelper output)
                 db.Employees.Add(new Employee { TenantId = TenantId, UserId = id, BranchId = branch.Id, EmployeeCode = id, CitizenId = id, FullName = id });
         }
         await db.SaveChangesAsync(ct);
-        return (source.Id, destination.Id, product.Id, filing.Id);
-    }
-
-    private static async Task WaitForExpenseReminderAsync(HttpClient owner, CancellationToken ct)
-    {
-        while (true)
-        {
-            using var inbox = await owner.GetAsync("/api/notifications", ct);
-            var notices = await ReadDataAsync(inbox, ct);
-            if (notices.GetProperty("items").EnumerateArray().Any(item => item.GetProperty("type").GetString() == BusinessNotificationTypes.ExpensePaymentDue))
-                return;
-            await Task.Delay(TimeSpan.FromSeconds(1), ct);
-        }
+        return (source.Id, destination.Id, sourceStock.Id, filing.Id);
     }
 
     private static HttpClient Client(Uri address, string key, string userId, string role, Guid? branch = null)

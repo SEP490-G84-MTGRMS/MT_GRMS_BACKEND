@@ -40,8 +40,6 @@ public class TaxExportServiceTests
         PitTaxableRevenue: 400_000_000m,
         TotalPitAmount: 2_000_000m,
         TotalTaxAmount: 16_000_000m,
-        TotalTaxPaidFromCashbook: 5_000_000m,
-        EstimatedRemainingTax: 11_000_000m,
         AnnualFiling: new TaxPeriodFilingDto(2026, 0, "Cả năm 2026", TaxFilingStatus.Unsubmitted, null, new DateOnly(2027, 1, 31), false),
         Quarters:
         [
@@ -100,16 +98,14 @@ public class TaxExportServiceTests
         var wsBook = wbQ1.Worksheet("So_S2a-HKD");
         Assert.Equal("HD-0250", wsBook.Cell(254, 2).GetString());
 
-        // 2. Xuất cả năm -> có thêm 2 dòng tham khảo Phương án 2A
+        // 2. Xuất cả năm -> TỔNG CỘNG phải là 1.4 tỷ (không còn 2 dòng Phương án 2A theo Q6-C)
         var fullYearBytes = await exporter.ExportTaxReportExcelAsync(2026);
         using var msYear = new MemoryStream(fullYearBytes);
         using var wbYear = new XLWorkbook(msYear);
         var wsYearDec = wbYear.Worksheet("ToKhai_01-CNKD");
         Assert.Equal("TỔNG CỘNG", wsYearDec.Cell(9, 1).GetString());
         Assert.Equal(1_400_000_000m, wsYearDec.Cell(9, 2).GetValue<decimal>());
-        Assert.Equal("Đã thực nộp thuế (từ Sổ quỹ)", wsYearDec.Cell(11, 1).GetString());
-        Assert.Equal(5_000_000m, wsYearDec.Cell(11, 11).GetValue<decimal>());
-        Assert.Equal(11_000_000m, wsYearDec.Cell(12, 11).GetValue<decimal>());
+        Assert.True(wsYearDec.Cell(11, 1).IsEmpty());
     }
 
     [Fact]

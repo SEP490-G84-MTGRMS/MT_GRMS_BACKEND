@@ -1151,8 +1151,8 @@ public class GoodsReceiptCancelAndReturnTests
         });
         await db.SaveChangesAsync();
 
-        var repo = new PnLReportRepository(db);
-        var loss = await repo.GetShrinkageLossAsync(BranchId, nowUtc.AddDays(-1), nowUtc.AddDays(1));
+        var repo = new StoreOwnerDashboardRepository(db);
+        var loss = await repo.GetShrinkageLossAsync(BranchId, new HashSet<Guid> { BranchId }, nowUtc.AddDays(-1), nowUtc.AddDays(1));
 
         Assert.Equal(100_000m, loss);
     }

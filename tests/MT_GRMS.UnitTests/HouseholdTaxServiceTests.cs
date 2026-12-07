@@ -12,7 +12,6 @@ using MT_GRMS.Domain.Exceptions;
 using MT_GRMS.Infrastructure.Persistence;
 using MT_GRMS.Infrastructure.Repositories;
 using MT_GRMS.Infrastructure.Services;
-using MT_GRMS.Infrastructure.Services.Tax;
 
 namespace MT_GRMS.UnitTests;
 
@@ -211,13 +210,11 @@ public class HouseholdTaxServiceTests
         Assert.Equal(150_000_000m, q2.PitTaxableRevenue);
         Assert.Equal(750_000m, q2.PitAmount);
 
-        // Cả năm & 2A
+        // Cả năm
         Assert.Equal(1_150_000_000m, summary.ConsolidatedAnnualRevenue);
         Assert.Equal(10_500_000m, summary.TotalVatAmount);
         Assert.Equal(750_000m, summary.TotalPitAmount);
         Assert.Equal(11_250_000m, summary.TotalTaxAmount);
-        Assert.Equal(6_000_000m, summary.TotalTaxPaidFromCashbook);
-        Assert.Equal(5_250_000m, summary.EstimatedRemainingTax);
 
         var excel = await exportService.ExportTaxReportExcelAsync(2026);
         Assert.True(excel.Length > 0);
@@ -253,5 +250,93 @@ public class HouseholdTaxServiceTests
         var ex = await Assert.ThrowsAsync<BusinessException>(() =>
             service.ExcludeOrderFromTaxAsync(order.Id, new ExcludeOrderFromTaxRequest("Thử sửa sau khi nộp")));
         Assert.Equal("TAX_PERIOD_LOCKED", ex.ErrorCode);
+    }
+
+    [Fact]
+    public async Task UpdateTaxProfile_InvalidInvoiceSymbol_BlockedByValidator()
+    {
+        var (_, service, _, _, _) = CreateSut();
+        var ex = await Assert.ThrowsAsync<BusinessException>(() =>
+            service.UpdateTaxProfileAsync(new UpdateTaxProfileRequest(
+                TaxAuthorityName: "CCT Quận 1",
+                TaxSignerName: "Chủ hộ",
+                DefaultInvoiceSymbol: "INVALID_SYMBOL",
+                TaxApprovedDate: new DateOnly(2026, 1, 1))));
+        Assert.Equal("VALIDATION_ERROR", ex.ErrorCode);
+    }
+
+    [Fact]
+    public async Task UpdateTaxProfile_ValidTaxCode_PersistsAndClearsMissingField()
+    {
+        var (db, service, _, _, _) = CreateSut();
+        var tenant = await db.Tenants.FirstAsync(t => t.Id == TenantId);
+        tenant.TaxCode = null;
+        await db.SaveChangesAsync();
+
+        var before = await service.GetTaxProfileAsync();
+        Assert.Contains("Mã số thuế", before.MissingFields);
+
+        var updated = await service.UpdateTaxProfileAsync(new UpdateTaxProfileRequest(
+            TaxAuthorityName: "Chi cục Thuế Quận 1",
+            TaxSignerName: "Nguyễn Minh Anh",
+            DefaultInvoiceSymbol: "2C26MMT",
+            TaxApprovedDate: new DateOnly(2026, 1, 1),
+            TaxCode: "0109887766"));
+
+        Assert.Equal("0109887766", updated.TaxCode);
+        Assert.DoesNotContain("Mã số thuế", updated.MissingFields);
+        Assert.True(updated.IsProfileComplete);
+    }
+
+    [Fact]
+    public async Task UpdateTaxProfile_InvalidTaxCode_BlockedByValidator()
+    {
+        var (_, service, _, _, _) = CreateSut();
+        var ex = await Assert.ThrowsAsync<BusinessException>(() =>
+            service.UpdateTaxProfileAsync(new UpdateTaxProfileRequest(
+                TaxAuthorityName: "CCT Quận 1",
+                TaxSignerName: "Chủ hộ",
+                DefaultInvoiceSymbol: "2C26MMT",
+                TaxApprovedDate: new DateOnly(2026, 1, 1),
+                TaxCode: "ABC123")));
+        Assert.Equal("VALIDATION_ERROR", ex.ErrorCode);
+    }
+
+    [Fact]
+    public async Task ExcludeOrderFromTax_WhenOrderHasActiveEInvoice_ThrowsOrderHasEInvoice()
+    {
+        var (db, service, _, _, branch) = CreateSut();
+        var order = new Order
+        {
+            Id = Guid.NewGuid(),
+            TenantId = TenantId,
+            BranchId = branch.Id,
+            OrderCode = "POS-INV-01",
+            OrderDate = new DateTime(2026, 2, 10, 5, 0, 0, DateTimeKind.Utc),
+            TotalAmount = 500_000m,
+            FinalAmount = 500_000m,
+            Status = "Completed"
+        };
+        db.Orders.Add(order);
+        db.EInvoices.Add(new EInvoice
+        {
+            Id = Guid.NewGuid(),
+            TenantId = TenantId,
+            BranchId = branch.Id,
+            OrderId = order.Id,
+            ReferenceCode = order.OrderCode,
+            InvoiceSymbol = "2C26MMT",
+            InvoiceDate = new DateOnly(2026, 2, 10),
+            Nature = EInvoiceNature.Original,
+            Amount = 500_000m,
+            PaymentMethod = "TM",
+            BuyerType = EInvoiceBuyerType.Personal,
+            BuyerName = "Khách A"
+        });
+        await db.SaveChangesAsync();
+
+        var ex = await Assert.ThrowsAsync<BusinessException>(() =>
+            service.ExcludeOrderFromTaxAsync(order.Id, new ExcludeOrderFromTaxRequest("Thử loại đơn đã xuất HĐĐT")));
+        Assert.Equal("ORDER_HAS_EINVOICE", ex.ErrorCode);
     }
 }

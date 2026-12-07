@@ -495,298 +495,277 @@ public class SupplierAndTransferBranchCoverageTests
     }
 
     // =========================================================================
-    // SECTION 3: TransferService Branches
+    // SECTION 3: TransferService Branches (Refactored 2-table schema)
     // =========================================================================
 
-    [Fact]
-    public async Task TransferService_ResolveStockSource_And_DispatchBackfill_Branches()
+    private static (TransferService Service, AppDbContext Db, FakeTenantContext Tenant, Branch From, Branch To, Product SourceProduct, BranchStock SourceStock)
+        CreateTransferHarness(decimal onHand = 20m, decimal costPrice = 50000m)
     {
         var tenant = new FakeTenantContext();
-        var uow = new LocalUnitOfWork();
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseInMemoryDatabase($"sup-trf-cov-{Guid.NewGuid():N}")
+            .Options;
+        var db = new AppDbContext(options, tenant);
 
-        var transfers = new MemoryRepository<Transfer>();
-        var details = new MemoryRepository<TransferDetail>();
-        var stocks = new MemoryRepository<BranchStock>();
-        var products = new MemoryRepository<Product>();
-        var branches = new MemoryRepository<Branch>();
-
-        var branchFromId = Guid.NewGuid();
-        var branchToId = Guid.NewGuid();
-        var prodId = Guid.NewGuid();
-
-        branches.Items.Add(new Branch { Id = branchFromId, TenantId = tenant.CurrentTenantId, Name = "Branch From", IsActive = true });
-        branches.Items.Add(new Branch { Id = branchToId, TenantId = tenant.CurrentTenantId, Name = "Branch To", IsActive = true });
-        products.Items.Add(new Product { Id = prodId, TenantId = tenant.CurrentTenantId, Name = "Product Transfer", ProductCode = "PTRF01" });
-
-        var service = new TransferService(transfers, details, stocks, products, branches, new MemoryRepository<TransferStatusHistory>(), tenant, uow);
-
-        // 1. Dispatch with ZERO stock throws
-        var trf1 = new Transfer
+        var branchFrom = new Branch { TenantId = tenant.CurrentTenantId, BranchCode = "BF1", Name = "Branch From", IsActive = true };
+        var branchTo = new Branch { TenantId = tenant.CurrentTenantId, BranchCode = "BT1", Name = "Branch To", IsActive = true };
+        var category = new Category { TenantId = tenant.CurrentTenantId, CategoryCode = "CAT-TRF", Name = "General" };
+        var product = new Product
         {
-            Id = Guid.NewGuid(),
             TenantId = tenant.CurrentTenantId,
-            FromBranchId = branchFromId,
-            ToBranchId = branchToId,
-            Status = TransferStatus.Pending,
-            TransferCode = "TRF-001"
+            BranchId = branchFrom.Id,
+            CategoryId = category.Id,
+            Name = "Product Transfer",
+            ProductCode = "PTRF01",
+            Barcode = "8930000000001",
+            BaseUnit = "Cái",
+            CostPrice = costPrice,
+            HasBatches = true,
+            Status = ProductStatus.Active
         };
-        transfers.Items.Add(trf1);
-        details.Items.Add(new TransferDetail
+        product.Units.Add(new ProductUnit
         {
-            Id = Guid.NewGuid(),
-            TransferId = trf1.Id,
-            ProductId = prodId,
-            SentQuantity = 10m
+            TenantId = tenant.CurrentTenantId,
+            ProductId = product.Id,
+            UnitName = "Cái",
+            ConversionRate = 1m,
+            Price = costPrice * 1.2m,
+            IsBaseUnit = true
         });
 
-        var exNoStock = await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            service.DispatchTransferAsync(trf1.Id, CancellationToken.None));
-        Assert.Contains("Không tìm thấy tồn kho cho sản phẩm này", exNoStock.Message);
-
-        // 2. Dispatch with insufficient stock throws
-        var singleStock = new BranchStock
+        var stock = new BranchStock
         {
-            Id = Guid.NewGuid(),
             TenantId = tenant.CurrentTenantId,
-            BranchId = branchFromId,
-            ProductId = prodId,
+            BranchId = branchFrom.Id,
+            ProductId = product.Id,
             BatchCode = "B-AUTO",
-            ExpiryDate = DateTime.UtcNow.AddMonths(6),
-            QuantityOnHand = 5m
+            ExpiryDate = DateTime.UtcNow.Date.AddMonths(6),
+            QuantityOnHand = onHand
         };
-        stocks.Items.Add(singleStock);
 
-        var exLowStock = await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            service.DispatchTransferAsync(trf1.Id, CancellationToken.None));
-        Assert.Contains("Không đủ tồn khả dụng", exLowStock.Message);
+        db.Branches.AddRange(branchFrom, branchTo);
+        db.Categories.Add(category);
+        db.Products.Add(product);
+        db.BranchStocks.Add(stock);
+        db.SaveChanges();
 
-        // 3. Dispatch succeeds and backfills line.BatchNumber and line.ExpiryDate
-        singleStock.QuantityOnHand = 20m;
-        var dispatchResult = await service.DispatchTransferAsync(trf1.Id, CancellationToken.None);
-        Assert.NotNull(dispatchResult);
-        Assert.Equal(TransferStatus.InTransit.ToString(), dispatchResult.Status);
-        Assert.Equal(10m, singleStock.QuantityOnHand); // 20 - 10 = 10
+        var service = new TransferService(
+            new GenericRepository<Transfer>(db),
+            new GenericRepository<TransferDetail>(db),
+            new GenericRepository<BranchStock>(db),
+            new GenericRepository<Branch>(db),
+            new TransferRepository(db),
+            tenant,
+            new UnitOfWork(db),
+            new MT_GRMS.Application.Notifications.NotificationOutbox(
+                new GenericRepository<MT_GRMS.Domain.Entities.System.OutboxMessage>(db)),
+            new UserRepository(db));
 
-        var line = details.Items.First(d => d.TransferId == trf1.Id);
-        Assert.Equal("B-AUTO", line.BatchNumber);
-        Assert.NotNull(line.ExpiryDate);
-
-        // 4. Dispatch InTransit throws
-        await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            service.DispatchTransferAsync(trf1.Id, CancellationToken.None));
+        return (service, db, tenant, branchFrom, branchTo, product, stock);
     }
 
     [Fact]
-    public async Task TransferService_ReceiveTransfer_RecordsDamagedOnDetail_And_CreatesMissingDestStockWithGoodQtyOnly()
+    public async Task TransferService_ResolveStockSource_And_Dispatch_Branches()
     {
-        var tenant = new FakeTenantContext();
-        var uow = new LocalUnitOfWork();
+        var (service, db, tenant, branchFrom, branchTo, product, singleStock) = CreateTransferHarness(onHand: 5m);
 
-        var transfers = new MemoryRepository<Transfer>();
-        var details = new MemoryRepository<TransferDetail>();
-        var stocks = new MemoryRepository<BranchStock>();
-        var products = new MemoryRepository<Product>();
-        var branches = new MemoryRepository<Branch>();
+        var trf1 = new Transfer
+        {
+            TenantId = tenant.CurrentTenantId,
+            FromBranchId = branchFrom.Id,
+            ToBranchId = branchTo.Id,
+            Status = TransferStatus.Pending,
+            TransferCode = "TRF-001",
+            RowVersion = 1
+        };
+        db.Transfers.Add(trf1);
+        db.TransferDetails.Add(new TransferDetail
+        {
+            TenantId = tenant.CurrentTenantId,
+            TransferId = trf1.Id,
+            SourceBranchStockId = singleStock.Id,
+            SentQuantity = 10m
+        });
+        await db.SaveChangesAsync();
 
-        var branchFromId = Guid.NewGuid();
-        var branchToId = Guid.NewGuid();
-        var prodId = Guid.NewGuid();
+        // 1. Dispatch with insufficient stock throws BusinessException
+        var exLowStock = await Assert.ThrowsAsync<BusinessException>(() =>
+            service.DispatchTransferAsync(trf1.Id, new DispatchTransferRequest(1), CancellationToken.None));
+        Assert.Equal("INSUFFICIENT_STOCK", exLowStock.ErrorCode);
 
-        branches.Items.Add(new Branch { Id = branchFromId, TenantId = tenant.CurrentTenantId, Name = "Branch From", IsActive = true });
-        branches.Items.Add(new Branch { Id = branchToId, TenantId = tenant.CurrentTenantId, Name = "Branch To", IsActive = true });
-        products.Items.Add(new Product { Id = prodId, TenantId = tenant.CurrentTenantId, Name = "Product Transfer", ProductCode = "PTRF01" });
+        // 2. Dispatch succeeds and deducts source OnHand + snapshots UnitCost
+        singleStock.QuantityOnHand = 20m;
+        await db.SaveChangesAsync();
 
-        var service = new TransferService(transfers, details, stocks, products, branches, new MemoryRepository<TransferStatusHistory>(), tenant, uow);
+        var dispatchResult = await service.DispatchTransferAsync(trf1.Id, new DispatchTransferRequest(1), CancellationToken.None);
+        Assert.NotNull(dispatchResult);
+        Assert.Equal(TransferStatus.InTransit.ToString(), dispatchResult.Status);
+        Assert.Equal(10m, singleStock.QuantityOnHand);
+        Assert.Equal(50000m, dispatchResult.Items[0].UnitCost);
+        Assert.Equal("B-AUTO", dispatchResult.Items[0].BatchCode);
+
+        // 3. Dispatch InTransit throws TRANSFER_INVALID_STATE
+        var exInvalid = await Assert.ThrowsAsync<BusinessException>(() =>
+            service.DispatchTransferAsync(trf1.Id, new DispatchTransferRequest(dispatchResult.RowVersion), CancellationToken.None));
+        Assert.Equal("TRANSFER_INVALID_STATE", exInvalid.ErrorCode);
+    }
+
+    [Fact]
+    public async Task TransferService_ReceiveTransfer_RecordsDiscrepancy_And_CreatesDestProductAndStock()
+    {
+        var (service, db, tenant, branchFrom, branchTo, product, sourceStock) = CreateTransferHarness(onHand: 10m, costPrice: 50000m);
 
         var trf = new Transfer
         {
-            Id = Guid.NewGuid(),
             TenantId = tenant.CurrentTenantId,
-            FromBranchId = branchFromId,
-            ToBranchId = branchToId,
+            FromBranchId = branchFrom.Id,
+            ToBranchId = branchTo.Id,
             Status = TransferStatus.InTransit,
-            TransferCode = "TRF-REC-01"
+            TransferCode = "TRF-REC-01",
+            DispatchedAt = DateTime.UtcNow,
+            RowVersion = 2
         };
-        transfers.Items.Add(trf);
-
         var detailLine = new TransferDetail
         {
-            Id = Guid.NewGuid(),
+            TenantId = tenant.CurrentTenantId,
             TransferId = trf.Id,
-            ProductId = prodId,
+            SourceBranchStockId = sourceStock.Id,
             SentQuantity = 10m,
-            BatchNumber = "B-REC-01",
-            UnitPrice = 50000m
+            UnitCost = 50000m
         };
-        details.Items.Add(detailLine);
+        db.Transfers.Add(trf);
+        db.TransferDetails.Add(detailLine);
+        await db.SaveChangesAsync();
 
-        // Act: Receive 8 normal, 2 damaged -> destStock created with OnHand=8; damaged=2 recorded on TransferDetail only
         var receiveReq = new ReceiveTransferRequest(
-            Note: "Hỏng 2 cái do vận chuyển",
+            Note: "Thiếu 2 cái do vận chuyển",
             Items:
             [
-                new ReceiveTransferLineRequest(detailLine.Id, ReceivedQuantity: 8m, DamagedQuantity: 2m, DiscrepancyReason: "Vỡ hộp")
-            ]
+                new ReceiveTransferLineRequest(detailLine.Id, ReceivedQuantity: 8m, Note: "Vỡ hộp 2 cái")
+            ],
+            ExpectedRowVersion: 2
         );
 
         var receiveResult = await service.ReceiveTransferAsync(trf.Id, receiveReq, CancellationToken.None);
         Assert.NotNull(receiveResult);
         Assert.Equal(TransferStatus.Completed.ToString(), receiveResult.Status);
-        Assert.Equal("ReceivedWithDiscrepancy", receiveResult.CompletionResult);
-        Assert.Equal(2m, receiveResult.Items[0].DamagedQuantity);
+        Assert.True(receiveResult.HasDiscrepancy);
+        Assert.Equal(8m, receiveResult.Items[0].ReceivedQuantity);
 
-        var destStock = stocks.Items.FirstOrDefault(s => s.BranchId == branchToId && s.ProductId == prodId);
+        var destProduct = await db.Products.FirstOrDefaultAsync(p => p.BranchId == branchTo.Id && p.Barcode == product.Barcode);
+        Assert.NotNull(destProduct);
+        var destStock = await db.BranchStocks.FirstOrDefaultAsync(s => s.BranchId == branchTo.Id && s.ProductId == destProduct!.Id);
         Assert.NotNull(destStock);
-        Assert.Equal(8m, destStock.QuantityOnHand);
+        Assert.Equal(8m, destStock!.QuantityOnHand);
     }
 
     [Fact]
-    public async Task TransferService_CancelTransfer_ClearsReservationFlag_And_EnforcesPermissions()
+    public async Task TransferService_CancelTransfer_EnforcesPermissions_And_LeavesStockIntact()
     {
-        var tenant = new FakeTenantContext();
-        var uow = new LocalUnitOfWork();
-
-        var transfers = new MemoryRepository<Transfer>();
-        var details = new MemoryRepository<TransferDetail>();
-        var stocks = new MemoryRepository<BranchStock>();
-        var products = new MemoryRepository<Product>();
-        var branches = new MemoryRepository<Branch>();
-
-        var branchFromId = Guid.NewGuid();
-        var branchToId = Guid.NewGuid();
-        var prodId = Guid.NewGuid();
-
-        branches.Items.Add(new Branch { Id = branchFromId, TenantId = tenant.CurrentTenantId, Name = "Branch From", IsActive = true });
-        branches.Items.Add(new Branch { Id = branchToId, TenantId = tenant.CurrentTenantId, Name = "Branch To", IsActive = true });
-        products.Items.Add(new Product { Id = prodId, TenantId = tenant.CurrentTenantId, Name = "Product Transfer", ProductCode = "PTRF01" });
-
-        var stockSource = new BranchStock
-        {
-            Id = Guid.NewGuid(),
-            TenantId = tenant.CurrentTenantId,
-            BranchId = branchFromId,
-            ProductId = prodId,
-            BatchCode = "B-CANCEL",
-            QuantityOnHand = 40m
-        };
-        stocks.Items.Add(stockSource);
-
-        var service = new TransferService(transfers, details, stocks, products, branches, new MemoryRepository<TransferStatusHistory>(), tenant, uow);
+        var (service, db, tenant, branchFrom, branchTo, product, stockSource) = CreateTransferHarness(onHand: 40m);
 
         var trf = new Transfer
         {
-            Id = Guid.NewGuid(),
             TenantId = tenant.CurrentTenantId,
-            FromBranchId = branchFromId,
-            ToBranchId = branchToId,
+            FromBranchId = branchFrom.Id,
+            ToBranchId = branchTo.Id,
             Status = TransferStatus.Pending,
-            IsStockReserved = false,
-            TransferCode = "TRF-CAN-01"
+            TransferCode = "TRF-CAN-01",
+            RowVersion = 1
         };
-        transfers.Items.Add(trf);
-        details.Items.Add(new TransferDetail
+        db.Transfers.Add(trf);
+        db.TransferDetails.Add(new TransferDetail
         {
-            Id = Guid.NewGuid(),
+            TenantId = tenant.CurrentTenantId,
             TransferId = trf.Id,
-            ProductId = prodId,
-            SentQuantity = 15m,
-            BatchNumber = "B-CANCEL"
+            SourceBranchStockId = stockSource.Id,
+            SentQuantity = 15m
         });
+        await db.SaveChangesAsync();
 
         // 1. Cancel without reason throws
-        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+        await Assert.ThrowsAsync<BusinessException>(() =>
             service.CancelTransferAsync(trf.Id, new CancelTransferRequest(""), CancellationToken.None));
 
-        // 2. Cancel as unauthorized role throws
+        // 2. Cancel as unauthorized role or wrong-branch staff throws FORBIDDEN
         tenant.SetRole("CUSTOMER");
-        tenant.CurrentBranchId = Guid.NewGuid();
-        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+        tenant.CurrentBranchId = branchFrom.Id;
+        var exCustomer = await Assert.ThrowsAsync<BusinessException>(() =>
             service.CancelTransferAsync(trf.Id, new CancelTransferRequest("Lý do"), CancellationToken.None));
+        Assert.Equal("FORBIDDEN", exCustomer.ErrorCode);
 
-        // 3. Cancel before dispatch leaves source OnHand intact and IsStockReserved = false
+        tenant.SetRole("STAFF");
+        tenant.CurrentBranchId = branchTo.Id;
+        var exWrongBranch = await Assert.ThrowsAsync<BusinessException>(() =>
+            service.CancelTransferAsync(trf.Id, new CancelTransferRequest("Lý do"), CancellationToken.None));
+        Assert.Equal("FORBIDDEN", exWrongBranch.ErrorCode);
+
+        // 3. Cancel before dispatch as owner succeeds and leaves source OnHand intact
         tenant.SetRole("STORE_OWNER");
-        tenant.CurrentBranchId = branchFromId;
-        var cancelResult = await service.CancelTransferAsync(trf.Id, new CancelTransferRequest("Khách hủy đơn"), CancellationToken.None);
+        tenant.CurrentBranchId = branchFrom.Id;
+        var cancelResult = await service.CancelTransferAsync(trf.Id, new CancelTransferRequest("Hủy điều chuyển", 1), CancellationToken.None);
         Assert.NotNull(cancelResult);
         Assert.Equal(TransferStatus.Cancelled.ToString(), cancelResult.Status);
         Assert.Equal(40m, stockSource.QuantityOnHand);
-        Assert.False(trf.IsStockReserved);
 
         // 4. Cancel already cancelled transfer throws
-        await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            service.CancelTransferAsync(trf.Id, new CancelTransferRequest("Hủy lại"), CancellationToken.None));
+        await Assert.ThrowsAsync<BusinessException>(() =>
+            service.CancelTransferAsync(trf.Id, new CancelTransferRequest("Hủy lại", cancelResult.RowVersion), CancellationToken.None));
     }
 
     [Fact]
     public async Task TransferService_GetTransfers_FilterAndMatchStatus_Branches()
     {
-        var tenant = new FakeTenantContext();
-        var uow = new LocalUnitOfWork();
-
-        var transfers = new MemoryRepository<Transfer>();
-        var details = new MemoryRepository<TransferDetail>();
-        var stocks = new MemoryRepository<BranchStock>();
-        var products = new MemoryRepository<Product>();
-        var branches = new MemoryRepository<Branch>();
-
-        var branchFromId = Guid.NewGuid();
-        var branchToId = Guid.NewGuid();
-        var prodId = Guid.NewGuid();
-
-        branches.Items.Add(new Branch { Id = branchFromId, TenantId = tenant.CurrentTenantId, Name = "Branch From", IsActive = true });
-        branches.Items.Add(new Branch { Id = branchToId, TenantId = tenant.CurrentTenantId, Name = "Branch To", IsActive = true });
-        products.Items.Add(new Product { Id = prodId, TenantId = tenant.CurrentTenantId, Name = "Product Transfer", ProductCode = "PTRF01" });
-
-        var service = new TransferService(transfers, details, stocks, products, branches, new MemoryRepository<TransferStatusHistory>(), tenant, uow);
+        var (service, db, tenant, branchFrom, branchTo, product, stockSource) = CreateTransferHarness(onHand: 40m);
 
         // 1. Missing tenant context is denied
         tenant.CurrentTenantId = "";
-        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+        var exTenant = await Assert.ThrowsAsync<BusinessException>(() =>
             service.GetTransfersAsync(new TransferFilterParams(null, null, null, null, null, null), CancellationToken.None));
+        Assert.Equal("FORBIDDEN", exTenant.ErrorCode);
         tenant.CurrentTenantId = "tenant-sup-cov-01";
 
         // Seed 2 transfers: 1 match, 1 mismatch
         var trfMatch = new Transfer
         {
-            Id = Guid.NewGuid(),
             TenantId = tenant.CurrentTenantId,
-            FromBranchId = branchFromId,
-            ToBranchId = branchToId,
+            FromBranchId = branchFrom.Id,
+            ToBranchId = branchTo.Id,
             Status = TransferStatus.Completed,
             TransferCode = "TRF-MATCH-01",
-            ReceivedAt = DateTime.UtcNow
+            CompletedAt = DateTime.UtcNow
         };
-        transfers.Items.Add(trfMatch);
-        details.Items.Add(new TransferDetail
+        db.Transfers.Add(trfMatch);
+        db.TransferDetails.Add(new TransferDetail
         {
-            Id = Guid.NewGuid(),
+            TenantId = tenant.CurrentTenantId,
             TransferId = trfMatch.Id,
-            ProductId = prodId,
+            SourceBranchStockId = stockSource.Id,
             SentQuantity = 5m,
             ReceivedQuantity = 5m,
-            DamagedQuantity = 0m
+            UnitCost = 10000m
         });
 
         var trfMismatch = new Transfer
         {
-            Id = Guid.NewGuid(),
             TenantId = tenant.CurrentTenantId,
-            FromBranchId = branchFromId,
-            ToBranchId = branchToId,
+            FromBranchId = branchFrom.Id,
+            ToBranchId = branchTo.Id,
             Status = TransferStatus.Completed,
             TransferCode = "TRF-MISMATCH-02",
-            ReceivedAt = DateTime.UtcNow
+            CompletedAt = DateTime.UtcNow
         };
-        transfers.Items.Add(trfMismatch);
-        details.Items.Add(new TransferDetail
+        db.Transfers.Add(trfMismatch);
+        db.TransferDetails.Add(new TransferDetail
         {
-            Id = Guid.NewGuid(),
+            TenantId = tenant.CurrentTenantId,
             TransferId = trfMismatch.Id,
-            ProductId = prodId,
+            SourceBranchStockId = stockSource.Id,
             SentQuantity = 5m,
             ReceivedQuantity = 4m,
-            DamagedQuantity = 1m
+            UnitCost = 10000m
         });
+        await db.SaveChangesAsync();
 
         // 2. Filter ReceiveStatus = "match"
         var matchFilter = new TransferFilterParams(null, null, null, null, null, null, DateField: "receive", ReceiveStatus: "match");

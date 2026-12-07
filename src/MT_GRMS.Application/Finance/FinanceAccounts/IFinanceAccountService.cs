@@ -1,48 +1,55 @@
 namespace MT_GRMS.Application.Finance.FinanceAccounts;
 
 /// <summary>
-/// Hợp đồng dịch vụ quản lý Tài khoản ngân hàng (VietQR/SePay) và hai Két (Till/Safe) theo chi nhánh.
+/// Hợp đồng dịch vụ quản lý Tài khoản ngân hàng (VietQR/SePay, theo chi nhánh hoặc dùng chung toàn cửa hàng)
+/// và hai Két vật lý (Két quầy / Két sắt) cố định 1-1 theo chi nhánh.
 /// </summary>
 public interface IFinanceAccountService
 {
     Task<List<FinanceAccountDto>> GetAllAsync(Guid? branchId, CancellationToken ct = default);
 
     Task<SepayTransactionPageDto> GetSepayTransactionsAsync(
-        Guid? branchId,
-        Guid? financeAccountId,
-        int page,
-        int pageSize,
+        SepayTransactionQuery query,
         CancellationToken ct = default);
 
-    Task<FinanceAccountOpResult<VietQrAccountDto>> GetVietQrDefaultAsync(
+    Task<VietQrAccountDto> GetVietQrDefaultAsync(
         Guid? effectiveBranchId,
         CancellationToken ct = default);
 
-    Task<FinanceAccountOpResult<FinanceAccountDto>> CreateAsync(
+    Task<FinanceAccountDto> CreateAsync(
         SaveFinanceAccountRequest request,
         CancellationToken ct = default);
 
-    Task<FinanceAccountOpResult<FinanceAccountDto>> UpdateAsync(
+    Task<EnsureBranchFundsResultDto> EnsureBranchFundsAsync(
+        Guid branchId,
+        CancellationToken ct = default);
+
+    Task<FinanceAccountDto> UpdateAsync(
         Guid id,
         SaveFinanceAccountRequest request,
         CancellationToken ct = default);
 
-    Task<FinanceAccountOpResult<bool>> DeleteAsync(Guid id, CancellationToken ct = default);
+    Task<FinanceAccountDto> RenameAsync(
+        Guid id,
+        RenameFinanceAccountRequest request,
+        CancellationToken ct = default);
 
-    Task<FinanceAccountOpResult<bool>> SetStatusAsync(
+    Task DeleteAsync(Guid id, CancellationToken ct = default);
+
+    Task<string> SetStatusAsync(
         Guid id,
         SetFinanceAccountStatusRequest request,
         CancellationToken ct = default);
 
-    Task<FinanceAccountOpResult<SepayConnectionDto>> ConnectSepayAsync(
+    Task<SepayConnectionDto> ConnectSepayAsync(
         Guid id,
         ConnectSepayRequest request,
         string fallbackWebhookUrl,
         CancellationToken ct = default);
 
-    Task<FinanceAccountOpResult<bool>> DisconnectSepayAsync(Guid id, CancellationToken ct = default);
+    Task DisconnectSepayAsync(Guid id, CancellationToken ct = default);
 
-    Task<FinanceAccountOpResult<bool>> ResumeSepayAsync(Guid id, CancellationToken ct = default);
+    Task ResumeSepayAsync(Guid id, CancellationToken ct = default);
 
-    Task<FinanceAccountOpResult<SepayConnectionDto>> VerifySepayAsync(Guid id, CancellationToken ct = default);
+    Task<SepayConnectionDto> VerifySepayAsync(Guid id, CancellationToken ct = default);
 }

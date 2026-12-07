@@ -53,9 +53,6 @@ public partial class AppDbContext : DbContext
     public virtual DbSet<BranchStock> BranchStocks { get; set; } = null!;
     public virtual DbSet<Transfer> Transfers { get; set; } = null!;
     public virtual DbSet<TransferDetail> TransferDetails { get; set; } = null!;
-    public virtual DbSet<TransferRequest> TransferRequests { get; set; } = null!;
-    public virtual DbSet<TransferRequestDetail> TransferRequestDetails { get; set; } = null!;
-    public virtual DbSet<TransferStatusHistory> TransferStatusHistories { get; set; } = null!;
     public virtual DbSet<Stocktake> Stocktakes { get; set; } = null!;
     public virtual DbSet<StocktakeDetail> StocktakeDetails { get; set; } = null!;
     public virtual DbSet<ProductionOrder> ProductionOrders { get; set; } = null!;
@@ -84,7 +81,6 @@ public partial class AppDbContext : DbContext
     public virtual DbSet<FinanceAccount> FinanceAccounts { get; set; } = null!;
     public virtual DbSet<ShiftZReport> ShiftZReports { get; set; } = null!;
     public virtual DbSet<ShiftCashMovement> ShiftCashMovements { get; set; } = null!;
-    public virtual DbSet<ExpenseVoucher> ExpenseVouchers { get; set; } = null!;
     public virtual DbSet<PaymentTransaction> PaymentTransactions { get; set; } = null!;
     public virtual DbSet<IdempotencyRecord> IdempotencyRecords { get; set; } = null!;
 

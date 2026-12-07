@@ -77,12 +77,6 @@ public class TwoDrawerCashbookTests
         public Task<FinanceAccount?> GetAccountWithLockAsync(Guid accountId, CancellationToken ct = default) =>
             Task.FromResult(Accounts.FirstOrDefault(a => a.Id == accountId));
 
-        public Task<ShiftZReport?> GetActiveShiftByTillIdAsync(Guid tillId, CancellationToken ct = default) =>
-            Task.FromResult(Shifts.FirstOrDefault(s => s.TillId == tillId && s.Status == ShiftState.Open));
-
-        public Task<ShiftZReport?> GetLastClosedShiftByTillIdAsync(Guid tillId, CancellationToken ct = default) =>
-            Task.FromResult(Shifts.Where(s => s.TillId == tillId && s.Status == ShiftState.Closed).OrderByDescending(s => s.ClosedAtUtc).FirstOrDefault());
-
         public Task<List<ShiftZReport>> GetBranchShiftsForDrawerCheckAsync(Guid branchId, CancellationToken ct = default) =>
             Task.FromResult(Shifts.Where(s => s.BranchId == branchId && !s.IsDeleted &&
                 (s.Status == ShiftState.Open || s.Status == ShiftState.Closing ||
@@ -383,11 +377,11 @@ public class TwoDrawerCashbookTests
     }
 
     [Fact]
-    public async Task PnLReport_IncludesManualCashbookExpenses_ExcludingOwnerDrawAndAssetPurchase()
+    public async Task DashboardRepository_CashbookFlows_FollowsThreeBucketWhitelistAndSymmetricVoidExclusion()
     {
         var tenant = new FakeTenantContext();
         var options = new DbContextOptionsBuilder<AppDbContext>()
-            .UseInMemoryDatabase($"PnLManualOpex_{Guid.NewGuid()}")
+            .UseInMemoryDatabase($"DashboardCashbookFlows_{Guid.NewGuid()}")
             .ConfigureWarnings(w => w.Ignore(InMemoryEventId.TransactionIgnoredWarning))
             .Options;
         await using var db = new AppDbContext(options, tenant);
@@ -397,24 +391,38 @@ public class TwoDrawerCashbookTests
         db.FinanceAccounts.Add(safe);
 
         var txTime = new DateTime(2026, 12, 3, 9, 0, 0, DateTimeKind.Utc);
+        var voidedOrigId = Guid.NewGuid();
         db.CashbookEntries.AddRange([
+            // Rổ (6): Chi phí vận hành (bao gồm điện, chi khác không tính thuế, lương, chi ca)
             new CashbookEntry { Id = Guid.NewGuid(), TenantId = tenant.CurrentTenantId, BranchId = branchId, AccountId = safe.Id, Account = safe, EntryCode = "PC-01", EntryType = CashbookEntryType.Payment, Amount = 900_000m, BalanceAfter = 100_000m, SourceType = "MANUAL", CategoryCode = "UTILITY_ELECTRIC", CategoryName = "Chi phí điện", IsTaxApplicable = true, OccurredAtUtc = txTime },
             new CashbookEntry { Id = Guid.NewGuid(), TenantId = tenant.CurrentTenantId, BranchId = branchId, AccountId = safe.Id, Account = safe, EntryCode = "PC-02", EntryType = CashbookEntryType.Payment, Amount = 400_000m, BalanceAfter = 0m, SourceType = "MANUAL", CategoryCode = "OTHER_PAYMENT", CategoryName = "Tiếp khách", IsTaxApplicable = false, OccurredAtUtc = txTime },
-            new CashbookEntry { Id = Guid.NewGuid(), TenantId = tenant.CurrentTenantId, BranchId = branchId, AccountId = safe.Id, Account = safe, EntryCode = "PC-03", EntryType = CashbookEntryType.Payment, Amount = 5_000_000m, BalanceAfter = 0m, SourceType = "MANUAL", CategoryCode = "OWNER_DRAW", CategoryName = "Rút vốn chủ", IsTaxApplicable = false, OccurredAtUtc = txTime }
+            new CashbookEntry { Id = Guid.NewGuid(), TenantId = tenant.CurrentTenantId, BranchId = branchId, AccountId = safe.Id, Account = safe, EntryCode = "CB-SAL", EntryType = CashbookEntryType.Payment, Amount = 3_000_000m, BalanceAfter = 0m, SourceType = "SALARY", CategoryCode = "SALARY", IsTaxApplicable = false, OccurredAtUtc = txTime },
+            new CashbookEntry { Id = Guid.NewGuid(), TenantId = tenant.CurrentTenantId, BranchId = branchId, AccountId = safe.Id, Account = safe, EntryCode = "CB-SHF", EntryType = CashbookEntryType.Payment, Amount = 50_000m, BalanceAfter = 0m, SourceType = "SHIFT_EXPENSE", CategoryCode = "OTHER_PAYMENT", IsTaxApplicable = false, OccurredAtUtc = txTime },
+            // Rổ (1) & (7)
+            new CashbookEntry { Id = Guid.NewGuid(), TenantId = tenant.CurrentTenantId, BranchId = branchId, AccountId = safe.Id, Account = safe, EntryCode = "PT-OFF", EntryType = CashbookEntryType.Receipt, Amount = 1_200_000m, BalanceAfter = 1_200_000m, SourceType = "MANUAL", CategoryCode = "OFF_POS_SALE", CategoryName = "Thu bán hàng ngoài POS", IsTaxApplicable = true, OccurredAtUtc = txTime },
+            new CashbookEntry { Id = Guid.NewGuid(), TenantId = tenant.CurrentTenantId, BranchId = branchId, AccountId = safe.Id, Account = safe, EntryCode = "PT-INT", EntryType = CashbookEntryType.Receipt, Amount = 250_000m, BalanceAfter = 1_450_000m, SourceType = "MANUAL", CategoryCode = "BANK_INTEREST", CategoryName = "Thu lãi tiền gửi ngân hàng", IsTaxApplicable = false, OccurredAtUtc = txTime },
+            // Bị loại: Rút vốn, nộp thuế, nạp vốn, chuyển quỹ, SePay chưa khớp đơn
+            new CashbookEntry { Id = Guid.NewGuid(), TenantId = tenant.CurrentTenantId, BranchId = branchId, AccountId = safe.Id, Account = safe, EntryCode = "PC-03", EntryType = CashbookEntryType.Payment, Amount = 5_000_000m, BalanceAfter = 0m, SourceType = "MANUAL", CategoryCode = "OWNER_DRAW", CategoryName = "Rút vốn chủ", IsTaxApplicable = false, OccurredAtUtc = txTime },
+            new CashbookEntry { Id = Guid.NewGuid(), TenantId = tenant.CurrentTenantId, BranchId = branchId, AccountId = safe.Id, Account = safe, EntryCode = "PC-TAX", EntryType = CashbookEntryType.Payment, Amount = 2_000_000m, BalanceAfter = 0m, SourceType = "MANUAL", CategoryCode = "TAX_PAYMENT", CategoryName = "Nộp thuế nhà nước", IsTaxApplicable = false, OccurredAtUtc = txTime },
+            new CashbookEntry { Id = Guid.NewGuid(), TenantId = tenant.CurrentTenantId, BranchId = branchId, AccountId = safe.Id, Account = safe, EntryCode = "PT-DEP", EntryType = CashbookEntryType.Receipt, Amount = 10_000_000m, BalanceAfter = 0m, SourceType = "MANUAL", CategoryCode = "OWNER_DEPOSIT", CategoryName = "Chủ nạp thêm vốn", IsTaxApplicable = false, OccurredAtUtc = txTime },
+            new CashbookEntry { Id = Guid.NewGuid(), TenantId = tenant.CurrentTenantId, BranchId = branchId, AccountId = safe.Id, Account = safe, EntryCode = "SP-OUT", EntryType = CashbookEntryType.Payment, Amount = 600_000m, BalanceAfter = 0m, SourceType = "SEPAY_WEBHOOK", CategoryCode = "OTHER_PAYMENT", IsTaxApplicable = false, OccurredAtUtc = txTime },
+            // Cặp đảo khác kỳ: gốc ở T12, đảo ở T1 năm sau -> phải loại đối xứng khỏi T12!
+            new CashbookEntry { Id = voidedOrigId, TenantId = tenant.CurrentTenantId, BranchId = branchId, AccountId = safe.Id, Account = safe, EntryCode = "PC-VOID", EntryType = CashbookEntryType.Payment, Amount = 700_000m, BalanceAfter = 0m, SourceType = "MANUAL", CategoryCode = "UTILITY_WATER", CategoryName = "Chi phí nước", IsTaxApplicable = true, OccurredAtUtc = txTime },
+            new CashbookEntry { Id = Guid.NewGuid(), TenantId = tenant.CurrentTenantId, BranchId = branchId, AccountId = safe.Id, Account = safe, EntryCode = "CB-REV", EntryType = CashbookEntryType.Receipt, Amount = 700_000m, BalanceAfter = 700_000m, SourceType = "COMPENSATING", ReversedEntryId = voidedOrigId, CategoryCode = "UTILITY_WATER", IsTaxApplicable = true, OccurredAtUtc = new DateTime(2027, 1, 2, 0, 0, 0, DateTimeKind.Utc) }
         ]);
         await db.SaveChangesAsync();
 
-        var repo = new PnLReportRepository(db);
+        var repo = new StoreOwnerDashboardRepository(db);
         var from = new DateTime(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc);
-        var to = new DateTime(2026, 12, 31, 23, 59, 59, DateTimeKind.Utc);
+        var to = new DateTime(2027, 1, 1, 0, 0, 0, DateTimeKind.Utc);
 
-        var expenses = await repo.GetOperatingExpensesAsync(branchId, from, to);
-        var trend = await repo.GetDailyTrendAsync(branchId, from, to);
+        var flows = await repo.GetCashbookPnlFlowsAsync(branchId, new HashSet<Guid> { branchId }, from, to);
 
-        Assert.Equal(2, expenses.Count);
-        Assert.Equal(1_300_000m, expenses.Sum(x => x.Amount));
-        Assert.DoesNotContain(expenses, x => x.Category == "Rút vốn chủ");
-        Assert.Equal(1_300_000m, trend.Sum(t => t.Expenses));
+        Assert.Equal(1_200_000m, flows.OffPosSales);
+        Assert.Equal(250_000m, flows.OtherIncome);
+        Assert.Equal(4, flows.ExpenseBreakdown.Count);
+        Assert.Equal(4_350_000m, flows.ExpenseBreakdown.Sum(x => x.Amount));
+        Assert.DoesNotContain(flows.ExpenseBreakdown, x => x.Label is "Rút vốn chủ" or "Nộp thuế nhà nước" or "Chi phí nước");
     }
 
     [Fact]

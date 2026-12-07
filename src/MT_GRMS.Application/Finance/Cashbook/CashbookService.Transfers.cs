@@ -29,10 +29,19 @@ public partial class CashbookService
         if (request.FromAccountId == request.ToAccountId)
             throw new BusinessException("INVALID_ACCOUNTS", "Quỹ nguồn và quỹ đích không được trùng nhau.");
 
+        var note = string.IsNullOrWhiteSpace(request.Note) ? "Chuyển quỹ nội bộ" : request.Note.Trim();
+        if (note.Length > 500)
+            throw new BusinessException("DESCRIPTION_TOO_LONG", "Ghi chú chuyển quỹ không được vượt quá 500 ký tự.");
+
         return await _unitOfWork.ExecuteInTransactionAsync(async token =>
         {
             var (source, destination) = await LockAccountPairAsync(request.FromAccountId, request.ToAccountId, token);
             ValidateTransferAccounts(source, destination);
+
+            var paymentDescription = $"Chuyển sang {destination.AccountName} · {note}";
+            var receiptDescription = $"Nhận từ {source.AccountName} · {note}";
+            if (paymentDescription.Length > 500 || receiptDescription.Length > 500)
+                throw new BusinessException("DESCRIPTION_TOO_LONG", "Diễn giải chuyển quỹ không được vượt quá 500 ký tự. Vui lòng rút ngắn ghi chú.");
 
             // Nếu một trong hai quỹ là Két quầy, kiểm tra trạng thái ca và lấy ca đang mở (nếu có) để đồng bộ
             var activeShift = await ResolveActiveTillShiftAsync(source, destination, token);
@@ -40,37 +49,39 @@ public partial class CashbookService
             // Hai vế Chi/Thu mang chung OperationId để báo cáo tổng hợp tự đối trừ chuyển nội bộ
             var operationId = Uuid7.NewGuid();
             var refCode = $"CQ-{operationId:N}"[..15].ToUpperInvariant();
-            var note = string.IsNullOrWhiteSpace(request.Note) ? "Chuyển quỹ nội bộ" : request.Note.Trim();
             var categoryName = activeShift != null ? "Bù tiền vào két quầy trong ca" : "Chuyển quỹ nội bộ";
             var classification = new EntryClassification(CashbookSourceTypes.InternalTransfer, categoryName, false);
+            var transferBranchId = source.BranchId ?? destination.BranchId;
 
             var payment = await RecordCashMovementAsync(source, new CashMovementInput(
                 EntryType: CashbookEntryType.Payment,
                 Amount: request.Amount,
                 SourceType: CashbookSourceTypes.InternalTransfer,
                 ReferenceCode: refCode,
-                Description: $"Chuyển sang {destination.AccountName} · {note}",
+                Description: paymentDescription,
                 Classification: classification,
                 OperationId: operationId,
                 ShiftId: activeShift?.Id,
                 CounterpartyType: CounterpartyType.INTERNAL,
                 CounterpartyName: destination.AccountName,
                 CustomEntryCode: $"PC-{refCode}",
-                InsufficientFundsErrorCode: "INSUFFICIENT_FUNDS"), token);
+                InsufficientFundsErrorCode: "INSUFFICIENT_FUNDS",
+                BranchId: transferBranchId), token);
 
             var receipt = await RecordCashMovementAsync(destination, new CashMovementInput(
                 EntryType: CashbookEntryType.Receipt,
                 Amount: request.Amount,
                 SourceType: CashbookSourceTypes.InternalTransfer,
                 ReferenceCode: refCode,
-                Description: $"Nhận từ {source.AccountName} · {note}",
+                Description: receiptDescription,
                 SourceId: payment.Id,
                 Classification: classification,
                 OperationId: operationId,
                 ShiftId: activeShift?.Id,
                 CounterpartyType: CounterpartyType.INTERNAL,
                 CounterpartyName: source.AccountName,
-                CustomEntryCode: $"PT-{refCode}"), token);
+                CustomEntryCode: $"PT-{refCode}",
+                BranchId: transferBranchId), token);
 
             var creatorName = await ResolveCreatorDisplayNameAsync(payment, token);
 

@@ -42,7 +42,8 @@ public partial class CashbookService : ICashbookService
         string? CounterpartyName = null,
         string? CustomEntryCode = null,
         DateTime? OccurredAtUtc = null,
-        string? InsufficientFundsErrorCode = null);
+        string? InsufficientFundsErrorCode = null,
+        Guid? BranchId = null);
 
     private readonly ICashbookRepository _cashbookRepo;
     private readonly IRepository<FinanceAccount> _accountRepo;
@@ -170,7 +171,13 @@ public partial class CashbookService : ICashbookService
         account.CurrentBalance += isPayment ? -input.Amount : input.Amount;
         account.UpdatedAt = DateTime.UtcNow;
 
-        return await BuildAndAddEntryAsync(account, account.BranchId, input, ct);
+        var entryBranchId = account.BranchId
+            ?? (input.BranchId.HasValue && input.BranchId.Value != Guid.Empty ? input.BranchId.Value : (Guid?)null)
+            ?? (_tenantContext.CurrentBranchId.HasValue && _tenantContext.CurrentBranchId.Value != Guid.Empty
+                ? _tenantContext.CurrentBranchId.Value
+                : (Guid?)null);
+
+        return await BuildAndAddEntryAsync(account, entryBranchId, input, ct);
     }
 
     /// <summary>
@@ -183,7 +190,7 @@ public partial class CashbookService : ICashbookService
         CancellationToken ct)
     {
         var classification = input.Classification
-            ?? InferAutomaticClassification(input.SourceType, input.EntryType);
+            ?? InferAutomaticClassification(input.SourceType);
 
         var entryCode = !string.IsNullOrWhiteSpace(input.CustomEntryCode)
             ? input.CustomEntryCode.Trim()
@@ -228,7 +235,7 @@ public partial class CashbookService : ICashbookService
     public async Task<FinanceAccount> GetOrCreateTillAsync(Guid branchId, string tillName, CancellationToken ct = default)
     {
         RequireOwner();
-        var existing = (await _accountRepo.FindAsync(
+        var existing = (await FindAccountsReadOnlyAsync(
             t => t.BranchId == branchId && t.AccountType == FinanceAccountType.Till && t.IsActive && !t.IsDeleted, ct))
             .OrderBy(t => t.CreatedAt)
             .FirstOrDefault();
@@ -252,7 +259,7 @@ public partial class CashbookService : ICashbookService
     public async Task<FinanceAccount> GetOrCreateSafeAsync(Guid branchId, CancellationToken ct = default)
     {
         RequireOwner();
-        var existing = (await _accountRepo.FindAsync(
+        var existing = (await FindAccountsReadOnlyAsync(
             s => s.BranchId == branchId && s.AccountType == FinanceAccountType.Safe && s.IsActive && !s.IsDeleted, ct))
             .OrderBy(s => s.CreatedAt)
             .FirstOrDefault();
@@ -293,7 +300,8 @@ public partial class CashbookService : ICashbookService
                 : await GetOrCreateSafeAsync(branchId, ct);
         }
 
-        var account = await _accountRepo.GetByIdAsync(cashbookAccountId.Value, ct);
+        var account = await _cashbookRepo.GetAccountAsNoTrackingAsync(cashbookAccountId.Value, ct)
+            ?? await _accountRepo.GetByIdAsync(cashbookAccountId.Value, ct);
         if (account == null || account.IsDeleted || !account.IsActive)
             throw new NotFoundException("Tài khoản quỹ được chọn không tồn tại hoặc đang ngừng hoạt động.");
 
@@ -319,7 +327,7 @@ public partial class CashbookService : ICashbookService
         CancellationToken ct = default)
     {
         RequireOwner();
-        var existingBanks = await _accountRepo.FindAsync(b => b.AccountType == FinanceAccountType.Bank && !b.IsDeleted, ct);
+        var existingBanks = await FindAccountsReadOnlyAsync(b => b.AccountType == FinanceAccountType.Bank && !b.IsDeleted, ct);
         if (_branchRepo != null)
         {
             if (!branchId.HasValue)
@@ -373,7 +381,7 @@ public partial class CashbookService : ICashbookService
     public async Task<List<CashAccountResponse>> GetAccountsAsync(Guid? branchId = null, CancellationToken ct = default)
     {
         RequireOwner();
-        var accounts = await _accountRepo.GetAllAsync(ct);
+        var accounts = await FindAccountsReadOnlyAsync(a => a.IsActive && !a.IsDeleted, ct);
         var branchMap = _branchRepo != null
             ? (await _branchRepo.GetAllAsync(ct)).ToDictionary(b => b.Id, b => b.Name)
             : new Dictionary<Guid, string>();
@@ -386,11 +394,19 @@ public partial class CashbookService : ICashbookService
             .ToList();
     }
 
+    private async Task<IReadOnlyList<FinanceAccount>> FindAccountsReadOnlyAsync(
+        System.Linq.Expressions.Expression<Func<FinanceAccount, bool>> predicate,
+        CancellationToken ct)
+    {
+        return await _cashbookRepo.FindAccountsAsNoTrackingAsync(predicate, ct)
+            ?? await _accountRepo.FindAsync(predicate, ct);
+    }
+
     // =========================================================================
     // 3. PHÂN LOẠI TỰ ĐỘNG & MAPPER CHUNG
     // =========================================================================
 
-    private static EntryClassification InferAutomaticClassification(string sourceType, CashbookEntryType entryType)
+    private static EntryClassification InferAutomaticClassification(string sourceType)
     {
         var source = sourceType.ToUpperInvariant();
         if (CashbookSourceTypes.IsInternalTransfer(source))

@@ -7,7 +7,6 @@ using MT_GRMS.Application.Cashbook;
 using MT_GRMS.Application.Cashbook.Dtos;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Domain.Common;
-using MT_GRMS.Application.Expenses;
 using MT_GRMS.Application.HR.AttendancePolicies;
 using MT_GRMS.Application.HR.Employees;
 using MT_GRMS.Application.HR.Employees.Dtos;
@@ -36,7 +35,6 @@ public class PayslipService : IPayslipService
     private readonly ITenantContext _tenantContext;
     private readonly IUnitOfWork _unitOfWork;
     private readonly ICashbookService? _cashbookService;
-    private readonly IExpenseRepository? _expenseRepository;
     private readonly INotificationService? _notificationService;
 
     public PayslipService(
@@ -47,7 +45,6 @@ public class PayslipService : IPayslipService
         ITenantContext tenantContext,
         IUnitOfWork unitOfWork,
         ICashbookService? cashbookService = null,
-        IExpenseRepository? expenseRepository = null,
         INotificationService? notificationService = null)
     {
         _payslipRepository = payslipRepository;
@@ -57,7 +54,6 @@ public class PayslipService : IPayslipService
         _tenantContext = tenantContext;
         _unitOfWork = unitOfWork;
         _cashbookService = cashbookService;
-        _expenseRepository = expenseRepository;
         _notificationService = notificationService;
     }
 
@@ -389,16 +385,6 @@ public class PayslipService : IPayslipService
                 description,
                 token);
 
-            await RecordSalaryExpenseVoucherAsync(
-                payslip,
-                employee.FullName,
-                request.Amount,
-                method,
-                disbursedAccount,
-                paidAtUtc,
-                description,
-                token);
-
             employee.DebtAmount += request.Amount;
             _employeeRepository.Update(employee);
 
@@ -457,18 +443,8 @@ public class PayslipService : IPayslipService
 
         await _unitOfWork.ExecuteInTransactionAsync(async token =>
         {
-            FinanceAccount? disbursedAccount = await DisbursePayslipCashbookAsync(
+            _ = await DisbursePayslipCashbookAsync(
                 payslip, method, request.CashbookAccountId, paidAtVn, description, token);
-
-            await RecordSalaryExpenseVoucherAsync(
-                payslip,
-                employeeName,
-                payslip.NetSalary,
-                method,
-                disbursedAccount,
-                paidAtUtc,
-                description,
-                token);
 
             await MarkPayslipAsPaidAsync(payslip, method, paidAtVn, request.Note, token);
 
@@ -1219,49 +1195,6 @@ public class PayslipService : IPayslipService
         {
             return 0m;
         }
-    }
-
-    private async Task RecordSalaryExpenseVoucherAsync(
-        Payslip payslip,
-        string beneficiaryName,
-        decimal amount,
-        string method,
-        FinanceAccount? account,
-        DateTime paymentTimeUtc,
-        string description,
-        CancellationToken cancellationToken)
-    {
-        if (_expenseRepository == null || amount <= 0)
-        {
-            return;
-        }
-
-        FinanceAccountType effectiveSourceType = account?.AccountType ?? InferPaymentSourceType(method);
-        bool isDeductible = amount < 5_000_000m || effectiveSourceType == FinanceAccountType.Bank;
-
-        var voucher = new ExpenseVoucher
-        {
-            TenantId = _tenantContext.CurrentTenantId,
-            BranchId = payslip.BranchId,
-            VoucherCode = $"EXP-{DateTime.UtcNow:yyyyMMddHHmmssfff}",
-            BeneficiaryName = beneficiaryName,
-            Category = "Salary",
-            Amount = amount,
-            Status = ExpenseVoucherStatus.Paid,
-            Nature = FinancialNature.OperatingExpense,
-            PaymentSourceType = effectiveSourceType,
-            PaymentSourceAccountId = account?.Id,
-            IsTaxDeductible = isDeductible,
-            ExpenseDate = paymentTimeUtc,
-            PaidAtUtc = paymentTimeUtc,
-            ApprovedByUserId = _tenantContext.CurrentUserId,
-            ApprovedAtUtc = DateTime.UtcNow,
-            ReferenceCode = payslip.PayslipCode,
-            Note = description,
-            IsFlaggedAsSuspiciousSplit = false
-        };
-
-        await _expenseRepository.AddAsync(voucher, cancellationToken);
     }
 
     private async Task<FinanceAccount?> DisbursePayslipCashbookAsync(

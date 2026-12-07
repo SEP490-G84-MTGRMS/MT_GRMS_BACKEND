@@ -11,7 +11,6 @@ public sealed record AnnualTaxSourceData(
     IReadOnlyList<TaxOrderRevenueRow> Orders,
     IReadOnlyList<TaxCashbookReceiptRow> CashbookReceipts,
     IReadOnlyList<TaxAdjustmentInvoiceRow> Adjustments,
-    decimal TotalTaxPaidFromCashbook,
     IReadOnlyList<TaxPeriodFiling> Filings
 );
 
@@ -55,6 +54,7 @@ public interface IHouseholdTaxRepository
     Task<AnnualTaxSourceData> GetAnnualTaxSourceDataAsync(int year, CancellationToken cancellationToken = default);
     Task<PagedResult<TaxRevenueBookRowDto>> GetRevenueBookPageAsync(TaxRevenueBookQuery query, CancellationToken cancellationToken = default);
     Task<Order?> GetOrderByIdForUpdateAsync(Guid orderId, CancellationToken cancellationToken = default);
+    Task<bool> HasActiveEInvoiceForOrderAsync(Guid orderId, CancellationToken cancellationToken = default);
     Task<TaxPeriodFiling?> GetPeriodFilingAsync(int year, int quarter, CancellationToken cancellationToken = default);
     Task AddPeriodFilingAsync(TaxPeriodFiling filing, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<TaxPeriodFiling>> GetPeriodFilingsByYearAsync(int year, CancellationToken cancellationToken = default);

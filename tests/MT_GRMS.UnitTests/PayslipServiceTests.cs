@@ -1,7 +1,6 @@
 using Moq;
 using MT_GRMS.Application.Cashbook;
 using MT_GRMS.Application.Cashbook.Dtos;
-using MT_GRMS.Application.Expenses;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Application.Cashbook;
 using MT_GRMS.Application.Cashbook.Dtos;
@@ -1518,7 +1517,7 @@ public class PayslipServiceTests
         Assert.True(deleted);
     }
 
-    private (PayslipService service, FakePayslipRepository payslipRepo, FakeEmployeeRepository empRepo, Mock<ICashbookService> cashbookMock, Mock<IExpenseRepository> expenseMock) CreateServiceWithCashbookAndExpense()
+    private (PayslipService service, FakePayslipRepository payslipRepo, FakeEmployeeRepository empRepo, Mock<ICashbookService> cashbookMock) CreateServiceWithCashbook()
     {
         var payslipRepo = new FakePayslipRepository();
         var empRepo = new FakeEmployeeRepository();
@@ -1527,7 +1526,6 @@ public class PayslipServiceTests
         var tenantContext = new FakeTenantContext();
         var uow = new FakeUnitOfWork();
         var cashbookMock = new Mock<ICashbookService>();
-        var expenseMock = new Mock<IExpenseRepository>();
 
         var service = new PayslipService(
             payslipRepo,
@@ -1536,16 +1534,15 @@ public class PayslipServiceTests
             policyRepo,
             tenantContext,
             uow,
-            cashbookMock.Object,
-            expenseMock.Object);
+            cashbookMock.Object);
 
-        return (service, payslipRepo, empRepo, cashbookMock, expenseMock);
+        return (service, payslipRepo, empRepo, cashbookMock);
     }
 
     [Fact]
-    public async Task PayPayslipAsync_WithCashbookAndExpense_DisbursesAndRecordsExpense()
+    public async Task PayPayslipAsync_WithCashbook_DisbursesAndRecordsCashbookEntry()
     {
-        var (service, payslipRepo, empRepo, cashbookMock, expenseMock) = CreateServiceWithCashbookAndExpense();
+        var (service, payslipRepo, empRepo, cashbookMock) = CreateServiceWithCashbook();
         var branchId = Guid.NewGuid();
         var emp = new Employee { Id = Guid.NewGuid(), BranchId = branchId, FullName = "Bank Emp", SalaryType = SalaryType.Monthly };
         empRepo.Employees.Add(emp);
@@ -1586,10 +1583,6 @@ public class PayslipServiceTests
                 "Chi lương",
                 DateTime.UtcNow));
 
-        expenseMock
-            .Setup(e => e.AddAsync(It.IsAny<ExpenseVoucher>(), It.IsAny<CancellationToken>()))
-            .Returns(Task.CompletedTask);
-
         var payslip = new Payslip
         {
             Id = Guid.NewGuid(),
@@ -1619,11 +1612,6 @@ public class PayslipServiceTests
             payslip.PayslipCode,
             It.IsAny<string>(),
             It.IsAny<CancellationToken>()), Times.Once);
-
-        expenseMock.Verify(e => e.AddAsync(It.Is<ExpenseVoucher>(v =>
-            v.Amount == 5_000_000m &&
-            v.PaymentSourceType == FinanceAccountType.Bank &&
-            v.BeneficiaryName == emp.FullName), It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Theory]
@@ -1634,7 +1622,7 @@ public class PayslipServiceTests
     [InlineData("TIEN_MAT", FinanceAccountType.Safe)]
     public async Task PayPayslipAsync_InferPaymentSourceTypes_CorrectMapping(string paymentMethod, FinanceAccountType expectedAccountType)
     {
-        var (service, payslipRepo, empRepo, cashbookMock, expenseMock) = CreateServiceWithCashbookAndExpense();
+        var (service, payslipRepo, empRepo, cashbookMock) = CreateServiceWithCashbook();
         var branchId = Guid.NewGuid();
         var emp = new Employee { Id = Guid.NewGuid(), BranchId = branchId, FullName = $"Emp {paymentMethod}", SalaryType = SalaryType.Monthly };
         empRepo.Employees.Add(emp);
@@ -1684,7 +1672,7 @@ public class PayslipServiceTests
     [Fact]
     public async Task PayPayslipAsync_WhenAdvanceDebtExceedsDeduction_PreservesCarriedOverRemainingDebt()
     {
-        var (service, payslipRepo, empRepo, _, _) = CreateServiceWithCashbookAndExpense();
+        var (service, payslipRepo, empRepo, _) = CreateServiceWithCashbook();
         var branchId = Guid.NewGuid();
         var emp = new Employee
         {
@@ -1865,7 +1853,7 @@ public class PayslipServiceTests
     [Fact]
     public async Task PayPayslipAsync_WhenDisbursementFails_ThrowsAndDoesNotMarkPaid()
     {
-        var (service, payslipRepo, empRepo, cashbookMock, _) = CreateServiceWithCashbookAndExpense();
+        var (service, payslipRepo, empRepo, cashbookMock) = CreateServiceWithCashbook();
         var branchId = Guid.NewGuid();
         var emp = new Employee { Id = Guid.NewGuid(), BranchId = branchId, FullName = "Pay Fail Emp", SalaryType = SalaryType.Monthly };
         empRepo.Employees.Add(emp);

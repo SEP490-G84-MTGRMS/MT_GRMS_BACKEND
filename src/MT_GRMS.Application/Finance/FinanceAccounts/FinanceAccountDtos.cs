@@ -19,7 +19,11 @@ public record FinanceAccountDto(
     string? AccountNumber = null,
     bool HasTransactions = false,
     bool CanEditIdentity = false,
-    bool CanDelete = false);
+    bool CanDelete = false,
+    string Scope = "Branch",
+    bool CanRename = true,
+    bool CanToggleStatus = true,
+    string? ToggleStatusBlockedReason = null);
 
 public record SaveFinanceAccountRequest(
     string AccountName,
@@ -32,9 +36,23 @@ public record SaveFinanceAccountRequest(
     bool IsDefaultForVietQr,
     bool IsActive = true);
 
+public record RenameFinanceAccountRequest(string AccountName);
+
 public record SetFinanceAccountStatusRequest(bool IsActive);
 
 public record ConnectSepayRequest(string ApiToken);
+
+public record SepayTransactionQuery(
+    Guid? BranchId = null,
+    Guid? FinanceAccountId = null,
+    string? Keyword = null,
+    int Page = 1,
+    int PageSize = 9);
+
+public record EnsureBranchFundsResultDto(
+    Guid BranchId,
+    int CreatedCount,
+    List<FinanceAccountDto> Funds);
 
 public record SepayConnectionDto(
     string Status,
@@ -79,27 +97,3 @@ public record SepayTransactionPageDto(
     int TotalCount,
     int Page,
     int PageSize);
-
-/// <summary>
-/// Kết quả thao tác nghiệp vụ Tài khoản quỹ / Két / SePay, giúp Controller ánh xạ đồng nhất sang ApiResponse và mã HTTP.
-/// </summary>
-public sealed record FinanceAccountOpResult<T>(
-    bool IsSuccess,
-    int StatusCode,
-    T? Data,
-    string? ErrorCode = null,
-    string? ErrorMessage = null,
-    string? SuccessMessage = null)
-{
-    public static FinanceAccountOpResult<T> Ok(T data, string? message = null) =>
-        new(true, 200, data, null, null, message);
-
-    public static FinanceAccountOpResult<T> BadRequest(string errorCode, string errorMessage) =>
-        new(false, 400, default, errorCode, errorMessage);
-
-    public static FinanceAccountOpResult<T> NotFound(string errorCode, string errorMessage) =>
-        new(false, 404, default, errorCode, errorMessage);
-
-    public static FinanceAccountOpResult<T> Conflict(string errorCode, string errorMessage) =>
-        new(false, 409, default, errorCode, errorMessage);
-}

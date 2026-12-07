@@ -20,7 +20,7 @@ public class HouseholdTaxControllerTests
         var controller = new HouseholdTaxController(_taxServiceMock.Object, _exportServiceMock.Object);
         var expected = new HouseholdTaxSummaryResponse(
             2026, HouseholdTaxGroup.Group1_Exempt, "Nhóm 1", "01/TKN-CNKD", "S1a-HKD", 1_000_000_000m,
-            500_000_000m, 500_000_000m, 0m, 0m, 500_000_000m, 0m, 0m, 500_000_000m, 0m, 0m, 0m, 0m, 0m,
+            500_000_000m, 500_000_000m, 0m, 0m, 500_000_000m, 0m, 0m, 500_000_000m, 0m, 0m, 0m,
             new TaxPeriodFilingDto(2026, 0, "Cả năm 2026", TaxFilingStatus.Unsubmitted, null, new DateOnly(2027, 2, 1), false),
             Array.Empty<QuarterlyTaxBreakdownDto>(),
             Array.Empty<BranchTaxBreakdownDto>());

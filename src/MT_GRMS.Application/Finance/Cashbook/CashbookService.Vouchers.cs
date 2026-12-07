@@ -1,5 +1,4 @@
 using MT_GRMS.Application.Cashbook.Dtos;
-using MT_GRMS.Application.Common;
 using MT_GRMS.Domain.Constants;
 using MT_GRMS.Domain.Entities.Finance;
 using MT_GRMS.Domain.Enums;
@@ -43,6 +42,12 @@ public partial class CashbookService
         var code = request.CategoryCode.Trim().ToUpperInvariant();
         var label = string.IsNullOrWhiteSpace(request.Category) ? code : request.Category.Trim();
 
+        // Chặn gọi API bypass hướng Thu/Chi cho các danh mục đặc thù
+        if (!isPayment && code == CashbookSourceTypes.TaxPayment)
+            throw new BusinessException("INVALID_VOUCHER_DIRECTION", "Danh mục nộp thuế nhà nước chỉ được phép lập ở phiếu chi.");
+        if (isPayment && code == "OFF_POS_SALE")
+            throw new BusinessException("INVALID_VOUCHER_DIRECTION", "Danh mục thu bán hàng ngoài POS chỉ được phép lập ở phiếu thu.");
+
         // T3: Đồng bộ cứng quy tắc IsTaxApplicable giữa Backend và UI CashVoucherDialog (chống gọi API bypass)
         var effectiveTaxApplicable = request.IsTaxApplicable;
         if (isPayment && code == CashbookSourceTypes.TaxPayment && request.IsTaxApplicable)
@@ -75,13 +80,10 @@ public partial class CashbookService
         var refCode = string.IsNullOrWhiteSpace(request.ReferenceCode)
             ? $"{refPrefix}-{DateTime.UtcNow:yyyyMMdd}-{Random.Shared.Next(100, 999)}"
             : request.ReferenceCode.Trim();
-        // Driver PostgreSQL (Npgsql) bắt buộc cột timestamp with time zone phải nhận DateTime có Kind == DateTimeKind.Utc
+        // Driver PostgreSQL (Npgsql) bắt buộc cột timestamp with time zone phải nhận DateTime có Kind == DateTimeKind.Utc.
+        // Với DateTimeKind.Unspecified, hiểu là giờ Việt Nam (+07:00) thay vì UTC hoặc local server TZ.
         var occurredAtUtc = request.OccurredAtUtc.HasValue
-            ? (request.OccurredAtUtc.Value.Kind == DateTimeKind.Utc
-                ? request.OccurredAtUtc.Value
-                : request.OccurredAtUtc.Value.Kind == DateTimeKind.Local
-                    ? request.OccurredAtUtc.Value.ToUniversalTime()
-                    : DateTime.SpecifyKind(request.OccurredAtUtc.Value, DateTimeKind.Utc))
+            ? NormalizeOccurredAtUtc(request.OccurredAtUtc.Value)
             : (DateTime?)null;
 
         // Chặn lập phiếu với thời gian tương lai (cho dung sai 5 phút lệch đồng hồ máy khách)
@@ -143,6 +145,10 @@ public partial class CashbookService
         if (string.IsNullOrWhiteSpace(request.Reason))
             throw new BusinessException("REASON_REQUIRED", "Vui lòng nhập lý do đảo bút toán.");
 
+        var trimmedReason = request.Reason.Trim();
+        if (trimmedReason.Length > 500)
+            throw new BusinessException("DESCRIPTION_TOO_LONG", "Lý do đảo bút toán không được vượt quá 500 ký tự.");
+
         return await _unitOfWork.ExecuteInTransactionAsync(async token =>
         {
             var origEntry = await _cashbookRepo.GetByIdAsync(entryId, token)
@@ -163,11 +169,15 @@ public partial class CashbookService
             var lockedAccount = await _cashbookRepo.GetAccountWithLockAsync(origEntry.AccountId, token)
                 ?? throw new NotFoundException("Không tìm thấy tài khoản quỹ của phiếu này.");
 
-            // T1: Chặn đảo phiếu có tính thuế hoặc phiếu nộp thuế của kỳ đã đánh dấu Đã nộp
-            if ((origEntry.IsTaxApplicable || origEntry.CategoryCode == CashbookSourceTypes.TaxPayment) && _taxPeriodLockGuard != null)
+            // Q6-C & T1: Chỉ kiểm tra khóa kỳ thuế với phiếu có IsTaxApplicable == true (cả ngày gốc lẫn ngày đảo)
+            if (origEntry.IsTaxApplicable && _taxPeriodLockGuard != null)
             {
                 await _taxPeriodLockGuard.ValidateTaxPeriodUnlockedAsync(
                     origEntry.OccurredAtUtc,
+                    "đảo bút toán sổ quỹ",
+                    token);
+                await _taxPeriodLockGuard.ValidateTaxPeriodUnlockedAsync(
+                    DateTime.UtcNow,
                     "đảo bút toán sổ quỹ",
                     token);
             }
@@ -184,13 +194,17 @@ public partial class CashbookService
                 ? CashbookEntryType.Payment
                 : CashbookEntryType.Receipt;
 
+            var voidDescription = $"[BÚT TOÁN GẠCH BỎ] Lý do: {trimmedReason}. Bù trừ cho phiếu gốc {origEntry.EntryCode}";
+            if (voidDescription.Length > 500)
+                throw new BusinessException("DESCRIPTION_TOO_LONG", "Diễn giải bút toán gạch bỏ không được vượt quá 500 ký tự. Vui lòng rút ngắn lý do.");
+
             // Kiểm tra số dư (nếu đảo phiếu Thu thành Chi) và ghi bút toán đảo ngay trong RecordCashMovementAsync
             var compEntry = await RecordCashMovementAsync(lockedAccount, new CashMovementInput(
                 EntryType: reverseType,
                 Amount: origEntry.Amount,
                 SourceType: CashbookSourceTypes.Compensating,
                 ReferenceCode: $"GB-{DateTime.UtcNow:yyyyMMdd}-{Random.Shared.Next(100, 999)}",
-                Description: $"[BÚT TOÁN GẠCH BỎ] Lý do: {request.Reason.Trim()}. Bù trừ cho phiếu gốc {origEntry.EntryCode}",
+                Description: voidDescription,
                 SourceId: origEntry.Id,
                 Classification: new EntryClassification(origEntry.CategoryCode, origEntry.CategoryName ?? origEntry.CategoryCode, origEntry.IsTaxApplicable),
                 ShiftId: origEntry.ShiftId,
@@ -203,4 +217,11 @@ public partial class CashbookService
             return CashbookMapper.ToEntryResponse(compEntry, lockedAccount, creatorName);
         }, ct);
     }
+
+    private static DateTime NormalizeOccurredAtUtc(DateTime raw) => raw.Kind switch
+    {
+        DateTimeKind.Utc => raw,
+        DateTimeKind.Local => raw.ToUniversalTime(),
+        _ => new DateTimeOffset(raw, TimeSpan.FromHours(7)).UtcDateTime
+    };
 }

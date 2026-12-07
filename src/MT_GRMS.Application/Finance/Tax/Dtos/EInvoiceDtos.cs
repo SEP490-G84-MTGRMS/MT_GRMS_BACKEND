@@ -1,6 +1,13 @@
+using MT_GRMS.Application.Common;
 using MT_GRMS.Domain.Enums;
 
 namespace MT_GRMS.Application.Tax.Dtos;
+
+/// <summary>Kết quả phân trang Hóa đơn điện tử kèm tổng số hóa đơn chưa hợp lệ trên toàn bộ tập lọc.</summary>
+public sealed class EInvoicePagedResult : PagedResult<EInvoiceDto>
+{
+    public int TotalInvalidCount { get; init; }
+}
 
 /// <summary>Bộ lọc truy vấn danh sách Hóa đơn điện tử (gom [FromQuery] vào 1 DTO).</summary>
 public sealed record EInvoiceQuery(
@@ -71,6 +78,20 @@ public sealed record EInvoiceDetailDto(
     IReadOnlyList<EInvoiceItemDto> Items
 );
 
+/// <summary>Nhóm trường thông tin người mua dùng chung để chia sẻ validator giữa lập mới, sửa và điều chỉnh HĐĐT.</summary>
+public interface IBuyerInvoiceRequest
+{
+    string? PaymentMethod { get; }
+    string? BuyerName { get; }
+    string? BuyerLegalName { get; }
+    string? BuyerTaxCode { get; }
+    string? BuyerNationalId { get; }
+    string? BuyerAddress { get; }
+    string? BuyerEmail { get; }
+    string? BuyerPhone { get; }
+    string? BuyerCode { get; }
+}
+
 /// <summary>Tạo mới Hóa đơn điện tử gốc từ đơn hàng POS (hoặc phiếu thu hợp lệ).</summary>
 public sealed record CreateEInvoiceFromOrderRequest(
     Guid OrderId,
@@ -86,7 +107,7 @@ public sealed record CreateEInvoiceFromOrderRequest(
     string? BuyerEmail = null,
     string? BuyerPhone = null,
     string? BuyerCode = null
-);
+) : IBuyerInvoiceRequest;
 
 /// <summary>Cập nhật thông tin hóa đơn khi còn ở trạng thái Chưa nộp (Unsubmitted).</summary>
 public sealed record UpdateEInvoiceBuyerRequest(
@@ -102,7 +123,7 @@ public sealed record UpdateEInvoiceBuyerRequest(
     string? BuyerEmail,
     string? BuyerPhone,
     string? BuyerCode
-);
+) : IBuyerInvoiceRequest;
 
 /// <summary>Lập Hóa đơn điều chỉnh (-DC1, -DC2) cho hóa đơn gốc Đã nộp (NĐ 70/2025 &amp; SePay /invoices/adjust).</summary>
 public sealed record CreateAdjustmentEInvoiceRequest(
@@ -122,7 +143,7 @@ public sealed record CreateAdjustmentEInvoiceRequest(
     string? BuyerEmail = null,
     string? BuyerPhone = null,
     string? BuyerCode = null
-);
+) : IBuyerInvoiceRequest;
 
 /// <summary>Một hóa đơn được xác nhận Đã nộp lên SePay/CQT (kèm tùy chọn số hóa đơn 8 chữ số).</summary>
 public sealed record MarkEInvoiceSubmittedItem(

@@ -47,7 +47,8 @@ public sealed class HouseholdTaxController : BaseApiController
         [FromQuery] int? year,
         CancellationToken ct)
     {
-        var result = await _taxService.GetTaxSummaryAsync(year ?? DateTime.UtcNow.Year, ct);
+        var effectiveYear = year ?? HouseholdTaxService.ConvertToVietnamDate(DateTime.UtcNow).Year;
+        var result = await _taxService.GetTaxSummaryAsync(effectiveYear, ct);
         return Ok(ApiResponse<HouseholdTaxSummaryResponse>.Ok(result));
     }
 
@@ -56,7 +57,9 @@ public sealed class HouseholdTaxController : BaseApiController
         [FromQuery] TaxRevenueBookQuery query,
         CancellationToken ct)
     {
-        var normalized = query.Year == 0 ? query with { Year = DateTime.UtcNow.Year } : query;
+        var normalized = query.Year == 0
+            ? query with { Year = HouseholdTaxService.ConvertToVietnamDate(DateTime.UtcNow).Year }
+            : query;
         var result = await _taxService.GetRevenueBookPageAsync(normalized, ct);
         return Ok(ApiResponse<PagedResult<TaxRevenueBookRowDto>>.Ok(result));
     }
@@ -98,7 +101,7 @@ public sealed class HouseholdTaxController : BaseApiController
         [FromQuery] int? quarter,
         CancellationToken ct)
     {
-        var effectiveYear = year ?? DateTime.UtcNow.Year;
+        var effectiveYear = year ?? HouseholdTaxService.ConvertToVietnamDate(DateTime.UtcNow).Year;
         var bytes = await _exportService.ExportTaxReportExcelAsync(effectiveYear, quarter, ct);
         var suffix = quarter.HasValue ? $"Q{quarter.Value}" : "CaNam";
         return File(

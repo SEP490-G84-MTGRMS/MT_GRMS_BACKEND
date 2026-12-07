@@ -26,6 +26,7 @@ using MT_GRMS.Domain.Entities.Supplier;
 using MT_GRMS.Domain.Enums;
 using MT_GRMS.Domain.Exceptions;
 using MT_GRMS.Infrastructure.Persistence;
+using MT_GRMS.Infrastructure.Repositories;
 using MT_GRMS.Infrastructure.Services;
 using Xunit;
 
@@ -135,55 +136,73 @@ public class InfrastructureServicesTests
             TenantId = TenantId,
             BranchCode = "BR-01",
             Name = "Chi nhanh Quan 1",
+            IsActive = true,
             CreatedAt = DateTime.UtcNow
         };
         db.Branches.Add(branch);
+        db.FinanceAccounts.AddRange(
+            new FinanceAccount { Id = Guid.NewGuid(), TenantId = TenantId, BranchId = branch.Id, AccountType = FinanceAccountType.Till, AccountName = "Ket quay CN1", CurrentBalance = 1_500_000m, IsActive = true },
+            new FinanceAccount { Id = Guid.NewGuid(), TenantId = TenantId, BranchId = branch.Id, AccountType = FinanceAccountType.Safe, AccountName = "Ket sat CN1", CurrentBalance = 2_500_000m, IsActive = true },
+            new FinanceAccount { Id = Guid.NewGuid(), TenantId = TenantId, BranchId = null, AccountType = FinanceAccountType.Bank, AccountName = "NH chung", CurrentBalance = 10_000_000m, IsActive = true });
         await db.SaveChangesAsync();
 
         var tenantContext = new TestTenantContext();
-        var mockPnl = new Mock<IPnLReportService>();
-        var summary = new PnLSummaryResponse(
-            Period: new PnLPeriod(DateTime.UtcNow.Date, DateTime.UtcNow.Date.AddDays(1)),
-            BranchId: branch.Id,
-            BranchName: branch.Name,
-            GrossRevenue: 10000000m,
-            Discounts: 0m,
-            SalesReturns: 0m,
-            NetRevenue: 10000000m,
-            Cogs: 6000000m,
-            GrossProfit: 4000000m,
-            GrossMarginPercentage: 40m,
-            OperatingExpenses: new OperatingExpenseSummary(0m, new List<CategoryExpenseBreakdown>()),
-            NetProfit: 4000000m,
-            NetMarginPercentage: 40m,
-            TotalOrders: 10,
-            AverageOrderValue: 1000000m
-        );
-        mockPnl.Setup(p => p.GetPnLSummaryAsync(It.IsAny<PnLFilterRequest>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(summary);
-        mockPnl.Setup(p => p.GetTrendAsync(It.IsAny<PnLFilterRequest>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new List<PnLTrendPointResponse>());
+        var mockRepo = new Mock<IStoreOwnerDashboardRepository>();
+        mockRepo.Setup(r => r.GetActiveBranchesAsync(TenantId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync([new DashboardBranchInfo(branch.Id, branch.Name)]);
+        mockRepo.Setup(r => r.GetOrderSummaryAsync(It.IsAny<Guid?>(), It.IsAny<IReadOnlySet<Guid>>(), It.IsAny<DateTime>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new DashboardOrderSummary(10_500_000m, 300_000m, 200_000m, 10));
+        mockRepo.Setup(r => r.GetCashbookPnlFlowsAsync(It.IsAny<Guid?>(), It.IsAny<IReadOnlySet<Guid>>(), It.IsAny<DateTime>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new DashboardCashbookFlows(500_000m, [new DashboardExpenseLineDto("Chi phi dien", 400_000m)], 100_000m));
+        mockRepo.Setup(r => r.GetCogsSummaryAsync(It.IsAny<Guid?>(), It.IsAny<IReadOnlySet<Guid>>(), It.IsAny<DateTime>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new DashboardCogsSummary(6_000_000m, "ACTUAL", null));
+        mockRepo.Setup(r => r.GetShrinkageLossAsync(It.IsAny<Guid?>(), It.IsAny<IReadOnlySet<Guid>>(), It.IsAny<DateTime>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(50_000m);
+        mockRepo.Setup(r => r.GetNetRevenueAsync(It.IsAny<Guid?>(), It.IsAny<DateTime>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(8_000_000m);
+        var realRepo = new StoreOwnerDashboardRepository(db);
+        mockRepo.Setup(r => r.GetLiveFundBalancesAsync(It.IsAny<Guid?>(), It.IsAny<IReadOnlySet<Guid>>(), It.IsAny<CancellationToken>()))
+            .Returns<Guid?, IReadOnlySet<Guid>, CancellationToken>((bId, set, ct) => realRepo.GetLiveFundBalancesAsync(bId, set, ct));
+        mockRepo.Setup(r => r.GetRevenueTrendAsync(It.IsAny<Guid?>(), It.IsAny<IReadOnlySet<Guid>>(), It.IsAny<DateTime>(), It.IsAny<DateTime>(), It.IsAny<bool>(), It.IsAny<TimeZoneInfo>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Array.Empty<DashboardRevenueTrendPointDto>());
+        mockRepo.Setup(r => r.GetTopSellingProductsAsync(It.IsAny<Guid?>(), It.IsAny<IReadOnlySet<Guid>>(), It.IsAny<DateTime>(), It.IsAny<DateTime>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Array.Empty<DashboardTopProductDto>());
+        mockRepo.Setup(r => r.GetExpiryWarningCountAsync(TenantId, It.IsAny<Guid?>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(2);
 
         var mockInv = new Mock<IInventoryService>();
         var stockSummary = new InventoryPagedResultDto(
             Items: new List<InventoryStockItemDto>(),
             TotalCount: 0,
             PageIndex: 1,
-            PageSize: 5,
+            PageSize: 1,
             KpiSummary: new InventoryKpiSummaryDto(0, 0, 0, 0, 0, 0)
         );
         mockInv.Setup(i => i.GetPagedStockSummaryAsync(It.IsAny<InventoryFilterQuery>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(stockSummary);
 
-        var service = new StoreOwnerDashboardService(db, tenantContext, mockPnl.Object, mockInv.Object);
+        var service = new StoreOwnerDashboardService(mockRepo.Object, mockInv.Object, tenantContext);
 
-        // 1. Period "today"
+        // 1. Period "today" (toàn bộ chi nhánh -> gồm cả NH dùng chung)
         var resToday = await service.GetAsync("today", null);
         Assert.NotNull(resToday);
+        Assert.Equal(11_000_000m, resToday!.Finance.GrossSales);
+        Assert.Equal(500_000m, resToday.Finance.RevenueDeductions);
+        Assert.Equal(10_500_000m, resToday.Finance.NetRevenue);
+        Assert.Equal(4_500_000m, resToday.Finance.GrossProfit);
+        Assert.Equal(450_000m, resToday.Finance.OperatingExpenses);
+        Assert.Contains(resToday.Finance.ExpenseBreakdown, x => x.Label == "Hao hụt kiểm kho & điều chuyển" && x.Amount == 50_000m);
+        Assert.Equal(100_000m, resToday.Finance.OtherIncome);
+        Assert.Equal(4_150_000m, resToday.Finance.NetProfit);
+        Assert.Equal(14_000_000m, resToday.Finance.TotalFundBalance);
+        Assert.Equal(10_000_000m, resToday.Finance.SharedBankBalance);
 
-        // 2. Period "yesterday"
+        // 2. Period "yesterday" theo 1 chi nhánh -> Bank dùng chung không cộng vào Tổng chi nhánh nhưng giữ SharedBankBalance để UI note
         var resYesterday = await service.GetAsync("yesterday", branch.Id);
         Assert.NotNull(resYesterday);
+        Assert.Equal(0m, resYesterday!.Finance.BankBalance);
+        Assert.Equal(10_000_000m, resYesterday.Finance.SharedBankBalance);
+        Assert.Equal(4_000_000m, resYesterday.Finance.TotalFundBalance);
 
         // 3. Period "last7days"
         var res7Days = await service.GetAsync("last7days", null);

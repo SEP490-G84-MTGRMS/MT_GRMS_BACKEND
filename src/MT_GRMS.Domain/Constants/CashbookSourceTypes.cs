@@ -34,6 +34,7 @@ public static class CashbookSourceTypes
     public const string SalaryAdvance = "SALARY_ADVANCE";
     public const string Payslip = "PAYSLIP";
     public const string TaxPayment = "TAX_PAYMENT";
+    public const string SepayWebhook = "SEPAY_WEBHOOK";
 
     // --- Chuyển quỹ nội bộ & luồng ca POS ---
     public const string InternalTransfer = "INTERNAL_TRANSFER";
@@ -41,8 +42,6 @@ public static class CashbookSourceTypes
     public const string BankDeposit = "BANK_DEPOSIT";
     public const string ShiftOpeningFloat = "SHIFT_OPENING_FLOAT";
     public const string ShiftCashIn = "SHIFT_CASH_IN";
-    public const string CashOverSuspense = "CASH_OVER_SUSPENSE";
-    public const string CashShortagePending = "CASH_SHORTAGE_PENDING";
 
     /// <summary>Kiểm tra bút toán có phải bút toán đảo/bù trừ hay không.</summary>
     public static bool IsReversal(string? sourceType) =>

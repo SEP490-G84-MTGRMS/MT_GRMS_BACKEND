@@ -25,4 +25,8 @@ public interface IBranchRepository : IRepository<Branch>
     Task<int> CountTotalAsync(CancellationToken cancellationToken = default);
 
     Task<BranchDetailDto?> GetBranchDetailAsync(Guid id, CancellationToken cancellationToken = default);
+
+    /// <summary>Checks whether the branch is involved in any open (Pending or InTransit) inter-branch transfer.</summary>
+    Task<bool> HasOpenTransfersAsync(Guid branchId, CancellationToken cancellationToken = default)
+        => Task.FromResult(false);
 }

@@ -5,7 +5,7 @@ namespace MT_GRMS.Application.Tax;
 
 public interface IEInvoiceService
 {
-    Task<PagedResult<EInvoiceDto>> GetPageAsync(EInvoiceQuery query, CancellationToken cancellationToken = default);
+    Task<EInvoicePagedResult> GetPageAsync(EInvoiceQuery query, CancellationToken cancellationToken = default);
     Task<EInvoiceDetailDto> GetByIdAsync(Guid id, CancellationToken cancellationToken = default);
     Task<EInvoiceDto> CreateFromOrderAsync(CreateEInvoiceFromOrderRequest request, CancellationToken cancellationToken = default);
     Task<EInvoiceDto> UpdateBuyerAsync(Guid id, UpdateEInvoiceBuyerRequest request, CancellationToken cancellationToken = default);

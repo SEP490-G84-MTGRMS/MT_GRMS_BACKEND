@@ -195,11 +195,15 @@ public class GoodsReceiptRepository : IGoodsReceiptRepository
         if (branchStockIds.Count == 0)
             return false;
 
+        // BR-TRF-11: Only block GRN cancel when stock was actually dispatched (InTransit or Completed), not Pending/Cancelled.
         var usedInTransfers = await _db.TransferDetails
             .AsNoTracking()
             .AnyAsync(td => !td.IsDeleted
-                         && td.BranchStockId.HasValue
-                         && branchStockIds.Contains(td.BranchStockId.Value), ct);
+                         && branchStockIds.Contains(td.SourceBranchStockId)
+                         && td.Transfer != null
+                         && !td.Transfer.IsDeleted
+                         && (td.Transfer.Status == MT_GRMS.Domain.Enums.TransferStatus.InTransit
+                             || td.Transfer.Status == MT_GRMS.Domain.Enums.TransferStatus.Completed), ct);
         if (usedInTransfers)
             return true;
 

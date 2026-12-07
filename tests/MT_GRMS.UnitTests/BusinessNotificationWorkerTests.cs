@@ -20,65 +20,6 @@ namespace MT_GRMS.UnitTests;
 public class BusinessNotificationWorkerTests
 {
     [Fact]
-    public async Task ExpenseReminderQueuesOnceAndDropsVoucherPaidBeforeDelivery()
-    {
-        var name = Guid.NewGuid().ToString();
-        var configuration = new ConfigurationBuilder().AddInMemoryCollection().Build();
-        await using var provider = new ServiceCollection()
-            .AddDbContext<AppDbContext>(options => options.UseInMemoryDatabase(name))
-            .AddSingleton<IConfiguration>(configuration)
-            .AddScoped<IUnitOfWork, UnitOfWork>()
-            .AddScoped<IRepository<OutboxMessage>, GenericRepository<OutboxMessage>>()
-            .AddScoped<NotificationOutbox>()
-            .BuildServiceProvider();
-        using var scope = provider.CreateScope();
-        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, HouseholdTaxService.GetVietnamTimeZone()));
-        var payable = MakeVoucher("PAYABLE", today.AddDays(-1));
-        var upcoming = MakeVoucher("UPCOMING", today.AddDays(2));
-        db.ExpenseVouchers.AddRange(payable, upcoming, MakeVoucher("OLD", null), MakeVoucher("CANCELLED", today, ExpenseVoucherStatus.Cancelled));
-        db.Users.Add(new User { Id = "expense-owner", UserName = "expense-owner" });
-        db.TenantUsers.Add(new TenantUser { TenantId = payable.TenantId, UserId = "expense-owner", Role = "STORE_OWNER" });
-        await db.SaveChangesAsync();
-
-        var factory = provider.GetRequiredService<IServiceScopeFactory>();
-        var outbox = db.OutboxMessages.IgnoreQueryFilters().AsNoTracking();
-        await RunSchedulerAsync(expectedCount: 1);
-        Assert.Equal(NotificationOutbox.ExpenseReminderKeyPrefix + payable.Id, (await outbox.SingleAsync()).IdempotencyKey);
-        configuration["Notifications:ExpenseDueDaysBefore"] = "2";
-        await RunSchedulerAsync(expectedCount: 2);
-        Assert.Equal(2, await outbox.CountAsync());
-
-        payable.Status = ExpenseVoucherStatus.Paid;
-        payable.PaidAtUtc = DateTime.UtcNow;
-        await db.SaveChangesAsync();
-        using var worker = new BusinessNotificationWorker(factory, NullLogger<BusinessNotificationWorker>.Instance);
-        await worker.StartAsync(CancellationToken.None);
-        try { await WaitForAllProcessedAsync(outbox); }
-        finally { await worker.StopAsync(CancellationToken.None); }
-
-        var notice = await db.Notifications.IgnoreQueryFilters().AsNoTracking().SingleAsync();
-        Assert.Equal(BusinessNotificationTypes.ExpensePaymentDue, notice.Type);
-        Assert.Contains(upcoming.VoucherCode, notice.Message);
-
-        async Task RunSchedulerAsync(int expectedCount)
-        {
-            using var scheduler = new ExpenseReminderWorker(factory, configuration, NullLogger<ExpenseReminderWorker>.Instance);
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-            await scheduler.StartAsync(CancellationToken.None);
-            try
-            {
-                while (await outbox.CountAsync(timeout.Token) < expectedCount)
-                    await Task.Delay(20, timeout.Token);
-            }
-            finally { await scheduler.StopAsync(CancellationToken.None); }
-        }
-    }
-
-    private static ExpenseVoucher MakeVoucher(string code, DateOnly? dueDate, ExpenseVoucherStatus status = ExpenseVoucherStatus.Approved) =>
-        new() { TenantId = "expense-test", VoucherCode = code, DueDate = dueDate, Status = status };
-
-    [Fact]
     public async Task RoutesToReceivingBranchAndFallsBackToOwnerWhenBranchHasNoStaff()
     {
         var name = Guid.NewGuid().ToString();

@@ -20,6 +20,7 @@ using MT_GRMS.Application.Suppliers;
 using MT_GRMS.Infrastructure.Persistence;
 using MT_GRMS.Infrastructure.Repositories;
 using MT_GRMS.Infrastructure.Services;
+using MT_GRMS.Infrastructure.Services.SePay;
 using MT_GRMS.Infrastructure.Workers;
 
 namespace MT_GRMS.Infrastructure;
@@ -93,16 +94,12 @@ public static class DependencyInjection
         services.AddScoped<ICategoryRepository, CategoryRepository>();
         services.AddScoped<IProductUnitRepository, ProductUnitRepository>();
         services.AddScoped<ICashbookRepository, CashbookRepository>();
-        services.AddScoped<Application.Finance.FinanceAccounts.IFinanceAccountService, Services.FinanceAccountService>();
-        services.AddScoped<Application.Expenses.IExpenseRepository, ExpenseRepository>();
+        services.AddScoped<Application.Finance.FinanceAccounts.IFinanceAccountRepository, FinanceAccountRepository>();
         services.AddScoped<Application.Debt.ICustomerDebtRepository, CustomerDebtRepository>();
-        services.AddScoped<Application.Reports.IPnLReportRepository, PnLReportRepository>();
-        services.AddScoped<Application.FinanceOverview.IFinanceOverviewRepository, FinanceOverviewRepository>();
-        services.AddScoped<Application.Reports.IStoreOwnerDashboardService, StoreOwnerDashboardService>();
+        services.AddScoped<Application.Reports.IStoreOwnerDashboardRepository, StoreOwnerDashboardRepository>();
         services.AddScoped<Application.Tax.IHouseholdTaxRepository, HouseholdTaxRepository>();
         services.AddScoped<Application.Tax.IEInvoiceRepository, EInvoiceRepository>();
         services.AddScoped<Application.Tax.ITaxExportService, Services.TaxExportService>();
-        services.AddScoped<Application.Tax.ITaxPeriodLockGuard, Services.Tax.TaxPeriodLockGuard>();
         services.AddScoped<ISupplierRepository, SupplierRepository>();
         services.AddScoped<Application.GoodsReceipts.IGoodsReceiptRepository, GoodsReceiptRepository>();
         services.AddScoped<Application.GoodsReceipts.IGoodsReceiptReturnRepository, GoodsReceiptReturnRepository>();
@@ -130,12 +127,12 @@ public static class DependencyInjection
         services.AddScoped<IBranchProductExcelService, Services.BranchProductExcelService>();
         services.AddScoped<Application.Catalog.IProductExcelService, Services.ProductExcelService>();
         services.AddHostedService<BusinessNotificationWorker>();
-        services.AddHostedService<ExpenseReminderWorker>();
         services.AddHostedService<OperationalReminderWorker>();
         services.AddHostedService<PendingPaymentExpirationWorker>();
 
         // Cấu hình SePay & Dịch vụ Ví gian hàng
         services.Configure<MT_GRMS.Application.Common.SePaySettings>(configuration.GetSection(MT_GRMS.Application.Common.SePaySettings.SectionName));
+        services.AddScoped<MT_GRMS.Application.Finance.FinanceAccounts.ISepayGateway, SepayGatewayAdapter>();
         services.AddScoped<MT_GRMS.Application.SaaS.Services.IWalletService, Services.WalletService>();
 
         // Cấu hình Email & Dịch vụ gửi thư điện tử OTP (Đăng nhập 2FA, Đăng ký & Khôi phục mật khẩu)

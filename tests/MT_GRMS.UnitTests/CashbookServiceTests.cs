@@ -67,12 +67,6 @@ public class CashbookServiceTests
 
         public Task<FinanceAccount?> GetAccountWithLockAsync(Guid accountId, CancellationToken ct = default) =>
             Task.FromResult(Accounts.FirstOrDefault(a => a.Id == accountId));
-
-        public Task<ShiftZReport?> GetActiveShiftByTillIdAsync(Guid tillId, CancellationToken ct = default) =>
-            Task.FromResult(Shifts.FirstOrDefault(s => s.TillId == tillId && s.Status == ShiftState.Open));
-
-        public Task<ShiftZReport?> GetLastClosedShiftByTillIdAsync(Guid tillId, CancellationToken ct = default) =>
-            Task.FromResult(Shifts.Where(s => s.TillId == tillId && s.Status == ShiftState.Closed).OrderByDescending(s => s.ClosedAtUtc).FirstOrDefault());
     }
 
     private readonly FakeCashbookRepository _cashbookRepo = new();
@@ -141,7 +135,7 @@ public class CashbookServiceTests
     }
 
     [Fact]
-    public async Task DisburseCashAsync_WhenSufficientBalance_ShouldDecreaseBalanceAndComputeAuditHash()
+    public async Task DisburseCashAsync_WhenSufficientBalance_ShouldDecreaseBalanceAndRecordEntry()
     {
         var till = new FinanceAccount { Id = Guid.NewGuid(), BranchId = Guid.NewGuid(), AccountType = FinanceAccountType.Till, AccountName = "Quầy test", CurrentBalance = 500_000m };
         _cashbookRepo.Accounts.Add(till);
@@ -410,9 +404,6 @@ public class CashbookServiceTests
 
     private sealed class AlwaysLockedTaxGuard : MT_GRMS.Application.Tax.ITaxPeriodLockGuard
     {
-        public Task<bool> IsPeriodFinalizedAsync(DateTime dateUtc, CancellationToken cancellationToken = default) =>
-            Task.FromResult(true);
-
         public Task ValidateTaxPeriodUnlockedAsync(DateTime dateUtc, string actionDescription, CancellationToken cancellationToken = default) =>
             throw new BusinessException("TAX_PERIOD_LOCKED", $"Kỳ tính thuế đã nộp nên không thể {actionDescription}.");
     }
@@ -541,6 +532,7 @@ public class CashbookServiceTests
     [InlineData("EXPENSE")]
     [InlineData("SALARY")]
     [InlineData("SALARY_ADVANCE")]
+    [InlineData("EXCHANGE_EXTRA")]
     [InlineData("RETURN_REFUND")]
     [InlineData("OVERPAYMENT_REFUND")]
     [InlineData("POS_SALE")]
@@ -577,7 +569,7 @@ public class CashbookServiceTests
     }
 
     [Fact]
-    public async Task AutomaticClassification_MapsSalaryPosAndRefundCleanly_WithoutReviewRequired()
+    public async Task AutomaticClassification_MapsSalaryPosSaleExchangeAndRefundCleanly()
     {
         var till = new FinanceAccount
         {
@@ -597,17 +589,20 @@ public class CashbookServiceTests
             till.Id, FinanceAccountType.Till, 200_000m, "SALARY_ADVANCE", Guid.NewGuid(), "ADV-01", "Tạm ứng");
         var refundEntry = await _service.DisburseCashAsync(
             till.Id, FinanceAccountType.Till, 150_000m, "RETURN_REFUND", Guid.NewGuid(), "RET-01", "Hoàn tiền trả hàng");
+        var posEntry = await _service.ReceiveCashAsync(
+            till.Id, FinanceAccountType.Till, 300_000m, "POS_SALE", Guid.NewGuid(), "HD-01", "Thu bán hàng POS");
+        var exchangeEntry = await _service.ReceiveCashAsync(
+            till.Id, FinanceAccountType.Till, 1_000_000m, "EXCHANGE_EXTRA", Guid.NewGuid(), "EXC-01", "Thu chênh lệch đổi hàng");
         var overpaymentEntry = await _service.DisburseCashAsync(
             till.Id, FinanceAccountType.Till, 50_000m, "OVERPAYMENT_REFUND", Guid.NewGuid(), "OVP-01", "Thối tiền thừa VietQR");
-        var posSaleEntry = await _service.ReceiveCashAsync(
-            till.Id, FinanceAccountType.Till, 1_000_000m, "POS_SALE", Guid.NewGuid(), "POS-01", "Bán hàng POS");
 
         Assert.True(salaryEntry.IsTaxApplicable);
         Assert.True(advanceEntry.IsTaxApplicable);
         Assert.False(refundEntry.IsTaxApplicable);
+        Assert.True(posEntry.IsTaxApplicable);
+        Assert.True(exchangeEntry.IsTaxApplicable);
         Assert.False(overpaymentEntry.IsTaxApplicable);
         Assert.Equal("OVERPAYMENT_REFUND", overpaymentEntry.CategoryCode);
         Assert.Equal("Hoàn tiền thối thừa VietQR", overpaymentEntry.Category);
-        Assert.True(posSaleEntry.IsTaxApplicable);
     }
 }

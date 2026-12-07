@@ -1,877 +1,1023 @@
+using System.Data;
 using MT_GRMS.Application.Auth;
 using MT_GRMS.Application.Common;
+using MT_GRMS.Application.GoodsReceipts;
 using MT_GRMS.Application.Inventory;
 using MT_GRMS.Application.Notifications;
+using MT_GRMS.Domain.Common;
 using MT_GRMS.Domain.Constants;
 using MT_GRMS.Domain.Entities.Catalog;
 using MT_GRMS.Domain.Entities.Inventory;
 using MT_GRMS.Domain.Entities.SaaS;
 using MT_GRMS.Domain.Enums;
+using MT_GRMS.Domain.Exceptions;
 
 namespace MT_GRMS.Application.Transfers;
 
+/// <summary>
+/// Application service for single-flow Store-Owner-initiated inter-branch stock transfers (FE-15).
+/// Enforces BR-TRF-01..12 with Serializable transactions, POS-aligned FOR UPDATE locking,
+/// 1:N cross-branch product auto-cloning, and destination WAC recalculation.
+/// </summary>
 public sealed class TransferService(
     IRepository<Transfer> transfers,
     IRepository<TransferDetail> details,
     IRepository<BranchStock> stocks,
-    IRepository<Product> products,
     IRepository<Branch> branches,
-    IRepository<TransferStatusHistory> statusHistory,
+    ITransferRepository transferRepository,
     ITenantContext tenant,
     IUnitOfWork unitOfWork,
     NotificationOutbox? notificationOutbox = null,
-    IRepository<ProductUnit>? productUnits = null,
-    IRepository<TransferRequest>? transferRequests = null,
-    IRepository<TransferRequestDetail>? transferRequestDetails = null,
-    ITransferRepository? transferRepository = null,
     IUserRepository? userRepository = null) : ITransferService
 {
-    private static DateTime TodayVnDate => DateTime.UtcNow.AddHours(7).Date;
+    private const int MaxTransientRetries = 3;
 
-    private async Task<(decimal BaseQuantity, string NormalizedUnit)> NormalizeToBaseUnitAsync(
-        Product product,
-        decimal requestedQuantity,
-        string requestedUnit,
-        CancellationToken ct)
-    {
-        var trimmedUnit = requestedUnit.Trim();
-        var baseUnit = string.IsNullOrWhiteSpace(product.BaseUnit) ? trimmedUnit : product.BaseUnit.Trim();
-        if (string.Equals(trimmedUnit, baseUnit, StringComparison.OrdinalIgnoreCase) || productUnits == null)
-        {
-            return (requestedQuantity, baseUnit);
-        }
+    private bool IsOwner => string.Equals(tenant.CurrentRole?.Trim(), SystemRoles.StoreOwner, StringComparison.OrdinalIgnoreCase);
 
-        var units = await productUnits.FindAsync(
-            u => u.TenantId == tenant.CurrentTenantId && u.ProductId == product.Id && !u.IsDeleted,
-            ct);
-        var matched = units.FirstOrDefault(u => string.Equals(u.UnitName?.Trim(), trimmedUnit, StringComparison.OrdinalIgnoreCase));
-        if (matched == null || matched.ConversionRate <= 0)
-        {
-            throw new InvalidOperationException($"Đơn vị '{trimmedUnit}' không hợp lệ cho sản phẩm {product.Name} (đơn vị cơ sở: {baseUnit}).");
-        }
-
-        return (Math.Round(requestedQuantity * matched.ConversionRate, 3), baseUnit);
-    }
-    private Task<decimal> RawAvailableAsync(BranchStock stock, CancellationToken ct)
-        => Task.FromResult(BranchStockAvailability.GetRawSellableKg(stock, 0m, TodayVnDate));
-
-    private bool IsOwner => tenant.CurrentRole == SystemRoles.StoreOwner;
-    private bool IsStaff => tenant.CurrentRole == SystemRoles.Staff;
-
+    /// <inheritdoc />
     public async Task<PagedResult<TransferDto>> GetTransfersAsync(TransferFilterParams filter, CancellationToken ct)
     {
-        EnsureTenantRole();
+        EnsureAuthorizedTenantCaller();
         var page = Math.Max(filter.Page, 1);
         var size = Math.Clamp(filter.PageSize, 1, 100);
+        Guid? restrictBranchId = BranchScopeGuard.IsBranchScopedEmployee(tenant)
+            ? BranchScopeGuard.ResolveEffectiveBranchId(tenant, null)
+            : null;
 
-        Guid? restrictToBranchId = null;
-        if (!IsOwner)
-        {
-            if (IsStaff && tenant.CurrentBranchId is Guid branch)
-            {
-                restrictToBranchId = branch;
-            }
-            else
-            {
-                return new PagedResult<TransferDto> { Items = [], Page = page, PageSize = size, TotalItems = 0 };
-            }
-        }
+        var (pageSlice, totalItems) = await transferRepository.GetPagedAsync(
+            tenant.CurrentTenantId,
+            restrictBranchId,
+            filter,
+            ct);
 
-        if (transferRepository != null)
+        var mapped = await MapBatchAsync(pageSlice, ct);
+        return new PagedResult<TransferDto>
         {
-            var (pageSlice, totalItems) = await transferRepository.GetPagedAsync(
-                tenant.CurrentTenantId,
-                restrictToBranchId,
-                filter,
-                ct);
-            var mapped = await MapBatchAsync(pageSlice, ct);
-            return new PagedResult<TransferDto>
-            {
-                Items = mapped,
-                Page = page,
-                PageSize = size,
-                TotalItems = totalItems
-            };
-        }
-
-        // Fallback when ITransferRepository is not injected (unit tests with in-memory fakes)
-        var all = (await transfers.GetAllAsync(ct)).AsEnumerable();
-        all = all.Where(x => string.Equals(x.TenantId, tenant.CurrentTenantId, StringComparison.Ordinal));
-        if (restrictToBranchId.HasValue)
-        {
-            var branch = restrictToBranchId.Value;
-            all = all.Where(x => x.FromBranchId == branch || x.ToBranchId == branch);
-        }
-        if (filter.FromBranchId.HasValue) all = all.Where(x => x.FromBranchId == filter.FromBranchId);
-        if (filter.ToBranchId.HasValue) all = all.Where(x => x.ToBranchId == filter.ToBranchId);
-        var statuses = filter.Statuses is { Count: > 0 } ? filter.Statuses : filter.Status.HasValue ? [filter.Status.Value] : null;
-        if (statuses is not null) all = all.Where(x => statuses.Contains(x.Status));
-        if (filter.CompletionResult.HasValue) all = all.Where(x => x.CompletionResult == filter.CompletionResult.Value);
-        var receiveDate = string.Equals(filter.DateField, "receive", StringComparison.OrdinalIgnoreCase);
-        if (filter.FromDate.HasValue) all = all.Where(x => (receiveDate ? x.ReceivedAt : x.DispatchedAt ?? x.CreatedAt) >= filter.FromDate);
-        if (filter.ToDate.HasValue) all = all.Where(x => (receiveDate ? x.ReceivedAt : x.DispatchedAt ?? x.CreatedAt) < filter.ToDate.Value.Date.AddDays(1));
-        if (!string.IsNullOrWhiteSpace(filter.Search))
-        {
-            var q = filter.Search.Trim();
-            all = all.Where(x =>
-                x.TransferCode.Contains(q, StringComparison.OrdinalIgnoreCase) ||
-                (!string.IsNullOrWhiteSpace(x.Note) && x.Note.Contains(q, StringComparison.OrdinalIgnoreCase)));
-        }
-        if (string.Equals(filter.ReceiveStatus, "match", StringComparison.OrdinalIgnoreCase)
-            || string.Equals(filter.ReceiveStatus, "mismatch", StringComparison.OrdinalIgnoreCase))
-        {
-            var matchRequested = string.Equals(filter.ReceiveStatus, "match", StringComparison.OrdinalIgnoreCase);
-            var receiptFiltered = new List<Transfer>();
-            foreach (var transfer in all)
-            {
-                if (transfer.Status != TransferStatus.Completed || transfer.CompletionResult == TransferCompletionResult.Returned) continue;
-                var lines = transfer.Details.Count > 0 ? transfer.Details.ToList() : (await details.FindAsync(x => x.TransferId == transfer.Id, ct)).ToList();
-                var isMatch = lines.All(line => line.ReceivedQuantity == line.SentQuantity && line.DamagedQuantity == 0);
-                if (isMatch == matchRequested) receiptFiltered.Add(transfer);
-            }
-            all = receiptFiltered;
-        }
-        var matching = all.OrderByDescending(x => x.CreatedAt).ToList();
-        var fallbackSlice = matching.Skip((page - 1) * size).Take(size).ToList();
-        var result = await MapBatchAsync(fallbackSlice, ct);
-        return new PagedResult<TransferDto> { Items = result, Page = page, PageSize = size, TotalItems = matching.Count };
+            Items = mapped,
+            Page = page,
+            PageSize = size,
+            TotalItems = totalItems
+        };
     }
 
-    public async Task<TransferDto> GetTransferAsync(Guid id, CancellationToken ct) => await MapAsync(await RequireAsync(id, ct), ct);
+    /// <inheritdoc />
+    public async Task<TransferDto> GetTransferAsync(Guid id, CancellationToken ct)
+    {
+        EnsureAuthorizedTenantCaller();
+        var transfer = await transferRepository.GetByIdWithDetailsNoTrackingAsync(tenant.CurrentTenantId, id, ct)
+            ?? throw new NotFoundException("Phiếu điều chuyển", id);
 
+        ValidateTransferReadAccess(transfer);
+        return (await MapBatchAsync([transfer], ct))[0];
+    }
+
+    /// <inheritdoc />
     public async Task<IReadOnlyList<TransferStockBatchDto>> GetStockBatchesAsync(Guid branchId, CancellationToken ct)
     {
-        await EnsureCanViewBranchStockAsync(branchId, ct);
-        var stock = await stocks.FindAsync(x => x.TenantId == tenant.CurrentTenantId && x.BranchId == branchId && x.QuantityOnHand > 0, ct);
-        if (stock.Count == 0) return [];
+        EnsureAuthorizedTenantCaller();
+        BranchScopeGuard.EnsureCanAccessBranch(tenant, branchId);
+        await RequireActiveBranchAsync(branchId, "Chi nhánh nguồn", ct);
 
-        return stock
+        var sellable = await transferRepository.GetSellableStocksWithProductAsync(tenant.CurrentTenantId, branchId, ct);
+        var todayVn = BranchStockAvailability.StoreToday;
+
+        return sellable
             .Select(item => new TransferStockBatchDto(
+                item.Id,
                 item.ProductId,
                 item.BatchCode,
                 item.ExpiryDate,
-                BranchStockAvailability.GetRawSellableKg(item, 0m, TodayVnDate)))
-            .Where(dto => dto.AvailableQuantity > 0)
+                BranchStockAvailability.GetSellableAvailable(item, todayVn),
+                item.Product?.SellRawByWeight ?? true))
+            .Where(dto => dto.AvailableQuantity > 0m)
             .ToList();
     }
 
-    private async Task<BranchStock> ResolveStockSourceAsync(
-        Guid branchId,
-        Guid productId,
-        string? batchCode,
-        DateTime? expiryDate,
-        CancellationToken ct,
-        Guid? branchStockId = null,
-        bool forUpdate = false)
-    {
-        if (branchStockId.HasValue)
-        {
-            var exact = forUpdate && transferRepository != null
-                ? await transferRepository.GetBranchStockByIdForUpdateAsync(branchStockId.Value, ct)
-                : await stocks.GetByIdAsync(branchStockId.Value, ct);
-            if (exact == null || exact.IsDeleted || exact.TenantId != tenant.CurrentTenantId || exact.BranchId != branchId || exact.ProductId != productId)
-                throw new InvalidOperationException("Dòng tồn đã chọn cho phiếu chuyển không còn hợp lệ.");
-            return exact;
-        }
-
-        var branchStocks = forUpdate && transferRepository != null
-            ? await transferRepository.GetBranchStocksForUpdateAsync(tenant.CurrentTenantId, branchId, productId, ct)
-            : await stocks.FindAsync(s => s.TenantId == tenant.CurrentTenantId && s.BranchId == branchId && s.ProductId == productId, ct);
-        if (branchStocks.Count == 0)
-            throw new InvalidOperationException("Không tìm thấy tồn kho cho sản phẩm này tại chi nhánh gửi.");
-
-        var normalizedBatch = batchCode?.Trim();
-        if (!string.IsNullOrWhiteSpace(normalizedBatch))
-        {
-            var batchMatches = branchStocks.Where(s => string.Equals(s.BatchCode?.Trim(), normalizedBatch, StringComparison.OrdinalIgnoreCase)).ToList();
-            if (batchMatches.Count == 1) return batchMatches[0];
-            if (batchMatches.Count > 1)
-            {
-                if (expiryDate.HasValue)
-                {
-                    var dateMatches = batchMatches.Where(s => s.ExpiryDate.HasValue && s.ExpiryDate.Value.Date == expiryDate.Value.Date).ToList();
-                    if (dateMatches.Count == 1) return dateMatches[0];
-                }
-                throw new InvalidOperationException("Mã lô khớp nhiều dòng tồn; cần chọn đúng dòng tồn trước khi chuyển kho.");
-            }
-            throw new InvalidOperationException("Lô yêu cầu chuyển không còn tồn tại tại chi nhánh nguồn.");
-        }
-
-        if (branchStocks.Count == 1)
-            return branchStocks[0];
-
-        if (expiryDate.HasValue)
-        {
-            var dateMatches = branchStocks.Where(s => s.ExpiryDate.HasValue && s.ExpiryDate.Value.Date == expiryDate.Value.Date).ToList();
-            if (dateMatches.Count > 0) return dateMatches.OrderByDescending(s => s.QuantityOnHand).First();
-        }
-
-        return branchStocks.OrderByDescending(s => s.QuantityOnHand).First();
-    }
-
+    /// <inheritdoc />
     public async Task<TransferDto> CreateTransferAsync(CreateTransferRequest request, CancellationToken ct)
     {
-        EnsureOwner();
-        if (request.FromBranchId == request.ToBranchId) throw new InvalidOperationException("Chi nhánh gửi và nhận phải khác nhau.");
-        if (request.Items is null || request.Items.Count == 0 || request.Items.Any(x => x.Quantity <= 0 || x.UnitPrice < 0 || string.IsNullOrWhiteSpace(x.Unit) || x.Unit.Length > 30 || x.BatchCode?.Length > 50))
-            throw new InvalidOperationException("Phiếu cần mặt hàng hợp lệ, số lượng dương, giá không âm và đơn vị đúng định dạng.");
-        var from = await branches.GetByIdAsync(request.FromBranchId, ct) ?? throw new KeyNotFoundException("Không tìm thấy chi nhánh gửi.");
-        var to = await branches.GetByIdAsync(request.ToBranchId, ct) ?? throw new KeyNotFoundException("Không tìm thấy chi nhánh nhận.");
-        if (!string.Equals(from.TenantId, tenant.CurrentTenantId, StringComparison.Ordinal) || !string.Equals(to.TenantId, tenant.CurrentTenantId, StringComparison.Ordinal)) throw new InvalidOperationException("Hai chi nhánh phải thuộc cùng tenant hiện tại.");
-        foreach (var item in request.Items)
-        {
-            var product = await products.GetByIdAsync(item.ProductId, ct) ?? throw new KeyNotFoundException("Không tìm thấy sản phẩm.");
-            if (!string.Equals(product.TenantId, tenant.CurrentTenantId, StringComparison.Ordinal)) throw new InvalidOperationException("Sản phẩm không thuộc tenant hiện tại.");
-        }
-        if (!from.IsActive || !to.IsActive) throw new InvalidOperationException("Chi nhánh không hoạt động.");
+        EnsureOwnerOnly();
+        ValidateCreatePayload(request);
 
-        await unitOfWork.BeginTransactionAsync(ct);
-        try
+        var createdId = await ExecuteWithTransientRetryAsync(
+            attempt => ExecuteCreateCoreAsync(request, attempt, ct),
+            ct);
+
+        return await GetTransferAsync(createdId, ct);
+    }
+
+    /// <inheritdoc />
+    public async Task<TransferDto> DispatchTransferAsync(Guid id, DispatchTransferRequest? request, CancellationToken ct)
+    {
+        EnsureAuthorizedTenantCaller();
+
+        await ExecuteWithTransientRetryAsync(
+            _ => ExecuteDispatchCoreAsync(id, request?.ExpectedRowVersion, ct),
+            ct);
+
+        return await GetTransferAsync(id, ct);
+    }
+
+    /// <inheritdoc />
+    public async Task<TransferDto> ReceiveTransferAsync(Guid id, ReceiveTransferRequest request, CancellationToken ct)
+    {
+        EnsureAuthorizedTenantCaller();
+        if (request.Items is null || request.Items.Count == 0)
         {
-            var now = DateTime.UtcNow;
-            var todayVn = TodayVnDate;
-            var submitImmediately = request.SubmitImmediately;
+            throw new BusinessException("VALIDATION_ERROR", "Thiếu thông tin kiểm đếm mặt hàng nhận.");
+        }
+
+        await ExecuteWithTransientRetryAsync(
+            _ => ExecuteReceiveCoreAsync(id, request, ct),
+            ct);
+
+        return await GetTransferAsync(id, ct);
+    }
+
+    /// <inheritdoc />
+    public async Task<TransferDto> CancelTransferAsync(Guid id, CancelTransferRequest request, CancellationToken ct)
+    {
+        EnsureAuthorizedTenantCaller();
+        if (string.IsNullOrWhiteSpace(request.Reason))
+        {
+            throw new BusinessException("VALIDATION_ERROR", "Vui lòng nhập lý do hủy phiếu điều chuyển.");
+        }
+
+        await ExecuteWithTransientRetryAsync(
+            _ => ExecuteCancelCoreAsync(id, request, ct),
+            ct);
+
+        return await GetTransferAsync(id, ct);
+    }
+
+    /// <inheritdoc />
+    public async Task<TransferDto> ReturnTransferAsync(Guid id, ReturnTransferRequest request, CancellationToken ct)
+    {
+        EnsureAuthorizedTenantCaller();
+        if (string.IsNullOrWhiteSpace(request.Reason))
+        {
+            throw new BusinessException("VALIDATION_ERROR", "Vui lòng nhập lý do hoàn trả hàng về chi nhánh nguồn.");
+        }
+
+        await ExecuteWithTransientRetryAsync(
+            _ => ExecuteReturnCoreAsync(id, request, ct),
+            ct);
+
+        return await GetTransferAsync(id, ct);
+    }
+
+    // ==================== CORE TRANSACTIONAL OPERATIONS ====================
+
+    private Task<Guid> ExecuteCreateCoreAsync(CreateTransferRequest request, int codeAttemptOffset, CancellationToken ct)
+        => unitOfWork.ExecuteInTransactionAsync(async token =>
+        {
+            await RequireActiveBranchAsync(request.FromBranchId, "Chi nhánh gửi", token);
+            await RequireActiveBranchAsync(request.ToBranchId, "Chi nhánh nhận", token);
+
+            var stockIds = request.Items.Select(i => i.SourceBranchStockId).Distinct().ToList();
+            var lockedStocks = await transferRepository.GetBranchStocksByIdsForUpdateOrderedAsync(
+                tenant.CurrentTenantId,
+                stockIds,
+                token);
+            var stockMap = lockedStocks.ToDictionary(s => s.Id);
+            var productMap = await transferRepository.GetProductsWithUnitsNoTrackingAsync(
+                tenant.CurrentTenantId,
+                lockedStocks.Select(s => s.ProductId).Distinct().ToList(),
+                token);
+
+            var nowUtc = DateTime.UtcNow;
+            var actorId = ResolveCurrentUserId();
+            var code = await GenerateTransferCodeAsync(nowUtc, codeAttemptOffset, token);
 
             var transfer = new Transfer
             {
                 TenantId = tenant.CurrentTenantId,
-                TransferCode = $"TRF-{now:yyyyMMdd}-{Guid.NewGuid():N}"[..21].ToUpperInvariant(),
+                TransferCode = code,
                 FromBranchId = request.FromBranchId,
                 ToBranchId = request.ToBranchId,
-                Status = submitImmediately ? TransferStatus.Pending : TransferStatus.Draft,
-                SubmittedAt = submitImmediately ? now : null,
-                SubmittedByUserId = submitImmediately ? tenant.CurrentUserId : null,
-                Origin = request.Origin,
-                Priority = request.Priority,
-                RelatedOrderId = request.RelatedOrderId,
-                ExpectedDeliveryDate = request.ExpectedDeliveryDate,
-                Note = request.Note?.Trim(),
-                CreatedBy = tenant.CurrentUserId,
-                CreatedByStaff = tenant.CurrentRawUserId
+                Status = TransferStatus.Pending,
+                Note = TrimOrNull(request.Note),
+                CreatedBy = actorId,
+                CreatedAt = nowUtc
             };
-            var cumulativeRequestedByStock = new Dictionary<Guid, decimal>();
-            foreach (var input in request.Items)
-            {
-                var product = await products.GetByIdAsync(input.ProductId, ct) ?? throw new KeyNotFoundException("Không tìm thấy sản phẩm.");
-                var (baseQuantity, normalizedUnit) = await NormalizeToBaseUnitAsync(product, input.Quantity, input.Unit, ct);
-                var stock = await ResolveStockSourceAsync(request.FromBranchId, input.ProductId, input.BatchCode, input.ExpiryDate, ct, forUpdate: true);
-                if ((stock.ExpiryDate.HasValue && stock.ExpiryDate.Value.Date < todayVn)
-                    || (input.ExpiryDate.HasValue && input.ExpiryDate.Value.Date < todayVn))
-                    throw new InvalidOperationException("Không thể điều chuyển lô hàng đã hết hạn sử dụng.");
-                var effectiveExpiry = input.ExpiryDate ?? stock.ExpiryDate;
-                var available = await RawAvailableAsync(stock, ct);
-                var nextCumulative = cumulativeRequestedByStock.GetValueOrDefault(stock.Id) + baseQuantity;
-                if (available < nextCumulative)
-                    throw new InvalidOperationException($"Không đủ tồn khả dụng cho {product.Name}; hiện có {available} {normalizedUnit}, tổng yêu cầu chuyển {nextCumulative} {normalizedUnit}.");
-                cumulativeRequestedByStock[stock.Id] = nextCumulative;
-                var unitCost = product.CostPrice ?? 0m;
-                transfer.Details.Add(new TransferDetail
-                {
-                    ProductId = input.ProductId,
-                    SentQuantity = baseQuantity,
-                    PackagingUnit = normalizedUnit,
-                    BatchNumber = string.IsNullOrWhiteSpace(input.BatchCode) ? stock.BatchCode : input.BatchCode.Trim(),
-                    BranchStockId = stock.Id,
-                    ExpiryDate = effectiveExpiry,
-                    UnitPrice = unitCost,
-                    Amount = baseQuantity * unitCost
-                });
-            }
-            transfer.TotalAmount = transfer.Details.Sum(x => x.Amount);
-            await transfers.AddAsync(transfer, ct);
-            foreach (var detail in transfer.Details) await details.AddAsync(detail, ct);
-            await AddHistoryAsync(transfer, null, TransferStatus.Draft, "Created", request.Note, ct);
-            if (submitImmediately)
-            {
-                await AddHistoryAsync(transfer, TransferStatus.Draft, TransferStatus.Pending, "Submitted", null, ct);
-                if (notificationOutbox != null)
-                    await notificationOutbox.EnqueueTransferAsync(transfer, BusinessNotificationTypes.TransferDispatchRequired,
-                        "Phiếu điều chuyển chờ xuất kho", transfer.FromBranchId, false, ct);
-            }
-            await unitOfWork.SaveChangesAsync(ct);
-            await unitOfWork.CommitTransactionAsync(ct);
-            return await MapAsync(transfer, ct);
-        }
-        catch { await unitOfWork.RollbackTransactionAsync(ct); throw; }
-    }
 
-    public async Task<TransferDto> SubmitTransferAsync(Guid id, CancellationToken ct)
-    {
-        EnsureOwner();
-        await unitOfWork.BeginTransactionAsync(ct);
-        try
-        {
-            var transfer = await RequireForUpdateAsync(id, ct);
-            if (transfer.Status != TransferStatus.Draft)
-                throw new InvalidOperationException("Chỉ có thể gửi phiếu đang ở trạng thái nháp.");
-            var previous = transfer.Status;
-            transfer.Status = TransferStatus.Pending;
-            transfer.SubmittedAt = DateTime.UtcNow;
-            transfer.SubmittedByUserId = tenant.CurrentUserId;
-            transfers.Update(transfer);
-            await AddHistoryAsync(transfer, previous, transfer.Status, "Submitted", null, ct);
+            var builtDetails = await ValidateAndBuildCreateLinesAsync(request, transfer.Id, stockMap, productMap, actorId, nowUtc, token);
+            foreach (var line in builtDetails)
+            {
+                transfer.Details.Add(line);
+            }
+
+            await transfers.AddAsync(transfer, token);
+            foreach (var line in builtDetails)
+            {
+                await details.AddAsync(line, token);
+            }
+
             if (notificationOutbox != null)
-                await notificationOutbox.EnqueueTransferAsync(transfer, BusinessNotificationTypes.TransferDispatchRequired,
-                    "Phiếu điều chuyển chờ xuất kho", transfer.FromBranchId, false, ct);
-            await unitOfWork.SaveChangesAsync(ct);
-            await unitOfWork.CommitTransactionAsync(ct);
-            return await MapAsync(transfer, ct);
-        }
-        catch { await unitOfWork.RollbackTransactionAsync(ct); throw; }
-    }
-
-    public async Task<TransferDto> ReceiveTransferAsync(Guid id, ReceiveTransferRequest request, CancellationToken ct)
-    {
-        EnsureTenantRole();
-        if (request.Items is null) throw new InvalidOperationException("Thiếu thông tin kiểm đếm mặt hàng.");
-
-        await unitOfWork.BeginTransactionAsync(ct);
-        try
-        {
-            var transfer = await RequireForUpdateAsync(id, ct);
-            EnsureBranch(transfer.ToBranchId);
-            if (transfer.Status != TransferStatus.InTransit) throw new InvalidOperationException("Chỉ nhận được phiếu đang vận chuyển.");
-            var lines = (transfer.Details.Count > 0 ? transfer.Details : (await details.FindAsync(x => x.TransferId == id, ct)).ToList()).ToDictionary(x => x.Id);
-            if (request.Items.Count != lines.Count || request.Items.Select(x => x.DetailId).Distinct().Count() != lines.Count || request.Items.Any(x => !lines.ContainsKey(x.DetailId)))
-                throw new InvalidOperationException("Cần đúng một kết quả nhận cho từng mặt hàng.");
-            if (request.Items.Any(x => x.ReceivedQuantity < 0 || x.DamagedQuantity < 0 || x.ReceivedQuantity + x.DamagedQuantity > lines[x.DetailId].SentQuantity))
-                throw new InvalidOperationException("Số nhận/hỏng không hợp lệ hoặc vượt số xuất.");
-            if (request.Items.Any(x => x.DamagedQuantity > 0 && string.IsNullOrWhiteSpace(x.DiscrepancyReason)))
-                throw new InvalidOperationException("Cần nêu lý do hàng hỏng.");
-            if (request.Items.Any(x =>
-                x.ReceivedQuantity + x.DamagedQuantity < lines[x.DetailId].SentQuantity
-                && string.IsNullOrWhiteSpace(x.DiscrepancyReason)
-                && string.IsNullOrWhiteSpace(request.Note)))
-                throw new InvalidOperationException("Cần nêu lý do chênh lệch khi số lượng nhận thiếu so với số lượng xuất.");
-
-            var createdDestStocks = new Dictionary<(Guid ProductId, DateTime? ExpDate), BranchStock>();
-            var receivedProductIds = new HashSet<Guid>();
-
-            foreach (var input in request.Items)
             {
-                var line = lines[input.DetailId];
-                line.ReceivedQuantity = input.ReceivedQuantity;
-                line.DamagedQuantity = input.DamagedQuantity;
-                line.DiscrepancyReason = !string.IsNullOrWhiteSpace(input.DiscrepancyReason)
-                    ? input.DiscrepancyReason.Trim()
-                    : (input.ReceivedQuantity + input.DamagedQuantity < line.SentQuantity ? request.Note?.Trim() : null);
-                line.LineStatus = input.DamagedQuantity > 0
-                    ? TransferDetailStatus.Damaged
-                    : input.ReceivedQuantity == line.SentQuantity
-                        ? TransferDetailStatus.Matched
-                        : TransferDetailStatus.Deficit;
-                details.Update(line);
-
-                // Chỉ cộng hàng đạt (ReceivedQuantity) vào tồn kho bán BranchStocks; hàng hỏng ghi nhận trên TransferDetail.
-                if (input.ReceivedQuantity <= 0) continue;
-
-                receivedProductIds.Add(line.ProductId);
-
-                var product = await products.GetByIdAsync(line.ProductId, ct);
-                BranchStock? sourceStock = line.BranchStockId.HasValue
-                    ? await stocks.GetByIdAsync(line.BranchStockId.Value, ct)
-                    : null;
-                var rawExpiry = line.ExpiryDate ?? sourceStock?.ExpiryDate;
-                var hasBatches = (product?.HasBatches ?? rawExpiry.HasValue) && rawExpiry.HasValue;
-                DateTime? normalizedExpiry = hasBatches
-                    ? DateTime.SpecifyKind(rawExpiry!.Value.Date, DateTimeKind.Unspecified)
-                    : null;
-                var cacheKey = (line.ProductId, normalizedExpiry);
-
-                var isNewlyCreatedStock = createdDestStocks.TryGetValue(cacheKey, out var destStock);
-                if (!isNewlyCreatedStock)
-                {
-                    var destStocks = transferRepository != null
-                        ? await transferRepository.GetBranchStocksForUpdateAsync(tenant.CurrentTenantId, transfer.ToBranchId, line.ProductId, ct)
-                        : await stocks.FindAsync(s => s.BranchId == transfer.ToBranchId && s.ProductId == line.ProductId && !s.IsDeleted, ct);
-
-                    destStock = normalizedExpiry.HasValue
-                        ? destStocks.FirstOrDefault(s => s.ExpiryDate.HasValue && s.ExpiryDate.Value.Date == normalizedExpiry.Value.Date)
-                        : destStocks.FirstOrDefault(s => !s.ExpiryDate.HasValue);
-                }
-
-                if (destStock == null)
-                {
-                    var newStockId = Domain.Common.Uuid7.NewGuid();
-                    var (normExp, normBatchCode) = BranchStockAvailability.ResolveLotIdentity(hasBatches, normalizedExpiry, newStockId);
-                    destStock = new BranchStock
-                    {
-                        Id = newStockId,
-                        TenantId = tenant.CurrentTenantId,
-                        BranchId = transfer.ToBranchId,
-                        ProductId = line.ProductId,
-                        BatchCode = normBatchCode,
-                        ExpiryDate = normExp,
-                        QuantityOnHand = input.ReceivedQuantity
-                    };
-                    await stocks.AddAsync(destStock, ct);
-                    createdDestStocks[cacheKey] = destStock;
-                }
-                else
-                {
-                    var (normExp, normBatchCode) = BranchStockAvailability.ResolveLotIdentity(hasBatches, normalizedExpiry, destStock.Id);
-                    destStock.ExpiryDate = normExp;
-                    destStock.BatchCode = normBatchCode;
-                    destStock.QuantityOnHand += input.ReceivedQuantity;
-                    if (!isNewlyCreatedStock)
-                    {
-                        stocks.Update(destStock);
-                    }
-                }
+                await notificationOutbox.EnqueueTransferAsync(
+                    transfer,
+                    BusinessNotificationTypes.TransferDispatchRequired,
+                    "Phiếu điều chuyển chờ xuất kho",
+                    transfer.FromBranchId,
+                    false,
+                    token);
             }
 
-            var hasDiscrepancy = request.Items.Any(input =>
-                input.ReceivedQuantity != lines[input.DetailId].SentQuantity || input.DamagedQuantity > 0);
-            var previous = transfer.Status;
-            transfer.Status = TransferStatus.Completed;
-            transfer.CompletionResult = hasDiscrepancy
-                ? TransferCompletionResult.ReceivedWithDiscrepancy
-                : TransferCompletionResult.Received;
-            transfer.HasDiscrepancy = hasDiscrepancy;
-            transfer.ReceivedAt = DateTime.UtcNow;
-            transfer.ReceivedByUserId = tenant.CurrentUserId;
-            transfer.DiscrepancyNote = request.Note?.Trim();
-            transfers.Update(transfer);
-            await AddHistoryAsync(transfer, previous, transfer.Status, "Received", request.Note, ct);
-            if (transfer.TransferRequestId.HasValue && transferRequests != null && transferRequestDetails != null)
-            {
-                await SyncTransferRequestStatusAsync(transfer.TransferRequestId.Value, transfer, lines.Values.ToList(), ct);
-            }
-            if (hasDiscrepancy && notificationOutbox != null)
-                await notificationOutbox.EnqueueTransferAsync(transfer, BusinessNotificationTypes.TransferReceiptDiscrepancy,
-                    "Phiếu điều chuyển nhận có chênh lệch", transfer.FromBranchId, true, ct);
-            await unitOfWork.SaveChangesAsync(ct);
-            await unitOfWork.CommitTransactionAsync(ct);
-            return await MapAsync(transfer, ct);
-        }
-        catch { await unitOfWork.RollbackTransactionAsync(ct); throw; }
-    }
+            await unitOfWork.SaveChangesAsync(token);
+            return transfer.Id;
+        }, ct, IsolationLevel.Serializable);
 
-    public async Task<TransferDto> DispatchTransferAsync(Guid id, CancellationToken ct)
-    {
-        EnsureTenantRole();
-        await unitOfWork.BeginTransactionAsync(ct);
-        try
-        {
-            var transfer = await RequireForUpdateAsync(id, ct);
-            EnsureBranch(transfer.FromBranchId);
-            if (transfer.Status != TransferStatus.Pending) throw new InvalidOperationException("Chỉ có thể xuất phiếu đang chờ chi nhánh nguồn xử lý.");
-            var lines = transfer.Details.Count > 0 ? transfer.Details.ToList() : (await details.FindAsync(x => x.TransferId == id, ct)).ToList();
-            var todayVn = TodayVnDate;
-
-            foreach (var line in lines)
-            {
-                var stock = await ResolveStockSourceAsync(transfer.FromBranchId, line.ProductId, line.BatchNumber, line.ExpiryDate, ct, line.BranchStockId, forUpdate: true);
-                if ((stock.ExpiryDate.HasValue && stock.ExpiryDate.Value.Date < todayVn)
-                    || (line.ExpiryDate.HasValue && line.ExpiryDate.Value.Date < todayVn))
-                    throw new InvalidOperationException("Không thể điều chuyển lô hàng đã hết hạn sử dụng.");
-                var available = await RawAvailableAsync(stock, ct);
-                if (available < line.SentQuantity) throw new InvalidOperationException($"Không đủ tồn khả dụng; còn {available}, yêu cầu chuyển {line.SentQuantity}.");
-                stock.QuantityOnHand -= line.SentQuantity;
-                stocks.Update(stock);
-
-                if (string.IsNullOrWhiteSpace(line.BatchNumber) && !string.IsNullOrWhiteSpace(stock.BatchCode))
-                {
-                    line.BatchNumber = stock.BatchCode;
-                    line.ExpiryDate ??= stock.ExpiryDate;
-                    details.Update(line);
-                }
-            }
-            var previous = transfer.Status;
-            transfer.Status = TransferStatus.InTransit;
-            transfer.SourceConfirmedAt = DateTime.UtcNow;
-            transfer.SourceConfirmedByUserId = tenant.CurrentUserId;
-            transfer.DispatchedAt = DateTime.UtcNow;
-            transfer.DispatchedByUserId = tenant.CurrentUserId;
-            transfer.IsStockReserved = false;
-            transfers.Update(transfer);
-            await AddHistoryAsync(transfer, previous, transfer.Status, "Dispatched", null, ct);
-            if (notificationOutbox != null)
-                await notificationOutbox.EnqueueTransferAsync(transfer, BusinessNotificationTypes.TransferReceiveRequired,
-                    "Phiếu điều chuyển chờ nhận hàng", transfer.ToBranchId, false, ct);
-            await unitOfWork.SaveChangesAsync(ct);
-            await unitOfWork.CommitTransactionAsync(ct);
-            return await MapAsync(transfer, ct);
-        }
-        catch { await unitOfWork.RollbackTransactionAsync(ct); throw; }
-    }
-
-    public async Task<TransferDto> CancelTransferAsync(Guid id, CancelTransferRequest request, CancellationToken ct)
-    {
-        EnsureTenantRole();
-        if (string.IsNullOrWhiteSpace(request.Reason)) throw new InvalidOperationException("Cần nhập lý do hủy.");
-
-        await unitOfWork.BeginTransactionAsync(ct);
-        try
-        {
-            var transfer = await RequireForUpdateAsync(id, ct);
-            if (transfer.Status is not (TransferStatus.Draft or TransferStatus.Pending))
-                throw new InvalidOperationException("Chỉ có thể hủy phiếu trước khi xuất hàng.");
-            var isCreator = transfer.CreatedBy == tenant.CurrentUserId;
-            var isSourceEmployee = IsStaff && tenant.CurrentBranchId == transfer.FromBranchId;
-            if (!IsOwner && !isCreator && !isSourceEmployee)
-                throw new UnauthorizedAccessException("Không có quyền hủy hoặc từ chối phiếu này.");
-
-            transfer.IsStockReserved = false;
-            var previous = transfer.Status;
-            transfer.Status = TransferStatus.Cancelled;
-            transfer.CancelReason = request.Reason.Trim();
-            transfer.CancelledAt = DateTime.UtcNow;
-            transfer.CancelledByUserId = tenant.CurrentUserId;
-            transfers.Update(transfer);
-            await AddHistoryAsync(transfer, previous, transfer.Status, "Cancelled", request.Reason, ct);
-            if (transfer.TransferRequestId.HasValue && transferRequests != null && transferRequestDetails != null)
-            {
-                await SyncTransferRequestStatusAsync(transfer.TransferRequestId.Value, transfer, null, ct);
-            }
-            await unitOfWork.SaveChangesAsync(ct);
-            await unitOfWork.CommitTransactionAsync(ct);
-            return await MapAsync(transfer, ct);
-        }
-        catch { await unitOfWork.RollbackTransactionAsync(ct); throw; }
-    }
-
-    public async Task<TransferDto> ReturnTransferAsync(Guid id, ReturnTransferRequest request, CancellationToken ct)
-    {
-        EnsureTenantRole();
-        if (string.IsNullOrWhiteSpace(request.Reason)) throw new InvalidOperationException("Cần nhập lý do hoàn trả.");
-
-        await unitOfWork.BeginTransactionAsync(ct);
-        try
-        {
-            var transfer = await RequireForUpdateAsync(id, ct);
-            EnsureBranch(transfer.FromBranchId);
-            if (transfer.Status != TransferStatus.InTransit)
-                throw new InvalidOperationException("Chỉ có thể xác nhận hoàn trả phiếu đang vận chuyển.");
-            var lines = transfer.Details.Count > 0 ? transfer.Details : (await details.FindAsync(x => x.TransferId == id, ct)).ToList();
-
-            foreach (var line in lines)
-            {
-                var stock = await ResolveStockSourceAsync(transfer.FromBranchId, line.ProductId, line.BatchNumber, line.ExpiryDate, ct, line.BranchStockId, forUpdate: true);
-                stock.QuantityOnHand += line.SentQuantity;
-                stocks.Update(stock);
-            }
-            var previous = transfer.Status;
-            transfer.Status = TransferStatus.Completed;
-            transfer.CompletionResult = TransferCompletionResult.Returned;
-            transfer.DiscrepancyNote = request.Reason.Trim();
-            transfers.Update(transfer);
-            await AddHistoryAsync(transfer, previous, transfer.Status, "ReturnedToSource", request.Reason, ct);
-            if (transfer.TransferRequestId.HasValue && transferRequests != null && transferRequestDetails != null)
-            {
-                await SyncTransferRequestStatusAsync(transfer.TransferRequestId.Value, transfer, null, ct);
-            }
-            await unitOfWork.SaveChangesAsync(ct);
-            await unitOfWork.CommitTransactionAsync(ct);
-            return await MapAsync(transfer, ct);
-        }
-        catch { await unitOfWork.RollbackTransactionAsync(ct); throw; }
-    }
-
-    private async Task<Transfer> RequireAsync(Guid id, CancellationToken ct)
-    {
-        var transfer = await transfers.GetByIdAsync(id, ct) ?? throw new KeyNotFoundException("Không tìm thấy phiếu điều chuyển.");
-        ValidateTransferAccess(transfer);
-        return transfer;
-    }
-
-    private async Task<Transfer> RequireForUpdateAsync(Guid id, CancellationToken ct)
-    {
-        var transfer = transferRepository != null
-            ? await transferRepository.GetTransferForUpdateAsync(id, ct)
-            : await transfers.GetByIdAsync(id, ct);
-        if (transfer == null) throw new KeyNotFoundException("Không tìm thấy phiếu điều chuyển.");
-        ValidateTransferAccess(transfer);
-        return transfer;
-    }
-
-    private void ValidateTransferAccess(Transfer transfer)
-    {
-        if (string.IsNullOrWhiteSpace(tenant.CurrentTenantId) || !string.Equals(transfer.TenantId, tenant.CurrentTenantId, StringComparison.Ordinal))
-            throw new KeyNotFoundException("Không tìm thấy phiếu điều chuyển.");
-        if (!IsOwner && (!IsStaff || transfer.FromBranchId != tenant.CurrentBranchId && transfer.ToBranchId != tenant.CurrentBranchId))
-            throw new UnauthorizedAccessException("Không có quyền truy cập phiếu.");
-    }
-
-    private void EnsureBranch(Guid branchId)
-    {
-        if (!IsOwner && (!IsStaff || tenant.CurrentBranchId is not Guid currentBranch || currentBranch != branchId))
-            throw new UnauthorizedAccessException("Không có quyền thao tác tại chi nhánh này.");
-    }
-
-    private void EnsureTenantRole()
-    {
-        if (string.IsNullOrWhiteSpace(tenant.CurrentTenantId) || !IsOwner && !IsStaff)
-            throw new UnauthorizedAccessException("Role không có quyền truy cập phân hệ điều chuyển.");
-        if (IsStaff && tenant.CurrentBranchId is not Guid)
-            throw new UnauthorizedAccessException("Staff chưa có chi nhánh được phân công.");
-    }
-
-    private void EnsureOwner()
-    {
-        EnsureTenantRole();
-        if (!IsOwner)
-            throw new UnauthorizedAccessException("Chỉ chủ cửa hàng được tạo và gửi phiếu điều chuyển trực tiếp.");
-    }
-
-    private async Task EnsureCanViewBranchStockAsync(Guid branchId, CancellationToken ct)
-    {
-        EnsureTenantRole();
-        BranchScopeGuard.EnsureCanAccessBranch(tenant, branchId);
-        var branch = await branches.GetByIdAsync(branchId, ct);
-        if (branch is null || branch.TenantId != tenant.CurrentTenantId || !branch.IsActive)
-            throw new KeyNotFoundException("Không tìm thấy chi nhánh nguồn hợp lệ.");
-    }
-
-    private async Task SyncTransferRequestStatusAsync(
-        Guid requestId,
-        Transfer currentTransfer,
-        IReadOnlyList<TransferDetail>? currentLines,
+    private async Task<List<TransferDetail>> ValidateAndBuildCreateLinesAsync(
+        CreateTransferRequest request,
+        Guid transferId,
+        Dictionary<Guid, BranchStock> stockMap,
+        Dictionary<Guid, Product> productMap,
+        Guid? actorId,
+        DateTime nowUtc,
         CancellationToken ct)
     {
-        var group = await transferRequests!.GetByIdAsync(requestId, ct);
-        if (group == null || group.Status != TransferRequestStatus.Open) return;
+        var todayVn = BranchStockAvailability.StoreToday;
+        var checkedDestProducts = new HashSet<Guid>();
+        var result = new List<TransferDetail>(request.Items.Count);
 
-        var reqDetails = await transferRequestDetails!.FindAsync(d => d.TransferRequestId == requestId, ct);
-        var siblingTransfers = (await transfers.FindAsync(t => t.TransferRequestId == requestId && t.Id != currentTransfer.Id, ct)).ToList();
-        var allTransfers = new List<Transfer>(siblingTransfers.Count + 1);
-        allTransfers.AddRange(siblingTransfers);
-        allTransfers.Add(currentTransfer);
-
-        static bool IsReturnedOrCancelled(Transfer t)
-            => t.Status == TransferStatus.Cancelled
-                || (t.Status == TransferStatus.Completed && t.CompletionResult == TransferCompletionResult.Returned);
-
-        static bool IsOpen(Transfer t)
-            => t.Status is TransferStatus.Draft or TransferStatus.Pending or TransferStatus.InTransit;
-
-        static bool IsReceivedCompleted(Transfer t)
-            => t.Status == TransferStatus.Completed && t.CompletionResult != TransferCompletionResult.Returned;
-
-        var receivedSiblingIds = siblingTransfers
-            .Where(IsReceivedCompleted)
-            .Select(t => t.Id)
-            .ToHashSet();
-
-        var receivedLines = new List<TransferDetail>();
-        if (IsReceivedCompleted(currentTransfer) && currentLines != null)
+        foreach (var item in request.Items)
         {
-            receivedLines.AddRange(currentLines);
+            if (!stockMap.TryGetValue(item.SourceBranchStockId, out var stock) || stock.BranchId != request.FromBranchId)
+            {
+                throw new BusinessException("BATCH_NOT_FOUND", "Lô tồn kho đã chọn không tồn tại hoặc không thuộc chi nhánh gửi.");
+            }
+
+            if (!productMap.TryGetValue(stock.ProductId, out var product)
+                || product.BranchId != request.FromBranchId
+                || product.Status != ProductStatus.Active)
+            {
+                throw new BusinessException("PRODUCT_NOT_IN_BRANCH", "Sản phẩm không tồn tại hoặc chưa kích hoạt tại chi nhánh gửi.");
+            }
+
+            if (checkedDestProducts.Add(product.Id))
+            {
+                await CrossBranchProductResolver.ValidateCompatibilityIfExistsAsync(
+                    transferRepository,
+                    tenant.CurrentTenantId,
+                    request.ToBranchId,
+                    product,
+                    ct);
+            }
+
+            var baseQty = ResolveValidatedBaseQuantity(product, item.Quantity, item.Unit);
+            EnsureNotExpired(stock, todayVn);
+
+            var available = BranchStockAvailability.GetSellableAvailable(stock, todayVn);
+            if (available < baseQty)
+            {
+                throw new BusinessException(
+                    "INSUFFICIENT_STOCK",
+                    $"Không đủ tồn khả dụng cho {product.Name} (lô {stock.BatchCode}); còn {available:0.###}, yêu cầu {baseQty:0.###}.");
+            }
+
+            result.Add(new TransferDetail
+            {
+                TenantId = tenant.CurrentTenantId,
+                TransferId = transferId,
+                SourceBranchStockId = stock.Id,
+                SentQuantity = baseQty,
+                ReceivedQuantity = 0.000m,
+                UnitCost = Math.Round(Math.Max(0m, product.CostPrice ?? 0m), 4, MidpointRounding.AwayFromZero),
+                Note = TrimOrNull(item.Note),
+                CreatedBy = actorId,
+                CreatedAt = nowUtc
+            });
         }
-        if (receivedSiblingIds.Count > 0)
+
+        return result;
+    }
+
+    private Task<bool> ExecuteDispatchCoreAsync(Guid id, int? expectedRowVersion, CancellationToken ct)
+        => unitOfWork.ExecuteInTransactionAsync(async token =>
         {
-            receivedLines.AddRange(await details.FindAsync(d => receivedSiblingIds.Contains(d.TransferId), ct));
+            var transfer = await LoadTransferForMutationAsync(id, expectedRowVersion, token);
+            EnsureCanOperateAtBranch(transfer.FromBranchId);
+            EnsureStatus(transfer, TransferStatus.Pending, "Chỉ có thể xuất kho cho phiếu đang ở trạng thái chờ xuất (Pending).");
+
+            await RequireActiveBranchAsync(transfer.FromBranchId, "Chi nhánh gửi", token);
+            await RequireActiveBranchAsync(transfer.ToBranchId, "Chi nhánh nhận", token);
+
+            var activeLines = transfer.Details.Where(d => !d.IsDeleted).ToList();
+            var stockIds = activeLines.Select(l => l.SourceBranchStockId).Distinct().ToList();
+            var lockedStocks = await transferRepository.GetBranchStocksByIdsForUpdateOrderedAsync(
+                tenant.CurrentTenantId,
+                stockIds,
+                token);
+            var stockMap = lockedStocks.ToDictionary(s => s.Id);
+            var productMap = await transferRepository.GetProductsWithUnitsNoTrackingAsync(
+                tenant.CurrentTenantId,
+                lockedStocks.Select(s => s.ProductId).Distinct().ToList(),
+                token);
+
+            var nowUtc = DateTime.UtcNow;
+            var todayVn = BranchStockAvailability.StoreToday;
+
+            foreach (var line in activeLines)
+            {
+                if (!stockMap.TryGetValue(line.SourceBranchStockId, out var stock) || stock.BranchId != transfer.FromBranchId)
+                {
+                    throw new BusinessException("BATCH_NOT_FOUND", "Lô tồn kho nguồn không còn hợp lệ để xuất chuyển.");
+                }
+
+                EnsureNotExpired(stock, todayVn);
+                var available = BranchStockAvailability.GetSellableAvailable(stock, todayVn);
+                if (available < line.SentQuantity)
+                {
+                    throw new BusinessException(
+                        "INSUFFICIENT_STOCK",
+                        $"Không đủ tồn khả dụng tại lô {stock.BatchCode}; còn {available:0.###}, yêu cầu xuất {line.SentQuantity:0.###}.");
+                }
+
+                stock.QuantityOnHand -= line.SentQuantity;
+                stock.UpdatedAt = nowUtc;
+                stocks.Update(stock);
+
+                // BR-TRF-08: Snapshot UnitCost from source product WAC at exact Dispatch moment.
+                if (productMap.TryGetValue(stock.ProductId, out var sourceProduct))
+                {
+                    line.UnitCost = Math.Round(Math.Max(0m, sourceProduct.CostPrice ?? 0m), 4, MidpointRounding.AwayFromZero);
+                }
+
+                line.UpdatedAt = nowUtc;
+                details.Update(line);
+            }
+
+            transfer.Status = TransferStatus.InTransit;
+            transfer.DispatchedBy = ResolveCurrentUserId();
+            transfer.DispatchedAt = nowUtc;
+            transfer.UpdatedAt = nowUtc;
+            transfers.Update(transfer);
+
+            if (notificationOutbox != null)
+            {
+                await notificationOutbox.EnqueueTransferAsync(
+                    transfer,
+                    BusinessNotificationTypes.TransferReceiveRequired,
+                    "Phiếu điều chuyển chờ nhận hàng",
+                    transfer.ToBranchId,
+                    false,
+                    token);
+            }
+
+            await unitOfWork.SaveChangesAsync(token);
+            return true;
+        }, ct, IsolationLevel.Serializable);
+
+    private Task<bool> ExecuteReceiveCoreAsync(Guid id, ReceiveTransferRequest request, CancellationToken ct)
+        => unitOfWork.ExecuteInTransactionAsync(async token =>
+        {
+            var transfer = await LoadTransferForMutationAsync(id, request.ExpectedRowVersion, token);
+            EnsureCanOperateAtBranch(transfer.ToBranchId);
+            EnsureStatus(transfer, TransferStatus.InTransit, "Chỉ có thể nhận hàng cho phiếu đang vận chuyển (InTransit).");
+
+            var linesById = transfer.Details.Where(d => !d.IsDeleted).ToDictionary(d => d.Id);
+            ValidateReceiveLines(request, linesById);
+
+            var sourceStockIds = linesById.Values.Select(l => l.SourceBranchStockId).Distinct().ToList();
+            var sourceStockMap = await transferRepository.GetStocksWithProductsForProjectionAsync(
+                tenant.CurrentTenantId,
+                sourceStockIds,
+                token);
+            var sourceProductMap = await transferRepository.GetProductsWithUnitsNoTrackingAsync(
+                tenant.CurrentTenantId,
+                sourceStockMap.Values.Select(s => s.ProductId).Distinct().ToList(),
+                token);
+
+            var nowUtc = DateTime.UtcNow;
+            var actorId = ResolveCurrentUserId();
+            await ApplyReceiveLinesAndWacAsync(transfer, request, linesById, sourceStockMap, sourceProductMap, actorId, nowUtc, token);
+
+            var hasDiscrepancy = request.Items.Any(i => i.ReceivedQuantity < linesById[i.DetailId].SentQuantity);
+            transfer.Status = TransferStatus.Completed;
+            transfer.ReceivedBy = actorId;
+            transfer.CompletedAt = nowUtc;
+            if (!string.IsNullOrWhiteSpace(request.Note))
+            {
+                transfer.Note = AppendNote(transfer.Note, request.Note);
+            }
+
+            transfer.UpdatedAt = nowUtc;
+            transfers.Update(transfer);
+
+            if (hasDiscrepancy && notificationOutbox != null)
+            {
+                await notificationOutbox.EnqueueTransferAsync(
+                    transfer,
+                    BusinessNotificationTypes.TransferReceiptDiscrepancy,
+                    "Phiếu điều chuyển nhận có chênh lệch",
+                    transfer.FromBranchId,
+                    true,
+                    token);
+            }
+
+            await unitOfWork.SaveChangesAsync(token);
+            return true;
+        }, ct, IsolationLevel.Serializable);
+
+    private async Task ApplyReceiveLinesAndWacAsync(
+        Transfer transfer,
+        ReceiveTransferRequest request,
+        Dictionary<Guid, TransferDetail> linesById,
+        Dictionary<Guid, BranchStock> sourceStockMap,
+        Dictionary<Guid, Product> sourceProductMap,
+        Guid? actorId,
+        DateTime nowUtc,
+        CancellationToken ct)
+    {
+        var resolvedDestProducts = new Dictionary<Guid, (Product Product, bool IsNew)>();
+        var incomingByDestProduct = new Dictionary<Guid, (Product Product, decimal OldQty, decimal InQty, decimal InValue)>();
+        var createdDestStocks = new Dictionary<(Guid DestProductId, DateTime? Expiry), BranchStock>();
+
+        // Sort deterministically by SourceBranchStockId to avoid cross-transaction lock inversion.
+        var orderedInputs = request.Items
+            .OrderBy(i => linesById[i.DetailId].SourceBranchStockId)
+            .ToList();
+
+        foreach (var input in orderedInputs)
+        {
+            var line = linesById[input.DetailId];
+            if (!sourceStockMap.TryGetValue(line.SourceBranchStockId, out var sourceStock)
+                || !sourceProductMap.TryGetValue(sourceStock.ProductId, out var sourceProduct))
+            {
+                throw new BusinessException("BATCH_NOT_FOUND", "Không tìm thấy thông tin lô hàng gốc của phiếu chuyển.");
+            }
+
+            EnsureFractionalAllowed(sourceProduct, input.ReceivedQuantity);
+            line.ReceivedQuantity = Math.Round(input.ReceivedQuantity, 3, MidpointRounding.AwayFromZero);
+            line.Note = ResolveReceiveLineNote(line, input, request.Note);
+            line.UpdatedAt = nowUtc;
+
+            if (line.ReceivedQuantity <= 0m)
+            {
+                details.Update(line);
+                continue;
+            }
+
+            var (destProduct, isNewProduct) = await GetOrResolveDestProductAsync(
+                resolvedDestProducts,
+                transfer.ToBranchId,
+                sourceProduct,
+                line.UnitCost,
+                actorId,
+                nowUtc,
+                ct);
+
+            if (!incomingByDestProduct.TryGetValue(destProduct.Id, out var wacBucket))
+            {
+                var oldQty = isNewProduct
+                    ? 0m
+                    : await transferRepository.GetTotalStockQuantityByProductAsync(tenant.CurrentTenantId, transfer.ToBranchId, destProduct.Id, ct);
+                wacBucket = (destProduct, oldQty, 0m, 0m);
+            }
+
+            var destStock = await CreditDestinationStockAsync(
+                transfer.ToBranchId,
+                destProduct,
+                sourceStock.ExpiryDate,
+                line.ReceivedQuantity,
+                isNewProduct,
+                createdDestStocks,
+                actorId,
+                nowUtc,
+                ct);
+
+            line.DestinationBranchStockId = destStock.Id;
+            details.Update(line);
+
+            incomingByDestProduct[destProduct.Id] = (
+                wacBucket.Product,
+                wacBucket.OldQty,
+                wacBucket.InQty + line.ReceivedQuantity,
+                wacBucket.InValue + (line.ReceivedQuantity * line.UnitCost));
         }
 
-        var receivedByProduct = receivedLines
-            .GroupBy(l => l.ProductId)
-            .ToDictionary(g => g.Key, g => g.Sum(l => l.ReceivedQuantity));
-
-        foreach (var reqDetail in reqDetails)
+        // BR-TRF-09: Recalculate weighted average CostPrice for every destination product that received stock.
+        foreach (var (_, bucket) in incomingByDestProduct)
         {
-            reqDetail.ReceivedQuantity = receivedByProduct.GetValueOrDefault(reqDetail.ProductId, 0m);
-            transferRequestDetails.Update(reqDetail);
+            bucket.Product.CostPrice = GoodsReceiptCostCalculator.CalculateNewWeightedAverageCost(
+                bucket.Product.ProductCode,
+                bucket.OldQty,
+                bucket.Product.CostPrice,
+                bucket.InQty,
+                bucket.InValue);
+            bucket.Product.UpdatedAt = nowUtc;
+        }
+    }
+
+    private async Task<(Product Product, bool IsNew)> GetOrResolveDestProductAsync(
+        Dictionary<Guid, (Product Product, bool IsNew)> cache,
+        Guid toBranchId,
+        Product sourceProduct,
+        decimal unitCost,
+        Guid? actorId,
+        DateTime nowUtc,
+        CancellationToken ct)
+    {
+        if (cache.TryGetValue(sourceProduct.Id, out var cached))
+        {
+            return cached;
         }
 
-        if (allTransfers.Count > 0 && allTransfers.All(IsReturnedOrCancelled))
+        var resolved = await CrossBranchProductResolver.ResolveOrCloneForReceiveAsync(
+            transferRepository,
+            tenant.CurrentTenantId,
+            toBranchId,
+            sourceProduct,
+            unitCost,
+            actorId,
+            nowUtc,
+            ct);
+        cache[sourceProduct.Id] = resolved;
+        return resolved;
+    }
+
+    private async Task<BranchStock> CreditDestinationStockAsync(
+        Guid toBranchId,
+        Product destProduct,
+        DateTime? rawExpiry,
+        decimal receivedQty,
+        bool isNewProduct,
+        Dictionary<(Guid DestProductId, DateTime? Expiry), BranchStock> createdCache,
+        Guid? actorId,
+        DateTime nowUtc,
+        CancellationToken ct)
+    {
+        var hasBatches = destProduct.HasBatches && rawExpiry.HasValue;
+        DateTime? normalizedExpiry = hasBatches
+            ? DateTime.SpecifyKind(rawExpiry!.Value.Date, DateTimeKind.Unspecified)
+            : null;
+        var cacheKey = (destProduct.Id, normalizedExpiry);
+
+        if (createdCache.TryGetValue(cacheKey, out var newlyCreated))
         {
-            group.Status = TransferRequestStatus.Cancelled;
-            group.CancelledAt = DateTime.UtcNow;
-            group.CancelReason = currentTransfer.CancelReason ?? currentTransfer.DiscrepancyNote;
-            transferRequests.Update(group);
+            newlyCreated.QuantityOnHand += receivedQty;
+            newlyCreated.UpdatedAt = nowUtc;
+            return newlyCreated;
+        }
+
+        BranchStock? existing = null;
+        if (!isNewProduct)
+        {
+            var destStocks = await transferRepository.GetBranchStocksForUpdateAsync(
+                tenant.CurrentTenantId,
+                toBranchId,
+                destProduct.Id,
+                ct);
+            existing = normalizedExpiry.HasValue
+                ? destStocks.FirstOrDefault(s => s.ExpiryDate.HasValue && s.ExpiryDate.Value.Date == normalizedExpiry.Value.Date)
+                : destStocks.FirstOrDefault(s => !s.ExpiryDate.HasValue);
+        }
+
+        if (existing != null)
+        {
+            var (normExp, normBatchCode) = BranchStockAvailability.ResolveLotIdentity(hasBatches, normalizedExpiry, existing.Id);
+            existing.ExpiryDate = normExp;
+            existing.BatchCode = normBatchCode;
+            existing.QuantityOnHand += receivedQty;
+            existing.UpdatedAt = nowUtc;
+            stocks.Update(existing);
+            return existing;
+        }
+
+        var newStockId = Uuid7.NewGuid();
+        var (resolvedExp, resolvedCode) = BranchStockAvailability.ResolveLotIdentity(hasBatches, normalizedExpiry, newStockId);
+        var created = new BranchStock
+        {
+            Id = newStockId,
+            TenantId = tenant.CurrentTenantId,
+            BranchId = toBranchId,
+            ProductId = destProduct.Id,
+            BatchCode = resolvedCode,
+            ExpiryDate = resolvedExp,
+            QuantityOnHand = receivedQty,
+            CreatedBy = actorId,
+            CreatedAt = nowUtc
+        };
+        await stocks.AddAsync(created, ct);
+        createdCache[cacheKey] = created;
+        return created;
+    }
+
+    private Task<bool> ExecuteCancelCoreAsync(Guid id, CancelTransferRequest request, CancellationToken ct)
+        => unitOfWork.ExecuteInTransactionAsync(async token =>
+        {
+            var transfer = await LoadTransferForMutationAsync(id, request.ExpectedRowVersion, token);
+            EnsureCanOperateAtBranch(transfer.FromBranchId);
+            EnsureStatus(transfer, TransferStatus.Pending, "Chỉ có thể hủy phiếu trước khi xuất kho (Pending).");
+
+            var nowUtc = DateTime.UtcNow;
+            transfer.Status = TransferStatus.Cancelled;
+            transfer.Note = AppendNote(transfer.Note, $"[Hủy]: {request.Reason.Trim()}");
+            transfer.UpdatedAt = nowUtc;
+            transfers.Update(transfer);
+
+            await unitOfWork.SaveChangesAsync(token);
+            return true;
+        }, ct, IsolationLevel.Serializable);
+
+    private Task<bool> ExecuteReturnCoreAsync(Guid id, ReturnTransferRequest request, CancellationToken ct)
+        => unitOfWork.ExecuteInTransactionAsync(async token =>
+        {
+            var transfer = await LoadTransferForMutationAsync(id, request.ExpectedRowVersion, token);
+            EnsureCanOperateAtBranch(transfer.FromBranchId);
+            EnsureStatus(transfer, TransferStatus.InTransit, "Chỉ có thể hoàn trả hàng quay đầu khi phiếu đang vận chuyển (InTransit).");
+
+            var activeLines = transfer.Details.Where(d => !d.IsDeleted).ToList();
+            var stockIds = activeLines.Select(l => l.SourceBranchStockId).Distinct().ToList();
+            var lockedStocks = await transferRepository.GetBranchStocksByIdsForUpdateOrderedAsync(
+                tenant.CurrentTenantId,
+                stockIds,
+                token);
+            var stockMap = lockedStocks.ToDictionary(s => s.Id);
+            var nowUtc = DateTime.UtcNow;
+
+            foreach (var line in activeLines)
+            {
+                if (!stockMap.TryGetValue(line.SourceBranchStockId, out var stock) || stock.BranchId != transfer.FromBranchId)
+                {
+                    throw new BusinessException("BATCH_NOT_FOUND", "Không tìm thấy lô tồn kho nguồn để hoàn trả hàng.");
+                }
+
+                stock.QuantityOnHand += line.SentQuantity;
+                stock.UpdatedAt = nowUtc;
+                stocks.Update(stock);
+            }
+
+            transfer.Status = TransferStatus.Returned;
+            transfer.CompletedAt = nowUtc;
+            transfer.Note = AppendNote(transfer.Note, $"[Hoàn trả]: {request.Reason.Trim()}");
+            transfer.UpdatedAt = nowUtc;
+            transfers.Update(transfer);
+
+            await unitOfWork.SaveChangesAsync(token);
+            return true;
+        }, ct, IsolationLevel.Serializable);
+
+    // ==================== VALIDATION, AUTH & RETRY HELPERS ====================
+
+    private async Task<T> ExecuteWithTransientRetryAsync<T>(Func<int, Task<T>> action, CancellationToken ct)
+    {
+        for (var attempt = 0; attempt < MaxTransientRetries; attempt++)
+        {
+            try
+            {
+                return await action(attempt);
+            }
+            catch (Exception ex) when (attempt < MaxTransientRetries - 1 && IsTransientConcurrencyOrCollision(ex))
+            {
+                await Task.Delay(50 * (attempt + 1), ct);
+            }
+        }
+
+        return await action(MaxTransientRetries - 1);
+    }
+
+    private static bool IsTransientConcurrencyOrCollision(Exception ex)
+    {
+        for (Exception? current = ex; current != null; current = current.InnerException)
+        {
+            if (string.Equals(current.GetType().Name, "DbUpdateConcurrencyException", StringComparison.Ordinal))
+            {
+                return true;
+            }
+
+            var sqlStateProp = current.GetType().GetProperty("SqlState");
+            if (sqlStateProp?.GetValue(current) is string sqlState
+                && sqlState is "40001" or "40P01" or "23505")
+            {
+                return true;
+            }
+
+            var message = current.Message;
+            if (!string.IsNullOrEmpty(message)
+                && (message.Contains("40001", StringComparison.Ordinal)
+                    || message.Contains("40P01", StringComparison.Ordinal)
+                    || message.Contains("could not serialize access", StringComparison.OrdinalIgnoreCase)
+                    || message.Contains("deadlock detected", StringComparison.OrdinalIgnoreCase)
+                    || message.Contains("UX_Transfers_Tenant_Code", StringComparison.OrdinalIgnoreCase)
+                    || message.Contains("UX_BranchStocks_UniqueLot", StringComparison.OrdinalIgnoreCase)))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private async Task<Transfer> LoadTransferForMutationAsync(Guid id, int? expectedRowVersion, CancellationToken ct)
+    {
+        var transfer = await transferRepository.GetTransferForUpdateAsync(tenant.CurrentTenantId, id, ct)
+            ?? throw new NotFoundException("Phiếu điều chuyển", id);
+
+        if (expectedRowVersion is > 0 && transfer.RowVersion != expectedRowVersion.Value)
+        {
+            throw new BusinessException(
+                "CONCURRENCY_CONFLICT",
+                "Phiếu điều chuyển đã bị thay đổi bởi người dùng khác. Vui lòng tải lại trang và thử lại.");
+        }
+
+        return transfer;
+    }
+
+    private void EnsureAuthorizedTenantCaller()
+    {
+        var isBranchStaff = BranchScopeGuard.IsBranchScopedEmployee(tenant);
+        if (string.IsNullOrWhiteSpace(tenant.CurrentTenantId) || (!IsOwner && !isBranchStaff))
+        {
+            throw new BusinessException("FORBIDDEN", "Tài khoản không có quyền truy cập phân hệ điều chuyển kho.");
+        }
+
+        if (isBranchStaff)
+        {
+            BranchScopeGuard.ResolveEffectiveBranchId(tenant, null);
+        }
+    }
+
+    private void EnsureOwnerOnly()
+    {
+        EnsureAuthorizedTenantCaller();
+        if (!IsOwner)
+        {
+            throw new BusinessException("FORBIDDEN", "Chỉ chủ cửa hàng mới được tạo phiếu yêu cầu điều chuyển kho.");
+        }
+    }
+
+    private void ValidateTransferReadAccess(Transfer transfer)
+    {
+        if (IsOwner)
+        {
             return;
         }
 
-        if ((allTransfers.Count > 0 && !allTransfers.Any(IsOpen) && allTransfers.Any(IsReceivedCompleted))
-            || (reqDetails.Count > 0 && reqDetails.All(d => d.ReceivedQuantity >= d.RequestedQuantity)))
+        var assignedBranch = BranchScopeGuard.ResolveEffectiveBranchId(tenant, null);
+        if (assignedBranch != transfer.FromBranchId && assignedBranch != transfer.ToBranchId)
         {
-            group.Status = TransferRequestStatus.Completed;
-            group.CompletedAt = DateTime.UtcNow;
-            transferRequests.Update(group);
+            throw new BusinessException("FORBIDDEN", "Nhân viên chỉ được xem phiếu điều chuyển liên quan đến chi nhánh của mình.");
         }
     }
 
-    private Task AddHistoryAsync(Transfer transfer, TransferStatus? from, TransferStatus to, string action, string? reason, CancellationToken ct)
-        => statusHistory.AddAsync(new TransferStatusHistory
-        {
-            TenantId = tenant.CurrentTenantId,
-            TransferId = transfer.Id,
-            FromStatus = from,
-            ToStatus = to,
-            ActorUserId = tenant.CurrentUserId,
-            ActorBranchId = tenant.CurrentBranchId,
-            ActorRole = tenant.CurrentRole?.Trim() ?? string.Empty,
-            Action = action,
-            Reason = reason?.Trim(),
-            CreatedBy = tenant.CurrentUserId
-        }, ct);
-
-    private async Task<Dictionary<string, string>> ResolveUserNamesAsync(
-        IEnumerable<Transfer> transferList,
-        IEnumerable<TransferStatusHistory> histories,
-        CancellationToken ct)
+    private void EnsureCanOperateAtBranch(Guid requiredBranchId)
     {
-        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        if (userRepository == null) return map;
-
-        var candidateIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var t in transferList)
+        if (!IsOwner)
         {
-            if (!string.IsNullOrWhiteSpace(t.CreatedByStaff))
-                candidateIds.Add(t.CreatedByStaff.Trim());
-            if (t.CreatedBy.HasValue && t.CreatedBy.Value != Guid.Empty)
-                candidateIds.Add(t.CreatedBy.Value.ToString());
+            BranchScopeGuard.EnsureCanAccessBranch(tenant, requiredBranchId);
+        }
+    }
+
+    private async Task RequireActiveBranchAsync(Guid branchId, string label, CancellationToken ct)
+    {
+        var branch = await branches.GetByIdAsync(branchId, ct);
+        if (branch == null || branch.IsDeleted || !string.Equals(branch.TenantId, tenant.CurrentTenantId, StringComparison.Ordinal))
+        {
+            throw new NotFoundException(label, branchId);
         }
 
-        foreach (var h in histories)
+        if (!branch.IsActive)
         {
-            if (h.ActorUserId != Guid.Empty)
-                candidateIds.Add(h.ActorUserId.ToString());
+            throw new BusinessException("BRANCH_INACTIVE", $"{label} ({branch.Name}) đang ngừng hoạt động.");
+        }
+    }
+
+    private static void ValidateCreatePayload(CreateTransferRequest request)
+    {
+        if (request.FromBranchId == Guid.Empty || request.ToBranchId == Guid.Empty)
+        {
+            throw new BusinessException("VALIDATION_ERROR", "Vui lòng chọn đầy đủ chi nhánh gửi và chi nhánh nhận.");
         }
 
-        if (candidateIds.Count == 0) return map;
-
-        var candidateIdList = candidateIds.ToList();
-        var users = await userRepository.FindAsync(u => candidateIdList.Contains(u.Id), ct);
-        foreach (var user in users)
+        if (request.FromBranchId == request.ToBranchId)
         {
-            var displayName = !string.IsNullOrWhiteSpace(user.FullName)
-                ? user.FullName.Trim()
-                : !string.IsNullOrWhiteSpace(user.UserName)
-                    ? user.UserName.Trim()
-                    : user.Email;
-            if (!string.IsNullOrWhiteSpace(displayName))
+            throw new BusinessException("SAME_BRANCH_NOT_ALLOWED", "Chi nhánh gửi và chi nhánh nhận phải khác nhau.");
+        }
+
+        if (request.Items is null || request.Items.Count == 0)
+        {
+            throw new BusinessException("VALIDATION_ERROR", "Phiếu điều chuyển phải có ít nhất một lô hàng hóa.");
+        }
+
+        if (request.Items.Any(i => i.SourceBranchStockId == Guid.Empty || i.Quantity <= 0m))
+        {
+            throw new BusinessException("VALIDATION_ERROR", "Mỗi dòng điều chuyển phải chọn lô hợp lệ và có số lượng lớn hơn 0.");
+        }
+
+        if (request.Items.Select(i => i.SourceBranchStockId).Distinct().Count() != request.Items.Count)
+        {
+            throw new BusinessException("DUPLICATE_TRANSFER_LOT", "Mỗi lô tồn kho chỉ được xuất hiện một lần trong cùng phiếu điều chuyển.");
+        }
+    }
+
+    private static void ValidateReceiveLines(ReceiveTransferRequest request, Dictionary<Guid, TransferDetail> linesById)
+    {
+        if (request.Items.Count != linesById.Count
+            || request.Items.Select(i => i.DetailId).Distinct().Count() != linesById.Count
+            || request.Items.Any(i => !linesById.ContainsKey(i.DetailId)))
+        {
+            throw new BusinessException("VALIDATION_ERROR", "Cần nhập kết quả kiểm đếm cho đầy đủ từng dòng hàng của phiếu.");
+        }
+
+        foreach (var item in request.Items)
+        {
+            var line = linesById[item.DetailId];
+            if (item.ReceivedQuantity < 0m || item.ReceivedQuantity > line.SentQuantity)
             {
-                map[user.Id] = displayName;
+                throw new BusinessException(
+                    "INVALID_RECEIVE_QTY",
+                    $"Số lượng nhận ({item.ReceivedQuantity:0.###}) phải nằm trong khoảng [0, {line.SentQuantity:0.###}].");
+            }
+
+            if (item.ReceivedQuantity < line.SentQuantity
+                && string.IsNullOrWhiteSpace(item.Note)
+                && string.IsNullOrWhiteSpace(request.Note))
+            {
+                throw new BusinessException(
+                    "DISCREPANCY_REASON_REQUIRED",
+                    "Vui lòng nhập lý do chênh lệch (hỏng/thiếu) khi số lượng nhận nhỏ hơn số lượng xuất.");
             }
         }
-
-        return map;
     }
 
-    private static string ResolveCreatorDisplay(Transfer transfer, Dictionary<string, string> creatorNames)
+    private static decimal ResolveValidatedBaseQuantity(Product product, decimal requestedQuantity, string? requestedUnit)
     {
-        if (!string.IsNullOrWhiteSpace(transfer.CreatedByStaff)
-            && creatorNames.TryGetValue(transfer.CreatedByStaff.Trim(), out var byStaffId))
+        var (_, _, conversionRate) = GoodsReceiptCostCalculator.ResolveUnit(product, null, requestedUnit);
+        var baseQuantity = Math.Round(requestedQuantity * conversionRate, 3, MidpointRounding.AwayFromZero);
+        if (baseQuantity <= 0m)
         {
-            return byStaffId;
+            throw new BusinessException("VALIDATION_ERROR", "Số lượng quy đổi theo đơn vị cơ bản phải lớn hơn 0.");
         }
 
-        if (transfer.CreatedBy.HasValue
-            && transfer.CreatedBy.Value != Guid.Empty
-            && creatorNames.TryGetValue(transfer.CreatedBy.Value.ToString(), out var byCreatedBy))
+        EnsureFractionalAllowed(product, baseQuantity);
+        return baseQuantity;
+    }
+
+    private static void EnsureFractionalAllowed(Product product, decimal quantity)
+    {
+        if (!product.SellRawByWeight && quantity != Math.Truncate(quantity))
         {
-            return byCreatedBy;
+            throw new BusinessException(
+                "DECIMAL_QTY_NOT_ALLOWED",
+                $"Sản phẩm {product.ProductCode} ({product.Name}) không cho phép số lượng thập phân ({quantity:0.###}).");
+        }
+    }
+
+    private static void EnsureNotExpired(BranchStock stock, DateTime todayVn)
+    {
+        if (stock.ExpiryDate.HasValue && stock.ExpiryDate.Value.Date < todayVn)
+        {
+            throw new BusinessException("BATCH_EXPIRED", $"Lô {stock.BatchCode} đã hết hạn sử dụng và không thể điều chuyển.");
+        }
+    }
+
+    private static void EnsureStatus(Transfer transfer, TransferStatus expected, string message)
+    {
+        if (transfer.Status != expected)
+        {
+            throw new BusinessException("TRANSFER_INVALID_STATE", message);
+        }
+    }
+
+    private async Task<string> GenerateTransferCodeAsync(DateTime utcNow, int attemptOffset, CancellationToken ct)
+    {
+        var prefix = $"TRF-{utcNow:yyyyMMdd}-";
+        var count = await transferRepository.CountByCodePrefixAsync(tenant.CurrentTenantId, prefix, ct);
+        return $"{prefix}{(count + 1 + attemptOffset):D4}";
+    }
+
+    private Guid? ResolveCurrentUserId()
+        => tenant.CurrentUserId != Guid.Empty ? tenant.CurrentUserId : null;
+
+    private static string? TrimOrNull(string? value)
+        => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+
+    private static string AppendNote(string? existing, string addition)
+    {
+        var trimmedAdd = addition.Trim();
+        var combined = string.IsNullOrWhiteSpace(existing) ? trimmedAdd : $"{existing.Trim()} | {trimmedAdd}";
+        return combined.Length <= 500 ? combined : combined[..500];
+    }
+
+    private static string? ResolveReceiveLineNote(TransferDetail line, ReceiveTransferLineRequest input, string? headerNote)
+    {
+        if (!string.IsNullOrWhiteSpace(input.Note))
+        {
+            return input.Note.Trim();
         }
 
-        return transfer.CreatedByStaff;
+        if (input.ReceivedQuantity < line.SentQuantity && !string.IsNullOrWhiteSpace(headerNote))
+        {
+            return headerNote.Trim();
+        }
+
+        return line.Note;
     }
 
-    private static string? ResolveHistoryActorName(Guid actorUserId, Dictionary<string, string> userNames)
-    {
-        if (actorUserId == Guid.Empty) return null;
-        return userNames.TryGetValue(actorUserId.ToString(), out var name) ? name : null;
-    }
+    // ==================== BATCH PROJECTION (NO N+1) ====================
 
     private async Task<List<TransferDto>> MapBatchAsync(IReadOnlyList<Transfer> pageTransfers, CancellationToken ct)
     {
-        if (pageTransfers.Count == 0) return [];
-        var canViewCost = IsOwner;
-        var transferIds = pageTransfers.Select(t => t.Id).ToHashSet();
-        var branchIds = pageTransfers.SelectMany(t => new[] { t.FromBranchId, t.ToBranchId }).ToHashSet();
+        if (pageTransfers.Count == 0)
+        {
+            return [];
+        }
 
+        var canViewCost = IsOwner;
+        var branchIds = pageTransfers.SelectMany(t => new[] { t.FromBranchId, t.ToBranchId }).Distinct().ToHashSet();
         var branchMap = (await branches.FindAsync(b => branchIds.Contains(b.Id), ct))
             .ToDictionary(b => b.Id, b => b.Name);
-        var missingDetailsIds = pageTransfers.Where(t => t.Details.Count == 0).Select(t => t.Id).ToHashSet();
-        var fetchedDetails = missingDetailsIds.Count == 0
-            ? new Dictionary<Guid, List<TransferDetail>>()
-            : (await details.FindAsync(d => missingDetailsIds.Contains(d.TransferId), ct))
-                .GroupBy(d => d.TransferId)
-                .ToDictionary(g => g.Key, g => g.ToList());
-        var allProductIds = pageTransfers
-            .SelectMany(t => t.Details.Count > 0 ? t.Details : (fetchedDetails.GetValueOrDefault(t.Id) ?? []))
-            .Select(d => d.ProductId)
-            .ToHashSet();
-        var productMap = allProductIds.Count == 0
-            ? new Dictionary<Guid, Product>()
-            : (await products.FindAsync(p => allProductIds.Contains(p.Id), ct))
-                .ToDictionary(p => p.Id);
-        var allHistories = (await statusHistory.FindAsync(h => transferIds.Contains(h.TransferId), ct)).ToList();
-        var userNames = await ResolveUserNamesAsync(pageTransfers, allHistories, ct);
-        var historyMap = allHistories
-            .GroupBy(h => h.TransferId)
-            .ToDictionary(g => g.Key, g => g.OrderBy(x => x.CreatedAt)
-                .Select(x => new TransferStatusHistoryDto(
-                    x.Id, x.FromStatus?.ToString(), x.ToStatus.ToString(), x.Action,
-                    x.ActorUserId, x.ActorBranchId, x.ActorRole, x.Reason, x.CreatedAt,
-                    ResolveHistoryActorName(x.ActorUserId, userNames)))
-                .ToList());
 
-        var dtos = new List<TransferDto>(pageTransfers.Count);
-        foreach (var transfer in pageTransfers)
-        {
-            var lines = transfer.Details.Count > 0 ? transfer.Details : (fetchedDetails.GetValueOrDefault(transfer.Id) ?? []);
-            var items = lines.Select(line =>
-            {
-                productMap.TryGetValue(line.ProductId, out var product);
-                return new TransferLineDto(line.Id, line.ProductId, product?.ProductCode ?? "", product?.Name ?? "", line.PackagingUnit, line.SentQuantity, line.ReceivedQuantity, line.DamagedQuantity, line.BatchNumber, line.ExpiryDate, canViewCost ? line.UnitPrice : 0, canViewCost ? line.Amount : 0, line.DiscrepancyReason);
-            }).ToList();
-            dtos.Add(new TransferDto(
-                transfer.Id, transfer.TransferCode,
-                transfer.FromBranchId, branchMap.GetValueOrDefault(transfer.FromBranchId, ""),
-                transfer.ToBranchId, branchMap.GetValueOrDefault(transfer.ToBranchId, ""),
-                transfer.Status.ToString(), transfer.CompletionResult?.ToString(), transfer.Origin.ToString(), transfer.Priority.ToString(),
-                transfer.CreatedAt, transfer.SubmittedAt, transfer.DispatchedAt, transfer.ReceivedAt, transfer.ExpectedDeliveryDate,
-                ResolveCreatorDisplay(transfer, userNames), canViewCost ? transfer.TotalAmount : 0, transfer.HasDiscrepancy,
-                transfer.Note, transfer.DiscrepancyNote, transfer.CancelReason, items,
-                historyMap.GetValueOrDefault(transfer.Id, [])));
-        }
-        return dtos;
+        var allStockIds = pageTransfers
+            .SelectMany(t => t.Details.Where(d => !d.IsDeleted))
+            .Select(d => d.SourceBranchStockId)
+            .Distinct()
+            .ToList();
+        var stockMap = await transferRepository.GetStocksWithProductsForProjectionAsync(
+            tenant.CurrentTenantId,
+            allStockIds,
+            ct);
+        var userNames = await ResolveUserDisplayNamesAsync(pageTransfers, ct);
+
+        return pageTransfers.Select(t => MapSingleTransfer(t, branchMap, stockMap, userNames, canViewCost)).ToList();
     }
 
-    private async Task<TransferDto> MapAsync(Transfer transfer, CancellationToken ct)
+    private static TransferDto MapSingleTransfer(
+        Transfer transfer,
+        Dictionary<Guid, string> branchMap,
+        Dictionary<Guid, BranchStock> stockMap,
+        Dictionary<Guid, string> userNames,
+        bool canViewCost)
     {
-        var canViewCost = IsOwner;
-        var from = await branches.GetByIdAsync(transfer.FromBranchId, ct);
-        var to = await branches.GetByIdAsync(transfer.ToBranchId, ct);
-        var items = new List<TransferLineDto>();
-        foreach (var line in (transfer.Details.Count > 0 ? transfer.Details : (await details.FindAsync(x => x.TransferId == transfer.Id, ct)).ToList()))
+        var activeLines = transfer.Details.Where(d => !d.IsDeleted).ToList();
+        var lineDtos = activeLines.Select(line =>
         {
-            var product = await products.GetByIdAsync(line.ProductId, ct);
-            items.Add(new TransferLineDto(line.Id, line.ProductId, product?.ProductCode ?? "", product?.Name ?? "", line.PackagingUnit, line.SentQuantity, line.ReceivedQuantity, line.DamagedQuantity, line.BatchNumber, line.ExpiryDate, canViewCost ? line.UnitPrice : 0, canViewCost ? line.Amount : 0, line.DiscrepancyReason));
-        }
-        var rawHistory = (await statusHistory.FindAsync(x => x.TransferId == transfer.Id, ct)).ToList();
-        var userNames = await ResolveUserNamesAsync([transfer], rawHistory, ct);
-        var history = rawHistory
-            .OrderBy(x => x.CreatedAt)
-            .Select(x => new TransferStatusHistoryDto(
-                x.Id, x.FromStatus?.ToString(), x.ToStatus.ToString(), x.Action,
-                x.ActorUserId, x.ActorBranchId, x.ActorRole, x.Reason, x.CreatedAt,
-                ResolveHistoryActorName(x.ActorUserId, userNames)))
-            .ToList();
+            stockMap.TryGetValue(line.SourceBranchStockId, out var stock);
+            var product = stock?.Product;
+            var unitCost = canViewCost ? line.UnitCost : 0m;
+            var lineAmount = canViewCost ? Math.Round(line.SentQuantity * line.UnitCost, 2, MidpointRounding.AwayFromZero) : 0m;
+
+            return new TransferLineDto(
+                line.Id,
+                line.SourceBranchStockId,
+                line.DestinationBranchStockId,
+                stock?.ProductId ?? Guid.Empty,
+                product?.ProductCode ?? string.Empty,
+                product?.Name ?? string.Empty,
+                product?.BaseUnit ?? "Cái",
+                stock?.BatchCode ?? string.Empty,
+                stock?.ExpiryDate,
+                line.SentQuantity,
+                line.ReceivedQuantity,
+                unitCost,
+                lineAmount,
+                line.Note);
+        }).ToList();
+
+        var hasDiscrepancy = transfer.Status == TransferStatus.Completed
+            && activeLines.Any(l => l.ReceivedQuantity < l.SentQuantity);
+        var totalAmount = canViewCost ? lineDtos.Sum(l => l.LineAmount) : 0m;
+
         return new TransferDto(
             transfer.Id,
             transfer.TransferCode,
             transfer.FromBranchId,
-            from?.Name ?? "",
+            branchMap.GetValueOrDefault(transfer.FromBranchId, string.Empty),
             transfer.ToBranchId,
-            to?.Name ?? "",
+            branchMap.GetValueOrDefault(transfer.ToBranchId, string.Empty),
             transfer.Status.ToString(),
-            transfer.CompletionResult?.ToString(),
-            transfer.Origin.ToString(),
-            transfer.Priority.ToString(),
+            hasDiscrepancy,
+            transfer.RowVersion,
+            transfer.CreatedBy,
+            ResolveUserName(transfer.CreatedBy, userNames) ?? string.Empty,
             transfer.CreatedAt,
-            transfer.SubmittedAt,
+            transfer.DispatchedBy,
+            ResolveUserName(transfer.DispatchedBy, userNames),
             transfer.DispatchedAt,
-            transfer.ReceivedAt,
-            transfer.ExpectedDeliveryDate,
-            ResolveCreatorDisplay(transfer, userNames),
-            canViewCost ? transfer.TotalAmount : 0,
-            transfer.HasDiscrepancy,
+            transfer.ReceivedBy,
+            ResolveUserName(transfer.ReceivedBy, userNames),
+            transfer.CompletedAt,
+            totalAmount,
             transfer.Note,
-            transfer.DiscrepancyNote,
-            transfer.CancelReason,
-            items,
-            history);
+            lineDtos);
     }
+
+    private async Task<Dictionary<Guid, string>> ResolveUserDisplayNamesAsync(
+        IReadOnlyCollection<Transfer> transferList,
+        CancellationToken ct)
+    {
+        if (userRepository == null || transferList.Count == 0 || string.IsNullOrWhiteSpace(tenant.CurrentTenantId))
+        {
+            return new Dictionary<Guid, string>();
+        }
+
+        return await userRepository.GetDisplayNamesByTenantAsync(tenant.CurrentTenantId, ct);
+    }
+
+    private static string? ResolveUserName(Guid? userId, Dictionary<Guid, string> userNames)
+        => userId.HasValue && userId.Value != Guid.Empty && userNames.TryGetValue(userId.Value, out var name)
+            ? name
+            : null;
 }

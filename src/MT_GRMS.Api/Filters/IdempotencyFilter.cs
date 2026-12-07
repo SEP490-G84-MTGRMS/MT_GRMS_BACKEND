@@ -5,11 +5,13 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Filters;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.Options;
 using MT_GRMS.Application.Auth.Dtos;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Domain.Entities.System;
 using MT_GRMS.Infrastructure.Persistence;
+using Npgsql;
 
 namespace MT_GRMS.Api.Filters;
 
@@ -51,16 +53,24 @@ public class IdempotencyFilter : IAsyncActionFilter
     /// </summary>
     public async Task OnActionExecutionAsync(ActionExecutingContext context, ActionExecutionDelegate next)
     {
-        await using var transaction = _transactional && _context.Database.IsRelational()
+        var existingTransaction = _transactional && _context.Database.IsRelational()
+            ? _context.Database.CurrentTransaction
+            : null;
+        await using var ownedTransaction = existingTransaction == null && _transactional && _context.Database.IsRelational()
             ? await _context.Database.BeginTransactionAsync(context.HttpContext.RequestAborted)
             : null;
+        var currentTransaction = ownedTransaction ?? existingTransaction;
 
-        var completed = await ExecuteRequestAsync(context, next, cleanupOnFailure: transaction == null);
-        if (transaction != null && completed)
-            await transaction.CommitAsync(context.HttpContext.RequestAborted);
+        var completed = await ExecuteRequestAsync(context, next, currentTransaction, cleanupOnFailure: currentTransaction == null);
+        if (ownedTransaction != null && completed)
+            await ownedTransaction.CommitAsync(context.HttpContext.RequestAborted);
     }
 
-    private async Task<bool> ExecuteRequestAsync(ActionExecutingContext context, ActionExecutionDelegate next, bool cleanupOnFailure)
+    private async Task<bool> ExecuteRequestAsync(
+        ActionExecutingContext context,
+        ActionExecutionDelegate next,
+        IDbContextTransaction? currentTransaction,
+        bool cleanupOnFailure)
     {
         var httpContext = context.HttpContext;
         var req = httpContext.Request;
@@ -121,7 +131,7 @@ public class IdempotencyFilter : IAsyncActionFilter
             ExpiresAtUtc = DateTime.UtcNow.AddMinutes(5)
         };
 
-        if (!await TryClaimPendingLockAsync(context, httpContext, pendingRecord, tenantId, endpoint, scopedKey, payloadHash))
+        if (!await TryClaimPendingLockAsync(context, httpContext, currentTransaction, pendingRecord, tenantId, endpoint, scopedKey, payloadHash))
         {
             return false;
         }
@@ -206,26 +216,48 @@ public class IdempotencyFilter : IAsyncActionFilter
     private async Task<bool> TryClaimPendingLockAsync(
         ActionExecutingContext context,
         HttpContext httpContext,
+        IDbContextTransaction? currentTransaction,
         IdempotencyRecord pendingRecord,
         string tenantId,
         string endpoint,
         string scopedKey,
         string payloadHash)
     {
+        const string savepointName = "sp_idempotency_insert";
+        var savepointCreated = false;
         try
         {
+            if (currentTransaction != null && currentTransaction.SupportsSavepoints)
+            {
+                await currentTransaction.CreateSavepointAsync(savepointName, httpContext.RequestAborted);
+                savepointCreated = true;
+            }
+
             _context.IdempotencyRecords.Add(pendingRecord);
-            await _context.SaveChangesAsync();
+            await _context.SaveChangesAsync(httpContext.RequestAborted);
+
+            if (savepointCreated && currentTransaction != null)
+            {
+                await currentTransaction.ReleaseSavepointAsync(savepointName, httpContext.RequestAborted);
+            }
+
             return true;
         }
-        catch (DbUpdateException)
+        catch (DbUpdateException ex) when (IsUniqueConstraintViolation(ex))
         {
+            if (savepointCreated && currentTransaction != null)
+            {
+                await currentTransaction.RollbackToSavepointAsync(savepointName, httpContext.RequestAborted);
+            }
+
             // Concurrent race condition caught by Unique Constraint
             _context.Entry(pendingRecord).State = EntityState.Detached;
             var racedRecord = await _context.IdempotencyRecords
                 .IgnoreQueryFilters()
                 .AsNoTracking()
-                .FirstOrDefaultAsync(r => !r.IsDeleted && r.TenantId == tenantId && r.Endpoint == endpoint && r.Key == scopedKey);
+                .FirstOrDefaultAsync(
+                    r => !r.IsDeleted && r.TenantId == tenantId && r.Endpoint == endpoint && r.Key == scopedKey,
+                    httpContext.RequestAborted);
 
             if (racedRecord != null && racedRecord.Status == "COMPLETED")
             {
@@ -257,6 +289,27 @@ public class IdempotencyFilter : IAsyncActionFilter
                 "Giao dịch đang được xử lý bởi một yêu cầu song song. Vui lòng không gửi lại yêu cầu lúc này.");
             return false;
         }
+        catch (DbUpdateException)
+        {
+            if (savepointCreated && currentTransaction != null)
+            {
+                await currentTransaction.RollbackToSavepointAsync(savepointName, httpContext.RequestAborted);
+            }
+            throw;
+        }
+    }
+
+    private static bool IsUniqueConstraintViolation(DbUpdateException ex)
+    {
+        if (ex.InnerException is PostgresException pgEx)
+        {
+            return pgEx.SqlState == PostgresErrorCodes.UniqueViolation;
+        }
+
+        var message = ex.InnerException?.Message ?? ex.Message;
+        return message.Contains("23505", StringComparison.Ordinal) ||
+               message.Contains("UNIQUE", StringComparison.OrdinalIgnoreCase) ||
+               message.Contains("duplicate key", StringComparison.OrdinalIgnoreCase);
     }
 
     private IActionResult BuildErrorResult(HttpContext httpContext, int statusCode, string code, string title, string detail)
