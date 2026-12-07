@@ -35,6 +35,7 @@ using MT_GRMS.Domain.Entities.Finance;
 using MT_GRMS.Domain.Entities.Sales;
 using MT_GRMS.Domain.Exceptions;
 using MT_GRMS.Infrastructure.Persistence;
+using MT_GRMS.Infrastructure.Services.SePay;
 using Npgsql;
 
 namespace MT_GRMS.Api.Controllers;
@@ -314,7 +315,28 @@ public class PaymentsController : BaseApiController
         if (request.CashOutShiftTotalLimit.HasValue) tenant.CashOutShiftTotalLimit = request.CashOutShiftTotalLimit.Value;
         tenant.UpdatedAt = DateTime.UtcNow;
         await _context.SaveChangesAsync(ct);
-        branch.CurrentBankFinanceAccountId = bank.Id;
+        // Đảm bảo quy tắc 1 chi nhánh = 1 tài khoản ngân hàng nhận VietQR đang hoạt động
+        if (bank.IsActive)
+        {
+            var otherBranchBanks = await _context.FinanceAccounts
+                .Where(x => x.TenantId == tenantId && x.BranchId == branch.Id && x.Id != bank.Id &&
+                            x.AccountType == MT_GRMS.Domain.Enums.FinanceAccountType.Bank &&
+                            (x.IsActive || x.IsDefaultForVietQr) && !x.IsDeleted)
+                .ToListAsync(ct);
+            foreach (var other in otherBranchBanks)
+            {
+                other.IsActive = false;
+                other.IsDefaultForVietQr = false;
+                other.UpdatedAt = DateTime.UtcNow;
+            }
+            bank.IsDefaultForVietQr = true;
+            branch.CurrentBankFinanceAccountId = bank.Id;
+        }
+        else if (branch.CurrentBankFinanceAccountId == bank.Id)
+        {
+            bank.IsDefaultForVietQr = false;
+            branch.CurrentBankFinanceAccountId = null;
+        }
         await _context.SaveChangesAsync(ct);
         await transaction.CommitAsync(ct);
         var key = DecryptSecret(tenant.SepayApiKeyEncrypted);

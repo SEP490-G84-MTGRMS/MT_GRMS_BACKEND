@@ -29,6 +29,18 @@ public class BranchRepository : GenericRepository<Branch>, IBranchRepository
         return await _context.Branches.CountAsync(b => !b.IsDeleted, cancellationToken);
     }
 
+    /// <inheritdoc />
+    public async Task<bool> HasOpenTransfersAsync(Guid branchId, CancellationToken cancellationToken = default)
+    {
+        return await _context.Transfers
+            .AsNoTracking()
+            .AnyAsync(t =>
+                !t.IsDeleted
+                && (t.FromBranchId == branchId || t.ToBranchId == branchId)
+                && (t.Status == TransferStatus.Pending || t.Status == TransferStatus.InTransit),
+                cancellationToken);
+    }
+
     public async Task<(IReadOnlyList<Branch> Items, int TotalCount)> GetPagedListAsync(
         string? keyword,
         string? branchCode,

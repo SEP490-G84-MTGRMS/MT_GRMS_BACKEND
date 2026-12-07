@@ -337,10 +337,9 @@ public sealed class StoreOwnerDashboardRepository : IStoreOwnerDashboardReposito
             .Include(t => t.Details)
             .Where(t => !t.IsDeleted &&
                         t.Status == TransferStatus.Completed &&
-                        t.CompletionResult == TransferCompletionResult.ReceivedWithDiscrepancy &&
-                        t.ReceivedAt.HasValue &&
-                        t.ReceivedAt.Value >= fromUtc &&
-                        t.ReceivedAt.Value < toUtc);
+                        t.CompletedAt.HasValue &&
+                        t.CompletedAt.Value >= fromUtc &&
+                        t.CompletedAt.Value < toUtc);
 
         if (branchId.HasValue)
             transferQuery = transferQuery.Where(t => t.ToBranchId == branchId.Value);
@@ -374,7 +373,12 @@ public sealed class StoreOwnerDashboardRepository : IStoreOwnerDashboardReposito
         var allReturnLines = completedReturns.SelectMany(r => r.Lines).Where(l => !l.IsDeleted).ToList();
 
         var missingCostIds = allStocktakeLines.Where(l => l.UnitCost <= 0m).Select(l => l.ProductId)
-            .Concat(allTransferLines.Where(l => l.UnitPrice <= 0m).Select(l => l.ProductId))
+            .Distinct()
+            .ToList();
+
+        var missingTransferStockIds = allTransferLines
+            .Where(l => l.UnitCost <= 0m && l.SentQuantity > l.ReceivedQuantity)
+            .Select(l => l.SourceBranchStockId)
             .Distinct()
             .ToList();
 
@@ -382,6 +386,14 @@ public sealed class StoreOwnerDashboardRepository : IStoreOwnerDashboardReposito
             ? await _context.Products.AsNoTracking()
                 .Where(p => missingCostIds.Contains(p.Id))
                 .ToDictionaryAsync(p => p.Id, p => p.CostPrice ?? 0m, ct)
+            : new Dictionary<Guid, decimal>();
+
+        var fallbackTransferStockCostMap = missingTransferStockIds.Count > 0
+            ? await _context.BranchStocks.AsNoTracking()
+                .IgnoreQueryFilters()
+                .Where(s => missingTransferStockIds.Contains(s.Id))
+                .Select(s => new { s.Id, Cost = s.Product != null ? (s.Product.CostPrice ?? 0m) : 0m })
+                .ToDictionaryAsync(x => x.Id, x => x.Cost, ct)
             : new Dictionary<Guid, decimal>();
 
         decimal totalLoss = 0m;
@@ -400,7 +412,9 @@ public sealed class StoreOwnerDashboardRepository : IStoreOwnerDashboardReposito
             var inTransitLossQty = Math.Max(0m, line.SentQuantity - line.ReceivedQuantity);
             if (inTransitLossQty <= 0m) continue;
 
-            var unitCost = line.UnitPrice > 0m ? line.UnitPrice : productCostMap.GetValueOrDefault(line.ProductId, 0m);
+            var unitCost = line.UnitCost > 0m
+                ? line.UnitCost
+                : fallbackTransferStockCostMap.GetValueOrDefault(line.SourceBranchStockId, 0m);
             totalLoss += inTransitLossQty * unitCost;
         }
 

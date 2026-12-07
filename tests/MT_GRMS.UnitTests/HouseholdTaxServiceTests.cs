@@ -12,7 +12,6 @@ using MT_GRMS.Domain.Exceptions;
 using MT_GRMS.Infrastructure.Persistence;
 using MT_GRMS.Infrastructure.Repositories;
 using MT_GRMS.Infrastructure.Services;
-using MT_GRMS.Infrastructure.Services.Tax;
 
 namespace MT_GRMS.UnitTests;
 

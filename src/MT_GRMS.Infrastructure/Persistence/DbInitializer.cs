@@ -79,6 +79,7 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
         await context.Database.ExecuteSqlRawAsync(Migrations.SimplifyBranchStockSchema.UpSql);
         await context.Database.ExecuteSqlRawAsync(Migrations.SyncCleanGoodsReceiptSchema.UpSql);
         await context.Database.ExecuteSqlRawAsync(Migrations.SimplifyStocktakeSchema.UpSql);
+        await context.Database.ExecuteSqlRawAsync(Migrations.SimplifyTransferSchema.UpSql);
 
         await EnsureMissingModelSchemaAsync(context, logger);
         await SyncMissingColumnsAsync(context, logger);
@@ -1375,6 +1376,7 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
                     await context.Database.ExecuteSqlRawAsync(Migrations.SimplifyBranchStockSchema.UpSql);
                     await context.Database.ExecuteSqlRawAsync(Migrations.SyncCleanGoodsReceiptSchema.UpSql);
                     await context.Database.ExecuteSqlRawAsync(Migrations.SimplifyStocktakeSchema.UpSql);
+        await context.Database.ExecuteSqlRawAsync(Migrations.SimplifyTransferSchema.UpSql);
                 }
                 catch (Exception ex)
                 {
@@ -1638,6 +1640,8 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
                     };
                     db.FinanceAccounts.Add(bank);
                 }
+
+                branch.CurrentBankFinanceAccountId ??= bank.Id;
 
                 tillByBranch[branch.Id] = till;
                 safeByBranch[branch.Id] = safe;

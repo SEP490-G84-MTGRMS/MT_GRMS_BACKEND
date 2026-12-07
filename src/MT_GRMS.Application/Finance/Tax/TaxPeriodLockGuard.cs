@@ -1,8 +1,7 @@
-using MT_GRMS.Application.Tax;
 using MT_GRMS.Domain.Enums;
 using MT_GRMS.Domain.Exceptions;
 
-namespace MT_GRMS.Infrastructure.Services.Tax;
+namespace MT_GRMS.Application.Tax;
 
 /// <summary>
 /// Kiểm tra và khóa sửa/xóa/đảo ngược chứng từ có tính thuế lùi về kỳ đã đánh dấu Đã nộp trong bảng TaxPeriodFilings (T1).

@@ -17,7 +17,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using MT_GRMS.Api.Controllers;
 using MT_GRMS.Api.Hubs;
-using MT_GRMS.Api.Services;
+using MT_GRMS.Infrastructure.Services.SePay;
 using MT_GRMS.Application.Cashbook;
 using MT_GRMS.Application.Cashbook.Dtos;
 using MT_GRMS.Application.Common;
@@ -202,7 +202,7 @@ public class Wave0CashbookSecurityAuditProbeTests
             Mock.Of<IHttpClientFactory>(),
             new EphemeralDataProtectionProvider(),
             new ConfigurationBuilder().Build());
-        var service = new FinanceAccountService(db, gateway, tenantCtx);
+        var service = new FinanceAccountService(new FinanceAccountRepository(db), new UnitOfWork(db), gateway, tenantCtx);
         var controller = new FinanceAccountsController(service, tenantCtx)
         {
             ControllerContext = CreateControllerContext("AUDITOR", tenantId, branchId: null)

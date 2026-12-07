@@ -7,9 +7,7 @@ public enum FinanceAccountType
 {
     Till = 1,      // Két tiền mặt tại quầy
     Safe = 2,      // Két sắt chi nhánh
-    Bank = 3,      // Tài khoản ngân hàng
-    Transit = 4,   // Tiền đang chuyển (Cash in Transit)
-    Suspense = 5   // Tài khoản treo chờ xử lý
+    Bank = 3       // Tài khoản ngân hàng
 }
 
 /// <summary>

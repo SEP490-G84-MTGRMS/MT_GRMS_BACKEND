@@ -1,26 +1,30 @@
 using System.Net.Http.Headers;
 using System.Text.Json;
+using Microsoft.Extensions.Configuration;
 
-namespace MT_GRMS.Api.Common;
+namespace MT_GRMS.Infrastructure.Services.SePay;
 
-internal static class SePayTestMode
+/// <summary>
+/// Helper endpoints and response parsers for SePay Sandbox/Test Mode.
+/// </summary>
+public static class SePayTestMode
 {
     private const string BaseUrl = "https://userapi-sandbox.sepay.vn/v2";
 
-    internal static bool IsEnabled(IConfiguration configuration) =>
+    public static bool IsEnabled(IConfiguration configuration) =>
         bool.TryParse(configuration["SePay:UseTestMode"], out var enabled) && enabled;
 
-    internal static string BankAccountsUrl(string? accountNumber = null)
+    public static string BankAccountsUrl(string? accountNumber = null)
     {
         var url = $"{BaseUrl}/bank-accounts?active=1&per_page=100";
         return string.IsNullOrWhiteSpace(accountNumber) ? url : $"{url}&q={Uri.EscapeDataString(accountNumber)}";
     }
 
-    internal static bool ContainsAccount(JsonElement response, string accountNumber) =>
+    public static bool ContainsAccount(JsonElement response, string accountNumber) =>
         !string.IsNullOrWhiteSpace(accountNumber) &&
         ReadResults(response).Any(account => ReadString(account, "account_number") == accountNumber);
 
-    internal static async Task<Guid?> VerifyIncomingPaymentAsync(
+    public static async Task<Guid?> VerifyIncomingPaymentAsync(
         HttpClient client, string token, string reference, string accountNumber, decimal amount,
         Func<string, bool> matchesOrderCode, CancellationToken ct)
     {
@@ -48,7 +52,7 @@ internal static class SePayTestMode
             : null;
     }
 
-    internal static IEnumerable<JsonElement> ReadResults(JsonElement response)
+    public static IEnumerable<JsonElement> ReadResults(JsonElement response)
     {
         if (response.ValueKind != JsonValueKind.Object || ReadString(response, "status") != "success" ||
             !response.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Array)

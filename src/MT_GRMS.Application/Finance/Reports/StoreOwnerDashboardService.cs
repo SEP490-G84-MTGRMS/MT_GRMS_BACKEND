@@ -1,12 +1,11 @@
 using MT_GRMS.Application.Common;
 using MT_GRMS.Application.Inventory;
 using MT_GRMS.Application.Inventory.Dtos;
-using MT_GRMS.Application.Reports;
 using MT_GRMS.Application.Reports.Dtos;
 using MT_GRMS.Application.Tax;
 using MT_GRMS.Domain.Constants;
 
-namespace MT_GRMS.Infrastructure.Services;
+namespace MT_GRMS.Application.Reports;
 
 /// <summary>
 /// Service điều phối Trang Tổng quan Chủ cửa hàng: gom Báo cáo KQKD 8 dòng KiotViet và Tồn quỹ 2 két + ngân hàng về một luồng duy nhất.

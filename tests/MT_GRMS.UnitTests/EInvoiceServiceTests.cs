@@ -77,7 +77,7 @@ public class EInvoiceServiceTests
         var eInvRepo = new EInvoiceRepository(db);
         var uow = new UnitOfWork(db);
         var service = new EInvoiceService(eInvRepo, taxRepo, tenantCtx, uow);
-        var taxService = new HouseholdTaxService(taxRepo, new Infrastructure.Services.Tax.TaxPeriodLockGuard(taxRepo), tenantCtx, uow);
+        var taxService = new HouseholdTaxService(taxRepo, new TaxPeriodLockGuard(taxRepo), tenantCtx, uow);
         var exportService = new TaxExportService(taxService, service);
         return (db, service, exportService, branch, order);
     }

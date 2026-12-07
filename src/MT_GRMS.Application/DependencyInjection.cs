@@ -27,7 +27,6 @@ public static class DependencyInjection
         services.AddScoped<IAuthService, AuthService>();
         services.AddScoped<IInventoryService, InventoryService>();
         services.AddScoped<ITransferService, TransferService>();
-        services.AddScoped<ITransferRequestService, TransferRequestService>();
         services.AddScoped<IOrderService, OrderService>();
         services.AddScoped<Finance.Payments.IPosPaymentService, Finance.Payments.PosPaymentService>();
         services.AddScoped<PosShifts.IShiftService, PosShifts.ShiftService>();
@@ -35,7 +34,10 @@ public static class DependencyInjection
         services.AddScoped<ICategoryService, CategoryService>();
         services.AddScoped<IProductUnitService, ProductUnitService>();
         services.AddScoped<ICashbookService, CashbookService>();
+        services.AddScoped<Finance.FinanceAccounts.IFinanceAccountService, Finance.FinanceAccounts.FinanceAccountService>();
         services.AddScoped<Debt.ICustomerDebtService, Debt.CustomerDebtService>();
+        services.AddScoped<Reports.IStoreOwnerDashboardService, Reports.StoreOwnerDashboardService>();
+        services.AddScoped<Tax.ITaxPeriodLockGuard, Tax.TaxPeriodLockGuard>();
         services.AddScoped<Tax.IHouseholdTaxService, Tax.HouseholdTaxService>();
         services.AddScoped<Tax.IEInvoiceService, Tax.EInvoiceService>();
         services.AddScoped<Suppliers.ISupplierService, Suppliers.SupplierService>();

@@ -1,13 +1,13 @@
 using System.Net.Http.Headers;
 using System.Text.Json;
 using Microsoft.AspNetCore.DataProtection;
-using MT_GRMS.Api.Common;
+using Microsoft.Extensions.Configuration;
 using MT_GRMS.Application.Finance.FinanceAccounts;
 
-namespace MT_GRMS.Api.Services;
+namespace MT_GRMS.Infrastructure.Services.SePay;
 
 /// <summary>
-/// Web Adapter triển khai ISepayGateway dùng IHttpClientFactory, IDataProtectionProvider và IConfiguration.
+/// External SePay gateway adapter using IHttpClientFactory, IDataProtectionProvider, and IConfiguration.
 /// </summary>
 public class SepayGatewayAdapter : ISepayGateway
 {

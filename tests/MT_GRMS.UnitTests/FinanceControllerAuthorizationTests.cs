@@ -71,10 +71,15 @@ public class FinanceControllerAuthorizationTests
             nameof(FinanceAccountsController.GetSepayTransactions),
             nameof(FinanceAccountsController.GetSepayTransactionsByAccount),
             nameof(FinanceAccountsController.Create),
+            nameof(FinanceAccountsController.EnsureBranchFunds),
             nameof(FinanceAccountsController.Update),
+            nameof(FinanceAccountsController.Rename),
+            nameof(FinanceAccountsController.Delete),
             nameof(FinanceAccountsController.SetStatus),
             nameof(FinanceAccountsController.ConnectSepay),
-            nameof(FinanceAccountsController.DisconnectSepay)
+            nameof(FinanceAccountsController.DisconnectSepay),
+            nameof(FinanceAccountsController.ResumeSepay),
+            nameof(FinanceAccountsController.VerifySepay)
         })
         {
             var methodAuth = faType.GetMethod(ownerAction)?.GetCustomAttribute<AuthorizeAttribute>();

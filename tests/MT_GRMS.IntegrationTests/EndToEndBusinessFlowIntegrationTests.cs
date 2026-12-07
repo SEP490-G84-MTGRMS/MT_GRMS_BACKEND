@@ -174,7 +174,7 @@ public class EndToEndBusinessFlowIntegrationTests
         await SeedBaseDataAsync(context, branchId, prodAId, supplierId);
 
         var taxRepo = new HouseholdTaxRepository(context, tenantContext);
-        var taxLockGuard = new Infrastructure.Services.Tax.TaxPeriodLockGuard(taxRepo);
+        var taxLockGuard = new TaxPeriodLockGuard(taxRepo);
         var uow = new UnitOfWork(context);
         var taxService = new HouseholdTaxService(taxRepo, taxLockGuard, tenantContext, uow);
 
@@ -641,7 +641,7 @@ public class EndToEndBusinessFlowIntegrationTests
         await context.SaveChangesAsync();
 
         var taxRepo = new HouseholdTaxRepository(context, tenantContext);
-        var lockGuard = new Infrastructure.Services.Tax.TaxPeriodLockGuard(taxRepo);
+        var lockGuard = new TaxPeriodLockGuard(taxRepo);
         var taxService = new HouseholdTaxService(taxRepo, lockGuard, tenantContext, new UnitOfWork(context));
 
         var summary = await taxService.GetTaxSummaryAsync(2026);

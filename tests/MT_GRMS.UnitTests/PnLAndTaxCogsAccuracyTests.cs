@@ -428,11 +428,18 @@ public class PnLAndTaxCogsAccuracyTests
             FromBranchId = Guid.NewGuid(),
             ToBranchId = branchId,
             Status = TransferStatus.Completed,
-            CompletionResult = TransferCompletionResult.ReceivedWithDiscrepancy,
-            ReceivedAt = txUtc,
+            CompletedAt = txUtc,
             Details = new List<TransferDetail>
             {
-                new() { Id = Guid.NewGuid(), ProductId = Guid.NewGuid(), SentQuantity = 5m, ReceivedQuantity = 3m, UnitPrice = 20_000m }
+                new()
+                {
+                    Id = Guid.NewGuid(),
+                    TenantId = tenant.CurrentTenantId,
+                    SourceBranchStockId = Guid.NewGuid(),
+                    SentQuantity = 5m,
+                    ReceivedQuantity = 3m,
+                    UnitCost = 20_000m
+                }
             }
         };
         db.Stocktakes.Add(stocktake);
