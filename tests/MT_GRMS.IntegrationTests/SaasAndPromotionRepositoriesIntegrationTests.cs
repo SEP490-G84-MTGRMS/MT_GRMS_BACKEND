@@ -366,47 +366,4 @@ public class SaasAndPromotionRepositoriesIntegrationTests
             Assert.Equal(2, refetchedLoyalty!.EarningPoints);
         }
     }
-
-
-
-    [Fact]
-    public async Task ExpenseRepository_AllMethods_ShouldWork()
-    {
-        var (context, _) = CreateDbContext();
-        using (context)
-        {
-            var repo = new ExpenseRepository(context);
-
-            var branchId = Guid.NewGuid();
-            var voucher = new ExpenseVoucher
-            {
-                Id = Guid.NewGuid(),
-                TenantId = TenantId,
-                BranchId = branchId,
-                Amount = 150_000m,
-                BeneficiaryName = "NCC Điện Nước",
-                Category = "Tiện ích",
-                Status = ExpenseVoucherStatus.Approved,
-                CreatedAt = DateTime.UtcNow
-            };
-            await repo.AddAsync(voucher);
-            await context.SaveChangesAsync();
-
-            // 1. GetShiftExpenseSumAsync
-            var shiftSum = await repo.GetShiftExpenseSumAsync(branchId, DateTime.UtcNow.AddHours(-1));
-            Assert.Equal(150_000m, shiftSum);
-
-            // 2. GetDailyExpenseSumAsync
-            var dailySum = await repo.GetDailyExpenseSumAsync(branchId, DateTime.UtcNow);
-            Assert.Equal(150_000m, dailySum);
-
-            // 3. GetSameVendorDailySumAsync
-            var vendorSum = await repo.GetSameVendorDailySumAsync(branchId, "NCC Điện Nước", "Tiện ích", DateTime.UtcNow);
-            Assert.Equal(150_000m, vendorSum);
-
-            // 4. GetRecentVouchersCountAsync
-            var recentCount = await repo.GetRecentVouchersCountAsync(branchId, Guid.NewGuid(), DateTime.UtcNow.AddMinutes(-5), 50_000m);
-            Assert.True(recentCount >= 0);
-        }
-    }
 }

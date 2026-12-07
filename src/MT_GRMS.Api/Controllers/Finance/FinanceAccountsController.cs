@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using MT_GRMS.Api.Common;
+using MT_GRMS.Api.Filters;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Application.Finance.FinanceAccounts;
 using MT_GRMS.Domain.Constants;
@@ -71,8 +72,11 @@ public class FinanceAccountsController : BaseApiController
                                 string.Equals(_tenantContext?.CurrentRole, SystemRoles.Staff, StringComparison.OrdinalIgnoreCase) ||
                                 string.Equals(_tenantContext?.CurrentRole, SystemRoles.Employee, StringComparison.OrdinalIgnoreCase);
 
-        if (!isOwner && isStaffOrEmployee)
+        if (!isOwner)
         {
+            if (!isStaffOrEmployee)
+                return Forbid();
+
             var staffBranchId = ResolveCallerBranchId();
             if (!staffBranchId.HasValue || staffBranchId.Value == Guid.Empty)
                 return Forbid();
@@ -87,6 +91,7 @@ public class FinanceAccountsController : BaseApiController
     }
 
     [HttpPost]
+    [RequireIdempotency]
     [Authorize(Roles = SystemRoles.StoreOwner)]
     public async Task<ActionResult<ApiResponse<FinanceAccountDto>>> Create(
         [FromBody] SaveFinanceAccountRequest request,
@@ -94,6 +99,7 @@ public class FinanceAccountsController : BaseApiController
         ToActionResult(await _service.CreateAsync(request, ct));
 
     [HttpPut("{id:guid}")]
+    [RequireIdempotency]
     [Authorize(Roles = SystemRoles.StoreOwner)]
     public async Task<ActionResult<ApiResponse<FinanceAccountDto>>> Update(
         Guid id,
@@ -115,6 +121,7 @@ public class FinanceAccountsController : BaseApiController
         ToActionResult(await _service.SetStatusAsync(id, request, ct));
 
     [HttpPost("{id:guid}/sepay/connect")]
+    [RequireIdempotency]
     [Authorize(Roles = SystemRoles.StoreOwner)]
     public async Task<ActionResult<ApiResponse<SepayConnectionDto>>> ConnectSepay(
         Guid id,
@@ -131,11 +138,13 @@ public class FinanceAccountsController : BaseApiController
         ToActionResult(await _service.DisconnectSepayAsync(id, ct));
 
     [HttpPost("{id:guid}/sepay/resume")]
+    [RequireIdempotency]
     [Authorize(Roles = SystemRoles.StoreOwner)]
     public async Task<ActionResult<ApiResponse<bool>>> ResumeSepay(Guid id, CancellationToken ct) =>
         ToActionResult(await _service.ResumeSepayAsync(id, ct));
 
     [HttpPost("{id:guid}/sepay/verify")]
+    [RequireIdempotency]
     [Authorize(Roles = SystemRoles.StoreOwner)]
     public async Task<ActionResult<ApiResponse<SepayConnectionDto>>> VerifySepay(Guid id, CancellationToken ct) =>
         ToActionResult(await _service.VerifySepayAsync(id, ct));

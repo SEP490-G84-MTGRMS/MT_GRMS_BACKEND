@@ -241,4 +241,62 @@ public class EInvoiceServiceTests
             r => r.GetOrderDetailsByOrderIdAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()),
             Times.Never);
     }
+
+    [Fact]
+    public async Task CreateFromOrder_CompanyWithoutName_DoesNotFallbackToRetailName_AndFailsValidation()
+    {
+        var (_, service, _, _, order) = CreateSut();
+
+        var created = await service.CreateFromOrderAsync(new CreateEInvoiceFromOrderRequest(
+            OrderId: order.Id,
+            BuyerType: EInvoiceBuyerType.Company,
+            BuyerTaxCode: "0312345678",
+            BuyerAddress: "123 Lê Lợi, Q1"));
+
+        Assert.Null(created.BuyerName);
+        Assert.False(created.IsValidForSePay);
+        Assert.Contains(created.ValidationErrors, e => e.Contains("tên đơn vị", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public async Task CreateAdjustment_AfterSoftDeletingFirstDraft_GeneratesNextSequenceWithoutCollision()
+    {
+        var (_, service, _, _, order) = CreateSut();
+
+        var origin = await service.CreateFromOrderAsync(new CreateEInvoiceFromOrderRequest(
+            OrderId: order.Id,
+            BuyerType: EInvoiceBuyerType.Personal,
+            BuyerName: "Khách A"));
+        await service.MarkSubmittedAsync(new MarkEInvoicesSubmittedRequest([new MarkEInvoiceSubmittedItem(origin.Id, "00000001")]));
+
+        var dc1 = await service.CreateAdjustmentAsync(new CreateAdjustmentEInvoiceRequest(
+            OriginalInvoiceId: origin.Id,
+            AdjustmentType: EInvoiceAdjustmentType.Info,
+            Amount: 0m,
+            VatTaxable: true,
+            InvoiceDate: new DateOnly(2026, 2, 10),
+            AdjustmentReason: "Sai địa chỉ lần 1"));
+        Assert.Equal("HD-260201-001-DC1", dc1.ReferenceCode);
+
+        await service.DeleteDraftAsync(dc1.Id);
+
+        var dc2 = await service.CreateAdjustmentAsync(new CreateAdjustmentEInvoiceRequest(
+            OriginalInvoiceId: origin.Id,
+            AdjustmentType: EInvoiceAdjustmentType.Info,
+            Amount: 0m,
+            VatTaxable: true,
+            InvoiceDate: new DateOnly(2026, 2, 11),
+            AdjustmentReason: "Sai địa chỉ lần 2"));
+        Assert.Equal("HD-260201-001-DC2", dc2.ReferenceCode);
+    }
+
+    [Fact]
+    public async Task GetPage_WithInvalidEnumFilter_ThrowsInvalidFilter()
+    {
+        var (_, service, _, _, _) = CreateSut();
+
+        var ex = await Assert.ThrowsAsync<BusinessException>(() =>
+            service.GetPageAsync(new EInvoiceQuery(SubmissionStatus: (EInvoiceSubmissionStatus)99)));
+        Assert.Equal("INVALID_FILTER", ex.ErrorCode);
+    }
 }

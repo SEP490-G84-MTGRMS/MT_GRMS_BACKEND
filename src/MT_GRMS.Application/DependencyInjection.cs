@@ -35,10 +35,7 @@ public static class DependencyInjection
         services.AddScoped<ICategoryService, CategoryService>();
         services.AddScoped<IProductUnitService, ProductUnitService>();
         services.AddScoped<ICashbookService, CashbookService>();
-        services.AddScoped<Expenses.IExpenseService, Expenses.ExpenseService>();
         services.AddScoped<Debt.ICustomerDebtService, Debt.CustomerDebtService>();
-        services.AddScoped<Reports.IPnLReportService, Reports.PnLReportService>();
-        services.AddScoped<FinanceOverview.IFinanceOverviewService, FinanceOverview.FinanceOverviewService>();
         services.AddScoped<Tax.IHouseholdTaxService, Tax.HouseholdTaxService>();
         services.AddScoped<Tax.IEInvoiceService, Tax.EInvoiceService>();
         services.AddScoped<Suppliers.ISupplierService, Suppliers.SupplierService>();

@@ -22,22 +22,6 @@ public enum CashbookEntryType
 }
 
 /// <summary>
-/// 5-step lifecycle for operational expense vouchers.
-/// </summary>
-public enum ExpenseVoucherStatus
-{
-    Draft = 1,             // Bản nháp
-    PendingApproval = 2,   // Chờ duyệt
-    Approved = 3,          // Đã duyệt (chưa xuất quỹ)
-    Paid = 4,              // Đã xuất quỹ thành công
-    PaymentFailed = 5,     // Xuất quỹ thất bại (thiếu tiền mặt)
-    Cancelled = 6,         // Đã hủy trước khi duyệt
-    Expired = 7,           // Quá hạn duyệt
-    Reversed = 8,          // Đã bị đảo bút toán
-    Unresolved = 9         // Treo tạm chờ phân loại (Triage Inbox)
-}
-
-/// <summary>
 /// Financial nature of non-POS transactions for P&L and Cashbook classification.
 /// </summary>
 public enum FinancialNature

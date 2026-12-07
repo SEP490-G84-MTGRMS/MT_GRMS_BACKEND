@@ -1,3 +1,4 @@
+using System.Linq.Expressions;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Domain.Entities.Finance;
 using MT_GRMS.Domain.Enums;
@@ -34,11 +35,15 @@ public interface ICashbookRepository : IRepository<CashbookEntry>
     /// <summary>Khóa dòng tài khoản quỹ (FOR UPDATE / UPDLOCK) trong transaction để tránh race condition số dư.</summary>
     Task<FinanceAccount?> GetAccountWithLockAsync(Guid accountId, CancellationToken ct = default);
 
-    /// <summary>Lấy ca đang mở của một két quầy từ bảng ShiftZReports.</summary>
-    Task<ShiftZReport?> GetActiveShiftByTillIdAsync(Guid tillId, CancellationToken ct = default);
+    /// <summary>Đọc 1 tài khoản quỹ ở chế độ AsNoTracking để tránh làm bẩn ChangeTracker trước FOR UPDATE.</summary>
+    Task<FinanceAccount?> GetAccountAsNoTrackingAsync(Guid accountId, CancellationToken ct = default) =>
+        Task.FromResult<FinanceAccount?>(null);
 
-    /// <summary>Lấy ca đóng gần nhất của một két quầy.</summary>
-    Task<ShiftZReport?> GetLastClosedShiftByTillIdAsync(Guid tillId, CancellationToken ct = default);
+    /// <summary>Tìm danh sách tài khoản quỹ ở chế độ AsNoTracking để tránh làm bẩn ChangeTracker trước FOR UPDATE.</summary>
+    Task<IReadOnlyList<FinanceAccount>?> FindAccountsAsNoTrackingAsync(
+        Expression<Func<FinanceAccount, bool>> predicate,
+        CancellationToken ct = default) =>
+        Task.FromResult<IReadOnlyList<FinanceAccount>?>(null);
 
     /// <summary>Lấy các ca Open, Closing hoặc Closed chưa xác nhận bàn giao của chi nhánh để kiểm tra đồng bộ ca khi chuyển quỹ.</summary>
     Task<List<ShiftZReport>> GetBranchShiftsForDrawerCheckAsync(Guid branchId, CancellationToken ct = default) =>

@@ -27,10 +27,15 @@ using MT_GRMS.Api.Common;
 using MT_GRMS.Api.Hubs;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Application.Notifications;
+using MT_GRMS.Application.Tax;
+using MT_GRMS.Domain.Common;
+using MT_GRMS.Domain.Constants;
 using MT_GRMS.Domain.Enums;
 using MT_GRMS.Domain.Entities.Finance;
 using MT_GRMS.Domain.Entities.Sales;
+using MT_GRMS.Domain.Exceptions;
 using MT_GRMS.Infrastructure.Persistence;
+using Npgsql;
 
 namespace MT_GRMS.Api.Controllers;
 
@@ -48,6 +53,7 @@ public class PaymentsController : BaseApiController
     private readonly IWebHostEnvironment _environment;
     private readonly INotificationService _notificationService;
     private readonly IHubContext<NotificationHub> _hubContext;
+    private readonly ITaxPeriodLockGuard? _taxPeriodLockGuard;
 
     private const string EncryptedPrefix = "AES256:";
     private const string DefaultMasterSecret = "MT_GRMS_SEPAY_AES256_MASTER_SECRET_KEY_2026_V4";
@@ -65,7 +71,8 @@ public class PaymentsController : BaseApiController
         IDataProtectionProvider dataProtectionProvider,
         IWebHostEnvironment environment,
         INotificationService notificationService,
-        IHubContext<NotificationHub> hubContext)
+        IHubContext<NotificationHub> hubContext,
+        ITaxPeriodLockGuard? taxPeriodLockGuard = null)
     {
         _context = context;
         _httpClientFactory = httpClientFactory;
@@ -76,6 +83,7 @@ public class PaymentsController : BaseApiController
         _environment = environment;
         _notificationService = notificationService;
         _hubContext = hubContext;
+        _taxPeriodLockGuard = taxPeriodLockGuard;
     }
 
     /// <summary>
@@ -86,14 +94,43 @@ public class PaymentsController : BaseApiController
     public async Task<IActionResult> GetPublicQrConfig([FromQuery] string? tenantId, [FromQuery] Guid? branchId, [FromQuery] string? orderCode, CancellationToken ct)
     {
         var resolvedTenantId = ResolveTenantId(tenantId);
+        if (string.IsNullOrWhiteSpace(resolvedTenantId))
+        {
+            return Unauthorized(new
+            {
+                success = false,
+                code = "TENANT_CONTEXT_REQUIRED",
+                message = "Không xác định được cửa hàng để lấy cấu hình VietQR."
+            });
+        }
+
         var tenantPrefix = GetTenantPrefix(resolvedTenantId);
 
         var tenant = await _context.Tenants.AsNoTracking()
             .FirstOrDefaultAsync(t => t.Id == resolvedTenantId && !t.IsDeleted, ct);
+        if (tenant == null)
+        {
+            return NotFound(new
+            {
+                success = false,
+                code = "TENANT_NOT_FOUND",
+                message = "Không tìm thấy cửa hàng."
+            });
+        }
+
         var branch = branchId.HasValue
             ? await _context.Branches.AsNoTracking().FirstOrDefaultAsync(b =>
                 b.Id == branchId.Value && b.TenantId == resolvedTenantId && !b.IsDeleted, ct)
             : null;
+        if (branchId.HasValue && branch == null)
+        {
+            return NotFound(new
+            {
+                success = false,
+                code = "BRANCH_NOT_FOUND",
+                message = "Không tìm thấy chi nhánh thuộc cửa hàng."
+            });
+        }
         var order = !string.IsNullOrWhiteSpace(orderCode) && branch != null
             ? await _context.Orders.AsNoTracking().FirstOrDefaultAsync(o =>
                 o.TenantId == resolvedTenantId && o.BranchId == branch.Id && o.OrderCode == orderCode, ct)
@@ -724,12 +761,13 @@ public class PaymentsController : BaseApiController
         // Thiết lập TenantContext cho luồng xử lý Webhook của đơn hàng này
         _tenantContext.SetContext(order.TenantId, Guid.Empty, order.BranchId);
 
-        // Lấy cấu hình của Tenant sở hữu đơn hàng này
-        var tenant = await _context.Tenants.FirstOrDefaultAsync(x => x.Id == order.TenantId && !x.IsDeleted, ct);
+        // Lấy cấu hình của Tenant sở hữu đơn hàng này (AsNoTracking để tránh stale ChangeTracker trước FOR UPDATE)
+        var tenant = await _context.Tenants.AsNoTracking().FirstOrDefaultAsync(x => x.Id == order.TenantId && !x.IsDeleted, ct);
         if (tenant?.IsSepayEnabled != true || !order.FinanceAccountId.HasValue)
             return BadRequest(new { message = "Đơn hàng chưa có tài khoản nhận tiền hoặc SePay đang tắt." });
         var bankAccount = await _context.FinanceAccounts
             .IgnoreQueryFilters()
+            .AsNoTracking()
             .FirstOrDefaultAsync(a =>
                 a.Id == order.FinanceAccountId.Value && a.TenantId == order.TenantId &&
                 a.AccountType == MT_GRMS.Domain.Enums.FinanceAccountType.Bank &&
@@ -945,10 +983,12 @@ public class PaymentsController : BaseApiController
         }
 
         // Khóa sổ Bank và kiểm tra lại idempotency trong cùng transaction với bút toán.
-        await using var settlement = await _context.Database.BeginTransactionAsync(ct);
-        bankAccount = await _context.FinanceAccounts.FromSqlInterpolated(
-            $"SELECT * FROM \"FinanceAccounts\" WHERE \"Id\" = {bankAccount.Id} FOR UPDATE")
-            .SingleAsync(ct);
+        await using var settlement = _context.Database.IsRelational()
+            ? await _context.Database.BeginTransactionAsync(ct)
+            : null;
+        bankAccount = await LockFinanceAccountByIdAsync(bankAccount.Id, order.TenantId, ct);
+        if (bankAccount == null)
+            return BadRequest(new { message = "Không tìm thấy tài khoản Bank đã chốt trên đơn." });
         if (await _context.PaymentTransactions.AnyAsync(p => p.TenantId == order.TenantId && p.BankTransactionId == bankTxId, ct))
             return Ok(new { success = true, isIdempotentReplay = true });
         // Order đã được track trước khi chờ khóa Bank; reload để đọc trạng thái
@@ -958,7 +998,7 @@ public class PaymentsController : BaseApiController
             return Conflict(new { message = "Đơn đã được thanh toán đủ; giao dịch mới cần đối soát thủ công." });
         if (string.Equals(order.Status, "Cancelled", StringComparison.OrdinalIgnoreCase))
         {
-            await settlement.RollbackAsync(ct);
+            if (settlement != null) await settlement.RollbackAsync(ct);
             return await QueueUnmatchedBankTransactionToTriageAsync(
                 order.TenantId,
                 bankAccount.Id,
@@ -969,6 +1009,31 @@ public class PaymentsController : BaseApiController
                 verifiedAmountIn,
                 $"Khách chuyển muộn cho đơn đã hủy {order.OrderCode} | {content}",
                 ct);
+        }
+
+        if (_taxPeriodLockGuard != null)
+        {
+            try
+            {
+                await _taxPeriodLockGuard.ValidateTaxPeriodUnlockedAsync(
+                    order.OrderDate,
+                    "xác nhận thanh toán đơn hàng qua VietQR",
+                    ct);
+            }
+            catch (BusinessException ex) when (ex.ErrorCode == "TAX_PERIOD_LOCKED")
+            {
+                if (settlement != null) await settlement.RollbackAsync(ct);
+                return await QueueUnmatchedBankTransactionToTriageAsync(
+                    order.TenantId,
+                    bankAccount.Id,
+                    order.BranchId,
+                    bankAccount.AccountNumber ?? payload.AccountNumber.Trim(),
+                    payload,
+                    isOutgoing: false,
+                    verifiedAmountIn,
+                    $"Thanh toán muộn cho đơn {order.OrderCode} thuộc kỳ thuế đã nộp ({ex.Message}) | {content}",
+                    ct);
+            }
         }
 
         // LỚP 6: Giao dịch, đơn, sổ Bank và số dư cùng một transaction.
@@ -1135,13 +1200,7 @@ public class PaymentsController : BaseApiController
             && (order.Note == null || !order.Note.Contains("[ĐÃ VÀO KÉT SẮT]"));
         if (shouldCreditShiftlessCash)
         {
-            var safeAccount = await _context.FinanceAccounts.IgnoreQueryFilters()
-                .FirstOrDefaultAsync(
-                    a => a.TenantId == order.TenantId
-                         && a.BranchId == order.BranchId
-                         && a.AccountType == FinanceAccountType.Safe
-                         && !a.IsDeleted,
-                    ct);
+            var safeAccount = await LockBranchSafeAccountAsync(order.TenantId, order.BranchId, ct);
             if (safeAccount == null)
             {
                 safeAccount = new FinanceAccount
@@ -1188,7 +1247,7 @@ public class PaymentsController : BaseApiController
         }
 
         await _context.SaveChangesAsync(ct);
-        await settlement.CommitAsync(ct);
+        if (settlement != null) await settlement.CommitAsync(ct);
 
         // Bắn SignalR realtime cho màn hình POS (kèm thông tin chuyển thừa nếu có)
         var paymentRealtimePayload = new
@@ -1288,18 +1347,30 @@ public class PaymentsController : BaseApiController
     [HttpGet("check-order/{orderCode}")]
     public async Task<IActionResult> CheckOrderStatus([FromRoute] string orderCode, CancellationToken ct)
     {
+        var tenantId = !string.IsNullOrWhiteSpace(_tenantContext.CurrentTenantId)
+            ? _tenantContext.CurrentTenantId.Trim()
+            : GetAuthenticatedTenantId();
+        if (string.IsNullOrWhiteSpace(tenantId))
+        {
+            return Forbid();
+        }
+
         var normalized = orderCode.Trim().ToUpperInvariant();
         var order = await _context.Orders
             .AsNoTracking()
             .FirstOrDefaultAsync(o =>
-                o.OrderCode == normalized ||
-                o.OrderCode == $"HD{normalized}" ||
-                o.OrderCode == normalized.Replace("HD", ""), ct);
+                o.TenantId == tenantId &&
+                !o.IsDeleted &&
+                (o.OrderCode == normalized ||
+                 o.OrderCode == $"HD{normalized}" ||
+                 o.OrderCode == normalized.Replace("HD", "")), ct);
 
         if (order == null)
         {
             return NotFound(new { message = "Không tìm thấy đơn hàng." });
         }
+
+        BranchScopeGuard.EnsureCanAccessBranch(_tenantContext, order.BranchId);
 
         bool isPaid = string.Equals(order.PaymentStatus, "PAID", StringComparison.OrdinalIgnoreCase) ||
                       (string.Equals(order.Status, "Completed", StringComparison.OrdinalIgnoreCase) &&
@@ -1325,7 +1396,7 @@ public class PaymentsController : BaseApiController
     // CÁC HÀM HỖ TRỢ BẢO MẬT MÃ HÓA AES-256, PHÂN QUYỀN & KIỂM TRA 6 LỚP
     // =========================================================================
 
-    private string ResolveTenantId(string? explicitTenantId = null)
+    private string? ResolveTenantId(string? explicitTenantId = null)
     {
         if (!string.IsNullOrWhiteSpace(explicitTenantId))
             return explicitTenantId.Trim();
@@ -1337,9 +1408,14 @@ public class PaymentsController : BaseApiController
             return headerTenant.ToString().Trim();
         }
 
-        return User.FindFirst("tenant_id")?.Value
-               ?? User.FindFirst("TenantId")?.Value
-               ?? "tenant_an_nhien_02";
+        var claimTenant = User?.FindFirst("tenant_id")?.Value
+            ?? User?.FindFirst("TenantId")?.Value;
+        if (!string.IsNullOrWhiteSpace(claimTenant))
+            return claimTenant.Trim();
+
+        return string.IsNullOrWhiteSpace(_tenantContext.CurrentTenantId)
+            ? null
+            : _tenantContext.CurrentTenantId.Trim();
     }
 
     private static string GetTenantPrefix(string tenantId)
@@ -1561,13 +1637,15 @@ public class PaymentsController : BaseApiController
             ? payload.Id.ToString()
             : (!string.IsNullOrWhiteSpace(payload.ReferenceNumber) ? payload.ReferenceNumber.Trim() : Guid.NewGuid().ToString("N")[..10]);
         var referenceCode = $"SEPAY-{direction}-{txKey}";
-        var voucherCode = $"BANK-{direction}-{txKey}";
+        if (referenceCode.Length > 100) referenceCode = referenceCode[..100];
+        var rawEntryCode = $"BANK-{direction}-{txKey}";
+        var entryCode = rawEntryCode.Length > 50 ? rawEntryCode[..50] : rawEntryCode;
 
-        var alreadyQueued = await _context.ExpenseVouchers
+        var alreadyRecorded = await _context.CashbookEntries
             .IgnoreQueryFilters()
             .AsNoTracking()
-            .AnyAsync(v => v.TenantId == tenantId && v.ReferenceCode == referenceCode && !v.IsDeleted, ct);
-        if (alreadyQueued)
+            .AnyAsync(e => e.TenantId == tenantId && e.ReferenceCode == referenceCode && !e.IsDeleted, ct);
+        if (alreadyRecorded)
         {
             return Ok(new
             {
@@ -1575,56 +1653,109 @@ public class PaymentsController : BaseApiController
                 isIdempotentReplay = true,
                 queuedToTriage = true,
                 direction,
-                voucherCode
+                voucherCode = entryCode
             });
         }
 
         _tenantContext.SetContext(tenantId, Guid.Empty, branchId);
 
+        await using var tx = _context.Database.IsRelational()
+            ? await _context.Database.BeginTransactionAsync(ct)
+            : null;
+
+        var bankAccount = await LockFinanceAccountByIdAsync(bankAccountId, tenantId, ct);
+
+        // Kiểm tra lại idempotency sau khi giữ khóa FOR UPDATE để chống xử lý trùng webhook song song
+        var alreadyRecordedAfterLock = await _context.CashbookEntries
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .AnyAsync(e => e.TenantId == tenantId && !e.IsDeleted &&
+                           (e.ReferenceCode == referenceCode || e.EntryCode == entryCode), ct);
+        if (alreadyRecordedAfterLock)
+        {
+            if (tx != null) await tx.RollbackAsync(ct);
+            return Ok(new
+            {
+                success = true,
+                isIdempotentReplay = true,
+                queuedToTriage = true,
+                direction,
+                voucherCode = entryCode
+            });
+        }
+
+        if (bankAccount != null)
+        {
+            // Sao kê ngân hàng thực tế từ webhook luôn phải ghi nhận biến động số dư để khớp ngân hàng.
+            bankAccount.CurrentBalance += isOutgoing ? -amount : amount;
+            bankAccount.UpdatedAt = DateTime.UtcNow;
+        }
+
         var directionLabel = isOutgoing ? "TIỀN RA" : "TIỀN VÀO";
         var cleanContent = string.IsNullOrWhiteSpace(content) ? "(Không có nội dung)" : content.Trim();
-        var voucher = new ExpenseVoucher
+        var occurredAtUtc = payload.ParsedTransactionDate.Kind == DateTimeKind.Local
+            ? payload.ParsedTransactionDate.ToUniversalTime()
+            : DateTime.SpecifyKind(payload.ParsedTransactionDate, DateTimeKind.Utc);
+        var description = $"[SEPAY {directionLabel}] STK {accountNumber} | Nội dung: {cleanContent} | Mã GD: {payload.ReferenceNumber ?? txKey}";
+        if (description.Length > 500) description = description[..500];
+
+        var entry = new CashbookEntry
         {
-            Id = Guid.NewGuid(),
+            Id = Uuid7.NewGuid(),
             TenantId = tenantId,
+            EntryCode = entryCode,
+            AccountId = bankAccountId,
             BranchId = branchId,
-            VoucherCode = voucherCode,
-            ReferenceCode = referenceCode,
-            BeneficiaryName = string.IsNullOrWhiteSpace(payload.Gateway) ? "Ngân hàng (SePay)" : payload.Gateway.Trim(),
-            Category = isOutgoing
-                ? "Chuyển khoản ngân hàng (Tiền RA) - Chờ phân loại"
-                : "Chuyển khoản ngân hàng (Tiền VÀO) - Chờ phân loại",
+            EntryType = isOutgoing ? CashbookEntryType.Payment : CashbookEntryType.Receipt,
             Amount = amount,
-            Status = ExpenseVoucherStatus.Unresolved,
-            Nature = FinancialNature.Suspense,
-            PaymentSourceType = FinanceAccountType.Bank,
-            PaymentSourceAccountId = bankAccountId,
-            IsTaxDeductible = false,
-            ExpenseDate = payload.ParsedTransactionDate,
-            Note = $"[SEPAY {directionLabel}] STK {accountNumber} | Nội dung: {cleanContent} | Mã GD: {payload.ReferenceNumber ?? txKey}",
-            SuspiciousReason = isOutgoing
-                ? "Giao dịch tiền RA từ ngân hàng qua SePay — chờ chủ phân loại (Chi phí cửa hàng / Rút vốn / Bỏ qua nếu là giao dịch cá nhân)."
-                : "Giao dịch tiền VÀO ngân hàng không khớp mã đơn POS — chờ chủ phân loại (Thu ngoài POS / Nạp vốn / Bỏ qua nếu là tiền cá nhân).",
-            CreatedAt = DateTime.UtcNow,
-            UpdatedAt = DateTime.UtcNow
+            BalanceAfter = bankAccount?.CurrentBalance ?? 0m,
+            SourceType = CashbookSourceTypes.SepayWebhook,
+            CategoryCode = isOutgoing ? "OTHER_PAYMENT" : "OTHER_INCOME",
+            CategoryName = isOutgoing
+                ? "Chi ngân hàng chưa phân loại (SePay)"
+                : "Thu ngân hàng chưa phân loại (SePay)",
+            CounterpartyType = CounterpartyType.OTHER,
+            CounterpartyName = string.IsNullOrWhiteSpace(payload.Gateway) ? "Ngân hàng (SePay)" : payload.Gateway.Trim(),
+            IsTaxApplicable = false,
+            ReferenceCode = referenceCode,
+            Description = description,
+            OccurredAtUtc = occurredAtUtc,
+            CreatedAt = DateTime.UtcNow
         };
 
-        await _context.ExpenseVouchers.AddAsync(voucher, ct);
-        await _context.SaveChangesAsync(ct);
+        try
+        {
+            await _context.CashbookEntries.AddAsync(entry, ct);
+            await _context.SaveChangesAsync(ct);
+            if (tx != null) await tx.CommitAsync(ct);
+        }
+        catch (DbUpdateException ex) when (IsUniqueConstraintViolation(ex))
+        {
+            if (tx != null) await tx.RollbackAsync(ct);
+            _context.ChangeTracker.Clear();
+            return Ok(new
+            {
+                success = true,
+                isIdempotentReplay = true,
+                queuedToTriage = true,
+                direction,
+                voucherCode = entryCode
+            });
+        }
 
         try
         {
             await _notificationService.NotifyTenantOwnersAsync(
                 tenantId,
                 "BANK_TRIAGE_REQUIRED",
-                $"[Triage Ngân hàng] Giao dịch {directionLabel} {amount:N0} đ chưa rõ nguồn",
-                $"STK {accountNumber}: \"{cleanContent}\". Vào Sổ quỹ -> Hộp phân loại (Triage) để phân loại vào sổ cửa hàng hoặc bỏ qua nếu là giao dịch cá nhân.",
+                $"[SePay] Giao dịch ngân hàng {directionLabel} {amount:N0} đ",
+                $"STK {accountNumber}: \"{cleanContent}\". Đã ghi nhận vào Sổ quỹ ({entryCode}) ở trạng thái Không tính thuế để bạn kiểm tra.",
                 "/store-owner/cashbook",
                 ct);
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "Không thể gửi thông báo Triage ngân hàng cho {VoucherCode}", voucherCode);
+            _logger.LogWarning(ex, "Không thể gửi thông báo SePay cho bút toán {EntryCode}", entryCode);
         }
 
         return Ok(new
@@ -1632,9 +1763,97 @@ public class PaymentsController : BaseApiController
             success = true,
             queuedToTriage = true,
             direction,
-            voucherCode,
-            message = $"Đã chuyển giao dịch ngân hàng ({directionLabel}) {amount:N0} đ vào Hộp phân loại (Triage Inbox)."
+            voucherCode = entryCode,
+            message = $"Đã ghi nhận giao dịch ngân hàng ({directionLabel}) {amount:N0} đ vào Sổ quỹ ({entryCode})."
         });
+    }
+
+    private async Task<FinanceAccount?> LockFinanceAccountByIdAsync(Guid accountId, string tenantId, CancellationToken ct)
+    {
+        var wasAlreadyTracked = _context.ChangeTracker.Entries<FinanceAccount>()
+            .Any(e => e.Entity.Id == accountId);
+        FinanceAccount? account;
+
+        if (_context.Database.ProviderName?.Contains("Npgsql", StringComparison.OrdinalIgnoreCase) == true)
+        {
+            account = await _context.FinanceAccounts
+                .IgnoreQueryFilters()
+                .FromSqlInterpolated($"SELECT * FROM \"FinanceAccounts\" WHERE \"Id\" = {accountId} AND \"TenantId\" = {tenantId} AND NOT \"IsDeleted\" FOR UPDATE")
+                .SingleOrDefaultAsync(ct);
+        }
+        else if (_context.Database.IsSqlServer())
+        {
+            account = await _context.FinanceAccounts
+                .IgnoreQueryFilters()
+                .FromSqlInterpolated($"SELECT * FROM FinanceAccounts WITH (UPDLOCK, ROWLOCK) WHERE Id = {accountId} AND TenantId = {tenantId} AND IsDeleted = 0")
+                .SingleOrDefaultAsync(ct);
+        }
+        else
+        {
+            account = await _context.FinanceAccounts
+                .IgnoreQueryFilters()
+                .FirstOrDefaultAsync(a => a.Id == accountId && a.TenantId == tenantId && !a.IsDeleted, ct);
+        }
+
+        if (wasAlreadyTracked && account != null && _context.Entry(account).State != EntityState.Detached)
+        {
+            await _context.Entry(account).ReloadAsync(ct);
+        }
+
+        return account;
+    }
+
+    private async Task<FinanceAccount?> LockBranchSafeAccountAsync(string tenantId, Guid branchId, CancellationToken ct)
+    {
+        var wasTrackedOnBranch = _context.ChangeTracker.Entries<FinanceAccount>()
+            .Any(e => e.Entity.TenantId == tenantId && e.Entity.BranchId == branchId && e.Entity.AccountType == FinanceAccountType.Safe);
+        FinanceAccount? safeAccount;
+
+        if (_context.Database.ProviderName?.Contains("Npgsql", StringComparison.OrdinalIgnoreCase) == true)
+        {
+            safeAccount = await _context.FinanceAccounts
+                .IgnoreQueryFilters()
+                .FromSqlInterpolated($"SELECT * FROM \"FinanceAccounts\" WHERE \"TenantId\" = {tenantId} AND \"BranchId\" = {branchId} AND \"AccountType\" = {(int)FinanceAccountType.Safe} AND NOT \"IsDeleted\" ORDER BY \"IsActive\" DESC, \"CreatedAt\" ASC LIMIT 1 FOR UPDATE")
+                .FirstOrDefaultAsync(ct);
+        }
+        else if (_context.Database.IsSqlServer())
+        {
+            safeAccount = await _context.FinanceAccounts
+                .IgnoreQueryFilters()
+                .FromSqlInterpolated($"SELECT TOP 1 * FROM FinanceAccounts WITH (UPDLOCK, ROWLOCK) WHERE TenantId = {tenantId} AND BranchId = {branchId} AND AccountType = {(int)FinanceAccountType.Safe} AND IsDeleted = 0 ORDER BY IsActive DESC, CreatedAt ASC")
+                .FirstOrDefaultAsync(ct);
+        }
+        else
+        {
+            safeAccount = await _context.FinanceAccounts
+                .IgnoreQueryFilters()
+                .FirstOrDefaultAsync(
+                    a => a.TenantId == tenantId
+                         && a.BranchId == branchId
+                         && a.AccountType == FinanceAccountType.Safe
+                         && !a.IsDeleted,
+                    ct);
+        }
+
+        if (wasTrackedOnBranch && safeAccount != null && _context.Entry(safeAccount).State != EntityState.Detached)
+        {
+            await _context.Entry(safeAccount).ReloadAsync(ct);
+        }
+
+        return safeAccount;
+    }
+
+    private static bool IsUniqueConstraintViolation(DbUpdateException ex)
+    {
+        if (ex.InnerException is PostgresException pgEx)
+        {
+            return pgEx.SqlState == PostgresErrorCodes.UniqueViolation;
+        }
+
+        var message = ex.InnerException?.Message ?? ex.Message;
+        return message.Contains("23505", StringComparison.Ordinal) ||
+               message.Contains("UNIQUE", StringComparison.OrdinalIgnoreCase) ||
+               message.Contains("duplicate key", StringComparison.OrdinalIgnoreCase);
     }
 
     private string? GetAuthenticatedTenantId()

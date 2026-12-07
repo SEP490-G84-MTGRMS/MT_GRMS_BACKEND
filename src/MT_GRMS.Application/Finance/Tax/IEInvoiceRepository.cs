@@ -21,7 +21,11 @@ public interface IEInvoiceRepository
     Task<IReadOnlyList<EInvoice>> GetByIdsForUpdateAsync(IReadOnlyList<Guid> ids, CancellationToken cancellationToken = default);
     Task<IReadOnlyDictionary<Guid, EInvoice>> GetByIdsAsNoTrackingMapAsync(IReadOnlyCollection<Guid> ids, CancellationToken cancellationToken = default);
     Task<bool> ExistsForOrderAsync(Guid orderId, CancellationToken cancellationToken = default);
-    Task<int> CountAdjustmentsAsync(Guid originalInvoiceId, CancellationToken cancellationToken = default);
+    Task<bool> HasActiveEInvoiceForOrderAsync(Guid orderId, CancellationToken cancellationToken = default);
+    Task<bool> HasSubmittedEInvoiceForOrderAsync(Guid orderId, CancellationToken cancellationToken = default);
+    Task<(decimal SumIncrease, decimal SumDecrease)> GetAdjustmentTotalsAsync(string tenantId, Guid originalInvoiceId, CancellationToken cancellationToken = default);
+    Task<bool> ExistsInvoiceNumberAsync(string tenantId, string invoiceSymbol, string invoiceNumber, Guid excludeInvoiceId, CancellationToken cancellationToken = default);
+    Task<int> GetNextAdjustmentSequenceAsync(string tenantId, Guid originalInvoiceId, CancellationToken cancellationToken = default);
     Task<Order?> GetOrderWithDetailsAsync(Guid orderId, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<OrderDetail>> GetOrderDetailsByOrderIdAsync(Guid orderId, CancellationToken cancellationToken = default);
     Task<IReadOnlyDictionary<Guid, IReadOnlyList<OrderDetail>>> GetOrderDetailsByOrderIdsMapAsync(IReadOnlyCollection<Guid> orderIds, CancellationToken cancellationToken = default);

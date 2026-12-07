@@ -75,7 +75,7 @@ public class CashbookEntry : ITenantEntity
     [Required]
     public bool IsTaxApplicable { get; set; }
 
-    /// <summary>ID chứng từ gốc nếu sinh tự động từ phân hệ khác (Order, ShiftZReport, ShiftCashMovement, ExpenseVoucher...); để null khi lập phiếu thủ công.</summary>
+    /// <summary>ID chứng từ gốc nếu sinh tự động từ phân hệ khác (Order, ShiftZReport, ShiftCashMovement, Payslip...); để null khi lập phiếu thủ công.</summary>
     public Guid? SourceId { get; set; }
 
     /// <summary>Số hóa đơn, mã giao dịch ngân hàng hoặc mã đối chiếu.</summary>

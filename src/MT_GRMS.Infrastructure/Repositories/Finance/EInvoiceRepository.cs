@@ -103,9 +103,74 @@ public sealed class EInvoiceRepository : IEInvoiceRepository
         => _context.EInvoices.AsNoTracking()
             .AnyAsync(e => e.OrderId == orderId && e.Nature == EInvoiceNature.Original && !e.IsDeleted, cancellationToken);
 
-    public Task<int> CountAdjustmentsAsync(Guid originalInvoiceId, CancellationToken cancellationToken = default)
+    public Task<bool> HasActiveEInvoiceForOrderAsync(Guid orderId, CancellationToken cancellationToken = default)
         => _context.EInvoices.AsNoTracking()
-            .CountAsync(e => e.OriginalInvoiceId == originalInvoiceId && !e.IsDeleted, cancellationToken);
+            .AnyAsync(e => e.OrderId == orderId && !e.IsDeleted, cancellationToken);
+
+    public Task<bool> HasSubmittedEInvoiceForOrderAsync(Guid orderId, CancellationToken cancellationToken = default)
+        => _context.EInvoices.AsNoTracking()
+            .AnyAsync(e => e.OrderId == orderId && !e.IsDeleted && e.SubmissionStatus == EInvoiceSubmissionStatus.Submitted, cancellationToken);
+
+    public async Task<(decimal SumIncrease, decimal SumDecrease)> GetAdjustmentTotalsAsync(
+        string tenantId,
+        Guid originalInvoiceId,
+        CancellationToken cancellationToken = default)
+    {
+        var totals = await _context.EInvoices
+            .AsNoTracking()
+            .Where(e => !e.IsDeleted &&
+                        e.TenantId == tenantId &&
+                        e.OriginalInvoiceId == originalInvoiceId &&
+                        e.Nature == EInvoiceNature.Adjusted &&
+                        (e.AdjustmentType == EInvoiceAdjustmentType.Increase ||
+                         e.AdjustmentType == EInvoiceAdjustmentType.Decrease))
+            .GroupBy(e => e.AdjustmentType!.Value)
+            .Select(g => new { Type = g.Key, Sum = g.Sum(x => x.Amount) })
+            .ToListAsync(cancellationToken);
+
+        var sumIncrease = totals.Where(x => x.Type == EInvoiceAdjustmentType.Increase).Sum(x => x.Sum);
+        var sumDecrease = totals.Where(x => x.Type == EInvoiceAdjustmentType.Decrease).Sum(x => x.Sum);
+        return (sumIncrease, sumDecrease);
+    }
+
+    public Task<bool> ExistsInvoiceNumberAsync(
+        string tenantId,
+        string invoiceSymbol,
+        string invoiceNumber,
+        Guid excludeInvoiceId,
+        CancellationToken cancellationToken = default)
+        => _context.EInvoices.AsNoTracking()
+            .AnyAsync(e => !e.IsDeleted &&
+                           e.TenantId == tenantId &&
+                           e.InvoiceSymbol == invoiceSymbol &&
+                           e.InvoiceNumber == invoiceNumber &&
+                           e.Id != excludeInvoiceId,
+                cancellationToken);
+
+    public async Task<int> GetNextAdjustmentSequenceAsync(
+        string tenantId,
+        Guid originalInvoiceId,
+        CancellationToken cancellationToken = default)
+    {
+        // Bỏ qua query filter IsDeleted để hậu tố -DC không bao giờ sinh trùng sau khi xóa mềm bản nháp
+        var codes = await _context.EInvoices
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .Where(e => e.TenantId == tenantId && e.OriginalInvoiceId == originalInvoiceId)
+            .Select(e => e.ReferenceCode)
+            .ToListAsync(cancellationToken);
+
+        var maxSeq = 0;
+        foreach (var code in codes)
+        {
+            var idx = code.LastIndexOf("-DC", StringComparison.OrdinalIgnoreCase);
+            if (idx >= 0 && int.TryParse(code[(idx + 3)..], out var seq) && seq > maxSeq)
+            {
+                maxSeq = seq;
+            }
+        }
+        return maxSeq + 1;
+    }
 
     public Task<Order?> GetOrderWithDetailsAsync(Guid orderId, CancellationToken cancellationToken = default)
         => _context.Orders

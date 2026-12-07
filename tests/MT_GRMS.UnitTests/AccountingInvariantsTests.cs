@@ -4,8 +4,7 @@ using MT_GRMS.Domain.Common;
 using MT_GRMS.Application.Cashbook;
 using MT_GRMS.Application.Cashbook.Dtos;
 using MT_GRMS.Application.Common;
-using MT_GRMS.Application.Expenses;
-using MT_GRMS.Application.Expenses.Dtos;
+using MT_GRMS.Domain.Constants;
 using MT_GRMS.Domain.Entities.Finance;
 using MT_GRMS.Domain.Enums;
 using MT_GRMS.Domain.Exceptions;
@@ -67,12 +66,6 @@ public class AccountingInvariantsTests
 
         public Task<FinanceAccount?> GetAccountWithLockAsync(Guid accountId, CancellationToken ct = default) =>
             Task.FromResult(Accounts.FirstOrDefault(a => a.Id == accountId));
-
-        public Task<ShiftZReport?> GetActiveShiftByTillIdAsync(Guid tillId, CancellationToken ct = default) =>
-            Task.FromResult(Shifts.FirstOrDefault(s => s.TillId == tillId && s.Status == ShiftState.Open));
-
-        public Task<ShiftZReport?> GetLastClosedShiftByTillIdAsync(Guid tillId, CancellationToken ct = default) =>
-            Task.FromResult(Shifts.Where(s => s.TillId == tillId && s.Status == ShiftState.Closed).OrderByDescending(s => s.ClosedAtUtc).FirstOrDefault());
 
         public Task AddAsync(CashbookEntry entity, CancellationToken cancellationToken = default)
         {
@@ -201,85 +194,67 @@ public class AccountingInvariantsTests
     }
 
     [Fact]
-    public void INV_04_DepositAndRefundDeposit_ShouldBeFlaggedNonTaxDeductible()
+    public void INV_05_OwnerDraw_ShouldBeFlaggedNonTaxApplicable()
     {
-        var deposit = new ExpenseVoucher
+        var ownerDraw = new CashbookEntry
         {
-            Nature = FinancialNature.Deposit,
-            IsTaxDeductible = false,
-            Amount = 300_000m
-        };
-
-        var refund = new ExpenseVoucher
-        {
-            Nature = FinancialNature.RefundDeposit,
-            IsTaxDeductible = false,
-            Amount = 300_000m
-        };
-
-        Assert.False(deposit.IsTaxDeductible);
-        Assert.False(refund.IsTaxDeductible);
-        Assert.NotEqual(FinancialNature.OperatingExpense, deposit.Nature);
-        Assert.NotEqual(FinancialNature.OperatingExpense, refund.Nature);
-    }
-
-    [Fact]
-    public void INV_05_OwnerDraw_ShouldBeFlaggedNonTaxDeductible()
-    {
-        var ownerDraw = new ExpenseVoucher
-        {
-            Nature = FinancialNature.OwnerDraw,
-            IsTaxDeductible = false,
+            SourceType = CashbookSourceTypes.Manual,
+            EntryType = CashbookEntryType.Payment,
+            CategoryCode = "OWNER_DRAW",
+            IsTaxApplicable = false,
             Amount = 10_000_000m
         };
 
-        Assert.False(ownerDraw.IsTaxDeductible);
-        Assert.Equal(FinancialNature.OwnerDraw, ownerDraw.Nature);
+        Assert.False(ownerDraw.IsTaxApplicable);
+        Assert.Equal("OWNER_DRAW", ownerDraw.CategoryCode);
     }
 
     [Fact]
-    public void INV_06_OwnerDeposit_ShouldBeFlaggedNonTaxDeductible()
+    public void INV_06_OwnerDeposit_ShouldBeFlaggedNonTaxApplicable()
     {
-        var ownerDeposit = new ExpenseVoucher
+        var ownerDeposit = new CashbookEntry
         {
-            Nature = FinancialNature.OwnerDeposit,
-            IsTaxDeductible = false,
+            SourceType = CashbookSourceTypes.Manual,
+            EntryType = CashbookEntryType.Receipt,
+            CategoryCode = "OWNER_DEPOSIT",
+            IsTaxApplicable = false,
             Amount = 20_000_000m
         };
 
-        Assert.False(ownerDeposit.IsTaxDeductible);
-        Assert.Equal(FinancialNature.OwnerDeposit, ownerDeposit.Nature);
+        Assert.False(ownerDeposit.IsTaxApplicable);
+        Assert.Equal("OWNER_DEPOSIT", ownerDeposit.CategoryCode);
     }
 
     [Fact]
     public void INV_07_TaxPayment_ShouldBeSeparatedFromOperatingExpenses()
     {
-        var taxVoucher = new ExpenseVoucher
+        var taxEntry = new CashbookEntry
         {
-            Nature = FinancialNature.TaxPayment,
-            Category = "Nộp thuế HKD Q3/2026",
-            IsTaxDeductible = false,
+            SourceType = CashbookSourceTypes.Manual,
+            EntryType = CashbookEntryType.Payment,
+            CategoryCode = "TAX_PAYMENT",
+            CategoryName = "Nộp thuế HKD Q3/2026",
+            IsTaxApplicable = false,
             Amount = 1_500_000m
         };
 
-        Assert.Equal(FinancialNature.TaxPayment, taxVoucher.Nature);
-        Assert.NotEqual(FinancialNature.OperatingExpense, taxVoucher.Nature);
+        Assert.Equal("TAX_PAYMENT", taxEntry.CategoryCode);
+        Assert.False(taxEntry.IsTaxApplicable);
     }
 
     [Fact]
-    public void INV_08_SuspenseUnresolved_MustBeIsolatedFromPnlAndTax()
+    public void INV_08_SepayWebhookUnclassified_MustBeIsolatedFromTax()
     {
-        var unresolved = new ExpenseVoucher
+        var sepayEntry = new CashbookEntry
         {
-            Nature = FinancialNature.Suspense,
-            Status = ExpenseVoucherStatus.Unresolved,
-            IsTaxDeductible = false,
+            SourceType = CashbookSourceTypes.SepayWebhook,
+            CategoryCode = "OTHER_PAYMENT",
+            IsTaxApplicable = false,
             Amount = 450_000m
         };
 
-        Assert.Equal(ExpenseVoucherStatus.Unresolved, unresolved.Status);
-        Assert.Equal(FinancialNature.Suspense, unresolved.Nature);
-        Assert.False(unresolved.IsTaxDeductible);
+        Assert.Equal(CashbookSourceTypes.SepayWebhook, sepayEntry.SourceType);
+        Assert.False(sepayEntry.IsTaxApplicable);
     }
 
     [Fact]
@@ -365,19 +340,18 @@ public class AccountingInvariantsTests
     }
 
     [Fact]
-    public void INV_12_AccrualExpensePeriod_ExpenseDateShouldPreservePeriod()
+    public void INV_12_CashbookEntryDate_OccurredAtPreservesAccountingPeriod()
     {
-        var octExpense = new ExpenseVoucher
+        var octExpense = new CashbookEntry
         {
-            VoucherCode = "EXP-OCT-01",
-            ExpenseDate = new DateTime(2026, 10, 15, 0, 0, 0, DateTimeKind.Utc),
-            PaidAtUtc = new DateTime(2026, 11, 2, 0, 0, 0, DateTimeKind.Utc),
+            EntryCode = "PC-OCT-01",
+            OccurredAtUtc = new DateTime(2026, 10, 15, 0, 0, 0, DateTimeKind.Utc),
+            CreatedAt = new DateTime(2026, 11, 2, 0, 0, 0, DateTimeKind.Utc),
             Amount = 15_000_000m,
-            Nature = FinancialNature.OperatingExpense
+            CategoryCode = "OTHER_PAYMENT"
         };
 
-        // Kỳ tính P&L dồn tích là Tháng 10 dù thanh toán vào Tháng 11
-        Assert.Equal(10, octExpense.ExpenseDate.Month);
-        Assert.Equal(11, octExpense.PaidAtUtc.Value.Month);
+        Assert.Equal(10, octExpense.OccurredAtUtc.Month);
+        Assert.Equal(11, octExpense.CreatedAt.Month);
     }
 }

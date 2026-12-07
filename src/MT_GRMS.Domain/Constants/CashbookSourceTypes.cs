@@ -32,6 +32,7 @@ public static class CashbookSourceTypes
     public const string SalaryAdvance = "SALARY_ADVANCE";
     public const string Payslip = "PAYSLIP";
     public const string TaxPayment = "TAX_PAYMENT";
+    public const string SepayWebhook = "SEPAY_WEBHOOK";
 
     // --- Chuyển quỹ nội bộ & luồng ca POS ---
     public const string InternalTransfer = "INTERNAL_TRANSFER";

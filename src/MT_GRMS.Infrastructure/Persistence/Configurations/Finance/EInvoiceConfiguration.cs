@@ -58,6 +58,12 @@ public class EInvoiceConfiguration : IEntityTypeConfiguration<EInvoice>
             .IsUnique()
             .HasFilter("\"OrderId\" IS NOT NULL AND \"Nature\" = 'Original' AND NOT \"IsDeleted\"");
 
+        // Ràng buộc duy nhất (TenantId, InvoiceSymbol, InvoiceNumber) khi đã cấp số hóa đơn
+        builder.HasIndex(e => new { e.TenantId, e.InvoiceSymbol, e.InvoiceNumber })
+            .HasDatabaseName("UX_EInvoices_Tenant_Symbol_Number")
+            .IsUnique()
+            .HasFilter("\"InvoiceNumber\" IS NOT NULL AND NOT \"IsDeleted\"");
+
         builder.HasIndex(e => new { e.TenantId, e.InvoiceDate, e.SubmissionStatus })
             .HasDatabaseName("IX_EInvoices_Tenant_Date_Status");
 

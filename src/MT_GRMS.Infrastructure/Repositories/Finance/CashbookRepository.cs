@@ -1,3 +1,4 @@
+using System.Linq.Expressions;
 using Microsoft.EntityFrameworkCore;
 using MT_GRMS.Application.Cashbook;
 using MT_GRMS.Application.Common;
@@ -25,37 +26,59 @@ public class CashbookRepository : GenericRepository<CashbookEntry>, ICashbookRep
     /// </summary>
     public async Task<FinanceAccount?> GetAccountWithLockAsync(Guid accountId, CancellationToken ct = default)
     {
+        var wasAlreadyTracked = _context.ChangeTracker.Entries<FinanceAccount>()
+            .Any(e => e.Entity.Id == accountId);
+        var tenantId = _tenantContext?.CurrentTenantId;
+        FinanceAccount? account;
+
         if (_context.Database.IsSqlServer())
         {
-            return await _context.FinanceAccounts
-                .FromSqlInterpolated($"SELECT * FROM FinanceAccounts WITH (UPDLOCK, ROWLOCK) WHERE Id = {accountId}")
-                .SingleOrDefaultAsync(ct);
+            account = !string.IsNullOrWhiteSpace(tenantId)
+                ? await _context.FinanceAccounts
+                    .FromSqlInterpolated($"SELECT * FROM FinanceAccounts WITH (UPDLOCK, ROWLOCK) WHERE Id = {accountId} AND TenantId = {tenantId}")
+                    .SingleOrDefaultAsync(ct)
+                : await _context.FinanceAccounts
+                    .FromSqlInterpolated($"SELECT * FROM FinanceAccounts WITH (UPDLOCK, ROWLOCK) WHERE Id = {accountId}")
+                    .SingleOrDefaultAsync(ct);
         }
-
-        if (_context.Database.ProviderName?.Contains("Npgsql", StringComparison.OrdinalIgnoreCase) == true)
+        else if (_context.Database.ProviderName?.Contains("Npgsql", StringComparison.OrdinalIgnoreCase) == true)
         {
-            return await _context.FinanceAccounts
-                .FromSqlInterpolated($"SELECT * FROM \"FinanceAccounts\" WHERE \"Id\" = {accountId} FOR UPDATE")
-                .SingleOrDefaultAsync(ct);
+            account = !string.IsNullOrWhiteSpace(tenantId)
+                ? await _context.FinanceAccounts
+                    .FromSqlInterpolated($"SELECT * FROM \"FinanceAccounts\" WHERE \"Id\" = {accountId} AND \"TenantId\" = {tenantId} FOR UPDATE")
+                    .SingleOrDefaultAsync(ct)
+                : await _context.FinanceAccounts
+                    .FromSqlInterpolated($"SELECT * FROM \"FinanceAccounts\" WHERE \"Id\" = {accountId} FOR UPDATE")
+                    .SingleOrDefaultAsync(ct);
+        }
+        else
+        {
+            account = await _context.FinanceAccounts.SingleOrDefaultAsync(a => a.Id == accountId, ct);
         }
 
-        return await _context.FinanceAccounts.SingleOrDefaultAsync(a => a.Id == accountId, ct);
+        if (wasAlreadyTracked && account != null && _context.Entry(account).State != EntityState.Detached)
+        {
+            await _context.Entry(account).ReloadAsync(ct);
+        }
+
+        return account;
     }
 
-    public async Task<ShiftZReport?> GetActiveShiftByTillIdAsync(Guid tillId, CancellationToken ct = default)
+    public async Task<FinanceAccount?> GetAccountAsNoTrackingAsync(Guid accountId, CancellationToken ct = default)
     {
-        return await _context.ShiftZReports
-            .Where(s => !s.IsDeleted && s.TillId == tillId && s.Status == ShiftState.Open)
-            .OrderByDescending(s => s.OpenedAtUtc)
-            .FirstOrDefaultAsync(ct);
+        return await _context.FinanceAccounts
+            .AsNoTracking()
+            .FirstOrDefaultAsync(a => a.Id == accountId, ct);
     }
 
-    public async Task<ShiftZReport?> GetLastClosedShiftByTillIdAsync(Guid tillId, CancellationToken ct = default)
+    public async Task<IReadOnlyList<FinanceAccount>?> FindAccountsAsNoTrackingAsync(
+        Expression<Func<FinanceAccount, bool>> predicate,
+        CancellationToken ct = default)
     {
-        return await _context.ShiftZReports
-            .Where(s => !s.IsDeleted && s.TillId == tillId && s.Status == ShiftState.Closed)
-            .OrderByDescending(s => s.ClosedAtUtc)
-            .FirstOrDefaultAsync(ct);
+        return await _context.FinanceAccounts
+            .AsNoTracking()
+            .Where(predicate)
+            .ToListAsync(ct);
     }
 
     /// <summary>
@@ -75,7 +98,7 @@ public class CashbookRepository : GenericRepository<CashbookEntry>, ICashbookRep
     }
 
     /// <summary>
-    /// Ghi thêm bản ghi biến động tiền mặt vào ca khi chủ chuyển tiền vào hoặc rút bớt tiền khỏi két quầy giữa ca mở.
+    /// Ghi thêm bản ghi biến động tiền mặt vào ca khi chủ nạp thêm tiền vào két quầy giữa ca mở.
     /// </summary>
     public async Task AddShiftCashMovementAsync(ShiftCashMovement movement, CancellationToken ct = default)
     {
@@ -110,7 +133,7 @@ public class CashbookRepository : GenericRepository<CashbookEntry>, ICashbookRep
             query = query.Where(e => e.OccurredAtUtc >= filter.FromUtc.Value);
 
         if (filter.ToUtc.HasValue)
-            query = query.Where(e => e.OccurredAtUtc <= filter.ToUtc.Value);
+            query = query.Where(e => e.OccurredAtUtc < filter.ToUtc.Value);
 
         if (filter.EntryType.HasValue)
             query = query.Where(e => e.EntryType == filter.EntryType.Value && e.SourceType != CashbookSourceTypes.Adjustment);

@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Application.Tax;
@@ -12,10 +13,12 @@ using MT_GRMS.Infrastructure.Persistence;
 namespace MT_GRMS.Infrastructure.Repositories;
 
 /// <summary>
-/// Repository truy vấn nguồn dữ liệu tính thuế HKD (100% từ bảng có sẵn + EInvoices/TaxPeriodFilings, 0 tham chiếu ExpenseVouchers).
+/// Repository truy vấn nguồn dữ liệu tính thuế HKD 100% động từ Orders, CashbookEntries, EInvoices và TaxPeriodFilings.
 /// </summary>
 public sealed class HouseholdTaxRepository : IHouseholdTaxRepository
 {
+    private static readonly Regex ReturnFromOrderRegex = new(@"Đổi/Trả từ đơn '([^']+)'", RegexOptions.Compiled);
+
     private readonly AppDbContext _context;
     private readonly ITenantContext _tenantContext;
 
@@ -49,32 +52,40 @@ public sealed class HouseholdTaxRepository : IHouseholdTaxRepository
         var (fromUtc, toUtc) = GetYearBoundsUtc(year);
         var branchMap = await _context.Branches
             .AsNoTracking()
-            .Where(b => b.IsActive && !b.IsDeleted)
+            .Where(b => !b.IsDeleted)
             .ToDictionaryAsync(b => b.Id, b => (b.BranchCode, b.Name), cancellationToken);
-        var activeBranchIds = branchMap.Keys.ToHashSet();
+        var validBranchIds = branchMap.Keys.ToHashSet();
 
-        // 1. Lấy các đơn hàng POS hợp lệ trong năm (loại đơn hủy, loại đơn nội bộ, chỉ lấy chi nhánh bán hàng hoạt động)
+        // 1. Lấy các đơn hàng POS hợp lệ trong năm (dùng chung bộ lọc với Trang Tổng quan, bao gồm chi nhánh đã ngừng hoạt động để giữ lịch sử)
         var orderHeaders = await _context.Orders
             .AsNoTracking()
-            .Where(o => o.OrderDate >= fromUtc && o.OrderDate < toUtc &&
-                        o.Status != "Cancelled" &&
-                        (o.PaymentStatus == "PAID" || o.PaymentStatus == "Paid" || o.PaymentStatus == "DEBT" || o.PaymentStatus == "Debt") &&
-                        o.TaxExcludeReason == null &&
-                        activeBranchIds.Contains(o.BranchId))
+            .WhereBillableForRevenue(fromUtc, toUtc)
+            .Where(o => validBranchIds.Contains(o.BranchId))
             .Select(o => new
             {
                 o.Id,
                 o.BranchId,
+                o.OrderCode,
                 o.OrderDate,
                 o.TotalAmount,
                 o.DiscountAmount,
                 o.ReturnedAmount,
-                o.FinalAmount
+                o.FinalAmount,
+                o.Note
             })
             .ToListAsync(cancellationToken);
 
-        var orderIds = orderHeaders.Select(o => o.Id).ToList();
-        var vatSplitByOrder = await LoadOrderVatSplitMapAsync(orderIds, cancellationToken);
+        var origCodesNeeded = orderHeaders
+            .Where(o => o.ReturnedAmount > 0m)
+            .Select(o => ExtractOriginalOrderCode(o.Note))
+            .Where(c => !string.IsNullOrWhiteSpace(c))
+            .Select(c => c!)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        var origOrderIdByCode = await LoadOrderIdsByCodeMapAsync(origCodesNeeded, cancellationToken);
+        var allOrderIdsForVat = orderHeaders.Select(o => o.Id).Concat(origOrderIdByCode.Values).Distinct().ToList();
+        var vatSplitByOrder = await LoadOrderVatSplitMapAsync(allOrderIdsForVat, cancellationToken);
 
         var orders = orderHeaders.Select(o =>
         {
@@ -82,45 +93,40 @@ public sealed class HouseholdTaxRepository : IHouseholdTaxRepository
             var gross = o.TotalAmount;
             var discount = o.DiscountAmount;
             var returned = o.ReturnedAmount;
-            var net = Math.Max(0m, gross - discount - returned);
-            var (taxable, nonTaxable) = SplitVatAmounts(net, vatSplitByOrder.GetValueOrDefault(o.Id));
+            var origCode = returned > 0m ? ExtractOriginalOrderCode(o.Note) : null;
+            Guid? origOrderId = origCode != null && origOrderIdByCode.TryGetValue(origCode, out var oid) ? oid : null;
+            var (taxable, nonTaxable) = SplitOrderWithReturnVatAmounts(
+                gross, discount, returned, o.Id, origOrderId, vatSplitByOrder);
 
             return new TaxOrderRevenueRow(
                 o.Id, o.BranchId, b.Item1, b.Item2, o.OrderDate,
                 gross, discount, returned, taxable, nonTaxable);
         }).ToList();
 
-        // 2. Lấy thu ngoài POS & chi nộp thuế từ Sổ quỹ — loại bỏ đối xứng mọi cặp (Entry, ReversedEntry) đã đảo
-        var voidedEntryIds = await LoadVoidedCashbookEntryIdsAsync(cancellationToken);
-
+        // 2. Lấy thu ngoài POS từ Sổ quỹ — loại bỏ đối xứng mọi cặp đã đảo trực tiếp tại SQL (NOT EXISTS)
         var rawReceipts = await _context.CashbookEntries
             .AsNoTracking()
             .Where(e => e.OccurredAtUtc >= fromUtc && e.OccurredAtUtc < toUtc &&
                         e.SourceType == CashbookSourceTypes.Manual &&
                         e.EntryType == CashbookEntryType.Receipt &&
                         e.IsTaxApplicable &&
-                        !voidedEntryIds.Contains(e.Id))
+                        !_context.CashbookEntries.Any(r =>
+                            !r.IsDeleted &&
+                            (r.ReversedEntryId == e.Id || (r.ReversedEntryId == null && r.SourceId == e.Id)) &&
+                            (r.SourceType == CashbookSourceTypes.Compensating ||
+                             r.SourceType == CashbookSourceTypes.Reversal ||
+                             r.SourceType == CashbookSourceTypes.ExpenseReversal)))
             .Select(e => new { e.Id, e.BranchId, e.OccurredAtUtc, e.Amount })
             .ToListAsync(cancellationToken);
 
         var receipts = rawReceipts
-            .Where(e => !e.BranchId.HasValue || activeBranchIds.Contains(e.BranchId.Value))
+            .Where(e => !e.BranchId.HasValue || validBranchIds.Contains(e.BranchId.Value))
             .Select(e =>
             {
                 var b = e.BranchId.HasValue ? branchMap.GetValueOrDefault(e.BranchId.Value, (string.Empty, string.Empty)) : (string.Empty, "Toàn hệ thống");
                 return new TaxCashbookReceiptRow(e.Id, e.BranchId, b.Item1, b.Item2, e.OccurredAtUtc, e.Amount);
             })
             .ToList();
-
-        // Phương án 2A: Tổng chi nộp thuế thực tế từ Sổ quỹ (TAX_PAYMENT, trừ các cặp đã đảo)
-        var totalTaxPaid = await _context.CashbookEntries
-            .AsNoTracking()
-            .Where(e => e.OccurredAtUtc >= fromUtc && e.OccurredAtUtc < toUtc &&
-                        e.SourceType == CashbookSourceTypes.Manual &&
-                        e.EntryType == CashbookEntryType.Payment &&
-                        e.CategoryCode == CashbookSourceTypes.TaxPayment &&
-                        !voidedEntryIds.Contains(e.Id))
-            .SumAsync(e => (decimal?)e.Amount, cancellationToken) ?? 0m;
 
         // 3. Lấy hóa đơn điều chỉnh đã nộp (PA1: chỉ chứng từ đã phát hành chính thức mới cộng vào Tờ khai)
         var startYearDate = new DateOnly(year, 1, 1);
@@ -136,7 +142,7 @@ public sealed class HouseholdTaxRepository : IHouseholdTaxRepository
                         e.OriginalInvoice.InvoiceDate >= startYearDate &&
                         e.OriginalInvoice.InvoiceDate < endYearDate &&
                         e.AdjustmentType.HasValue &&
-                        activeBranchIds.Contains(e.BranchId))
+                        validBranchIds.Contains(e.BranchId))
             .Select(e => new
             {
                 e.Id,
@@ -157,7 +163,7 @@ public sealed class HouseholdTaxRepository : IHouseholdTaxRepository
         // 4. Trạng thái nộp kỳ trong bảng TaxPeriodFilings
         var filings = await GetPeriodFilingsByYearAsync(year, cancellationToken);
 
-        return new AnnualTaxSourceData(orders, receipts, adjustments, totalTaxPaid, filings);
+        return new AnnualTaxSourceData(orders, receipts, adjustments, filings);
     }
 
     public async Task<PagedResult<TaxRevenueBookRowDto>> GetRevenueBookPageAsync(
@@ -173,38 +179,38 @@ public sealed class HouseholdTaxRepository : IHouseholdTaxRepository
         var toDateOnly = HouseholdTaxService.ConvertToVietnamDate(toUtc);
         var keyword = query.Keyword?.Trim().ToLower();
 
-        // 1. Truy vấn phần Đơn POS đẩy filter + Skip/Take xuống SQL
+        // 1. Truy vấn phần Đơn POS đẩy filter + Skip/Take xuống SQL (giữ lịch sử cả chi nhánh đã ngừng hoạt động)
         var ordersQuery = _context.Orders
             .AsNoTracking()
-            .Where(o => o.OrderDate >= fromUtc && o.OrderDate < toUtc &&
-                        o.Status != "Cancelled" &&
-                        (o.PaymentStatus == "PAID" || o.PaymentStatus == "Paid" || o.PaymentStatus == "DEBT" || o.PaymentStatus == "Debt") &&
-                        o.Branch != null && !o.Branch.IsDeleted && o.Branch.IsActive);
+            .WhereBillableForRevenue(fromUtc, toUtc, includeExcluded: query.IncludeExcluded)
+            .Where(o => o.Branch != null && !o.Branch.IsDeleted);
 
         if (query.BranchId.HasValue)
             ordersQuery = ordersQuery.Where(o => o.BranchId == query.BranchId.Value);
-        if (!query.IncludeExcluded)
-            ordersQuery = ordersQuery.Where(o => o.TaxExcludeReason == null);
         if (!string.IsNullOrWhiteSpace(keyword))
             ordersQuery = ordersQuery.Where(o => o.OrderCode.ToLower().Contains(keyword) ||
                                                  (o.Note != null && o.Note.ToLower().Contains(keyword)));
 
-        // 2. Truy vấn thu ngoài POS từ Sổ quỹ (chỉ lấy chi nhánh bán hàng hoạt động giống Tờ khai)
-        var activeBranchIds = await _context.Branches
+        // 2. Truy vấn thu ngoài POS từ Sổ quỹ (giữ toàn bộ chi nhánh chưa xóa mềm giống Tờ khai)
+        var validBranchIds = await _context.Branches
             .AsNoTracking()
-            .Where(b => b.IsActive && !b.IsDeleted)
+            .Where(b => !b.IsDeleted)
             .Select(b => b.Id)
             .ToListAsync(cancellationToken);
 
-        var voidedIds = await LoadVoidedCashbookEntryIdsAsync(cancellationToken);
         var receiptsQuery = _context.CashbookEntries
             .AsNoTracking()
             .Where(e => e.OccurredAtUtc >= fromUtc && e.OccurredAtUtc < toUtc &&
                         e.SourceType == CashbookSourceTypes.Manual &&
                         e.EntryType == CashbookEntryType.Receipt &&
                         e.IsTaxApplicable &&
-                        (!e.BranchId.HasValue || activeBranchIds.Contains(e.BranchId.Value)) &&
-                        !voidedIds.Contains(e.Id));
+                        (!e.BranchId.HasValue || validBranchIds.Contains(e.BranchId.Value)) &&
+                        !_context.CashbookEntries.Any(r =>
+                            !r.IsDeleted &&
+                            (r.ReversedEntryId == e.Id || (r.ReversedEntryId == null && r.SourceId == e.Id)) &&
+                            (r.SourceType == CashbookSourceTypes.Compensating ||
+                             r.SourceType == CashbookSourceTypes.Reversal ||
+                             r.SourceType == CashbookSourceTypes.ExpenseReversal)));
 
         if (query.BranchId.HasValue)
             receiptsQuery = receiptsQuery.Where(e => e.BranchId == query.BranchId.Value);
@@ -212,7 +218,7 @@ public sealed class HouseholdTaxRepository : IHouseholdTaxRepository
             receiptsQuery = receiptsQuery.Where(e => e.EntryCode.ToLower().Contains(keyword) ||
                                                      e.Description.ToLower().Contains(keyword));
 
-        // 3. Truy vấn HĐĐT điều chỉnh đã nộp thuộc kỳ gốc (PA1 + đồng bộ chi nhánh hoạt động)
+        // 3. Truy vấn HĐĐT điều chỉnh đã nộp thuộc kỳ gốc (TT 152/2025: giữ 1 dòng trên Sổ doanh thu theo ngày lập HĐĐC kèm tham chiếu HĐ gốc)
         var adjustmentsQuery = _context.EInvoices
             .AsNoTracking()
             .Where(e => e.Nature == EInvoiceNature.Adjusted &&
@@ -222,7 +228,7 @@ public sealed class HouseholdTaxRepository : IHouseholdTaxRepository
                         !e.OriginalInvoice.IsDeleted &&
                         e.OriginalInvoice.InvoiceDate >= fromDateOnly &&
                         e.OriginalInvoice.InvoiceDate < toDateOnly &&
-                        activeBranchIds.Contains(e.BranchId));
+                        validBranchIds.Contains(e.BranchId));
 
         if (query.BranchId.HasValue)
             adjustmentsQuery = adjustmentsQuery.Where(e => e.BranchId == query.BranchId.Value);
@@ -257,16 +263,27 @@ public sealed class HouseholdTaxRepository : IHouseholdTaxRepository
                     o.DiscountAmount,
                     o.ReturnedAmount,
                     o.PaymentMethod,
-                    o.TaxExcludeReason
+                    o.TaxExcludeReason,
+                    o.Note
                 })
                 .ToListAsync(cancellationToken);
 
             var sliceIds = orderSlice.Select(x => x.Id).ToList();
+            var sliceOrigCodes = orderSlice
+                .Where(o => o.ReturnedAmount > 0m)
+                .Select(o => ExtractOriginalOrderCode(o.Note))
+                .Where(c => !string.IsNullOrWhiteSpace(c))
+                .Select(c => c!)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            var origOrderIdByCode = await LoadOrderIdsByCodeMapAsync(sliceOrigCodes, cancellationToken);
+            var allVatIds = sliceIds.Concat(origOrderIdByCode.Values).Distinct().ToList();
+
             var sliceBranchIds = orderSlice.Select(x => x.BranchId).Distinct().ToList();
             var branchNames = await _context.Branches.AsNoTracking()
                 .Where(b => sliceBranchIds.Contains(b.Id))
                 .ToDictionaryAsync(b => b.Id, b => b.Name, cancellationToken);
-            var vatMap = await LoadOrderVatSplitMapAsync(sliceIds, cancellationToken);
+            var vatMap = await LoadOrderVatSplitMapAsync(allVatIds, cancellationToken);
             var eInvRows = await _context.EInvoices.AsNoTracking()
                 .Where(e => e.OrderId.HasValue && sliceIds.Contains(e.OrderId.Value) && e.Nature == EInvoiceNature.Original)
                 .Select(e => new { OrderId = e.OrderId!.Value, e.Id, e.ReferenceCode, e.SubmissionStatus })
@@ -277,8 +294,11 @@ public sealed class HouseholdTaxRepository : IHouseholdTaxRepository
 
             foreach (var o in orderSlice)
             {
-                var net = Math.Max(0m, o.TotalAmount - o.DiscountAmount - o.ReturnedAmount);
-                var (vatTaxable, vatNonTaxable) = SplitVatAmounts(net, vatMap.GetValueOrDefault(o.Id));
+                var net = o.TotalAmount - o.DiscountAmount - o.ReturnedAmount;
+                var origCode = o.ReturnedAmount > 0m ? ExtractOriginalOrderCode(o.Note) : null;
+                Guid? origOrderId = origCode != null && origOrderIdByCode.TryGetValue(origCode, out var oid) ? oid : null;
+                var (vatTaxable, vatNonTaxable) = SplitOrderWithReturnVatAmounts(
+                    o.TotalAmount, o.DiscountAmount, o.ReturnedAmount, o.Id, origOrderId, vatMap);
                 eInvMap.TryGetValue(o.Id, out var inv);
 
                 rows.Add(new TaxRevenueBookRowDto(
@@ -386,7 +406,9 @@ public sealed class HouseholdTaxRepository : IHouseholdTaxRepository
                     e.Amount,
                     e.VatTaxable,
                     e.PaymentMethod,
-                    e.SubmissionStatus
+                    e.SubmissionStatus,
+                    OriginReferenceCode = e.OriginalInvoice!.ReferenceCode,
+                    OriginInvoiceDate = e.OriginalInvoice!.InvoiceDate
                 })
                 .ToListAsync(cancellationToken);
 
@@ -405,13 +427,23 @@ public sealed class HouseholdTaxRepository : IHouseholdTaxRepository
                     EInvoiceAdjustmentType.Decrease => -a.Amount,
                     _ => 0m
                 };
+                var adjTypeLabel = a.AdjustmentType switch
+                {
+                    EInvoiceAdjustmentType.Increase => "tăng",
+                    EInvoiceAdjustmentType.Decrease => "giảm",
+                    EInvoiceAdjustmentType.Info => "thông tin",
+                    _ => string.Empty
+                };
+                var origQuarter = (a.OriginInvoiceDate.Month - 1) / 3 + 1;
+                var reasonSuffix = string.IsNullOrWhiteSpace(a.AdjustmentReason) ? string.Empty : $" — {a.AdjustmentReason.Trim()}";
+                var description = $"Điều chỉnh {adjTypeLabel} cho HĐ gốc {a.OriginReferenceCode} ngày {a.OriginInvoiceDate:dd/MM/yyyy} (kê khai về Q{origQuarter}/{a.OriginInvoiceDate.Year}){reasonSuffix}";
 
                 rows.Add(new TaxRevenueBookRowDto(
                     SourceKind: "EINVOICE_ADJUSTMENT",
                     SourceId: a.Id,
                     DocumentCode: a.ReferenceCode,
                     DocumentDate: a.InvoiceDate,
-                    Description: a.AdjustmentReason ?? "Điều chỉnh hóa đơn điện tử",
+                    Description: description,
                     BranchId: a.BranchId,
                     BranchName: branchNames.GetValueOrDefault(a.BranchId),
                     GrossAmount: signedDelta,
@@ -441,6 +473,9 @@ public sealed class HouseholdTaxRepository : IHouseholdTaxRepository
     public Task<Order?> GetOrderByIdForUpdateAsync(Guid orderId, CancellationToken cancellationToken = default)
         => _context.Orders.FirstOrDefaultAsync(o => o.Id == orderId && !o.IsDeleted, cancellationToken);
 
+    public Task<bool> HasActiveEInvoiceForOrderAsync(Guid orderId, CancellationToken cancellationToken = default)
+        => _context.EInvoices.AsNoTracking().AnyAsync(e => e.OrderId == orderId && !e.IsDeleted, cancellationToken);
+
     public Task<TaxPeriodFiling?> GetPeriodFilingAsync(int year, int quarter, CancellationToken cancellationToken = default)
         => _context.TaxPeriodFilings.FirstOrDefaultAsync(f => f.Year == year && f.Quarter == quarter && !f.IsDeleted, cancellationToken);
 
@@ -453,21 +488,6 @@ public sealed class HouseholdTaxRepository : IHouseholdTaxRepository
             .OrderBy(f => f.Quarter)
             .ToListAsync(cancellationToken);
 
-    private async Task<HashSet<Guid>> LoadVoidedCashbookEntryIdsAsync(CancellationToken cancellationToken)
-    {
-        var voidedList = await _context.CashbookEntries
-            .AsNoTracking()
-            .Where(r => r.SourceType == CashbookSourceTypes.Compensating ||
-                        r.SourceType == CashbookSourceTypes.Reversal ||
-                        r.SourceType == CashbookSourceTypes.ExpenseReversal)
-            .Select(r => r.ReversedEntryId ?? r.SourceId)
-            .Where(id => id.HasValue)
-            .Select(id => id!.Value)
-            .ToListAsync(cancellationToken);
-
-        return voidedList.ToHashSet();
-    }
-
     private async Task<Dictionary<Guid, (decimal TaxableRaw, decimal NonTaxableRaw)>> LoadOrderVatSplitMapAsync(
         IReadOnlyCollection<Guid> orderIds,
         CancellationToken cancellationToken)
@@ -476,13 +496,13 @@ public sealed class HouseholdTaxRepository : IHouseholdTaxRepository
 
         var grouped = await _context.OrderDetails
             .AsNoTracking()
-            .Where(d => orderIds.Contains(d.OrderId) && !d.IsDeleted)
+            .Where(d => orderIds.Contains(d.OrderId) && !d.IsDeleted && !d.IsGift)
             .GroupBy(d => new { d.OrderId, IsVat = d.AppliedVatRate > 0m })
             .Select(g => new
             {
                 g.Key.OrderId,
                 g.Key.IsVat,
-                Total = g.Sum(d => (d.UnitPrice * d.Qty) - d.DiscountAmount)
+                Total = g.Sum(d => d.ActualPrice * d.Qty)
             })
             .ToListAsync(cancellationToken);
 
@@ -499,6 +519,59 @@ public sealed class HouseholdTaxRepository : IHouseholdTaxRepository
         return map;
     }
 
+    private async Task<Dictionary<string, Guid>> LoadOrderIdsByCodeMapAsync(
+        IReadOnlyCollection<string> orderCodes,
+        CancellationToken cancellationToken)
+    {
+        if (orderCodes.Count == 0) return new(StringComparer.OrdinalIgnoreCase);
+
+        var rows = await _context.Orders
+            .AsNoTracking()
+            .Where(o => !o.IsDeleted && orderCodes.Contains(o.OrderCode))
+            .Select(o => new { o.OrderCode, o.Id })
+            .ToListAsync(cancellationToken);
+
+        var map = new Dictionary<string, Guid>(StringComparer.OrdinalIgnoreCase);
+        foreach (var row in rows)
+        {
+            map.TryAdd(row.OrderCode, row.Id);
+        }
+        return map;
+    }
+
+    private static string? ExtractOriginalOrderCode(string? note)
+    {
+        if (string.IsNullOrWhiteSpace(note)) return null;
+        var match = ReturnFromOrderRegex.Match(note);
+        return match.Success ? match.Groups[1].Value.Trim() : null;
+    }
+
+    private static (decimal Taxable, decimal NonTaxable) SplitOrderWithReturnVatAmounts(
+        decimal gross,
+        decimal discount,
+        decimal returned,
+        Guid orderId,
+        Guid? originalOrderId,
+        Dictionary<Guid, (decimal TaxableRaw, decimal NonTaxableRaw)> vatSplitByOrder)
+    {
+        var newNet = gross - discount;
+        if (returned <= 0m)
+        {
+            return SplitVatAmounts(newNet, vatSplitByOrder.GetValueOrDefault(orderId));
+        }
+
+        var (newTaxable, newNonTaxable) = newNet != 0m
+            ? SplitVatAmounts(newNet, vatSplitByOrder.GetValueOrDefault(orderId))
+            : (0m, 0m);
+
+        var origSplit = originalOrderId.HasValue
+            ? vatSplitByOrder.GetValueOrDefault(originalOrderId.Value)
+            : default;
+        var (retTaxable, retNonTaxable) = SplitVatAmounts(returned, origSplit);
+
+        return (newTaxable - retTaxable, newNonTaxable - retNonTaxable);
+    }
+
     private static (decimal Taxable, decimal NonTaxable) SplitVatAmounts(
         decimal netOrderAmount,
         (decimal TaxableRaw, decimal NonTaxableRaw) split)
@@ -511,7 +584,7 @@ public sealed class HouseholdTaxRepository : IHouseholdTaxRepository
         }
 
         var taxable = Math.Round(netOrderAmount * (split.TaxableRaw / rawSum), 0, MidpointRounding.AwayFromZero);
-        var nonTaxable = Math.Max(0m, netOrderAmount - taxable);
+        var nonTaxable = netOrderAmount - taxable;
         return (taxable, nonTaxable);
     }
 

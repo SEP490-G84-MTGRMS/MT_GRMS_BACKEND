@@ -103,19 +103,6 @@ public sealed class TaxExportService : ITaxExportService
         wsDec.Cell(rowIdx, 11).Value = selectedQuarters.Sum(x => x.TotalTaxAmount);
         wsDec.Range(rowIdx, 1, rowIdx, 11).Style.Font.Bold = true;
         wsDec.Range(rowIdx, 2, rowIdx, 11).Style.NumberFormat.Format = "#,##0";
-
-        if (!quarter.HasValue)
-        {
-            var refRow = rowIdx + 2;
-            wsDec.Cell(refRow, 1).Value = "Đã thực nộp thuế (từ Sổ quỹ)";
-            wsDec.Cell(refRow, 11).Value = summary.TotalTaxPaidFromCashbook;
-            wsDec.Cell(refRow, 11).Style.NumberFormat.Format = "#,##0";
-
-            wsDec.Cell(refRow + 1, 1).Value = "Ước tính còn phải nộp";
-            wsDec.Cell(refRow + 1, 11).Value = summary.EstimatedRemainingTax;
-            wsDec.Cell(refRow + 1, 11).Style.NumberFormat.Format = "#,##0";
-            wsDec.Range(refRow, 1, refRow + 1, 11).Style.Font.Bold = true;
-        }
         wsDec.Columns().AdjustToContents();
 
         // 2. Sheet Sổ doanh thu (S1a-HKD hoặc S2a-HKD)

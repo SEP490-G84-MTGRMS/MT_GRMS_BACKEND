@@ -16,12 +16,13 @@ public sealed record TaxProfileResponse(
     IReadOnlyList<string> MissingFields
 );
 
-/// <summary>Yêu cầu cập nhật 4 trường cấu hình hồ sơ thuế trên Tenants.</summary>
+/// <summary>Yêu cầu cập nhật cấu hình hồ sơ thuế (gồm Mã số thuế và 4 trường khai thuế) trên Tenants.</summary>
 public sealed record UpdateTaxProfileRequest(
     string? TaxAuthorityName,
     string? TaxSignerName,
     string? DefaultInvoiceSymbol,
-    DateOnly? TaxApprovedDate
+    DateOnly? TaxApprovedDate,
+    string? TaxCode = null
 );
 
 /// <summary>Trạng thái nộp kỳ kê khai thuế (Quarter = 0 cho Nhóm 1 cả năm, 1..4 cho Nhóm 2 theo quý).</summary>
@@ -77,7 +78,7 @@ public sealed record BranchTaxBreakdownDto(
     decimal EstimatedPitAmount
 );
 
-/// <summary>Báo cáo tổng hợp thuế Hộ kinh doanh bán lẻ theo năm (tự phân nhóm 1/2, FIFO 1 tỷ, kèm chỉ số thực nộp Sổ quỹ 2A).</summary>
+/// <summary>Báo cáo tổng hợp thuế Hộ kinh doanh bán lẻ theo năm (tự phân nhóm 1/2, FIFO 1 tỷ).</summary>
 public sealed record HouseholdTaxSummaryResponse(
     int Year,
     HouseholdTaxGroup HouseholdGroup,
@@ -96,8 +97,6 @@ public sealed record HouseholdTaxSummaryResponse(
     decimal PitTaxableRevenue,
     decimal TotalPitAmount,
     decimal TotalTaxAmount,
-    decimal TotalTaxPaidFromCashbook,
-    decimal EstimatedRemainingTax,
     TaxPeriodFilingDto AnnualFiling,
     IReadOnlyList<QuarterlyTaxBreakdownDto> Quarters,
     IReadOnlyList<BranchTaxBreakdownDto> BranchBreakdowns

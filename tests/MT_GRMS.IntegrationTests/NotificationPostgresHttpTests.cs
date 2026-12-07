@@ -100,7 +100,6 @@ public class NotificationPostgresHttpTests(ITestOutputHelper output)
             builder.Services.AddScoped<INotificationRealtimeDispatcher, SignalRNotificationDispatcher>();
             builder.Services.AddScoped<NotificationOutbox>();
             builder.Services.AddHostedService<BusinessNotificationWorker>();
-            builder.Services.AddHostedService<ExpenseReminderWorker>();
             builder.Services.AddSignalR();
             builder.Services.AddSessionAuthentication(builder.Configuration);
             builder.Services.AddAuthorization();
@@ -125,7 +124,6 @@ public class NotificationPostgresHttpTests(ITestOutputHelper output)
                 // Start from the baseline without the columns and tables missing on existing deployments.
                 await db.Database.ExecuteSqlRawAsync("""
                     DROP TABLE "Notifications";
-                    ALTER TABLE "ExpenseVouchers" DROP COLUMN "DueDate";
                     ALTER TABLE "Branches" DROP COLUMN "ConversionRulesJson";
                     """, ct);
                 var script = migrator.GenerateScript("20261118190000_DropLegacyPaymentAccountTables", BranchAndNotificationMigration, MigrationsSqlGenerationOptions.NoTransactions);
@@ -150,13 +148,6 @@ public class NotificationPostgresHttpTests(ITestOutputHelper output)
             output.WriteLine("Authenticated the two branch SignalR connections.");
 
             output.WriteLine("Seeded isolated schema and verified notification delivery.");
-
-            using (var expenseTimeout = CancellationTokenSource.CreateLinkedTokenSource(ct))
-            {
-                expenseTimeout.CancelAfter(TimeSpan.FromSeconds(30));
-                await WaitForExpenseReminderAsync(owner, expenseTimeout.Token);
-            }
-            output.WriteLine("Received the FE07 expense reminder through the REST inbox.");
 
             var create = new CreateTransferRequest(seed.Source, seed.Destination, false, null, "Isolated PostgreSQL flow",
                 new[] { new TransferLineRequest(seed.Product, 2m, "unit", "B01", null, 500m) });
@@ -247,8 +238,6 @@ public class NotificationPostgresHttpTests(ITestOutputHelper output)
         db.Categories.Add(category);
         db.Products.Add(product);
         db.TaxPeriodFilings.Add(filing);
-        db.ExpenseVouchers.Add(new ExpenseVoucher { TenantId = TenantId, VoucherCode = "EXP-TEST-DUE", BranchId = source.Id,
-            BeneficiaryName = "Synthetic vendor", Status = ExpenseVoucherStatus.Approved, DueDate = today });
         db.BranchStocks.Add(new BranchStock { TenantId = TenantId, BranchId = source.Id, ProductId = product.Id,
             BatchCode = "B01", QuantityOnHand = 5m });
         foreach (var (id, role, branch) in new (string, string, Branch?)[]
@@ -262,18 +251,6 @@ public class NotificationPostgresHttpTests(ITestOutputHelper output)
         }
         await db.SaveChangesAsync(ct);
         return (source.Id, destination.Id, product.Id, filing.Id);
-    }
-
-    private static async Task WaitForExpenseReminderAsync(HttpClient owner, CancellationToken ct)
-    {
-        while (true)
-        {
-            using var inbox = await owner.GetAsync("/api/notifications", ct);
-            var notices = await ReadDataAsync(inbox, ct);
-            if (notices.GetProperty("items").EnumerateArray().Any(item => item.GetProperty("type").GetString() == BusinessNotificationTypes.ExpensePaymentDue))
-                return;
-            await Task.Delay(TimeSpan.FromSeconds(1), ct);
-        }
     }
 
     private static HttpClient Client(Uri address, string key, string userId, string role, Guid? branch = null)

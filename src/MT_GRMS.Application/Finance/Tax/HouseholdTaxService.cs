@@ -54,7 +54,11 @@ public sealed class HouseholdTaxService : IHouseholdTaxService
         var tenant = await _repository.GetCurrentTenantAsync(cancellationToken)
             ?? throw new NotFoundException("Không tìm thấy thông tin cửa hàng.");
 
-        // 1. Cập nhật 4 trường cấu hình hồ sơ thuế ngay trên bảng Tenants (không đẻ bảng TaxpayerProfiles thừa)
+        // 1. Cập nhật Mã số thuế và 4 trường cấu hình hồ sơ thuế ngay trên bảng Tenants
+        var currentVnYearSuffix = (ConvertToVietnamDate(DateTime.UtcNow).Year % 100).ToString("D2");
+        tenant.TaxCode = string.IsNullOrWhiteSpace(request.TaxCode)
+            ? null
+            : request.TaxCode.Trim();
         tenant.TaxAuthorityName = string.IsNullOrWhiteSpace(request.TaxAuthorityName)
             ? null
             : request.TaxAuthorityName.Trim();
@@ -62,7 +66,7 @@ public sealed class HouseholdTaxService : IHouseholdTaxService
             ? null
             : request.TaxSignerName.Trim();
         tenant.DefaultInvoiceSymbol = string.IsNullOrWhiteSpace(request.DefaultInvoiceSymbol)
-            ? "2C26MMT"
+            ? $"2C{currentVnYearSuffix}MMT"
             : request.DefaultInvoiceSymbol.Trim().ToUpperInvariant();
         tenant.TaxApprovedDate = request.TaxApprovedDate;
 
@@ -79,7 +83,7 @@ public sealed class HouseholdTaxService : IHouseholdTaxService
         RequireOwner();
         ValidateYear(year);
 
-        // 1. Tải toàn bộ nguồn dữ liệu gốc của năm (POS, thu ngoài POS đã lọc đối xứng, HĐĐT điều chỉnh, tiền đã nộp thuế từ Sổ quỹ và trạng thái nộp kỳ)
+        // 1. Tải toàn bộ nguồn dữ liệu gốc của năm (POS, thu ngoài POS đã lọc đối xứng, HĐĐT điều chỉnh và trạng thái nộp kỳ)
         var source = await _repository.GetAnnualTaxSourceDataAsync(year, cancellationToken);
         var todayVn = ConvertToVietnamDate(DateTime.UtcNow);
         var filingsByQuarter = source.Filings.ToDictionary(f => f.Quarter);
@@ -108,7 +112,7 @@ public sealed class HouseholdTaxService : IHouseholdTaxService
                 current.VatNonTaxable + nonTaxable);
         }
 
-        // 2a. Doanh thu bán lẻ POS hợp lệ
+        // 2a. Doanh thu bán lẻ POS hợp lệ (không clamp theo từng đơn để giữ nguyên khấu trừ phiếu trả hàng DT...)
         foreach (var order in source.Orders)
         {
             var localDate = ConvertToVietnamDate(order.OrderDateUtc);
@@ -161,11 +165,25 @@ public sealed class HouseholdTaxService : IHouseholdTaxService
             }
         }
 
-        // 3. Tự động xác định Nhóm 1 (<= 1 tỷ) hay Nhóm 2 (> 1 tỷ) trên tổng doanh thu hợp nhất cả năm
-        var totalPosNet = posNetByQ.Skip(1).Sum();
-        var totalOffPos = cashbookByQ.Skip(1).Sum();
+        // 3. Clamp >= 0 theo từng quý (giữ bất biến VatTaxable + VatNonTaxable == TotalRevenue) và xác định Nhóm 1/2
+        var qRevenueArr = new decimal[5];
+        var qVatTaxableArr = new decimal[5];
+        var qVatNonTaxableArr = new decimal[5];
+        for (var q = 1; q <= 4; q++)
+        {
+            var qRev = Math.Max(0m, vatTaxableByQ[q] + vatNonTaxableByQ[q]);
+            var qTaxable = Math.Clamp(vatTaxableByQ[q], 0m, qRev);
+            var qNonTaxable = qRev - qTaxable;
+
+            qRevenueArr[q] = qRev;
+            qVatTaxableArr[q] = qTaxable;
+            qVatNonTaxableArr[q] = qNonTaxable;
+        }
+
+        var totalPosNet = Math.Max(0m, posNetByQ.Skip(1).Sum());
+        var totalOffPos = Math.Max(0m, cashbookByQ.Skip(1).Sum());
         var totalAdjDelta = adjDeltaByQ.Skip(1).Sum();
-        var consolidatedAnnualRevenue = Math.Max(0m, totalPosNet + totalOffPos + totalAdjDelta);
+        var consolidatedAnnualRevenue = qRevenueArr.Skip(1).Sum();
         var isGroup2 = consolidatedAnnualRevenue > ExemptionThresholdVnd;
 
         var group = isGroup2 ? HouseholdTaxGroup.Group2_RevenuePercent : HouseholdTaxGroup.Group1_Exempt;
@@ -181,9 +199,9 @@ public sealed class HouseholdTaxService : IHouseholdTaxService
 
         for (var q = 1; q <= 4; q++)
         {
-            var qRevenue = Math.Max(0m, vatTaxableByQ[q] + vatNonTaxableByQ[q]);
-            var qVatTaxable = Math.Max(0m, vatTaxableByQ[q]);
-            var qVatNonTaxable = Math.Max(0m, vatNonTaxableByQ[q]);
+            var qRevenue = qRevenueArr[q];
+            var qVatTaxable = qVatTaxableArr[q];
+            var qVatNonTaxable = qVatNonTaxableArr[q];
 
             var qVatAmount = isGroup2 ? Math.Round(qVatTaxable * (RetailVatRate / 100m), 0, MidpointRounding.AwayFromZero) : 0m;
             decimal qQuotaUsed;
@@ -231,7 +249,7 @@ public sealed class HouseholdTaxService : IHouseholdTaxService
                 IsOverdue: qOverdue));
         }
 
-        // 5. Tổng hợp cả năm và tính chỉ số thực nộp từ Sổ quỹ (Phương án 2A: TAX_PAYMENT trừ cặp đảo)
+        // 5. Tổng hợp cả năm
         var totalVatTaxable = quarters.Sum(x => x.VatTaxableRevenue);
         var totalVatNonTaxable = quarters.Sum(x => x.VatNonTaxableRevenue);
         var totalVatAmount = quarters.Sum(x => x.VatAmount);
@@ -239,8 +257,6 @@ public sealed class HouseholdTaxService : IHouseholdTaxService
         var totalPitTaxable = quarters.Sum(x => x.PitTaxableRevenue);
         var totalPitAmount = quarters.Sum(x => x.PitAmount);
         var totalTaxAmount = totalVatAmount + totalPitAmount;
-        var totalPaid = Math.Max(0m, source.TotalTaxPaidFromCashbook);
-        var remainingTax = Math.Max(0m, totalTaxAmount - totalPaid);
 
         filingsByQuarter.TryGetValue(0, out var annualFilingEntity);
         var annualDeadline = GetFilingDeadlineLocal(year, 0);
@@ -257,9 +273,9 @@ public sealed class HouseholdTaxService : IHouseholdTaxService
         // 6. Phân bổ doanh thu và ước tính thuế tham khảo theo chi nhánh bán hàng
         var branchBreakdowns = branchAccum.Select(kvp =>
         {
-            var taxable = Math.Max(0m, kvp.Value.VatTaxable);
-            var nonTaxable = Math.Max(0m, kvp.Value.VatNonTaxable);
-            var total = taxable + nonTaxable;
+            var total = Math.Max(0m, kvp.Value.VatTaxable + kvp.Value.VatNonTaxable);
+            var taxable = Math.Clamp(kvp.Value.VatTaxable, 0m, total);
+            var nonTaxable = total - taxable;
             var estVat = isGroup2 ? Math.Round(taxable * (RetailVatRate / 100m), 0, MidpointRounding.AwayFromZero) : 0m;
             var estPit = isGroup2 && consolidatedAnnualRevenue > 0m
                 ? Math.Round(totalPitAmount * (total / consolidatedAnnualRevenue), 0, MidpointRounding.AwayFromZero)
@@ -296,8 +312,6 @@ public sealed class HouseholdTaxService : IHouseholdTaxService
             PitTaxableRevenue: totalPitTaxable,
             TotalPitAmount: totalPitAmount,
             TotalTaxAmount: totalTaxAmount,
-            TotalTaxPaidFromCashbook: totalPaid,
-            EstimatedRemainingTax: remainingTax,
             AnnualFiling: annualFiling,
             Quarters: quarters,
             BranchBreakdowns: branchBreakdowns);
@@ -325,6 +339,9 @@ public sealed class HouseholdTaxService : IHouseholdTaxService
 
         var order = await _repository.GetOrderByIdForUpdateAsync(orderId, cancellationToken)
             ?? throw new NotFoundException("Không tìm thấy đơn hàng cần loại bỏ.");
+
+        if (await _repository.HasActiveEInvoiceForOrderAsync(orderId, cancellationToken))
+            throw new BusinessException("ORDER_HAS_EINVOICE", "Đơn hàng này đã lập hóa đơn điện tử nên không thể loại trừ khỏi sổ doanh thu. Vui lòng xóa bản nháp hóa đơn trước hoặc lập hóa đơn điều chỉnh nếu đã nộp.");
 
         await _lockGuard.ValidateTaxPeriodUnlockedAsync(order.OrderDate, "loại trừ đơn hàng khỏi sổ thuế", cancellationToken);
 
@@ -441,7 +458,10 @@ public sealed class HouseholdTaxService : IHouseholdTaxService
     {
         var location = !string.IsNullOrWhiteSpace(tenant.Address) ? tenant.Address! : (branchAddress ?? string.Empty);
         var phone = !string.IsNullOrWhiteSpace(tenant.Hotline) ? tenant.Hotline! : (branchPhone ?? string.Empty);
-        var symbol = string.IsNullOrWhiteSpace(tenant.DefaultInvoiceSymbol) ? "2C26MMT" : tenant.DefaultInvoiceSymbol!;
+        var currentVnYearSuffix = (ConvertToVietnamDate(DateTime.UtcNow).Year % 100).ToString("D2");
+        var symbol = string.IsNullOrWhiteSpace(tenant.DefaultInvoiceSymbol)
+            ? $"2C{currentVnYearSuffix}MMT"
+            : tenant.DefaultInvoiceSymbol!;
 
         var missing = new List<string>();
         if (string.IsNullOrWhiteSpace(tenant.Name)) missing.Add("Tên hộ kinh doanh");

@@ -95,10 +95,8 @@ public static class DependencyInjection
         services.AddScoped<IProductUnitRepository, ProductUnitRepository>();
         services.AddScoped<ICashbookRepository, CashbookRepository>();
         services.AddScoped<Application.Finance.FinanceAccounts.IFinanceAccountService, Services.FinanceAccountService>();
-        services.AddScoped<Application.Expenses.IExpenseRepository, ExpenseRepository>();
         services.AddScoped<Application.Debt.ICustomerDebtRepository, CustomerDebtRepository>();
-        services.AddScoped<Application.Reports.IPnLReportRepository, PnLReportRepository>();
-        services.AddScoped<Application.FinanceOverview.IFinanceOverviewRepository, FinanceOverviewRepository>();
+        services.AddScoped<Application.Reports.IStoreOwnerDashboardRepository, StoreOwnerDashboardRepository>();
         services.AddScoped<Application.Reports.IStoreOwnerDashboardService, StoreOwnerDashboardService>();
         services.AddScoped<Application.Tax.IHouseholdTaxRepository, HouseholdTaxRepository>();
         services.AddScoped<Application.Tax.IEInvoiceRepository, EInvoiceRepository>();
@@ -133,7 +131,6 @@ public static class DependencyInjection
         services.AddScoped<IBranchProductExcelService, Services.BranchProductExcelService>();
         services.AddScoped<Application.Catalog.IProductExcelService, Services.ProductExcelService>();
         services.AddHostedService<BusinessNotificationWorker>();
-        services.AddHostedService<ExpenseReminderWorker>();
         services.AddHostedService<OperationalReminderWorker>();
         services.AddHostedService<PendingPaymentExpirationWorker>();
 

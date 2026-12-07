@@ -42,13 +42,29 @@ public class StoreOwnerDashboardControllerTests
     private static StoreOwnerDashboardResponse CreateTestResponse()
     {
         return new StoreOwnerDashboardResponse(
-            Scope: new DashboardScopeDto(DateTime.UtcNow.Date, DateTime.UtcNow, DateTime.UtcNow, null, "Toan chuoi"),
-            Branches: new List<DashboardBranchDto>(),
-            Sales: new DashboardSalesDto(10_000_000m, 50, 200_000m, null, new List<DashboardRevenueTrendPointDto>(), new List<TopProductPnLDto>()),
-            Finance: new DashboardFinanceDto(4_000_000m, 1_000_000m, 3_000_000m, "ACTUAL", null),
-            Procurement: new DashboardProcurementDto(1, 2, 5_000_000m),
-            Inventory: new DashboardInventoryDto(0, 0, 0, new List<DashboardStockItemDto>(), new List<DashboardExpiryItemDto>()),
-            Employees: new DashboardEmployeesDto(5, 5));
+            Scope: new DashboardScopeDto(DateTime.UtcNow.Date, DateTime.UtcNow, DateTime.UtcNow, null, "Toàn bộ chi nhánh"),
+            Sales: new DashboardSalesDto(10_000_000m, 50, 200_000m, null, new List<DashboardRevenueTrendPointDto>(), new List<DashboardTopProductDto>()),
+            Finance: new DashboardFinanceDto(
+                GrossSales: 10_000_000m,
+                DiscountAmount: 0m,
+                ReturnAmount: 0m,
+                RevenueDeductions: 0m,
+                NetRevenue: 10_000_000m,
+                Cogs: 6_000_000m,
+                GrossProfit: 4_000_000m,
+                OperatingExpenses: 1_000_000m,
+                ExpenseBreakdown: new List<DashboardExpenseLineDto>(),
+                OtherIncome: 0m,
+                NetProfit: 3_000_000m,
+                CashBalance: 5_000_000m,
+                TillBalance: 2_000_000m,
+                SafeBalance: 3_000_000m,
+                BankBalance: 10_000_000m,
+                SharedBankBalance: 0m,
+                TotalFundBalance: 15_000_000m,
+                CogsSource: "ACTUAL",
+                CogsWarningNotice: null),
+            Inventory: new DashboardInventorySummaryDto(0, 0, 0));
     }
 
     [Fact]

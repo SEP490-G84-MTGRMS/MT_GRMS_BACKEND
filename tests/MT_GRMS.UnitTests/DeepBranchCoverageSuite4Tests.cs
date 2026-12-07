@@ -12,8 +12,6 @@ using MT_GRMS.Application.Cashbook;
 using MT_GRMS.Application.Cashbook.Dtos;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Application.Common.Interfaces;
-using MT_GRMS.Application.Expenses;
-using MT_GRMS.Application.Expenses.Dtos;
 using MT_GRMS.Application.HR.Employees;
 using MT_GRMS.Application.HR.Employees.Dtos;
 using MT_GRMS.Application.HR.ShiftConfigs;
@@ -103,12 +101,6 @@ public class DeepBranchCoverageSuite4Tests
 
         public Task<FinanceAccount?> GetAccountWithLockAsync(Guid accountId, CancellationToken ct = default)
             => Task.FromResult(Accounts.FirstOrDefault(x => x.Id == accountId && !x.IsDeleted));
-
-        public Task<ShiftZReport?> GetActiveShiftByTillIdAsync(Guid tillId, CancellationToken ct = default)
-            => Task.FromResult(Shifts.FirstOrDefault(s => s.TillId == tillId && s.Status == ShiftState.Open && !s.IsDeleted));
-
-        public Task<ShiftZReport?> GetLastClosedShiftByTillIdAsync(Guid tillId, CancellationToken ct = default)
-            => Task.FromResult(Shifts.Where(s => s.TillId == tillId && s.Status == ShiftState.Closed).OrderByDescending(s => s.ClosedAtUtc).FirstOrDefault());
 
         public Task<CashbookEntry?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default)
             => Task.FromResult(Entries.FirstOrDefault(x => x.Id == id && !x.IsDeleted));
@@ -403,105 +395,4 @@ public class DeepBranchCoverageSuite4Tests
 
 
 
-    // =========================================================================
-    // SECTION 7: ExpenseService - Reason Validations, Rejection & Scope Checks
-    // =========================================================================
-
-    [Fact]
-    public async Task ExpenseService_ReasonValidations_Rejection_And_ScopeChecks_Branches()
-    {
-        var tenant = new FakeTenantContext();
-        var uow = new FakeUnitOfWork();
-        var repoMock = new Mock<IExpenseRepository>();
-        var cashbookMock = new Mock<ICashbookService>();
-
-        var service = new ExpenseService(repoMock.Object, cashbookMock.Object, tenant, uow);
-
-        // 1. CreateExpenseAsync: Amount <= 0 -> INVALID_AMOUNT
-        var reqZero = new CreateExpenseRequest(
-            BranchId: Guid.NewGuid(),
-            BeneficiaryName: "Chi",
-            Category: "Khác",
-            Amount: 0m,
-            PaymentSourceType: FinanceAccountType.Till,
-            PaymentSourceAccountId: Guid.NewGuid(),
-            IsTaxDeductible: false,
-            InvoiceNumber: null,
-            SellerTaxCode: null,
-            EvidenceAttachmentUrl: null,
-            Note: "Khong tien",
-            Nature: FinancialNature.OperatingExpense);
-        var exZero = await Assert.ThrowsAsync<BusinessException>(() => service.CreateExpenseAsync(reqZero));
-        Assert.Equal("INVALID_AMOUNT", exZero.ErrorCode);
-
-        // 2. FinancialNature.Suspense without SuspiciousReason auto-fills default text
-        var voucherSuspense = new ExpenseVoucher
-        {
-            Id = Guid.NewGuid(),
-            TenantId = tenant.CurrentTenantId,
-            Amount = 100000m,
-            Nature = FinancialNature.Suspense,
-            Status = ExpenseVoucherStatus.PendingApproval
-        };
-        repoMock.Setup(r => r.GetByIdAsync(voucherSuspense.Id, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(voucherSuspense);
-
-        // 3. RejectExpenseAsync: status != PendingApproval -> INVALID_STATUS
-        voucherSuspense.Status = ExpenseVoucherStatus.Paid;
-        var exReject = await Assert.ThrowsAsync<BusinessException>(() =>
-            service.RejectExpenseAsync(new RejectExpenseRequest(voucherSuspense.Id, "Tu choi")));
-        Assert.Equal("INVALID_STATUS", exReject.ErrorCode);
-
-        // 4. CancelExpenseAsync: unauthorized role -> UnauthorizedAccessException
-        tenant.SetRole("STAFF");
-        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
-            service.CancelExpenseAsync(new CancelExpenseRequest(voucherSuspense.Id, "Huy")));
-        tenant.SetRole("STORE_OWNER");
-
-        // 5. CancelExpenseAsync: Reason empty -> REASON_REQUIRED
-        var exReason = await Assert.ThrowsAsync<BusinessException>(() =>
-            service.CancelExpenseAsync(new CancelExpenseRequest(voucherSuspense.Id, "")));
-        Assert.Equal("REASON_REQUIRED", exReason.ErrorCode);
-
-        // 6. CancelExpenseAsync: Paid without PaymentSourceAccountId -> MISSING_PAYMENT_SOURCE
-        voucherSuspense.PaymentSourceAccountId = null;
-        var exMissingSource = await Assert.ThrowsAsync<BusinessException>(() =>
-            service.CancelExpenseAsync(new CancelExpenseRequest(voucherSuspense.Id, "Huy vi sai")));
-        Assert.Equal("MISSING_PAYMENT_SOURCE", exMissingSource.ErrorCode);
-
-        // 7. CancelExpenseAsync: status in Draft/PendingApproval/Approved/PaymentFailed cancels directly
-        voucherSuspense.Status = ExpenseVoucherStatus.PendingApproval;
-        var cancelDto = await service.CancelExpenseAsync(new CancelExpenseRequest(voucherSuspense.Id, "Huy hop le"));
-        Assert.Equal(ExpenseVoucherStatus.Cancelled.ToString(), cancelDto.Status);
-
-        // 8. DisburseExpenseAsync: status != Approved && status != PaymentFailed -> INVALID_STATUS
-        voucherSuspense.Status = ExpenseVoucherStatus.Cancelled;
-        var exExec = await Assert.ThrowsAsync<BusinessException>(() =>
-            service.DisburseExpenseAsync(new DisburseExpenseRequest(voucherSuspense.Id, FinanceAccountType.Till, Guid.NewGuid(), "Chi")));
-        Assert.Equal("INVALID_STATUS", exExec.ErrorCode);
-
-        // 9. ResolveTriageAsync: status != Unresolved -> INVALID_STATUS
-        voucherSuspense.Status = ExpenseVoucherStatus.Approved;
-        voucherSuspense.Nature = FinancialNature.OperatingExpense;
-        var exResolve = await Assert.ThrowsAsync<BusinessException>(() =>
-            service.ResolveTriageAsync(voucherSuspense.Id, new ResolveTriageRequest(FinancialNature.OperatingExpense, false, "Khác", "Phan loai")));
-        Assert.Equal("INVALID_STATUS", exResolve.ErrorCode);
-
-        // 10. Deposit nature -> FEATURE_OUT_OF_SCOPE
-        var reqDeposit = new CreateExpenseRequest(
-            BranchId: Guid.NewGuid(),
-            BeneficiaryName: "Coc",
-            Category: "Khác",
-            Amount: 200000m,
-            PaymentSourceType: FinanceAccountType.Till,
-            PaymentSourceAccountId: Guid.NewGuid(),
-            IsTaxDeductible: false,
-            InvoiceNumber: null,
-            SellerTaxCode: null,
-            EvidenceAttachmentUrl: null,
-            Note: "Tien coc",
-            Nature: FinancialNature.Deposit);
-        var exScope = await Assert.ThrowsAsync<BusinessException>(() => service.CreateExpenseAsync(reqDeposit));
-        Assert.Equal("FEATURE_OUT_OF_SCOPE", exScope.ErrorCode);
-    }
 }

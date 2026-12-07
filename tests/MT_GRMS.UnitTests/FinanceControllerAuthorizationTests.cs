@@ -50,10 +50,8 @@ public class FinanceControllerAuthorizationTests
         foreach (var controller in new[]
         {
             typeof(CashbookController),
-            typeof(ExpensesController),
             typeof(CustomerDebtController),
-            typeof(FinanceOverviewController),
-            typeof(PnLReportController)
+            typeof(StoreOwnerDashboardController)
         })
         {
             var authorization = controller.GetCustomAttribute<AuthorizeAttribute>();
@@ -137,6 +135,8 @@ public class FinanceControllerAuthorizationTests
         // Unit test execution may run from bin/Debug where the solution is not copied.
         var candidates = new[]
         {
+            Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "src", "MT_GRMS.Api", "Controllers", "Finance", "PaymentsController.cs"),
+            Path.Combine(Environment.CurrentDirectory, "src", "MT_GRMS.Api", "Controllers", "Finance", "PaymentsController.cs"),
             Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "src", "MT_GRMS.Api", "Controllers", "PaymentsController.cs"),
             Path.Combine(Environment.CurrentDirectory, "src", "MT_GRMS.Api", "Controllers", "PaymentsController.cs")
         };

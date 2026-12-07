@@ -11,9 +11,6 @@ namespace MT_GRMS.Application.Notifications;
 
 public static class BusinessNotificationTypes
 {
-    public const string ExpenseApprovalRequired = "EXPENSE_APPROVAL_REQUIRED";
-    public const string ExpensePaymentFailed = "EXPENSE_PAYMENT_FAILED";
-    public const string ExpensePaymentDue = "EXPENSE_PAYMENT_DUE";
     public const string CustomerDebtSettled = "CUSTOMER_DEBT_SETTLED";
     public const string CustomerDebtLimitExceeded = "CUSTOMER_DEBT_LIMIT_EXCEEDED";
     public const string WeeklyRevenueDrop = "WEEKLY_REVENUE_DROP";
@@ -25,8 +22,6 @@ public static class BusinessNotificationTypes
     public const string TaxPaymentRecorded = "TAX_PAYMENT_RECORDED";
 }
 
-public sealed record ExpenseReminderSource(Guid VoucherId, DateOnly DueDate);
-
 public sealed record TaxPeriodReminderSource(int Year, int Quarter);
 
 public sealed record BusinessNotification(
@@ -37,13 +32,11 @@ public sealed record BusinessNotification(
     Guid? StaffBranchId = null,
     string? StaffUrl = null,
     bool IncludeOwners = true,
-    ExpenseReminderSource? ExpenseReminder = null,
     TaxPeriodReminderSource? TaxFilingPeriod = null);
 
 public sealed class NotificationOutbox(IRepository<OutboxMessage> messages, IConfiguration? configuration = null)
 {
     public const string MessageType = "BusinessNotification";
-    public const string ExpenseReminderKeyPrefix = "notification:expense-due:";
 
     public bool IsEnabled(string type) =>
         !bool.TryParse(configuration?[$"Notifications:BusinessEvents:{type}"], out var enabled) || enabled;
@@ -59,9 +52,7 @@ public sealed class NotificationOutbox(IRepository<OutboxMessage> messages, ICon
         {
             TenantId = tenantId,
             Type = MessageType,
-            IdempotencyKey = notification.ExpenseReminder == null
-                ? BuildKey(notification.Type, sourceId)
-                : ExpenseReminderKeyPrefix + sourceId,
+            IdempotencyKey = BuildKey(notification.Type, sourceId),
             PayloadJson = JsonSerializer.Serialize(notification)
         }, ct);
     }

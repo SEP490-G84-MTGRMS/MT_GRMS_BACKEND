@@ -5,7 +5,6 @@ using MT_GRMS.Application.Cashbook;
 using MT_GRMS.Application.Cashbook.Dtos;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Domain.Constants;
-using MT_GRMS.Domain.Enums;
 
 namespace MT_GRMS.Api.Controllers;
 
@@ -18,10 +17,12 @@ namespace MT_GRMS.Api.Controllers;
 public class CashbookController : BaseApiController
 {
     private readonly ICashbookService _cashbookService;
+    private readonly ITenantContext? _tenantContext;
 
-    public CashbookController(ICashbookService cashbookService)
+    public CashbookController(ICashbookService cashbookService, ITenantContext? tenantContext = null)
     {
         _cashbookService = cashbookService;
+        _tenantContext = tenantContext;
     }
 
     #region 1. Truy vấn Sổ quỹ
@@ -63,6 +64,7 @@ public class CashbookController : BaseApiController
         [FromBody] CreateReceiptRequest request,
         CancellationToken ct)
     {
+        ApplyRequestedBranchContextIfMissing();
         var result = await _cashbookService.CreateReceiptAsync(request, ct);
         return Ok(ApiResponse<CashbookEntryResponse>.Ok(result, "Ghi nhận phiếu thu thành công."));
     }
@@ -75,6 +77,7 @@ public class CashbookController : BaseApiController
         [FromBody] CreatePaymentRequest request,
         CancellationToken ct)
     {
+        ApplyRequestedBranchContextIfMissing();
         var result = await _cashbookService.CreatePaymentAsync(request, ct);
         return Ok(ApiResponse<CashbookEntryResponse>.Ok(result, "Ghi nhận phiếu chi thành công."));
     }
@@ -104,8 +107,26 @@ public class CashbookController : BaseApiController
         [FromBody] TransferFundRequest request,
         CancellationToken ct)
     {
+        ApplyRequestedBranchContextIfMissing();
         var result = await _cashbookService.TransferFundsAsync(request, ct);
         return Ok(ApiResponse<TransferFundResponse>.Ok(result, "Chuyển quỹ nội bộ thành công."));
+    }
+
+    private void ApplyRequestedBranchContextIfMissing()
+    {
+        if (_tenantContext == null ||
+            (_tenantContext.CurrentBranchId.HasValue && _tenantContext.CurrentBranchId.Value != Guid.Empty))
+        {
+            return;
+        }
+
+        var rawBranchId = HttpContext?.Request?.Query["branchId"].FirstOrDefault()
+            ?? HttpContext?.Request?.Headers["X-Branch-Id"].FirstOrDefault();
+
+        if (Guid.TryParse(rawBranchId, out var parsedBranchId) && parsedBranchId != Guid.Empty)
+        {
+            _tenantContext.SetContext(_tenantContext.CurrentTenantId, _tenantContext.CurrentUserId, parsedBranchId);
+        }
     }
 
     #endregion

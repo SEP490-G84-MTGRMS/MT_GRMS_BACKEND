@@ -31,6 +31,7 @@ public partial class FinanceAccountService : IFinanceAccountService
         SaveFinanceAccountRequest request,
         CancellationToken ct = default)
     {
+        RequireOwner();
         var validation = await ValidateRequestAsync(request, null, ct);
         if (validation != null)
             return FinanceAccountOpResult<FinanceAccountDto>.BadRequest("FINANCE_ACCOUNT_INVALID", validation);
@@ -103,6 +104,7 @@ public partial class FinanceAccountService : IFinanceAccountService
         SaveFinanceAccountRequest request,
         CancellationToken ct = default)
     {
+        RequireOwner();
         var account = await _db.FinanceAccounts.FirstOrDefaultAsync(x => x.Id == id && !x.IsDeleted, ct);
         if (account == null)
             return FinanceAccountOpResult<FinanceAccountDto>.NotFound("FINANCE_ACCOUNT_NOT_FOUND", "Không tìm thấy tài khoản/két quỹ.");
@@ -162,6 +164,7 @@ public partial class FinanceAccountService : IFinanceAccountService
 
     public async Task<FinanceAccountOpResult<bool>> DeleteAsync(Guid id, CancellationToken ct = default)
     {
+        RequireOwner();
         var account = await _db.FinanceAccounts.FirstOrDefaultAsync(x => x.Id == id && !x.IsDeleted, ct);
         if (account == null)
             return FinanceAccountOpResult<bool>.NotFound("FINANCE_ACCOUNT_NOT_FOUND", "Không tìm thấy tài khoản/két quỹ.");
@@ -202,6 +205,7 @@ public partial class FinanceAccountService : IFinanceAccountService
         SetFinanceAccountStatusRequest request,
         CancellationToken ct = default)
     {
+        RequireOwner();
         var account = await _db.FinanceAccounts.FirstOrDefaultAsync(x => x.Id == id && !x.IsDeleted, ct);
         if (account == null)
             return FinanceAccountOpResult<bool>.NotFound("FINANCE_ACCOUNT_NOT_FOUND", "Không tìm thấy tài khoản/két quỹ.");
@@ -486,5 +490,13 @@ public partial class FinanceAccountService : IFinanceAccountService
             .ToListAsync(ct);
 
         foreach (var other in others) other.IsDefaultForVietQr = false;
+    }
+
+    private void RequireOwner()
+    {
+        if (_tenantContext == null)
+            throw new UnauthorizedAccessException("Chỉ chủ cửa hàng được truy cập quản lý tài khoản tài chính.");
+
+        TenantRoleGuard.RequireStoreOwner(_tenantContext, "quản lý tài khoản tài chính");
     }
 }

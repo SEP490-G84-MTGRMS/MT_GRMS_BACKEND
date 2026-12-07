@@ -19,6 +19,8 @@ using MT_GRMS.Api.Controllers;
 using MT_GRMS.Api.Hubs;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Application.Notifications;
+using MT_GRMS.Domain.Common;
+using MT_GRMS.Domain.Constants;
 using MT_GRMS.Domain.Entities.Finance;
 using MT_GRMS.Domain.Entities.SaaS;
 using MT_GRMS.Domain.Entities.Sales;
@@ -1155,16 +1157,18 @@ public class PaymentsControllerTests
         Assert.True(inJson.GetProperty("queuedToTriage").GetBoolean());
         Assert.Equal("IN", inJson.GetProperty("direction").GetString());
 
-        var triageVouchers = await context.ExpenseVouchers.IgnoreQueryFilters()
-            .Where(v => v.TenantId == TenantId && v.Status == ExpenseVoucherStatus.Unresolved && v.Nature == FinancialNature.Suspense)
-            .OrderBy(v => v.VoucherCode)
+        var triageEntries = await context.CashbookEntries.IgnoreQueryFilters()
+            .Where(e => e.TenantId == TenantId && e.SourceType == CashbookSourceTypes.SepayWebhook && !e.IsTaxApplicable)
+            .OrderBy(e => e.EntryCode)
             .ToListAsync();
-        Assert.Equal(2, triageVouchers.Count);
-        Assert.Equal("SEPAY-IN-77002", triageVouchers[0].ReferenceCode);
-        Assert.Equal(1_200_000m, triageVouchers[0].Amount);
-        Assert.Equal(bank.Id, triageVouchers[0].PaymentSourceAccountId);
-        Assert.Equal("SEPAY-OUT-77001", triageVouchers[1].ReferenceCode);
-        Assert.Equal(6_000_000m, triageVouchers[1].Amount);
+        Assert.Equal(2, triageEntries.Count);
+        Assert.Equal("SEPAY-IN-77002", triageEntries[0].ReferenceCode);
+        Assert.Equal(CashbookEntryType.Receipt, triageEntries[0].EntryType);
+        Assert.Equal(1_200_000m, triageEntries[0].Amount);
+        Assert.Equal(bank.Id, triageEntries[0].AccountId);
+        Assert.Equal("SEPAY-OUT-77001", triageEntries[1].ReferenceCode);
+        Assert.Equal(CashbookEntryType.Payment, triageEntries[1].EntryType);
+        Assert.Equal(6_000_000m, triageEntries[1].Amount);
     }
 
     [Fact]
@@ -1217,12 +1221,13 @@ public class PaymentsControllerTests
         Assert.Equal("CANCELLED", reloadedOrder.PaymentStatus);
         Assert.Equal(0m, reloadedOrder.DepositAmount);
 
-        var triageVoucher = await context.ExpenseVouchers.IgnoreQueryFilters()
-            .SingleAsync(v => v.TenantId == TenantId && v.ReferenceCode == "SEPAY-IN-77099");
-        Assert.Equal(ExpenseVoucherStatus.Unresolved, triageVoucher.Status);
-        Assert.Equal(FinancialNature.Suspense, triageVoucher.Nature);
-        Assert.Equal(100_000m, triageVoucher.Amount);
-        Assert.Contains("HD998877", triageVoucher.Note);
+        var triageEntry = await context.CashbookEntries.IgnoreQueryFilters()
+            .SingleAsync(e => e.TenantId == TenantId && e.ReferenceCode == "SEPAY-IN-77099");
+        Assert.Equal(CashbookSourceTypes.SepayWebhook, triageEntry.SourceType);
+        Assert.Equal(CashbookEntryType.Receipt, triageEntry.EntryType);
+        Assert.False(triageEntry.IsTaxApplicable);
+        Assert.Equal(100_000m, triageEntry.Amount);
+        Assert.Contains("HD998877", triageEntry.Description);
     }
 
     private class MockHttpMessageHandler : System.Net.Http.HttpMessageHandler

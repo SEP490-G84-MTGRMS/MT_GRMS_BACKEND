@@ -27,25 +27,29 @@ public sealed class EInvoiceService : IEInvoiceService
     private readonly IHouseholdTaxRepository _taxRepository;
     private readonly ITenantContext _tenantContext;
     private readonly IUnitOfWork _unitOfWork;
+    private readonly ITaxPeriodLockGuard? _lockGuard;
 
     public EInvoiceService(
         IEInvoiceRepository repository,
         IHouseholdTaxRepository taxRepository,
         ITenantContext tenantContext,
-        IUnitOfWork unitOfWork)
+        IUnitOfWork unitOfWork,
+        ITaxPeriodLockGuard? lockGuard = null)
     {
         _repository = repository;
         _taxRepository = taxRepository;
         _tenantContext = tenantContext;
         _unitOfWork = unitOfWork;
+        _lockGuard = lockGuard;
     }
 
-    public async Task<PagedResult<EInvoiceDto>> GetPageAsync(
+    public async Task<EInvoicePagedResult> GetPageAsync(
         EInvoiceQuery query,
         CancellationToken cancellationToken = default)
     {
         RequireOwner();
         ValidateDateFilters(query.Year, query.Quarter, query.FromDate, query.ToDate);
+        ValidateFilterEnums(query.SubmissionStatus, query.Nature);
 
         var page = Math.Max(1, query.Page);
         var pageSize = Math.Clamp(query.PageSize, 1, 200);
@@ -53,42 +57,57 @@ public sealed class EInvoiceService : IEInvoiceService
         if (query.OnlyInvalid)
         {
             // Tải theo từng lô 200 bản ghi để kiểm duyệt đầy đủ không bỏ sót hóa đơn lỗi
-            var allInvalid = new List<EInvoiceDto>();
-            var batchPage = 1;
-            int totalCandidates;
-            do
-            {
-                var (candidates, totalCount) = await _repository.GetPagedAsync(
-                    query with { Page = batchPage, PageSize = 200 },
-                    cancellationToken);
-                totalCandidates = totalCount;
-                if (candidates.Count == 0) break;
+            var allInvalid = await CollectAllInvalidInvoicesAsync(query, cancellationToken);
 
-                var evaluated = await BuildInvoiceDtosAsync(candidates, cancellationToken);
-                allInvalid.AddRange(evaluated.Where(x => !x.IsValidForSePay));
-                batchPage++;
-            }
-            while ((batchPage - 1) * 200 < totalCandidates);
-
-            return new PagedResult<EInvoiceDto>
+            return new EInvoicePagedResult
             {
                 Items = allInvalid.Skip((page - 1) * pageSize).Take(pageSize).ToList(),
                 Page = page,
                 PageSize = pageSize,
-                TotalItems = allInvalid.Count
+                TotalItems = allInvalid.Count,
+                TotalInvalidCount = allInvalid.Count
             };
         }
 
         var (items, total) = await _repository.GetPagedAsync(query, cancellationToken);
         var dtos = await BuildInvoiceDtosAsync(items, cancellationToken);
 
-        return new PagedResult<EInvoiceDto>
+        var totalInvalidCount = page == 1 && items.Count == total
+            ? dtos.Count(x => !x.IsValidForSePay)
+            : (await CollectAllInvalidInvoicesAsync(query, cancellationToken)).Count;
+
+        return new EInvoicePagedResult
         {
             Items = dtos,
             Page = page,
             PageSize = pageSize,
-            TotalItems = total
+            TotalItems = total,
+            TotalInvalidCount = totalInvalidCount
         };
+    }
+
+    private async Task<List<EInvoiceDto>> CollectAllInvalidInvoicesAsync(
+        EInvoiceQuery query,
+        CancellationToken cancellationToken)
+    {
+        var allInvalid = new List<EInvoiceDto>();
+        var batchPage = 1;
+        int totalCandidates;
+        do
+        {
+            var (candidates, totalCount) = await _repository.GetPagedAsync(
+                query with { Page = batchPage, PageSize = 200 },
+                cancellationToken);
+            totalCandidates = totalCount;
+            if (candidates.Count == 0) break;
+
+            var evaluated = await BuildInvoiceDtosAsync(candidates, cancellationToken);
+            allInvalid.AddRange(evaluated.Where(x => !x.IsValidForSePay));
+            batchPage++;
+        }
+        while ((batchPage - 1) * 200 < totalCandidates);
+
+        return allInvalid;
     }
 
     public async Task<EInvoiceDetailDto> GetByIdAsync(Guid id, CancellationToken cancellationToken = default)
@@ -98,8 +117,11 @@ public sealed class EInvoiceService : IEInvoiceService
             ?? throw new NotFoundException("Không tìm thấy hóa đơn điện tử.");
 
         var dto = (await BuildInvoiceDtosAsync([invoice], cancellationToken))[0];
-        var items = await BuildInvoiceItemsAsync(invoice, cancellationToken);
-        return new EInvoiceDetailDto(dto, items);
+        IReadOnlyList<OrderDetail>? details = null;
+        if (invoice.Nature == EInvoiceNature.Original && invoice.OrderId.HasValue)
+            details = await _repository.GetOrderDetailsByOrderIdAsync(invoice.OrderId.Value, cancellationToken);
+
+        return new EInvoiceDetailDto(dto, BuildInvoiceItemsFromDetails(invoice, details));
     }
 
     public async Task<EInvoiceDto> CreateFromOrderAsync(
@@ -111,8 +133,13 @@ public sealed class EInvoiceService : IEInvoiceService
         var order = await _repository.GetOrderWithDetailsAsync(request.OrderId, cancellationToken)
             ?? throw new NotFoundException("Không tìm thấy đơn hàng để lập hóa đơn điện tử.");
 
-        if (string.Equals(order.Status, "Cancelled", StringComparison.OrdinalIgnoreCase))
-            throw new BusinessException("ORDER_CANCELLED", "Không thể lập hóa đơn điện tử cho đơn hàng đã hủy.");
+        if (!string.Equals(order.Status, "Completed", StringComparison.OrdinalIgnoreCase))
+        {
+            var code = string.Equals(order.Status, "Cancelled", StringComparison.OrdinalIgnoreCase)
+                ? "ORDER_CANCELLED"
+                : "ORDER_NOT_COMPLETED";
+            throw new BusinessException(code, "Chỉ được lập hóa đơn điện tử cho đơn hàng đã hoàn thành.");
+        }
         if (!string.IsNullOrWhiteSpace(order.TaxExcludeReason))
             throw new BusinessException("ORDER_EXCLUDED", "Đơn hàng nội bộ đã bị loại trừ khỏi sổ thuế nên không thể lập hóa đơn điện tử.");
         if (await _repository.ExistsForOrderAsync(order.Id, cancellationToken))
@@ -124,13 +151,13 @@ public sealed class EInvoiceService : IEInvoiceService
             throw new BusinessException("BRANCH_INACTIVE", "Chi nhánh đã ngừng hoạt động nên không thể phát hành hóa đơn điện tử.");
 
         var tenant = await _taxRepository.GetCurrentTenantAsync(cancellationToken);
-        var defaultSymbol = string.IsNullOrWhiteSpace(tenant?.DefaultInvoiceSymbol) ? "2C26MMT" : tenant!.DefaultInvoiceSymbol!;
-        var netAmount = Math.Round(Math.Max(0m, order.FinalAmount - order.ReturnedAmount), 0, MidpointRounding.AwayFromZero);
+        var netAmount = Math.Round(Math.Max(0m, order.FinalAmount), 0, MidpointRounding.AwayFromZero);
         if (netAmount <= 0m)
             throw new BusinessException("INVALID_AMOUNT", "Đơn hàng có giá trị thuần bằng 0 nên không thể lập hóa đơn bán hàng gốc.");
 
         var vatTaxable = order.Details.Count == 0 || order.Details.Any(d => !d.IsDeleted && d.AppliedVatRate > 0m);
         var invoiceDate = request.InvoiceDate ?? HouseholdTaxService.ConvertToVietnamDate(order.OrderDate);
+        var defaultSymbol = ResolveSymbolForYear(tenant?.DefaultInvoiceSymbol, invoiceDate.Year);
 
         var invoice = new EInvoice
         {
@@ -144,10 +171,12 @@ public sealed class EInvoiceService : IEInvoiceService
             Amount = netAmount,
             VatTaxable = vatTaxable,
             PaymentMethod = !string.IsNullOrWhiteSpace(request.PaymentMethod)
-                ? ValidateExplicitPaymentMethod(request.PaymentMethod)
+                ? request.PaymentMethod.Trim().ToUpperInvariant()
                 : NormalizePaymentMethod(order.PaymentMethod),
             BuyerType = request.BuyerType,
-            BuyerName = TrimOrNull(request.BuyerName) ?? "Khách lẻ không lấy hóa đơn",
+            BuyerName = request.BuyerType == EInvoiceBuyerType.Personal
+                ? TrimOrNull(request.BuyerName) ?? "Khách lẻ không lấy hóa đơn"
+                : TrimOrNull(request.BuyerName),
             BuyerLegalName = TrimOrNull(request.BuyerLegalName),
             BuyerTaxCode = TrimOrNull(request.BuyerTaxCode),
             BuyerNationalId = TrimOrNull(request.BuyerNationalId),
@@ -182,7 +211,7 @@ public sealed class EInvoiceService : IEInvoiceService
         if (request.InvoiceDate.HasValue)
             invoice.InvoiceDate = request.InvoiceDate.Value;
         if (!string.IsNullOrWhiteSpace(request.PaymentMethod))
-            invoice.PaymentMethod = ValidateExplicitPaymentMethod(request.PaymentMethod);
+            invoice.PaymentMethod = request.PaymentMethod.Trim().ToUpperInvariant();
 
         invoice.BuyerType = request.BuyerType;
         invoice.BuyerName = TrimOrNull(request.BuyerName);
@@ -207,7 +236,7 @@ public sealed class EInvoiceService : IEInvoiceService
         var origin = await _repository.GetByIdAsync(request.OriginalInvoiceId, cancellationToken)
             ?? throw new NotFoundException("Không tìm thấy hóa đơn gốc để điều chỉnh.");
 
-        // 1. Hóa đơn gốc phải ở trạng thái Đã nộp và là hóa đơn gốc ban đầu (chuẩn SePay /invoices/adjust)
+        // 1. Hóa đơn gốc phải ở trạng thái Đã nộp, chi nhánh đang hoạt động và kỳ gốc/điều chỉnh chưa khóa
         if (origin.SubmissionStatus != EInvoiceSubmissionStatus.Submitted)
             throw new BusinessException("INVALID_ORIGIN_INVOICE", "Chỉ được lập hóa đơn điều chỉnh cho hóa đơn gốc đã đánh dấu đã nộp.");
         if (origin.Nature != EInvoiceNature.Original)
@@ -215,22 +244,48 @@ public sealed class EInvoiceService : IEInvoiceService
         if (request.InvoiceDate < origin.InvoiceDate)
             throw new BusinessException("INVALID_ADJUSTMENT_DATE", "Ngày lập hóa đơn điều chỉnh không được sớm hơn ngày phát hành hóa đơn gốc.");
 
-        // 2. Tính số tiền chuẩn: điều chỉnh thông tin bắt buộc bằng 0; tăng/giảm phải nguyên dương > 0
+        var branch = await _repository.GetBranchAsync(origin.BranchId, cancellationToken)
+            ?? throw new BusinessException("BRANCH_INVALID", "Không tìm thấy chi nhánh phát hành hóa đơn.");
+        if (!branch.IsActive)
+            throw new BusinessException("BRANCH_INACTIVE", "Chi nhánh đã ngừng hoạt động nên không thể lập hóa đơn điều chỉnh.");
+
+        if (_lockGuard != null)
+        {
+            await _lockGuard.ValidateTaxPeriodUnlockedAsync(
+                ToVietnamMidnightUtc(origin.InvoiceDate),
+                "lập hóa đơn điều chỉnh về kỳ gốc",
+                cancellationToken);
+            await _lockGuard.ValidateTaxPeriodUnlockedAsync(
+                ToVietnamMidnightUtc(request.InvoiceDate),
+                "lập hóa đơn điều chỉnh",
+                cancellationToken);
+        }
+
+        // 2. Tính số tiền chuẩn: điều chỉnh thông tin bắt buộc bằng 0; tăng/giảm phải nguyên dương > 0 và không giảm âm hóa đơn gốc
         var normalizedAmount = request.AdjustmentType == EInvoiceAdjustmentType.Info
             ? 0m
             : Math.Round(request.Amount, 0, MidpointRounding.AwayFromZero);
         if (request.AdjustmentType != EInvoiceAdjustmentType.Info && normalizedAmount <= 0m)
             throw new BusinessException("INVALID_AMOUNT", "Số tiền điều chỉnh tăng hoặc giảm phải lớn hơn 0 đồng.");
 
-        // 3. Sinh mã tham chiếu tuần tự -DC1, -DC2 (chống trùng 409 EINVOICE_DOCUMENT_EXISTED)
-        var existingCount = await _repository.CountAdjustmentsAsync(origin.Id, cancellationToken);
-        var referenceCode = $"{origin.ReferenceCode}-DC{existingCount + 1}";
+        if (request.AdjustmentType == EInvoiceAdjustmentType.Decrease)
+        {
+            var (sumIncrease, sumDecrease) = await _repository.GetAdjustmentTotalsAsync(origin.TenantId, origin.Id, cancellationToken);
+            var remainingNet = origin.Amount + sumIncrease - sumDecrease;
+            if (normalizedAmount > remainingNet)
+            {
+                throw new BusinessException(
+                    "ADJUSTMENT_EXCEEDS_ORIGIN",
+                    $"Số tiền điều chỉnh giảm ({normalizedAmount:N0} đ) vượt quá giá trị thuần còn lại của hóa đơn gốc ({remainingNet:N0} đ).");
+            }
+        }
+
+        // 3. Sinh mã tham chiếu tuần tự -DC1, -DC2 dựa theo MAX hậu tố gồm cả bản nháp đã xóa mềm (chống trùng 409 vĩnh viễn)
+        var nextSequence = await _repository.GetNextAdjustmentSequenceAsync(origin.TenantId, origin.Id, cancellationToken);
+        var referenceCode = $"{origin.ReferenceCode}-DC{nextSequence}";
 
         var tenant = await _taxRepository.GetCurrentTenantAsync(cancellationToken);
-        var yearSuffix = (request.InvoiceDate.Year % 100).ToString("D2");
-        var symbol = string.IsNullOrWhiteSpace(tenant?.DefaultInvoiceSymbol)
-            ? $"2C{yearSuffix}MMT"
-            : Regex.Replace(tenant!.DefaultInvoiceSymbol!, @"^2C\d{2}", $"2C{yearSuffix}");
+        var symbol = ResolveSymbolForYear(tenant?.DefaultInvoiceSymbol, request.InvoiceDate.Year);
 
         var adjustment = new EInvoice
         {
@@ -246,17 +301,17 @@ public sealed class EInvoiceService : IEInvoiceService
             Amount = normalizedAmount,
             VatTaxable = request.VatTaxable,
             PaymentMethod = !string.IsNullOrWhiteSpace(request.PaymentMethod)
-                ? ValidateExplicitPaymentMethod(request.PaymentMethod)
+                ? request.PaymentMethod.Trim().ToUpperInvariant()
                 : origin.PaymentMethod,
             BuyerType = request.BuyerType ?? origin.BuyerType,
-            BuyerName = TrimOrNull(request.BuyerName) ?? origin.BuyerName,
-            BuyerLegalName = TrimOrNull(request.BuyerLegalName) ?? origin.BuyerLegalName,
-            BuyerTaxCode = TrimOrNull(request.BuyerTaxCode) ?? origin.BuyerTaxCode,
-            BuyerNationalId = TrimOrNull(request.BuyerNationalId) ?? origin.BuyerNationalId,
-            BuyerAddress = TrimOrNull(request.BuyerAddress) ?? origin.BuyerAddress,
-            BuyerEmail = TrimOrNull(request.BuyerEmail) ?? origin.BuyerEmail,
-            BuyerPhone = TrimOrNull(request.BuyerPhone) ?? origin.BuyerPhone,
-            BuyerCode = TrimOrNull(request.BuyerCode) ?? origin.BuyerCode,
+            BuyerName = ResolveAdjustmentField(request.BuyerName, origin.BuyerName),
+            BuyerLegalName = ResolveAdjustmentField(request.BuyerLegalName, origin.BuyerLegalName),
+            BuyerTaxCode = ResolveAdjustmentField(request.BuyerTaxCode, origin.BuyerTaxCode),
+            BuyerNationalId = ResolveAdjustmentField(request.BuyerNationalId, origin.BuyerNationalId),
+            BuyerAddress = ResolveAdjustmentField(request.BuyerAddress, origin.BuyerAddress),
+            BuyerEmail = ResolveAdjustmentField(request.BuyerEmail, origin.BuyerEmail),
+            BuyerPhone = ResolveAdjustmentField(request.BuyerPhone, origin.BuyerPhone),
+            BuyerCode = ResolveAdjustmentField(request.BuyerCode, origin.BuyerCode),
             AdjustmentReason = request.AdjustmentReason.Trim(),
             SubmissionStatus = EInvoiceSubmissionStatus.Unsubmitted,
             CreatedBy = _tenantContext.CurrentUserId == Guid.Empty ? null : _tenantContext.CurrentUserId
@@ -285,10 +340,17 @@ public sealed class EInvoiceService : IEInvoiceService
         if (invoices.Count != ids.Count)
             throw new NotFoundException("Có hóa đơn không tồn tại trong hệ thống để xác nhận đã nộp.");
 
-        // 1. Chặn Hard-Block ở BE: không cho đánh dấu Đã nộp nếu hóa đơn còn thiếu trường chuẩn SePay
+        // 1. Chặn nộp trên chi nhánh đã ngừng hoạt động và kiểm tra chuẩn SePay + trùng số hóa đơn
         var pendingInvoices = invoices.Where(x => x.SubmissionStatus != EInvoiceSubmissionStatus.Submitted).ToList();
         if (pendingInvoices.Count > 0)
         {
+            var pendingBranchIds = pendingInvoices.Select(x => x.BranchId).Distinct().ToList();
+            var branches = await _repository.GetBranchesMapAsync(pendingBranchIds, cancellationToken);
+            if (pendingInvoices.Any(x => !branches.TryGetValue(x.BranchId, out var b) || !b.IsActive))
+            {
+                throw new BusinessException("BRANCH_INACTIVE", "Chi nhánh đã ngừng hoạt động nên không thể xác nhận nộp hóa đơn điện tử.");
+            }
+
             var checkedDtos = await BuildInvoiceDtosAsync(pendingInvoices, cancellationToken);
             var invalid = checkedDtos.Where(d => !d.IsValidForSePay).ToList();
             if (invalid.Count > 0)
@@ -297,6 +359,24 @@ public sealed class EInvoiceService : IEInvoiceService
                 throw new BusinessException(
                     "EINVOICE_VALIDATION_FAILED",
                     $"Có {invalid.Count} hóa đơn chưa đạt chuẩn kiểm duyệt nên chưa thể đánh dấu đã nộp: {detail}");
+            }
+
+            var seenBatchNumbers = new HashSet<(string TenantId, string Symbol, string Number)>();
+            foreach (var invoice in pendingInvoices)
+            {
+                var effectiveNumber = numberById.TryGetValue(invoice.Id, out var num) && !string.IsNullOrWhiteSpace(num)
+                    ? num
+                    : TrimOrNull(invoice.InvoiceNumber);
+                if (string.IsNullOrWhiteSpace(effectiveNumber)) continue;
+
+                var key = (invoice.TenantId, invoice.InvoiceSymbol, effectiveNumber);
+                if (!seenBatchNumbers.Add(key) ||
+                    await _repository.ExistsInvoiceNumberAsync(invoice.TenantId, invoice.InvoiceSymbol, effectiveNumber, invoice.Id, cancellationToken))
+                {
+                    throw new BusinessException(
+                        "DUPLICATE_KEY",
+                        $"Số hóa đơn {effectiveNumber} (ký hiệu {invoice.InvoiceSymbol}) đã tồn tại trong cửa hàng.");
+                }
             }
         }
 
@@ -331,13 +411,15 @@ public sealed class EInvoiceService : IEInvoiceService
         RequireOwner();
         var (invoices, dtos) = await LoadAndValidateForExportAsync(request, cancellationToken);
 
-        // 1. Batch load chi tiết mặt hàng 1 lần duy nhất cho mọi hóa đơn gốc (loại bỏ N+1 query)
+        // 1. Batch load chi tiết mặt hàng và chi nhánh 1 lần duy nhất cho mọi hóa đơn (loại bỏ N+1 query)
         var originalOrderIds = invoices
             .Where(i => i.Nature == EInvoiceNature.Original && i.OrderId.HasValue)
             .Select(i => i.OrderId!.Value)
             .Distinct()
             .ToList();
+        var branchIds = invoices.Select(i => i.BranchId).Distinct().ToList();
         var orderDetailsMap = await _repository.GetOrderDetailsByOrderIdsMapAsync(originalOrderIds, cancellationToken);
+        var branchesMap = await _repository.GetBranchesMapAsync(branchIds, cancellationToken);
         var originRefById = dtos.ToDictionary(d => d.Id, d => d.OriginalReferenceCode);
 
         // 2. Dựng JSON đúng cấu trúc SePay eInvoice Sandbox API v1 (/v1/invoices/create và /v1/invoices/adjust)
@@ -347,8 +429,12 @@ public sealed class EInvoiceService : IEInvoiceService
         foreach (var invoice in invoices)
         {
             orderDetailsMap.TryGetValue(invoice.OrderId ?? Guid.Empty, out var details);
+            branchesMap.TryGetValue(invoice.BranchId, out var branch);
+            var sellerStoreXid = branch?.BranchCode ?? string.Empty;
             var items = BuildInvoiceItemsFromDetails(invoice, details);
             var buyerPayload = BuildSePayBuyerObject(invoice);
+            var isDecrease = invoice.Nature == EInvoiceNature.Adjusted && invoice.AdjustmentType == EInvoiceAdjustmentType.Decrease;
+            var sign = isDecrease ? -1m : 1m;
             var itemPayloads = items.Select(it => new
             {
                 line_number = it.LineNumber,
@@ -357,9 +443,9 @@ public sealed class EInvoiceService : IEInvoiceService
                 item_name = it.ItemName,
                 unit = it.UnitName,
                 quantity = it.Quantity,
-                unit_price = it.UnitPrice,
+                unit_price = it.UnitPrice * sign,
                 discount_amount = it.DiscountAmount,
-                total_amount = (long)Math.Round(it.LineTotal, 0, MidpointRounding.AwayFromZero)
+                total_amount = (long)Math.Round(it.LineTotal * sign, 0, MidpointRounding.AwayFromZero)
             }).ToList();
 
             if (invoice.Nature == EInvoiceNature.Original)
@@ -369,7 +455,8 @@ public sealed class EInvoiceService : IEInvoiceService
                     reference_code = invoice.ReferenceCode,
                     template_code = "2",
                     invoice_series = invoice.InvoiceSymbol,
-                    issued_date = invoice.InvoiceDate.ToString("yyyy-MM-dd"),
+                    issued_date = invoice.InvoiceDate.ToString("yyyy-MM-dd 00:00:00"),
+                    seller_store_xid = sellerStoreXid,
                     currency = "VND",
                     payment_method = invoice.PaymentMethod,
                     is_draft = false,
@@ -394,14 +481,15 @@ public sealed class EInvoiceService : IEInvoiceService
                     origin_invoice_code = originRef ?? string.Empty,
                     template_code = "2",
                     invoice_series = invoice.InvoiceSymbol,
-                    issued_date = invoice.InvoiceDate.ToString("yyyy-MM-dd"),
+                    issued_date = invoice.InvoiceDate.ToString("yyyy-MM-dd 00:00:00"),
+                    seller_store_xid = sellerStoreXid,
                     currency = "VND",
                     payment_method = invoice.PaymentMethod,
                     adjustment_type = adjType,
                     adjustment_reason = invoice.AdjustmentReason ?? string.Empty,
                     buyer = buyerPayload,
                     items = itemPayloads,
-                    total_amount = (long)Math.Round(invoice.Amount, 0, MidpointRounding.AwayFromZero)
+                    total_amount = (long)Math.Round(invoice.Amount * sign, 0, MidpointRounding.AwayFromZero)
                 });
             }
         }
@@ -415,6 +503,7 @@ public sealed class EInvoiceService : IEInvoiceService
     {
         if (request.InvoiceIds is not { Count: > 0 })
             ValidateDateFilters(request.Year, request.Quarter, request.FromDate, request.ToDate);
+        ValidateFilterEnums(request.SubmissionStatus, request.Nature);
 
         var invoices = await _repository.GetListForExportAsync(request, cancellationToken);
         if (invoices.Count == 0)
@@ -446,7 +535,7 @@ public sealed class EInvoiceService : IEInvoiceService
         await _unitOfWork.SaveChangesAsync(cancellationToken);
     }
 
-    public async Task<IReadOnlyList<EInvoiceDto>> BuildInvoiceDtosAsync(
+    private async Task<IReadOnlyList<EInvoiceDto>> BuildInvoiceDtosAsync(
         IReadOnlyList<EInvoice> invoices,
         CancellationToken cancellationToken)
     {
@@ -475,7 +564,7 @@ public sealed class EInvoiceService : IEInvoiceService
         return result;
     }
 
-    public static IReadOnlyList<string> ValidateForSePay(
+    internal static IReadOnlyList<string> ValidateForSePay(
         EInvoice invoice,
         Tenant? tenant,
         Branch? branch,
@@ -504,10 +593,14 @@ public sealed class EInvoiceService : IEInvoiceService
             errors.Add($"Ngày lập hóa đơn ({invoice.InvoiceDate:dd/MM/yyyy}) sớm hơn ngày cơ quan thuế chấp nhận sử dụng ({tenant.TaxApprovedDate.Value:dd/MM/yyyy}).");
         }
 
-        // 3. Chi nhánh phát hành phải đang hoạt động
-        if (branch == null || !branch.IsActive)
+        // 3. Chi nhánh phát hành phải hợp lệ (giữ lịch sử cho phép xem/xuất HĐĐT đã nộp nếu chi nhánh đã đóng)
+        if (branch == null)
         {
-            errors.Add("Chi nhánh phát hành đã ngừng hoạt động hoặc không hợp lệ.");
+            errors.Add("Chi nhánh phát hành không hợp lệ hoặc đã bị xóa.");
+        }
+        else if (!branch.IsActive && invoice.SubmissionStatus != EInvoiceSubmissionStatus.Submitted)
+        {
+            errors.Add("Chi nhánh phát hành đã ngừng hoạt động.");
         }
 
         // 4. Hình thức thanh toán hợp lệ
@@ -547,6 +640,8 @@ public sealed class EInvoiceService : IEInvoiceService
         {
             if (originInvoice == null || originInvoice.SubmissionStatus != EInvoiceSubmissionStatus.Submitted)
                 errors.Add("Hóa đơn điều chỉnh phải tham chiếu tới hóa đơn gốc đã đánh dấu đã nộp.");
+            if (originInvoice != null && invoice.InvoiceDate < originInvoice.InvoiceDate)
+                errors.Add($"Ngày lập hóa đơn điều chỉnh ({invoice.InvoiceDate:dd/MM/yyyy}) không được sớm hơn ngày hóa đơn gốc ({originInvoice.InvoiceDate:dd/MM/yyyy}).");
             if (string.IsNullOrWhiteSpace(invoice.AdjustmentReason))
                 errors.Add("Hóa đơn điều chỉnh bắt buộc có lý do điều chỉnh.");
             if (invoice.AdjustmentType == EInvoiceAdjustmentType.Info && invoice.Amount != 0m)
@@ -571,37 +666,78 @@ public sealed class EInvoiceService : IEInvoiceService
         };
     }
 
-    private async Task<IReadOnlyList<EInvoiceItemDto>> BuildInvoiceItemsAsync(
-        EInvoice invoice,
-        CancellationToken cancellationToken)
-    {
-        IReadOnlyList<OrderDetail>? details = null;
-        if (invoice.Nature == EInvoiceNature.Original && invoice.OrderId.HasValue)
-            details = await _repository.GetOrderDetailsByOrderIdAsync(invoice.OrderId.Value, cancellationToken);
-
-        return BuildInvoiceItemsFromDetails(invoice, details);
-    }
-
     private static IReadOnlyList<EInvoiceItemDto> BuildInvoiceItemsFromDetails(
         EInvoice invoice,
         IReadOnlyList<OrderDetail>? details)
     {
         if (invoice.Nature == EInvoiceNature.Original && details is { Count: > 0 })
         {
-            return details.Select((d, idx) =>
+            var items = new List<EInvoiceItemDto>(details.Count);
+            var largestNonGiftIdx = -1;
+            var largestNonGiftTotal = -1m;
+
+            for (var idx = 0; idx < details.Count; idx++)
             {
-                var lineTotal = d.IsGift ? 0m : Math.Max(0m, Math.Round((d.UnitPrice * d.Qty) - d.DiscountAmount, 0, MidpointRounding.AwayFromZero));
-                return new EInvoiceItemDto(
+                var d = details[idx];
+                if (d.IsGift)
+                {
+                    items.Add(new EInvoiceItemDto(
+                        LineNumber: d.LineNumber > 0 ? d.LineNumber : idx + 1,
+                        ItemCode: d.Product?.ProductCode ?? $"SP-{idx + 1:D2}",
+                        ItemName: d.Product?.Name ?? "Hàng hóa bán lẻ",
+                        UnitName: string.IsNullOrWhiteSpace(d.UnitName) ? "Cái" : d.UnitName!,
+                        Quantity: d.Qty,
+                        UnitPrice: 0m,
+                        DiscountAmount: 0m,
+                        LineTotal: 0m,
+                        LineType: 2));
+                    continue;
+                }
+
+                var lineTotal = Math.Max(0m, Math.Round(d.ActualPrice * d.Qty, 0, MidpointRounding.AwayFromZero));
+                var unitPrice = d.Qty > 0m
+                    ? Math.Round(lineTotal / d.Qty, 2, MidpointRounding.AwayFromZero)
+                    : 0m;
+
+                if (lineTotal > largestNonGiftTotal)
+                {
+                    largestNonGiftTotal = lineTotal;
+                    largestNonGiftIdx = items.Count;
+                }
+
+                items.Add(new EInvoiceItemDto(
                     LineNumber: d.LineNumber > 0 ? d.LineNumber : idx + 1,
                     ItemCode: d.Product?.ProductCode ?? $"SP-{idx + 1:D2}",
                     ItemName: d.Product?.Name ?? "Hàng hóa bán lẻ",
                     UnitName: string.IsNullOrWhiteSpace(d.UnitName) ? "Cái" : d.UnitName!,
                     Quantity: d.Qty,
-                    UnitPrice: d.IsGift ? 0m : d.UnitPrice,
-                    DiscountAmount: d.DiscountAmount,
+                    UnitPrice: unitPrice,
+                    DiscountAmount: 0m,
                     LineTotal: lineTotal,
-                    LineType: d.IsGift ? 2 : 1);
-            }).ToList();
+                    LineType: 1));
+            }
+
+            var targetTotal = Math.Round(invoice.Amount, 0, MidpointRounding.AwayFromZero);
+            var currentSum = items.Where(x => x.LineType == 1).Sum(x => x.LineTotal);
+            var diff = targetTotal - currentSum;
+            if (diff != 0m && largestNonGiftIdx >= 0)
+            {
+                var target = items[largestNonGiftIdx];
+                var adjustedTotal = target.LineTotal + diff;
+                if (adjustedTotal >= 0m)
+                {
+                    var adjustedUnitPrice = target.Quantity > 0m
+                        ? Math.Round(adjustedTotal / target.Quantity, 2, MidpointRounding.AwayFromZero)
+                        : 0m;
+                    items[largestNonGiftIdx] = target with
+                    {
+                        LineTotal = adjustedTotal,
+                        UnitPrice = adjustedUnitPrice
+                    };
+                }
+            }
+
+            return items;
         }
 
         // Hóa đơn điều chỉnh hoặc hóa đơn tổng hợp không có OrderDetails -> 1 dòng chuẩn
@@ -625,16 +761,20 @@ public sealed class EInvoiceService : IEInvoiceService
         ];
     }
 
-    private static string ValidateExplicitPaymentMethod(string raw)
+    private static string ResolveSymbolForYear(string? tenantDefaultSymbol, int year)
     {
-        var normalized = raw.Trim().ToUpperInvariant();
-        if (!ValidPaymentMethods.Contains(normalized))
-        {
-            throw new BusinessException(
-                "INVALID_PAYMENT_METHOD",
-                "Hình thức thanh toán chỉ chấp nhận Tiền mặt, Chuyển khoản, Tiền mặt và Chuyển khoản hoặc Khác.");
-        }
-        return normalized;
+        var yearSuffix = (year % 100).ToString("D2");
+        return string.IsNullOrWhiteSpace(tenantDefaultSymbol)
+            ? $"2C{yearSuffix}MMT"
+            : Regex.Replace(tenantDefaultSymbol.Trim().ToUpperInvariant(), @"^2C\d{2}", $"2C{yearSuffix}");
+    }
+
+    private static void ValidateFilterEnums(EInvoiceSubmissionStatus? status, EInvoiceNature? nature)
+    {
+        if (status.HasValue && !Enum.IsDefined(status.Value))
+            throw new BusinessException("INVALID_FILTER", "Tham số lọc trạng thái nộp hóa đơn không hợp lệ.");
+        if (nature.HasValue && !Enum.IsDefined(nature.Value))
+            throw new BusinessException("INVALID_FILTER", "Tham số lọc tính chất hóa đơn không hợp lệ.");
     }
 
     private static void ValidateDateFilters(int? year, int? quarter, DateOnly? fromDate, DateOnly? toDate)
@@ -661,6 +801,15 @@ public sealed class EInvoiceService : IEInvoiceService
         phone = invoice.BuyerPhone ?? string.Empty,
         buyer_code = invoice.BuyerCode ?? string.Empty
     };
+
+    private static DateTime ToVietnamMidnightUtc(DateOnly date)
+    {
+        var vnMidnight = date.ToDateTime(TimeOnly.MinValue, DateTimeKind.Unspecified);
+        return TimeZoneInfo.ConvertTimeToUtc(vnMidnight, HouseholdTaxService.GetVietnamTimeZone());
+    }
+
+    private static string? ResolveAdjustmentField(string? requested, string? originValue)
+        => requested is not null ? TrimOrNull(requested) : originValue;
 
     private static string? TrimOrNull(string? value) =>
         string.IsNullOrWhiteSpace(value) ? null : value.Trim();

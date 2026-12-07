@@ -1,16 +1,13 @@
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using MT_GRMS.Application.PosOrders.Dtos;
-using MT_GRMS.Domain.Entities.Catalog;
 using MT_GRMS.Domain.Entities.Sales;
-using MT_GRMS.Domain.Entities.GoodsReceipts;
-using MT_GRMS.Domain.Entities.Supplier;
 
 namespace MT_GRMS.Infrastructure.Repositories;
 
 /// <summary>
-/// Shared COGS, unit-conversion, and explicit-return valuation helpers used consistently
-/// across P&amp;L reports, household tax calculations, and Circular 152 accounting books.
+/// Các hàm tính giá vốn FEFO theo lô, quy đổi đơn vị và hoàn trả đích danh
+/// dùng cho Trang Tổng quan &amp; kết quả kinh doanh.
 /// </summary>
 internal static class CogsCalculationHelper
 {
@@ -24,7 +21,7 @@ internal static class CogsCalculationHelper
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     /// <summary>
-    /// Returns a safe conversion rate from the sold unit on an order line to the product base unit.
+    /// Lấy hệ số quy đổi an toàn từ đơn vị bán trên dòng hàng về đơn vị cơ bản.
     /// </summary>
     public static decimal GetEffectiveConversionRate(OrderDetail item)
     {
@@ -32,101 +29,7 @@ internal static class CogsCalculationHelper
     }
 
     /// <summary>
-    /// Resolves how many base stock units equal 1 purchase unit on a goods receipt line.
-    /// </summary>
-    public static decimal ResolvePurchaseToStockRate(
-        Product? product,
-        string? deliveryUoM,
-        string? purchaseUnitSnapshot)
-    {
-        if (product?.Units == null)
-        {
-            return 1m;
-        }
-
-        var active = product.Units.Where(u => !u.IsDeleted).ToList();
-        if (active.Count == 0)
-        {
-            return 1m;
-        }
-
-        ProductUnit? matched = null;
-        if (!string.IsNullOrWhiteSpace(deliveryUoM))
-        {
-            matched = active.FirstOrDefault(u =>
-                string.Equals(u.UnitName, deliveryUoM.Trim(), StringComparison.OrdinalIgnoreCase));
-        }
-
-        if (matched == null && !string.IsNullOrWhiteSpace(purchaseUnitSnapshot))
-        {
-            matched = active.FirstOrDefault(u =>
-                string.Equals(u.UnitName, purchaseUnitSnapshot.Trim(), StringComparison.OrdinalIgnoreCase));
-        }
-
-        matched ??= active.FirstOrDefault(u => u.IsPurchaseUnit)
-                    ?? active.FirstOrDefault(u => u.IsBaseUnit);
-
-        return matched != null && matched.ConversionRate > 0m ? matched.ConversionRate : 1m;
-    }
-
-    /// <summary>
-    /// Returns the raw purchase quantity on a goods receipt line.
-    /// </summary>
-    public static decimal GetReceiptLineQuantity(GoodsReceiptDetail line)
-    {
-        return line.ReceivedQty;
-    }
-
-    /// <summary>
-    /// Returns the goods receipt line quantity converted to the product base unit.
-    /// </summary>
-    public static decimal CalculateReceiptBaseQuantity(GoodsReceiptDetail line)
-    {
-        var qty = GetReceiptLineQuantity(line);
-        decimal rate;
-        if (line.ConversionRate > 1m)
-        {
-            rate = line.ConversionRate;
-        }
-        else if (line.Product?.Units != null && line.Product.Units.Any(u => !u.IsDeleted))
-        {
-            rate = ResolvePurchaseToStockRate(line.Product, line.UnitName, line.UnitName);
-        }
-        else
-        {
-            rate = line.ConversionRate > 0m ? line.ConversionRate : 1m;
-        }
-
-        return qty * rate;
-    }
-
-    /// <summary>
-    /// Calculates the actual landed purchase cost of a goods receipt line in base units:
-    /// prefers PurchaseUnitCost (base-unit cost) * base quantity when populated.
-    /// </summary>
-    public static decimal CalculateNetReceiptLineCost(GoodsReceiptDetail line)
-    {
-        var baseQty = CalculateReceiptBaseQuantity(line);
-        if (line.PurchaseUnitCost > 0m && baseQty > 0m)
-        {
-            return Math.Max(0m, line.PurchaseUnitCost * baseQty);
-        }
-
-        var qty = GetReceiptLineQuantity(line);
-        var grossLineAmt = line.LineAmount > 0m
-            ? line.LineAmount
-            : Math.Max(0m, (line.UnitPrice * qty) - line.DiscountAmount);
-        if (line.GoodsReceipt is { SubTotal: > 0m } gr && (gr.DiscountAmount != 0m || gr.SupplierExpenseAmount != 0m))
-        {
-            var ratio = grossLineAmt / gr.SubTotal;
-            return Math.Max(0m, grossLineAmt - (gr.DiscountAmount * ratio) + (gr.SupplierExpenseAmount * ratio));
-        }
-
-        return Math.Max(0m, grossLineAmt);
-    }
-
-    /// <summary>
-    /// Resolves unit cost per sold unit, applying ConversionRate whenever falling back to catalog BaseUnit CostPrice.
+    /// Xác định đơn giá vốn theo đơn vị bán, ưu tiên CostPriceAtSale và fallback sang giá nhập danh mục * ConversionRate.
     /// </summary>
     public static (decimal UnitCost, bool HasCost) ResolveEffectiveLineUnitCost(OrderDetail item, decimal catalogBaseCost)
     {
@@ -144,7 +47,7 @@ internal static class CogsCalculationHelper
     }
 
     /// <summary>
-    /// Calculates line net revenue without double-subtracting DiscountAmount when ActualPrice is already populated.
+    /// Tính doanh thu thuần của dòng hàng mà không trừ trùng DiscountAmount khi ActualPrice đã có giá trị.
     /// </summary>
     public static decimal CalculateLineNetRevenue(OrderDetail item)
     {
@@ -162,7 +65,7 @@ internal static class CogsCalculationHelper
     }
 
     /// <summary>
-    /// Parses per-lot stock allocations from StockAllocationsJson safely.
+    /// Đọc an toàn danh sách phân bổ lô kho từ StockAllocationsJson.
     /// </summary>
     public static List<OrderStockAllocationDto> ReadStockAllocations(string? stockAllocationsJson)
     {
@@ -183,20 +86,17 @@ internal static class CogsCalculationHelper
     }
 
     /// <summary>
-    /// Computes exact line-level returned base quantity and COGS from StockAllocationsJson.ReturnedBase (Method B).
-    /// Returns false when the line has no tracked lot returns so callers can fall back cleanly for legacy orders.
+    /// Tính số lượng quy đổi và giá vốn hàng trả đích danh theo lô từ StockAllocationsJson.ReturnedBase (Phương án B).
+    /// Trả về false nếu dòng hàng chưa có dữ liệu lô trả lại để caller fallback theo tỷ lệ doanh thu.
     /// </summary>
     public static bool TryCalculateExplicitLineReturn(
         OrderDetail item,
         decimal catalogBaseCost,
-        decimal? weightedCostPerBase,
         out decimal returnedBaseQty,
-        out decimal returnedFefoCogs,
-        out decimal returnedWeightedCogs)
+        out decimal returnedFefoCogs)
     {
         returnedBaseQty = 0m;
         returnedFefoCogs = 0m;
-        returnedWeightedCogs = 0m;
 
         var allocations = ReadStockAllocations(item.StockAllocationsJson);
         if (allocations.Count == 0)
@@ -237,21 +137,11 @@ internal static class CogsCalculationHelper
             }
         }
 
-        if (weightedCostPerBase.HasValue && weightedCostPerBase.Value > 0m)
-        {
-            returnedWeightedCogs = returnedBaseQty * weightedCostPerBase.Value;
-        }
-        else
-        {
-            returnedWeightedCogs = returnedFefoCogs;
-        }
-
         return true;
     }
 
     /// <summary>
-    /// Computes fallback return COGS using post-discount net sales (TotalAmount - DiscountAmount)
-    /// as the denominator so returning a discounted order reverses 100% of its COGS.
+    /// Fallback tính giá vốn hàng trả theo tỷ lệ trên doanh thu sau chiết khấu cho đơn cũ không có dữ liệu lô trả.
     /// </summary>
     public static decimal CalculateFallbackReturnCogs(
         decimal returnedAmount,
@@ -268,18 +158,18 @@ internal static class CogsCalculationHelper
     }
 
     /// <summary>
-    /// Extracts the original order code referenced by an exchange/return order (DT...) note, if present.
+    /// Tách mã đơn gốc tham chiếu trên phiếu đổi/trả (DT...) để tránh trừ trùng ReturnedAmount.
     /// </summary>
-    public static string? ExtractExchangeOriginOrderCode(Order order)
+    public static string? ExtractExchangeOriginOrderCode(string? orderCode, string? note)
     {
-        if (string.IsNullOrWhiteSpace(order.OrderCode) ||
-            !order.OrderCode.StartsWith("DT", StringComparison.OrdinalIgnoreCase) ||
-            string.IsNullOrWhiteSpace(order.Note))
+        if (string.IsNullOrWhiteSpace(orderCode) ||
+            !orderCode.StartsWith("DT", StringComparison.OrdinalIgnoreCase) ||
+            string.IsNullOrWhiteSpace(note))
         {
             return null;
         }
 
-        var match = ExchangeOriginOrderRegex.Match(order.Note);
+        var match = ExchangeOriginOrderRegex.Match(note);
         return match.Success ? match.Groups[1].Value.Trim() : null;
     }
 }

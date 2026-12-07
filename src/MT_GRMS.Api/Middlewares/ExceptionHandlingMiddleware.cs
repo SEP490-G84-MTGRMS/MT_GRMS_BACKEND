@@ -56,7 +56,7 @@ public class ExceptionHandlingMiddleware
             case BusinessException businessEx:
                 statusCode = businessEx.ErrorCode switch
                 {
-                    "CONFLICT" or "DUPLICATE_KEY" or "DUPLICATE_CODE" or "DUPLICATE_BARCODE" or "DUPLICATE_CITIZEN_ID" or "DUPLICATE_PHONE" or "DUPLICATE_USERNAME" or "PRODUCT_ALREADY_ASSIGNED_TO_SUPPLIER" or "SHIFT_ALREADY_OPEN" or "SHIFT_CLOSING_LOCKDOWN" => (int)HttpStatusCode.Conflict,
+                    "CONFLICT" or "DUPLICATE_KEY" or "DUPLICATE_CODE" or "DUPLICATE_BARCODE" or "DUPLICATE_CITIZEN_ID" or "DUPLICATE_PHONE" or "DUPLICATE_USERNAME" or "PRODUCT_ALREADY_ASSIGNED_TO_SUPPLIER" or "SHIFT_ALREADY_OPEN" or "SHIFT_CLOSING_LOCKDOWN" or "ORDER_HAS_SUBMITTED_EINVOICE" or "ORDER_HAS_ACTIVE_EINVOICE" or "ORDER_HAS_EINVOICE" or "TAX_PERIOD_LOCKED" => (int)HttpStatusCode.Conflict,
                     "FORBIDDEN" => (int)HttpStatusCode.Forbidden,
                     _ => (int)HttpStatusCode.UnprocessableEntity
                 };
@@ -153,6 +153,7 @@ public class ExceptionHandlingMiddleware
                     "UX_CashbookEntries_OperationLeg" => "Giao dịch chuyển quỹ nội bộ này đã được ghi nhận trước đó.",
                     "UX_EInvoices_Tenant_ReferenceCode" => "Mã tham chiếu hóa đơn điện tử này đã tồn tại trong cửa hàng.",
                     "UX_EInvoices_Tenant_OrderId_Original" => "Đơn hàng này đã có hóa đơn điện tử gốc. Vui lòng xem lại hoặc lập hóa đơn điều chỉnh.",
+                    "UX_EInvoices_Tenant_Symbol_Number" => "Số hóa đơn và ký hiệu hóa đơn này đã tồn tại trong cửa hàng.",
                     "UX_TaxPeriodFilings_Tenant_Year_Quarter" => "Trạng thái nộp tờ khai cho kỳ tính thuế này đã được ghi nhận trước đó.",
                     _ => "Dữ liệu bị trùng lặp trong hệ thống (vi phạm ràng buộc duy nhất)."
                 };

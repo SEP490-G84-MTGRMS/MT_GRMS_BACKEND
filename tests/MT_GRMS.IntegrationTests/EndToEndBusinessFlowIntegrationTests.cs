@@ -11,8 +11,6 @@ using MT_GRMS.Application.Catalog;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Application.Debt;
 using MT_GRMS.Application.Debt.Dtos;
-using MT_GRMS.Application.Expenses;
-using MT_GRMS.Application.Expenses.Dtos;
 using MT_GRMS.Application.PosOrders;
 using MT_GRMS.Application.PosOrders.Dtos;
 using MT_GRMS.Application.Tax;
@@ -159,7 +157,7 @@ public class EndToEndBusinessFlowIntegrationTests
         // KỊCH BẢN KIỂM THỬ TÍCH HỢP TOÀN DIỆN CHUỖI GIÁ TRỊ DOANH NGHIỆP:
         // Bước 1: Nhập kho 100 sản phẩm A (giá nhập 10.000 đ) qua GoodsReceipt -> Tăng tồn kho, phát sinh công nợ NCC
         // Bước 2: Bán lẻ 20 sản phẩm A (giá bán 15.000 đ, chiết khấu 10.000 đ) qua POS Order -> Giảm tồn kho, lưu CostPriceAtSale, thu tiền mặt Sổ quỹ
-        // Bước 3: Tạo phiếu chi tiền điện 50.000 đ qua ExpenseVoucher -> Trừ quỹ tiền mặt Sổ quỹ
+        // Bước 3: Tạo phiếu chi tiền điện 50.000 đ trực tiếp trên Sổ quỹ -> Trừ quỹ tiền mặt Sổ quỹ
         // Bước 4: Kiểm tra sổ S2c-HKD -> Doanh thu = 290.000 đ, Chi phí = 250.000 đ (200.000 COGS + 50.000 điện), Lãi = 40.000 đ
         // Bước 5: Kiểm tra sổ S2d-HKD -> Nhập 100, Xuất 20, Tồn cuối 80 sản phẩm (Giá trị tồn 800.000 đ)
         // Bước 6: Kiểm tra sổ S2e-HKD -> Thu bán hàng vào quỹ (290.000 đ), chi tiền điện ra khỏi quỹ (50.000 đ), số dư khớp 100% (240.000 đ)
@@ -332,28 +330,10 @@ public class EndToEndBusinessFlowIntegrationTests
         Assert.Equal(290_000m, cashbookSale.Amount);
 
         // -----------------------------------------------------------------------------------------
-        // BƯỚC 3: TẠO PHIẾU CHI TIỀN ĐIỆN 50.000 Đ QUA EXPENSEVOUCHER (FE-10)
+        // BƯỚC 3: TẠO PHIẾU CHI TIỀN ĐIỆN 50.000 Đ TRỰC TIẾP TRÊN SỔ QUỸ (CashbookEntries)
         // Trừ quỹ tiền mặt két quầy CashbookEntries: 290.000 - 50.000 = 240.000 đ
         // -----------------------------------------------------------------------------------------
         var expenseDate = testTxDate.AddHours(4);
-        var expenseVoucher = new ExpenseVoucher
-        {
-            Id = Guid.NewGuid(),
-            VoucherCode = "PC-ELEC-202602-01",
-            BranchId = branchId,
-            BeneficiaryName = "Công ty Điện lực Chợ Lớn TP.HCM",
-            Category = "Tiền điện sản xuất kinh doanh",
-            Amount = 50_000m,
-            Status = ExpenseVoucherStatus.Paid,
-            Nature = FinancialNature.OperatingExpense,
-            IsTaxDeductible = true,
-            PaymentSourceType = FinanceAccountType.Till,
-            PaymentSourceAccountId = DefaultTillId,
-            InvoiceNumber = "ELEC-INV-9988",
-            ExpenseDate = expenseDate,
-            CreatedAt = expenseDate,
-            Note = "Tiền điện tháng 02/2026 chi nhánh 1"
-        };
 
         // Ghi nhận dòng tiền xuất quỹ Sổ quỹ
         var cashbookExpense = new CashbookEntry
@@ -365,23 +345,22 @@ public class EndToEndBusinessFlowIntegrationTests
             EntryType = CashbookEntryType.Payment,
             Amount = 50_000m,
             BalanceAfter = 240_000m,
-            SourceType = "EXPENSE",
+            SourceType = "MANUAL",
             CategoryCode = "OTHER_PAYMENT",
-            SourceId = expenseVoucher.Id,
-            ReferenceCode = expenseVoucher.VoucherCode,
-            Description = $"Chi tiền điện: {expenseVoucher.Category}",
+            CategoryName = "Tiền điện sản xuất kinh doanh",
+            IsTaxApplicable = true,
+            ReferenceCode = "ELEC-INV-9988",
+            Description = "Chi tiền điện: Tiền điện sản xuất kinh doanh",
             OccurredAtUtc = expenseDate,
             CreatedAt = expenseDate
         };
 
         tillAccount.CurrentBalance -= 50_000m; // 290.000 - 50.000 = 240.000 đ
 
-        context.ExpenseVouchers.Add(expenseVoucher);
         context.CashbookEntries.Add(cashbookExpense);
         await context.SaveChangesAsync();
 
         // Kiểm tra xác nhận Bước 3
-        Assert.Equal(ExpenseVoucherStatus.Paid, expenseVoucher.Status);
         Assert.Equal(240_000m, tillAccount.CurrentBalance);
 
         // BƯỚC 4: Kiểm tra Thuế tối giản lấy đúng doanh thu POS 290.000 đ lên Tờ khai & Sổ S1a-HKD

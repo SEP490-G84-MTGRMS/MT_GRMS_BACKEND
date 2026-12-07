@@ -97,92 +97,52 @@ public class CashbookDatabaseIntegrationTests
     }
 
     [Fact]
-    public async Task ExpenseRepository_Queries_ShouldAggregateCorrectly()
-    {
-        using var context = CreateDbContext();
-        var repo = new ExpenseRepository(context);
-
-        var branchId = Guid.NewGuid();
-        var now = DateTime.UtcNow;
-
-        var v1 = new ExpenseVoucher
-        {
-            BranchId = branchId,
-            BeneficiaryName = "Nhà xe Tuấn",
-            Category = "Cước vận chuyển",
-            Amount = 150_000m,
-            Status = ExpenseVoucherStatus.Approved,
-            CreatedAt = now.Date.AddHours(2)
-        };
-
-        var v2 = new ExpenseVoucher
-        {
-            BranchId = branchId,
-            BeneficiaryName = "Nhà xe Tuấn",
-            Category = "Cước vận chuyển",
-            Amount = 250_000m,
-            Status = ExpenseVoucherStatus.Paid,
-            CreatedAt = now.Date.AddHours(4)
-        };
-
-        var vCancelled = new ExpenseVoucher
-        {
-            BranchId = branchId,
-            BeneficiaryName = "Nhà xe Tuấn",
-            Category = "Cước vận chuyển",
-            Amount = 500_000m,
-            Status = ExpenseVoucherStatus.Cancelled,
-            CreatedAt = now.Date.AddHours(5)
-        };
-
-        await repo.AddAsync(v1);
-        await repo.AddAsync(v2);
-        await repo.AddAsync(vCancelled);
-        await context.SaveChangesAsync();
-
-        var dailySum = await repo.GetDailyExpenseSumAsync(branchId, now);
-        Assert.Equal(400_000m, dailySum);
-
-        var vendorSum = await repo.GetSameVendorDailySumAsync(branchId, "Nhà xe Tuấn", "Cước vận chuyển", now);
-        Assert.Equal(400_000m, vendorSum);
-    }
-
-    [Fact]
-    public async Task ShiftZReport_Queries_ShouldFilterActiveAndClosedShifts()
+    public async Task ShiftZReport_Queries_ShouldFilterActiveAndUnconfirmedShifts()
     {
         using var context = CreateDbContext();
         var repo = new CashbookRepository(context);
 
+        var branchId = Guid.NewGuid();
         var tillId = Guid.NewGuid();
 
-        var shift1 = new ShiftZReport
+        var confirmedClosedShift = new ShiftZReport
         {
+            BranchId = branchId,
             TillId = tillId,
             OpeningFloat = 500_000m,
             Status = ShiftState.Closed,
+            HandoverStatus = HandoverStatus.CONFIRMED,
+            RetainedFloatAmount = 300_000m,
+            ClosedAtUtc = DateTime.UtcNow.AddHours(-8)
+        };
+
+        var unconfirmedClosedShift = new ShiftZReport
+        {
+            BranchId = branchId,
+            TillId = tillId,
+            OpeningFloat = 300_000m,
+            Status = ShiftState.Closed,
+            HandoverStatus = HandoverStatus.PENDING,
             RetainedFloatAmount = 300_000m,
             ClosedAtUtc = DateTime.UtcNow.AddHours(-4)
         };
 
-        var shift2 = new ShiftZReport
+        var openShift = new ShiftZReport
         {
+            BranchId = branchId,
             TillId = tillId,
             OpeningFloat = 300_000m,
             Status = ShiftState.Open,
             CreatedAt = DateTime.UtcNow.AddMinutes(-30)
         };
 
-        context.ShiftZReports.Add(shift1);
-        context.ShiftZReports.Add(shift2);
+        context.ShiftZReports.AddRange(confirmedClosedShift, unconfirmedClosedShift, openShift);
         await context.SaveChangesAsync();
 
-        var active = await repo.GetActiveShiftByTillIdAsync(tillId);
-        Assert.NotNull(active);
-        Assert.Equal(shift2.Id, active.Id);
-
-        var lastClosed = await repo.GetLastClosedShiftByTillIdAsync(tillId);
-        Assert.NotNull(lastClosed);
-        Assert.Equal(shift1.Id, lastClosed.Id);
-        Assert.Equal(300_000m, lastClosed.RetainedFloatAmount);
+        var shiftsToCheck = await repo.GetBranchShiftsForDrawerCheckAsync(branchId);
+        Assert.Equal(2, shiftsToCheck.Count);
+        Assert.DoesNotContain(shiftsToCheck, s => s.Id == confirmedClosedShift.Id);
+        Assert.Contains(shiftsToCheck, s => s.Id == unconfirmedClosedShift.Id);
+        Assert.Contains(shiftsToCheck, s => s.Id == openShift.Id);
     }
 }

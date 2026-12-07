@@ -25,12 +25,12 @@ public sealed class EInvoiceController : BaseApiController
     }
 
     [HttpGet]
-    public async Task<ActionResult<ApiResponse<PagedResult<EInvoiceDto>>>> GetPage(
+    public async Task<ActionResult<ApiResponse<EInvoicePagedResult>>> GetPage(
         [FromQuery] EInvoiceQuery query,
         CancellationToken ct)
     {
         var result = await _eInvoiceService.GetPageAsync(query, ct);
-        return Ok(ApiResponse<PagedResult<EInvoiceDto>>.Ok(result));
+        return Ok(ApiResponse<EInvoicePagedResult>.Ok(result));
     }
 
     [HttpGet("{id:guid}")]
@@ -98,10 +98,11 @@ public sealed class EInvoiceController : BaseApiController
         CancellationToken ct)
     {
         var bytes = await _exportService.ExportEInvoicesExcelAsync(request, ct);
+        var todayVn = HouseholdTaxService.ConvertToVietnamDate(DateTime.UtcNow);
         return File(
             bytes,
             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            $"BangKe_HDDT_SePay_{DateTime.UtcNow:yyyyMMdd}.xlsx");
+            $"BangKe_HDDT_SePay_{todayVn:yyyyMMdd}.xlsx");
     }
 
     [HttpDelete("{id:guid}")]

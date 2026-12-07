@@ -88,7 +88,7 @@ public partial class CashbookService
                 (!query.AccountId.HasValue || e.AccountId == query.AccountId.Value) &&
                 (!query.BranchId.HasValue || e.BranchId == query.BranchId.Value || unallocatedBankIds.Contains(e.AccountId)) &&
                 (!fromUtc.HasValue || e.OccurredAtUtc >= fromUtc.Value) &&
-                (!toUtc.HasValue || e.OccurredAtUtc <= toUtc.Value) &&
+                (!toUtc.HasValue || e.OccurredAtUtc < toUtc.Value) &&
                 (!query.EntryType.HasValue || (e.EntryType == query.EntryType.Value && e.SourceType != CashbookSourceTypes.Adjustment)) &&
                 (string.IsNullOrEmpty(sqlFilter.SourceType) || e.SourceType == sqlFilter.SourceType) &&
                 (string.IsNullOrEmpty(party) || (e.CounterpartyName != null && e.CounterpartyName.ToLower().Contains(party))) &&
@@ -156,40 +156,51 @@ public partial class CashbookService
         return normalized;
     }
 
-    private static (DateTime? FromUtc, DateTime? ToUtc) ResolveDateRangeUtc(DateTime? fromDate, DateTime? toDate)
-    {
-        DateTime? fromUtc = fromDate.HasValue
-            ? (fromDate.Value.Kind == DateTimeKind.Utc
-                ? fromDate.Value
-                : fromDate.Value.Kind == DateTimeKind.Local
-                    ? fromDate.Value.ToUniversalTime()
-                    : DateTime.SpecifyKind(fromDate.Value.AddHours(-7), DateTimeKind.Utc))
-            : null;
+    private static readonly TimeSpan VietnamUtcOffset = TimeSpan.FromHours(7);
 
-        DateTime? toUtc = null;
+    private static (DateTime? FromUtc, DateTime? ToExclusiveUtc) ResolveDateRangeUtc(DateTime? fromDate, DateTime? toDate)
+    {
+        DateTime? fromUtc = null;
+        if (fromDate.HasValue)
+        {
+            var rawFrom = fromDate.Value;
+            fromUtc = rawFrom.Kind switch
+            {
+                DateTimeKind.Utc => rawFrom,
+                DateTimeKind.Local => rawFrom.ToUniversalTime(),
+                _ => new DateTimeOffset(rawFrom, VietnamUtcOffset).UtcDateTime
+            };
+        }
+
+        DateTime? toExclusiveUtc = null;
         if (toDate.HasValue)
         {
             var rawTo = toDate.Value;
             if (rawTo.Kind == DateTimeKind.Utc)
             {
-                toUtc = rawTo.TimeOfDay == TimeSpan.Zero ? rawTo.AddDays(1).AddTicks(-1) : rawTo;
+                toExclusiveUtc = rawTo.TimeOfDay == TimeSpan.Zero
+                    ? rawTo.AddDays(1)
+                    : rawTo.AddTicks(10);
             }
             else if (rawTo.Kind == DateTimeKind.Local)
             {
                 var utcVal = rawTo.ToUniversalTime();
-                toUtc = rawTo.TimeOfDay == TimeSpan.Zero ? utcVal.AddDays(1).AddTicks(-1) : utcVal;
+                toExclusiveUtc = rawTo.TimeOfDay == TimeSpan.Zero
+                    ? utcVal.AddDays(1)
+                    : utcVal.AddTicks(10);
             }
             else
             {
-                var effectiveVn = rawTo.TimeOfDay == TimeSpan.Zero ? rawTo.Date.AddDays(1).AddTicks(-1) : rawTo;
-                toUtc = DateTime.SpecifyKind(effectiveVn.AddHours(-7), DateTimeKind.Utc);
+                toExclusiveUtc = rawTo.TimeOfDay == TimeSpan.Zero
+                    ? new DateTimeOffset(rawTo.Date.AddDays(1), VietnamUtcOffset).UtcDateTime
+                    : new DateTimeOffset(rawTo, VietnamUtcOffset).UtcDateTime.AddTicks(10);
             }
         }
 
-        if (fromUtc.HasValue && toUtc.HasValue && fromUtc.Value > toUtc.Value)
+        if (fromUtc.HasValue && toExclusiveUtc.HasValue && fromUtc.Value >= toExclusiveUtc.Value)
             throw new BusinessException("INVALID_DATE_RANGE", "Ngày bắt đầu không được sau ngày kết thúc.");
 
-        return (fromUtc, toUtc);
+        return (fromUtc, toExclusiveUtc);
     }
 
     private async Task<HashSet<Guid>> ResolveVoidedEntryIdsAsync(IReadOnlyList<CashbookEntry> entries, CancellationToken ct)
