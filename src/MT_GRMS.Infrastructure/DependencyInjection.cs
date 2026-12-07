@@ -109,7 +109,7 @@ public static class DependencyInjection
         services.AddScoped<IBranchRepository, BranchRepository>();
         services.AddScoped<IBranchProductRepository, BranchProductRepository>();
         services.AddScoped<MT_GRMS.Application.Stocktakes.IStocktakeRepository, StocktakeRepository>();
-        services.AddScoped<MT_GRMS.Application.Productions.IProductionService, Services.ProductionService>();
+        services.AddScoped<MT_GRMS.Application.Productions.IProductionRepository, ProductionRepository>();
         services.AddScoped<Application.Promotions.IPromotionRepository, PromotionRepository>();
         services.AddScoped<IEmployeeRepository, EmployeeRepository>();
         services.AddScoped<IShiftConfigRepository, ShiftConfigRepository>();

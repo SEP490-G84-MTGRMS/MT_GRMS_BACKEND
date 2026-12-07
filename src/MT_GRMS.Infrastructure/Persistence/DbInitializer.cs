@@ -2255,7 +2255,11 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
             ("NL-003", "Sữa tươi thanh trùng không đường", "lít", 28000m, 35000m, 30m),
             ("NL-004", "Bột trà xanh Matcha Nhật", "kg", 480000m, 580000m, 10m),
             ("NL-005", "Đường cát trắng Biên Hòa", "kg", 22000m, 28000m, 40m),
-            ("NL-006", "Ly nhựa nắp cầu 500ml", "cái", 1200m, 2000m, 500m)
+            ("NL-006", "Ly nhựa nắp cầu 500ml", "cái", 1200m, 2000m, 500m),
+            ("NL-007", "Trà đen thượng hạng", "kg", 190000m, 240000m, 15m),
+            ("NL-008", "Đào ngâm đóng hộp (820g)", "hộp", 42000m, 55000m, 35m),
+            ("NL-009", "Bột cacao nguyên chất", "kg", 260000m, 320000m, 12m),
+            ("NL-010", "Bột mì đa dụng Baker's Choice", "kg", 26000m, 32000m, 50m)
         };
 
         var rawByCode = new Dictionary<string, Product>();
@@ -2302,7 +2306,11 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
         {
             ("SX-001", "Cà phê sữa đá pha máy (Ly 500ml)", "ly", 29000m, 12m, new[] { ("NL-001", 0.025m), ("NL-002", 0.12m), ("NL-006", 1m) }),
             ("SX-002", "Matcha Latte đá xay (Ly 500ml)", "ly", 39000m, 8m, new[] { ("NL-004", 0.015m), ("NL-003", 0.18m), ("NL-005", 0.02m), ("NL-006", 1m) }),
-            ("SX-003", "Bạc xỉu cốt dừa đặc biệt", "ly", 32000m, 10m, new[] { ("NL-001", 0.015m), ("NL-002", 0.10m), ("NL-003", 0.12m), ("NL-006", 1m) })
+            ("SX-003", "Bạc xỉu cốt dừa đặc biệt", "ly", 32000m, 10m, new[] { ("NL-001", 0.015m), ("NL-002", 0.10m), ("NL-003", 0.12m), ("NL-006", 1m) }),
+            ("SX-004", "Trà đào cam sả (Ly 500ml)", "ly", 35000m, 15m, new[] { ("NL-007", 0.012m), ("NL-008", 0.20m), ("NL-005", 0.025m), ("NL-006", 1m) }),
+            ("SX-005", "Cacao sữa đá (Ly 500ml)", "ly", 34000m, 9m, new[] { ("NL-009", 0.025m), ("NL-002", 0.10m), ("NL-003", 0.15m), ("NL-006", 1m) }),
+            ("SX-006", "Trà sữa truyền thống (Ly 500ml)", "ly", 30000m, 14m, new[] { ("NL-007", 0.015m), ("NL-002", 0.12m), ("NL-005", 0.02m), ("NL-006", 1m) }),
+            ("SX-007", "Bánh mì bơ sữa nướng (Ổ)", "ổ", 22000m, 20m, new[] { ("NL-010", 0.15m), ("NL-002", 0.05m), ("NL-005", 0.02m) })
         };
 
         var mfgProducts = new List<Product>();

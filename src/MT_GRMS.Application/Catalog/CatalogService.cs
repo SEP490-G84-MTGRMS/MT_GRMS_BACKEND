@@ -1296,8 +1296,28 @@ public class CatalogService : ICatalogService
 
         foreach (var item in merged)
         {
-            compProducts.TryGetValue(item.ProductId, out var compProduct);
-            var unitCost = compProduct?.CostPrice ?? item.FallbackCost;
+            if (!compProducts.TryGetValue(item.ProductId, out var compProduct) || compProduct.IsDeleted)
+            {
+                throw new BusinessException(
+                    "COMPONENT_PRODUCT_NOT_FOUND",
+                    "Hàng thành phần không tồn tại hoặc đã bị xóa.");
+            }
+
+            if (compProduct.Status != ProductStatus.Active)
+            {
+                throw new BusinessException(
+                    "COMPONENT_PRODUCT_INACTIVE",
+                    $"Hàng thành phần \"{compProduct.Name}\" đang ngừng kinh doanh, không thể thêm làm thành phần sản xuất.");
+            }
+
+            if (!compProduct.IsRawMaterial)
+            {
+                throw new BusinessException(
+                    "COMPONENT_PRODUCT_NOT_RAW_MATERIAL",
+                    $"Hàng thành phần \"{compProduct.Name}\" không phải là hàng nguyên liệu sản xuất.");
+            }
+
+            var unitCost = compProduct.CostPrice ?? item.FallbackCost;
             totalCost += Math.Round(unitCost * item.Quantity, 2);
 
             result.Add(new ProductComponent
