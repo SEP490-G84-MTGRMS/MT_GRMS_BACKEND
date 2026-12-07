@@ -316,4 +316,129 @@ public class StocktakeLotAdjustmentTests
             svc.CompleteAsync(stocktakeId, CancellationToken.None));
         Assert.Contains("Chỉ có thể hoàn thành phiếu kiểm kê từ trạng thái DRAFT", exComplete.Message);
     }
+
+    [Fact]
+    public async Task CreateAsync_CompleteImmediately_WhenPosSoldDuringCount_ShouldThrowStaleSnapshot()
+    {
+        // Kịch bản thực tế: tồn ban đầu 6, đếm thấy 4, trong lúc đó POS bán 5 (DB còn 1)
+        var branchId = Guid.NewGuid();
+        var productId = Guid.NewGuid();
+        var stockId = Guid.NewGuid();
+        var tenant = new FakeTenantContext { CurrentBranchId = branchId };
+        var repo = new Mock<IStocktakeRepository>(MockBehavior.Strict);
+        var uow = new Mock<IUnitOfWork>(MockBehavior.Strict);
+
+        var stock = new BranchStock
+        {
+            Id = stockId,
+            TenantId = "tenant-test",
+            BranchId = branchId,
+            ProductId = productId,
+            BatchCode = "20261228",
+            QuantityOnHand = 1m, // POS vừa bán 5 cái từ 6 -> 1
+        };
+
+        repo.Setup(r => r.GetBranchStocksForScopeAsync("tenant-test", branchId, "LOT", It.IsAny<List<Guid>?>(), null, It.IsAny<CancellationToken>()))
+            .ReturnsAsync([stock]);
+
+        var svc = new StocktakeService(repo.Object, tenant, uow.Object);
+        var cmd = new CreateStocktakeCommand(
+            BranchId: branchId,
+            Scope: "LOT",
+            ReasonType: "PERIODIC",
+            Note: null,
+            BranchStockIds: [stockId],
+            CategoryId: null,
+            Lines: [new StocktakeLineInputDto(null, productId, stockId, ActualQty: 4m, Note: null, ExpectedSystemQty: 6m)],
+            CompleteImmediately: true);
+
+        var ex = await Assert.ThrowsAsync<BusinessException>(() => svc.CreateAsync(cmd, CancellationToken.None));
+        Assert.Equal("STOCKTAKE_STALE_SNAPSHOT", ex.ErrorCode);
+        Assert.Contains("6", ex.Message);
+        Assert.Contains("1", ex.Message);
+        Assert.Equal(1m, stock.QuantityOnHand); // Không bị ghi đè thành 4
+    }
+
+    [Fact]
+    public async Task CreateAsync_WhenPosSoldOutToZero_ShouldThrowStaleSnapshot()
+    {
+        var branchId = Guid.NewGuid();
+        var productId = Guid.NewGuid();
+        var stockId = Guid.NewGuid();
+        var tenant = new FakeTenantContext { CurrentBranchId = branchId };
+        var repo = new Mock<IStocktakeRepository>(MockBehavior.Strict);
+        var uow = new Mock<IUnitOfWork>(MockBehavior.Strict);
+
+        var stock = new BranchStock
+        {
+            Id = stockId,
+            TenantId = "tenant-test",
+            BranchId = branchId,
+            ProductId = productId,
+            BatchCode = "20261228",
+            QuantityOnHand = 0m, // POS bán hết 6 -> 0
+        };
+
+        repo.Setup(r => r.GetBranchStocksForScopeAsync("tenant-test", branchId, "LOT", It.IsAny<List<Guid>?>(), null, It.IsAny<CancellationToken>()))
+            .ReturnsAsync([stock]);
+
+        var svc = new StocktakeService(repo.Object, tenant, uow.Object);
+        var cmd = new CreateStocktakeCommand(
+            BranchId: branchId,
+            Scope: "LOT",
+            ReasonType: "PERIODIC",
+            Note: null,
+            BranchStockIds: [stockId],
+            CategoryId: null,
+            Lines: [new StocktakeLineInputDto(null, productId, stockId, ActualQty: 4m, Note: null, ExpectedSystemQty: 6m)],
+            CompleteImmediately: true);
+
+        var ex = await Assert.ThrowsAsync<BusinessException>(() => svc.CreateAsync(cmd, CancellationToken.None));
+        Assert.Equal("STOCKTAKE_STALE_SNAPSHOT", ex.ErrorCode);
+        Assert.Equal(0m, stock.QuantityOnHand);
+    }
+
+    [Fact]
+    public async Task UpdateAsync_AfterUserRefreshesSystemQty_MatchingCurrentDb_ShouldSyncAndComplete()
+    {
+        var (svc, repo, lotA, lotB, stocktakeId) = BuildServiceWithTwoLots();
+        var entity = (await repo.Object.GetByIdAsync("tenant-test", stocktakeId, CancellationToken.None))!;
+        var lineA = entity.Lines.First(l => l.BranchStockId == lotA.Id);
+        var lineB = entity.Lines.First(l => l.BranchStockId == lotB.Id);
+
+        // POS bán 5 cái từ 100 -> 95; người dùng đã bấm "Cập nhật tồn mới nhất" (ExpectedSystemQty = 95) và nhập thực tế 93
+        lotA.QuantityOnHand = 95m;
+
+        var cmd = new UpdateStocktakeCommand(
+            ReasonType: "PERIODIC",
+            Note: "Đã cập nhật tồn mới nhất",
+            Lines:
+            [
+                new StocktakeLineInputDto(lineA.Id, lineA.ProductId, lotA.Id, ActualQty: 93m, Note: null, ExpectedSystemQty: 95m),
+                new StocktakeLineInputDto(lineB.Id, lineB.ProductId, lotB.Id, ActualQty: 50m, Note: null, ExpectedSystemQty: 50m),
+            ],
+            CompleteImmediately: true);
+
+        var result = await svc.UpdateAsync(stocktakeId, cmd, CancellationToken.None);
+
+        Assert.Equal("COMPLETED", result.Status);
+        Assert.Equal(95m, lineA.SystemQty);
+        Assert.Equal(-2m, lineA.VarianceQty);
+        Assert.Equal(93m, lotA.QuantityOnHand);
+        Assert.Equal(50m, lotB.QuantityOnHand);
+    }
+
+    [Fact]
+    public async Task Complete_WhenSecondLotStale_ShouldNotMutateFirstLot()
+    {
+        var (svc, _, lotA, lotB, stocktakeId) = BuildServiceWithTwoLots();
+        lotB.QuantityOnHand = 48m; // Chỉ lô thứ 2 bị thay đổi
+
+        var ex = await Assert.ThrowsAsync<BusinessException>(() =>
+            svc.CompleteAsync(stocktakeId, CancellationToken.None));
+
+        Assert.Equal("STOCKTAKE_STALE_SNAPSHOT", ex.ErrorCode);
+        Assert.Equal(100m, lotA.QuantityOnHand); // Lô 1 giữ nguyên, không bị cập nhật dở dang
+        Assert.Equal(48m, lotB.QuantityOnHand);
+    }
 }

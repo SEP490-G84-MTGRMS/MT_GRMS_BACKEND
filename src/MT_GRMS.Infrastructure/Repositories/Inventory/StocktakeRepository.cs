@@ -265,17 +265,23 @@ public class StocktakeRepository : GenericRepository<Stocktake>, IStocktakeRepos
         Guid? categoryId,
         CancellationToken cancellationToken = default)
     {
+        var hasExplicitStocks = branchStockIds != null && branchStockIds.Any();
         var query = _appContext.BranchStocks
             .Include(bs => bs.Product)
-            .Where(bs => bs.TenantId == tenantId && bs.BranchId == branchId && !bs.IsDeleted && bs.QuantityOnHand > 0);
+            .Where(bs => bs.TenantId == tenantId && bs.BranchId == branchId && !bs.IsDeleted);
 
-        if (branchStockIds != null && branchStockIds.Any())
+        if (hasExplicitStocks)
         {
-            query = query.Where(bs => branchStockIds.Contains(bs.Id));
+            // Giữ cả lô vừa bán hết về 0 để service phát hiện STOCKTAKE_STALE_SNAPSHOT thay vì âm thầm bỏ qua.
+            query = query.Where(bs => branchStockIds!.Contains(bs.Id));
         }
-        else if (scope == "CATEGORY" && categoryId.HasValue && categoryId.Value != Guid.Empty)
+        else
         {
-            query = query.Where(bs => bs.Product != null && bs.Product.CategoryId == categoryId.Value);
+            query = query.Where(bs => bs.QuantityOnHand > 0);
+            if (scope == "CATEGORY" && categoryId.HasValue && categoryId.Value != Guid.Empty)
+            {
+                query = query.Where(bs => bs.Product != null && bs.Product.CategoryId == categoryId.Value);
+            }
         }
 
         return await query

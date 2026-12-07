@@ -92,6 +92,7 @@ public class StocktakeService : IStocktakeService
 
         var lines = new List<StocktakeDetail>();
         var stocksById = new Dictionary<Guid, BranchStock>();
+        var staleConflicts = new List<string>();
         foreach (var stock in stocks)
         {
             stocksById[stock.Id] = stock;
@@ -104,6 +105,11 @@ public class StocktakeService : IStocktakeService
             var systemQty = stock.QuantityOnHand;
             var actualQty = input != null ? input.ActualQty : systemQty;
             ValidateNonNegativeActualQty(actualQty);
+
+            if (input?.ExpectedSystemQty.HasValue == true && input.ExpectedSystemQty.Value != systemQty)
+            {
+                staleConflicts.Add(FormatStaleLotDetail(stock.BatchCode, stock.Id, stock.Product?.Name, systemQty, input.ExpectedSystemQty.Value));
+            }
 
             var varianceQty = actualQty - systemQty;
 
@@ -120,6 +126,24 @@ public class StocktakeService : IStocktakeService
                 VarianceQty = varianceQty,
                 Note = input?.Note
             });
+        }
+
+        if (command.Lines != null)
+        {
+            foreach (var input in command.Lines)
+            {
+                if (input.BranchStockId.HasValue
+                    && !stocksById.ContainsKey(input.BranchStockId.Value)
+                    && input.ExpectedSystemQty.HasValue)
+                {
+                    staleConflicts.Add(FormatStaleLotDetail(null, input.BranchStockId.Value, null, 0m, input.ExpectedSystemQty.Value));
+                }
+            }
+        }
+
+        if (staleConflicts.Count > 0)
+        {
+            throw new BusinessException("STOCKTAKE_STALE_SNAPSHOT", BuildStaleSnapshotMessage(staleConflicts));
         }
 
         var code = await _repository.GenerateCodeAsync(tenantId, cancellationToken);
@@ -182,6 +206,7 @@ public class StocktakeService : IStocktakeService
         if (command.Lines != null && command.Lines.Any())
         {
             var matchedLineIds = new HashSet<Guid>();
+            var staleConflicts = new List<string>();
 
             foreach (var input in command.Lines)
             {
@@ -199,7 +224,19 @@ public class StocktakeService : IStocktakeService
 
                     var stock = await _repository.GetBranchStockByIdAsync(tenantId, input.BranchStockId.Value, cancellationToken);
                     if (stock == null || stock.BranchId != entity.BranchId)
+                    {
+                        if (input.ExpectedSystemQty.HasValue)
+                        {
+                            staleConflicts.Add(FormatStaleLotDetail(null, input.BranchStockId.Value, null, 0m, input.ExpectedSystemQty.Value));
+                        }
                         continue;
+                    }
+
+                    if (input.ExpectedSystemQty.HasValue && input.ExpectedSystemQty.Value != stock.QuantityOnHand)
+                    {
+                        staleConflicts.Add(FormatStaleLotDetail(stock.BatchCode, stock.Id, stock.Product?.Name, stock.QuantityOnHand, input.ExpectedSystemQty.Value));
+                        continue;
+                    }
 
                     var newLine = new StocktakeDetail
                     {
@@ -225,10 +262,37 @@ public class StocktakeService : IStocktakeService
                 if (entity.ReasonType == "CUSTOMER_RETURN" && input.ActualQty != line.ActualQty)
                     throw new BusinessException("Số lượng trên phiếu kiểm kê hàng lỗi đổi/trả không được chỉnh sửa; chỉ được cập nhật ghi chú.");
 
+                // Cho phép đồng bộ lại SystemQty khi người dùng đã bấm "Cập nhật tồn mới nhất" và khớp DB hiện tại.
+                if (entity.ReasonType != "CUSTOMER_RETURN"
+                    && line.BranchStockId.HasValue
+                    && input.ExpectedSystemQty.HasValue
+                    && input.ExpectedSystemQty.Value != line.SystemQty)
+                {
+                    var latestStock = await _repository.GetBranchStockByIdAsync(tenantId, line.BranchStockId.Value, cancellationToken);
+                    var currentOnHand = latestStock?.QuantityOnHand ?? 0m;
+                    if (latestStock == null || currentOnHand != input.ExpectedSystemQty.Value)
+                    {
+                        staleConflicts.Add(FormatStaleLotDetail(
+                            line.BatchCode ?? latestStock?.BatchCode,
+                            line.BranchStockId.Value,
+                            line.Product?.Name ?? latestStock?.Product?.Name,
+                            currentOnHand,
+                            input.ExpectedSystemQty.Value));
+                        continue;
+                    }
+
+                    line.SystemQty = currentOnHand;
+                }
+
                 line.ActualQty = input.ActualQty;
                 line.VarianceQty = input.ActualQty - line.SystemQty;
                 line.Note = input.Note;
                 line.UpdatedAt = DateTime.UtcNow;
+            }
+
+            if (staleConflicts.Count > 0)
+            {
+                throw new BusinessException("STOCKTAKE_STALE_SNAPSHOT", BuildStaleSnapshotMessage(staleConflicts));
             }
 
             if (entity.ReasonType != "CUSTOMER_RETURN")
@@ -299,6 +363,9 @@ public class StocktakeService : IStocktakeService
         if (entity.ReasonType == "CUSTOMER_RETURN")
             return;
 
+        var pendingUpdates = new List<(BranchStock Stock, decimal TargetQty)>();
+        var staleConflicts = new List<string>();
+
         foreach (var line in entity.Lines)
         {
             ValidateNonNegativeActualQty(line.ActualQty);
@@ -310,16 +377,64 @@ public class StocktakeService : IStocktakeService
                 stock = await _repository.GetBranchStockByIdAsync(tenantId, line.BranchStockId.Value, cancellationToken);
             }
 
-            if (stock == null) continue;
+            if (stock == null)
+            {
+                if (line.SystemQty != 0m)
+                {
+                    staleConflicts.Add(FormatStaleLotDetail(line.BatchCode, line.BranchStockId.Value, line.Product?.Name, 0m, line.SystemQty));
+                }
+                continue;
+            }
 
             if (stock.QuantityOnHand != line.SystemQty)
-                throw new BusinessException(
-                    "STOCKTAKE_STALE_SNAPSHOT",
-                    $"Tồn kho của lô {line.BatchCode ?? line.BranchStockId.Value.ToString()} đã thay đổi sau khi lập phiếu (hệ thống hiện tại: {stock.QuantityOnHand:0.###}, snapshot: {line.SystemQty:0.###}). Vui lòng cập nhật lại phiếu trước khi hoàn thành.");
+            {
+                staleConflicts.Add(FormatStaleLotDetail(
+                    line.BatchCode ?? stock.BatchCode,
+                    line.BranchStockId.Value,
+                    line.Product?.Name ?? stock.Product?.Name,
+                    stock.QuantityOnHand,
+                    line.SystemQty));
+                continue;
+            }
 
-            stock.QuantityOnHand = Math.Max(0m, line.ActualQty);
-            stock.UpdatedAt = DateTime.UtcNow;
+            pendingUpdates.Add((stock, Math.Max(0m, line.ActualQty)));
         }
+
+        if (staleConflicts.Count > 0)
+        {
+            throw new BusinessException("STOCKTAKE_STALE_SNAPSHOT", BuildStaleSnapshotMessage(staleConflicts));
+        }
+
+        var now = DateTime.UtcNow;
+        foreach (var (stock, targetQty) in pendingUpdates)
+        {
+            stock.QuantityOnHand = targetQty;
+            stock.UpdatedAt = now;
+        }
+    }
+
+    private static string FormatStaleLotDetail(
+        string? batchCode,
+        Guid branchStockId,
+        string? productName,
+        decimal currentOnHand,
+        decimal snapshotQty)
+    {
+        var lotLabel = string.IsNullOrWhiteSpace(batchCode) ? branchStockId.ToString() : batchCode.Trim();
+        var namePrefix = string.IsNullOrWhiteSpace(productName) ? string.Empty : $"{productName.Trim()} - ";
+        return $"{namePrefix}lô {lotLabel} (snapshot: {snapshotQty:0.###} → hiện tại: {currentOnHand:0.###})";
+    }
+
+    private static string BuildStaleSnapshotMessage(IReadOnlyList<string> staleConflicts)
+    {
+        if (staleConflicts.Count == 1)
+        {
+            return $"Tồn kho của {staleConflicts[0]} đã thay đổi sau khi lập phiếu. Vui lòng cập nhật tồn mới nhất và kiểm tra lại số thực tế trước khi hoàn thành.";
+        }
+
+        var preview = string.Join("; ", staleConflicts.Take(3));
+        var suffix = staleConflicts.Count > 3 ? $" và {staleConflicts.Count - 3} lô khác" : string.Empty;
+        return $"Tồn kho đã thay đổi sau khi lập phiếu ở {staleConflicts.Count} lô: {preview}{suffix}. Vui lòng cập nhật tồn mới nhất trước khi hoàn thành.";
     }
 
     private static void ValidateNonNegativeActualQty(decimal actualQty)
