@@ -11,6 +11,7 @@ using MT_GRMS.Application.HR.Schedules;
 using MT_GRMS.Application.HR.Schedules.Dtos;
 using MT_GRMS.Application.HR.WorkShifts;
 using MT_GRMS.Application.HR.WorkShifts.Dtos;
+using MT_GRMS.Application.HR.WorkShifts.Validators;
 using MT_GRMS.Application.Notifications;
 using MT_GRMS.Application.PosShifts;
 using MT_GRMS.Domain.Entities.Finance;
@@ -330,5 +331,39 @@ public class EmployeeWorkShiftServiceTests
                 It.IsAny<string>(),
                 It.IsAny<CancellationToken>()),
             Times.Once);
+    }
+
+    [Fact]
+    public void Validators_RejectInvalidBoundsAndAllocationMismatch()
+    {
+        var openValidator = new OpenEmployeeWorkShiftRequestValidator();
+        var closeValidator = new CloseEmployeeWorkShiftRequestValidator();
+
+        var invalidOpen = openValidator.Validate(new OpenEmployeeWorkShiftRequest(
+            Guid.Empty,
+            1_000_000_000_000m,
+            ShiftName: new string('A', 151),
+            Notes: new string('B', 501)));
+        Assert.False(invalidOpen.IsValid);
+        Assert.Contains(invalidOpen.Errors, e => e.PropertyName == nameof(OpenEmployeeWorkShiftRequest.BranchId));
+        Assert.Contains(invalidOpen.Errors, e => e.PropertyName == nameof(OpenEmployeeWorkShiftRequest.OpeningFloat));
+        Assert.Contains(invalidOpen.Errors, e => e.PropertyName == nameof(OpenEmployeeWorkShiftRequest.ShiftName));
+        Assert.Contains(invalidOpen.Errors, e => e.PropertyName == nameof(OpenEmployeeWorkShiftRequest.Notes));
+
+        var invalidClose = closeValidator.Validate(new CloseEmployeeWorkShiftRequest(
+            1_000_000m,
+            400_000m,
+            500_000m,
+            Notes: new string('C', 1001)));
+        Assert.False(invalidClose.IsValid);
+        Assert.Contains(invalidClose.Errors, e => e.ErrorMessage.Contains("bằng tiền mặt thực đếm"));
+        Assert.Contains(invalidClose.Errors, e => e.PropertyName == nameof(CloseEmployeeWorkShiftRequest.Notes));
+
+        var validClose = closeValidator.Validate(new CloseEmployeeWorkShiftRequest(
+            1_000_000m,
+            500_000m,
+            500_000m,
+            Notes: "Bàn giao đủ"));
+        Assert.True(validClose.IsValid);
     }
 }

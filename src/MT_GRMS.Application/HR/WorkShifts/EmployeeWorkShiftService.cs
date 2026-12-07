@@ -32,6 +32,7 @@ public class EmployeeWorkShiftService : IEmployeeWorkShiftService
     private const int ShiftEarlyOpenMinutes = 30;
     private const int ShiftEndGraceMinutes = 15;
     private const decimal DiscrepancyReasonThreshold = 1000m;
+    private const decimal MaxCashAmount = 999_999_999_999m;
     private const string DefaultTillName = "Két quầy chính";
 
     private readonly IShiftRepository _shiftRepository;
@@ -253,8 +254,10 @@ public class EmployeeWorkShiftService : IEmployeeWorkShiftService
     {
         if (request.BranchId == Guid.Empty)
             throw new BusinessException("INVALID_BRANCH", "Vui lòng chọn chi nhánh mở ca.");
-        if (request.OpeningFloat < 0)
-            throw new BusinessException("INVALID_OPENING_FLOAT", "Tiền mặt đầu ca không được âm.");
+        if (request.OpeningFloat < 0 || request.OpeningFloat > MaxCashAmount)
+            throw new BusinessException("INVALID_OPENING_FLOAT", "Tiền mặt đầu ca phải từ 0 đến 999.999.999.999đ.");
+        if (request.ShiftName?.Trim().Length > 150)
+            throw new BusinessException("SHIFT_NAME_TOO_LONG", "Tên ca làm việc tối đa 150 ký tự.");
         if (request.Notes?.Length > 500)
             throw new BusinessException("NOTE_TOO_LONG", "Ghi chú mở ca tối đa 500 ký tự.");
 
@@ -341,10 +344,10 @@ public class EmployeeWorkShiftService : IEmployeeWorkShiftService
         CloseEmployeeWorkShiftRequest request,
         CancellationToken cancellationToken)
     {
-        if (request.ActualCashCounted < 0)
-            throw new BusinessException("INVALID_ACTUAL_CASH", "Tiền mặt cuối ca thực đếm không được âm.");
-        if (request.RetainedFloatAmount < 0 || request.DroppedToSafeAmount < 0)
-            throw new BusinessException("INVALID_CASH_ALLOCATION", "Tiền để lại két và tiền nộp két sắt không được âm.");
+        if (request.ActualCashCounted < 0 || request.ActualCashCounted > MaxCashAmount)
+            throw new BusinessException("INVALID_ACTUAL_CASH", "Tiền mặt cuối ca thực đếm phải từ 0 đến 999.999.999.999đ.");
+        if (request.RetainedFloatAmount < 0 || request.DroppedToSafeAmount < 0 || request.RetainedFloatAmount > MaxCashAmount || request.DroppedToSafeAmount > MaxCashAmount)
+            throw new BusinessException("INVALID_CASH_ALLOCATION", "Tiền để lại két và tiền nộp két sắt phải từ 0 đến 999.999.999.999đ.");
         if (request.Notes?.Length > 1000)
             throw new BusinessException("NOTE_TOO_LONG", "Ghi chú chốt ca tối đa 1000 ký tự.");
 
