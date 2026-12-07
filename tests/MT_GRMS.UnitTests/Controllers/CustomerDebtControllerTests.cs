@@ -52,35 +52,4 @@ public class CustomerDebtControllerTests
 
         Assert.Equal(errorCode, exception.ErrorCode);
     }
-
-    [Fact]
-    public async Task GetLedger_ForwardsRequestedPageAndReturnsReceiptDetails()
-    {
-        var customerId = Guid.NewGuid();
-        var cashbookEntryId = Guid.NewGuid();
-        var receipt = new CustomerDebtLedgerItemResponse(cashbookEntryId, "DE-01", customerId, "DebtRepayment",
-            1_000m, null, null, "REC-01", "Thu nợ", DateTime.UtcNow, Guid.NewGuid(), "Safe", cashbookEntryId);
-        _mockDebtService.Setup(service => service.GetLedgerAsync(customerId, 2, 10, CancellationToken.None))
-            .ReturnsAsync([receipt]);
-
-        var action = await _controller.GetLedger(customerId, 2, 10);
-
-        var response = Assert.IsType<ApiResponse<List<CustomerDebtLedgerItemResponse>>>(Assert.IsType<OkObjectResult>(action.Result).Value);
-        Assert.True(response.Success);
-        Assert.Equal(receipt, Assert.Single(response.Data!));
-    }
-
-    [Fact]
-    public async Task GetLedger_UsesDefaultPageAndReturnsEmptyList()
-    {
-        var customerId = Guid.NewGuid();
-        _mockDebtService.Setup(service => service.GetLedgerAsync(customerId, 1, 50, CancellationToken.None))
-            .ReturnsAsync([]);
-
-        var action = await _controller.GetLedger(customerId);
-
-        var response = Assert.IsType<ApiResponse<List<CustomerDebtLedgerItemResponse>>>(Assert.IsType<OkObjectResult>(action.Result).Value);
-        Assert.True(response.Success);
-        Assert.Empty(response.Data!);
-    }
 }

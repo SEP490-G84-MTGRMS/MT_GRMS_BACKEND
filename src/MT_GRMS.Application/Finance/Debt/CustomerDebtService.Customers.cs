@@ -17,14 +17,6 @@ public partial class CustomerDebtService
         var tenantId = _tenantContext.CurrentTenantId;
         var isOwner = IsOwnerCaller();
 
-        string? normalizedTier = null;
-        if (!string.IsNullOrWhiteSpace(query.Tier) && !query.Tier.Equals("ALL", StringComparison.OrdinalIgnoreCase))
-        {
-            normalizedTier = CustomerValidationRules.CanonicalTiers.TryGetValue(query.Tier.Trim(), out var canonical)
-                ? canonical
-                : query.Tier.Trim();
-        }
-
         string? normalizedDebtStatus = null;
         if (isOwner && !string.IsNullOrWhiteSpace(query.DebtStatus))
         {
@@ -39,21 +31,9 @@ public partial class CustomerDebtService
         }
 
         var customers = await _debtRepo.QueryCustomersAsync(
-            tenantId, query.Search, normalizedTier, normalizedDebtStatus, includeDebtOrderSearch: isOwner, ct);
+            tenantId, query.Search, normalizedDebtStatus, includeDebtOrderSearch: isOwner, ct);
 
-        if (!isOwner)
-            return customers.Select(c => CustomerDebtMapper.ToCustomerResponse(c, includeDebt: false)).ToList();
-
-        var debtStats = await _debtRepo.GetDebtOrderStatsAsync(tenantId, customers.Select(c => c.Id).ToList(), ct);
-        return customers.Select(c =>
-        {
-            var stat = debtStats.GetValueOrDefault(c.Id);
-            return CustomerDebtMapper.ToCustomerResponse(
-                c,
-                includeDebt: true,
-                debtOrderCount: stat?.OrderCount ?? 0,
-                totalDebtPurchased: stat?.TotalDebtPurchased ?? 0m);
-        }).ToList();
+        return customers.Select(c => CustomerDebtMapper.ToCustomerResponse(c, includeDebt: isOwner)).ToList();
     }
 
     public async Task<CustomerResponse> GetCustomerByIdAsync(Guid id, CancellationToken ct = default)
@@ -72,18 +52,14 @@ public partial class CustomerDebtService
                 payments: []);
         }
 
-        var invoices = await _debtRepo.GetRecentDebtInvoicesAsync(tenantId, id, limit: 10, ct);
-        var payments = await _debtRepo.GetRecentDebtPaymentsAsync(tenantId, id, limit: 10, ct);
-        var stats = await _debtRepo.GetDebtOrderStatsAsync(tenantId, [id], ct);
-        var stat = stats.GetValueOrDefault(id);
+        var invoices = await _debtRepo.GetRecentDebtInvoicesAsync(tenantId, id, limit: 50, ct);
+        var payments = await _debtRepo.GetRecentDebtPaymentsAsync(tenantId, id, limit: 50, ct);
 
         return CustomerDebtMapper.ToCustomerResponse(
             customer,
             includeDebt: true,
             invoices: invoices,
-            payments: payments,
-            debtOrderCount: stat?.OrderCount ?? 0,
-            totalDebtPurchased: stat?.TotalDebtPurchased ?? 0m);
+            payments: payments);
     }
 
     public async Task<CustomerResponse> CreateCustomerAsync(CreateCustomerRequest request, CancellationToken ct = default)
@@ -144,12 +120,6 @@ public partial class CustomerDebtService
         customer.UpdatedAt = DateTime.UtcNow;
         await _unitOfWork.SaveChangesAsync(ct);
         return CustomerDebtMapper.ToCustomerResponse(customer);
-    }
-
-    public Task<CustomerKpiSummaryResponse> GetDebtsSummaryAsync(CancellationToken ct = default)
-    {
-        TenantRoleGuard.RequireStoreOwner(_tenantContext, "thống kê công nợ khách hàng");
-        return _debtRepo.GetKpiSummaryAsync(_tenantContext.CurrentTenantId, ct);
     }
 
     private bool IsOwnerCaller() =>

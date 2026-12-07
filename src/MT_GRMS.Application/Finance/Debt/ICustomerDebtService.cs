@@ -8,7 +8,6 @@ namespace MT_GRMS.Application.Debt;
 public interface ICustomerDebtService
 {
     Task<RepaymentResultResponse> RepayDebtAsync(RepayDebtRequest request, CancellationToken ct = default);
-    Task<List<CustomerDebtLedgerItemResponse>> GetLedgerAsync(Guid customerId, int page = 1, int pageSize = 50, CancellationToken ct = default);
 
     Task<SepayDebtRepaymentResult> ApplySepayDebtRepaymentAsync(
         string tenantId,
@@ -27,7 +26,5 @@ public interface ICustomerDebtService
     Task<CustomerResponse> CreateCustomerAsync(CreateCustomerRequest request, CancellationToken ct = default)
         => throw new NotSupportedException();
     Task<CustomerResponse> UpdateCustomerAsync(Guid id, UpdateCustomerRequest request, CancellationToken ct = default)
-        => throw new NotSupportedException();
-    Task<CustomerKpiSummaryResponse> GetDebtsSummaryAsync(CancellationToken ct = default)
         => throw new NotSupportedException();
 }

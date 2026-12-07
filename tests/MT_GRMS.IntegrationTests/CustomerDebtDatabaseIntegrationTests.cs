@@ -1,7 +1,8 @@
-using MT_GRMS.Domain.Entities.Sales;
 using Microsoft.EntityFrameworkCore;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Domain.Entities.Finance;
+using MT_GRMS.Domain.Entities.SaaS;
+using MT_GRMS.Domain.Entities.Sales;
 using MT_GRMS.Domain.Enums;
 using MT_GRMS.Infrastructure.Persistence;
 using MT_GRMS.Infrastructure.Repositories;
@@ -36,221 +37,209 @@ public class CustomerDebtDatabaseIntegrationTests
     }
 
     [Fact]
-    public async Task CustomerDebtRepository_GetLedger_ShouldReadOrdersAndReceipts()
-    {
-        using var context = CreateDbContext();
-        var repo = new CustomerDebtRepository(context);
-
-        var customerId = Guid.NewGuid();
-
-        context.Orders.Add(new Order
-        {
-            CustomerId = customerId, OrderCode = "ORD-01", PaymentMethod = "DEBT",
-            PaymentStatus = "DEBT", Status = "Completed", FinalAmount = 300_000m,
-            OrderDate = DateTime.UtcNow.AddDays(-1)
-        });
-        context.CashbookEntries.Add(new CashbookEntry
-        {
-            Id = Guid.NewGuid(), SourceType = "DEBT_REPAYMENT", SourceId = customerId,
-            EntryCode = "PT-01", Amount = 100_000m, AccountId = Guid.NewGuid(),
-            EntryType = CashbookEntryType.Receipt, OccurredAtUtc = DateTime.UtcNow
-        });
-        await context.SaveChangesAsync();
-        var ledger = await repo.GetLedgerAsync(customerId, 1, 20);
-        Assert.Equal(2, ledger.Count);
-        Assert.Equal("DebtRepayment", ledger[0].EntryType);
-        Assert.Equal("DebtIncurred", ledger[1].EntryType);
-        Assert.Equal(300_000m, ledger[0].TotalIncreased);
-        Assert.Equal(100_000m, ledger[0].TotalDecreased);
-        Assert.Equal(200_000m, ledger[0].CurrentBalance);
-    }
-
-    [Fact]
-    public async Task CustomerDebtRepository_GetLedger_ExcludesPendingOrdersAndReversedReceipts_AndComputesFullHistoryTotals()
-    {
-        using var context = CreateDbContext();
-        var repo = new CustomerDebtRepository(context);
-
-        var customerId = Guid.NewGuid();
-        var t0 = new DateTime(2026, 11, 20, 10, 0, 0, DateTimeKind.Utc);
-
-        // Completed debt order (should be included)
-        context.Orders.Add(new Order
-        {
-            CustomerId = customerId, OrderCode = "ORD-COMP", PaymentMethod = "DEBT",
-            PaymentStatus = "DEBT", Status = "Completed", FinalAmount = 500_000m,
-            OrderDate = t0
-        });
-        // PendingPayment order (must be excluded)
-        context.Orders.Add(new Order
-        {
-            CustomerId = customerId, OrderCode = "ORD-PEND", PaymentMethod = "DEBT",
-            PaymentStatus = "PENDING", Status = "PendingPayment", FinalAmount = 900_000m,
-            OrderDate = t0.AddMinutes(1)
-        });
-        // Same-second repayment (legacy SourceType = "DEBT") -> must sort AFTER DebtIncurred
-        var legacyReceiptId = Guid.NewGuid();
-        context.CashbookEntries.Add(new CashbookEntry
-        {
-            Id = legacyReceiptId, SourceType = "DEBT", SourceId = customerId,
-            EntryCode = "PT-LEGACY", Amount = 150_000m, AccountId = Guid.NewGuid(),
-            EntryType = CashbookEntryType.Receipt, OccurredAtUtc = t0
-        });
-        // Reversed receipt via COMPENSATING SourceId (must be excluded)
-        var voidedByCompId = Guid.NewGuid();
-        context.CashbookEntries.Add(new CashbookEntry
-        {
-            Id = voidedByCompId, SourceType = "DEBT_REPAYMENT", SourceId = customerId,
-            EntryCode = "PT-VOID-1", Amount = 200_000m, AccountId = Guid.NewGuid(),
-            EntryType = CashbookEntryType.Receipt, OccurredAtUtc = t0.AddMinutes(5)
-        });
-        context.CashbookEntries.Add(new CashbookEntry
-        {
-            Id = Guid.NewGuid(), SourceType = "COMPENSATING", SourceId = voidedByCompId,
-            EntryCode = "PC-COMP-1", Amount = 200_000m, AccountId = Guid.NewGuid(),
-            EntryType = CashbookEntryType.Payment, OccurredAtUtc = t0.AddMinutes(6)
-        });
-        // Reversed receipt via REVERSAL ReversedEntryId (must be excluded)
-        var voidedByRevId = Guid.NewGuid();
-        context.CashbookEntries.Add(new CashbookEntry
-        {
-            Id = voidedByRevId, SourceType = "DEBT_REPAYMENT", SourceId = customerId,
-            EntryCode = "PT-VOID-2", Amount = 100_000m, AccountId = Guid.NewGuid(),
-            EntryType = CashbookEntryType.Receipt, OccurredAtUtc = t0.AddMinutes(7)
-        });
-        context.CashbookEntries.Add(new CashbookEntry
-        {
-            Id = Guid.NewGuid(), SourceType = "REVERSAL", ReversedEntryId = voidedByRevId,
-            EntryCode = "PC-REV-2", Amount = 100_000m, AccountId = Guid.NewGuid(),
-            EntryType = CashbookEntryType.Payment, OccurredAtUtc = t0.AddMinutes(8)
-        });
-        // Active repayment
-        context.CashbookEntries.Add(new CashbookEntry
-        {
-            Id = Guid.NewGuid(), SourceType = "DEBT_REPAYMENT", SourceId = customerId,
-            EntryCode = "PT-ACTIVE", Amount = 50_000m, AccountId = Guid.NewGuid(),
-            EntryType = CashbookEntryType.Receipt, OccurredAtUtc = t0.AddMinutes(10)
-        });
-        await context.SaveChangesAsync();
-
-        // Request pageSize = 1 to verify full-history totals are NOT truncated by pagination
-        var page1 = await repo.GetLedgerAsync(customerId, 1, 1);
-        var latest = Assert.Single(page1);
-        Assert.Equal("PT-ACTIVE", latest.EntryCode);
-        Assert.Equal(350_000m, latest.BalanceBefore);
-        Assert.Equal(300_000m, latest.BalanceAfter);
-        Assert.Equal(500_000m, latest.TotalIncreased);
-        Assert.Equal(200_000m, latest.TotalDecreased);
-        Assert.Equal(300_000m, latest.CurrentBalance);
-        Assert.Equal(3, latest.TotalCount);
-
-        // Verify full chronological order & same-second ordering (DebtIncurred before DebtRepayment)
-        var all = await repo.GetLedgerAsync(customerId, 1, 50);
-        Assert.Equal(3, all.Count);
-        Assert.Equal("ORD-COMP", all[2].EntryCode);
-        Assert.Equal(0m, all[2].BalanceBefore);
-        Assert.Equal(500_000m, all[2].BalanceAfter);
-        Assert.Equal("PT-LEGACY", all[1].EntryCode);
-        Assert.Equal(500_000m, all[1].BalanceBefore);
-        Assert.Equal(350_000m, all[1].BalanceAfter);
-    }
-
-    [Fact]
-    public async Task CustomerDebtRepository_GetLedger_CoversMixedAndPartialCreditAndReturnOffset()
+    public async Task CustomerDebtRepository_GetRecentDebtInvoices_CoversMixedBankCredit_CashCredit_PartialCredit_AndExcludesPendingAndCashOnly()
     {
         using var context = CreateDbContext();
         var repo = new CustomerDebtRepository(context);
         var customerId = Guid.NewGuid();
         var t0 = new DateTime(2026, 12, 7, 8, 0, 0, DateTimeKind.Utc);
 
-        // 1. Đơn MIXED: tổng 500k = 200k CASH + 300k CREDIT -> chỉ ghi nhận nợ +300k
-        context.Orders.Add(new Order
-        {
-            CustomerId = customerId,
-            OrderCode = "HD-MIXED-01",
-            PaymentMethod = "MIXED",
-            PaymentStatus = "PARTIALLY_PAID",
-            Status = "Completed",
-            FinalAmount = 500_000m,
-            DepositAmount = 200_000m,
-            PaymentSplitsJson = OrderPaymentSplitHelper.SerializeSplits(
-            [
-                new OrderPaymentSplitEntry("CASH", 200_000m),
-                new OrderPaymentSplitEntry("CREDIT", 300_000m)
-            ]),
-            OrderDate = t0
-        });
-
-        // 2. Đơn CREDIT trả trước 1 phần: tổng 400k = 150k CASH + 250k CREDIT -> chỉ ghi nhận nợ +250k
-        context.Orders.Add(new Order
-        {
-            CustomerId = customerId,
-            OrderCode = "HD-PARTIAL-02",
-            PaymentMethod = "CREDIT",
-            PaymentStatus = "PARTIALLY_PAID",
-            Status = "Completed",
-            FinalAmount = 400_000m,
-            DepositAmount = 150_000m,
-            PaymentSplitsJson = OrderPaymentSplitHelper.SerializeSplits(
-            [
-                new OrderPaymentSplitEntry("CASH", 150_000m),
-                new OrderPaymentSplitEntry("CREDIT", 250_000m)
-            ]),
-            OrderDate = t0.AddMinutes(5)
-        });
-
-        // 3. Phiếu đổi hàng ghi nợ thêm 100k
-        context.Orders.Add(new Order
-        {
-            CustomerId = customerId,
-            OrderCode = "DT-EXCH-03",
-            PaymentMethod = "DEBT",
-            PaymentStatus = "DEBT",
-            Status = "Completed",
-            FinalAmount = 100_000m,
-            DepositAmount = 0m,
-            OrderDate = t0.AddMinutes(10)
-        });
-
-        // 4. Phiếu trả hàng trừ nợ 50k
-        context.Orders.Add(new Order
-        {
-            CustomerId = customerId,
-            OrderCode = "DT-RET-04",
-            PaymentMethod = "REDUCE_DEBT",
-            PaymentStatus = "PAID",
-            Status = "Completed",
-            FinalAmount = 0m,
-            DebtOffsetAmount = 50_000m,
-            OrderDate = t0.AddMinutes(15)
-        });
-
-        // 5. Thu nợ 200k
-        context.CashbookEntries.Add(new CashbookEntry
-        {
-            Id = Guid.NewGuid(),
-            SourceType = "DEBT_REPAYMENT",
-            SourceId = customerId,
-            EntryCode = "PT-01",
-            Amount = 200_000m,
-            AccountId = Guid.NewGuid(),
-            EntryType = CashbookEntryType.Receipt,
-            OccurredAtUtc = t0.AddMinutes(20)
-        });
-
+        context.Orders.AddRange(
+            // 1. MIXED (BANK + CREDIT) -> phải lọc lên đúng phần nợ 180k / tổng 500k
+            new Order
+            {
+                TenantId = "tenant-test-01",
+                CustomerId = customerId,
+                OrderCode = "HD-MIX-BANK-01",
+                PaymentMethod = "MIXED",
+                PaymentStatus = "PARTIALLY_PAID",
+                Status = "Completed",
+                FinalAmount = 500_000m,
+                DepositAmount = 320_000m,
+                PaymentSplitsJson = """[{"method":"bank","amount":320000},{"method":"credit","amount":180000}]""",
+                OrderDate = t0
+            },
+            // 2. MIXED (CASH + DEBT legacy lowercase) -> phải lọc lên đúng 120k
+            new Order
+            {
+                TenantId = "tenant-test-01",
+                CustomerId = customerId,
+                OrderCode = "HD-MIX-CASH-02",
+                PaymentMethod = "MIXED",
+                PaymentStatus = "PARTIALLY_PAID",
+                Status = "Completed",
+                FinalAmount = 300_000m,
+                DepositAmount = 180_000m,
+                PaymentSplitsJson = """[{"method":"cash","amount":180000},{"method":"debt","amount":120000}]""",
+                OrderDate = t0.AddMinutes(5)
+            },
+            // 3. MIXED (CASH + BANK không có nợ) -> phải bị loại
+            new Order
+            {
+                TenantId = "tenant-test-01",
+                CustomerId = customerId,
+                OrderCode = "HD-MIX-PAID-03",
+                PaymentMethod = "MIXED",
+                PaymentStatus = "PAID",
+                Status = "Completed",
+                FinalAmount = 200_000m,
+                DepositAmount = 200_000m,
+                PaymentSplitsJson = OrderPaymentSplitHelper.SerializeSplits(
+                [
+                    new OrderPaymentSplitEntry("CASH", 100_000m),
+                    new OrderPaymentSplitEntry("BANK", 100_000m)
+                ]),
+                OrderDate = t0.AddMinutes(10)
+            },
+            // 4. PendingPayment MIXED -> phải bị loại vì chưa chốt nợ
+            new Order
+            {
+                TenantId = "tenant-test-01",
+                CustomerId = customerId,
+                OrderCode = "HD-MIX-PEND-04",
+                PaymentMethod = "MIXED",
+                PaymentStatus = "PENDING_PAYMENT",
+                Status = "PendingPayment",
+                FinalAmount = 400_000m,
+                PaymentSplitsJson = OrderPaymentSplitHelper.SerializeSplits(
+                [
+                    new OrderPaymentSplitEntry("BANK", 200_000m),
+                    new OrderPaymentSplitEntry("CREDIT", 200_000m)
+                ]),
+                OrderDate = t0.AddMinutes(15)
+            }
+        );
         await context.SaveChangesAsync();
 
-        var ledger = await repo.GetLedgerAsync(customerId, 1, 50);
+        var invoices = await repo.GetRecentDebtInvoicesAsync("tenant-test-01", customerId, limit: 50);
 
-        Assert.Equal(5, ledger.Count);
-        // Tổng tăng: 300k + 250k + 100k = 650k; Tổng giảm: 50k + 200k = 250k -> Dư nợ cuối: 400k
-        Assert.Equal(650_000m, ledger[0].TotalIncreased);
-        Assert.Equal(250_000m, ledger[0].TotalDecreased);
-        Assert.Equal(400_000m, ledger[0].CurrentBalance);
-        Assert.Contains(ledger, x => x.EntryCode == "HD-MIXED-01" && x.Amount == 300_000m);
-        Assert.Contains(ledger, x => x.EntryCode == "HD-PARTIAL-02" && x.Amount == 250_000m);
-        Assert.Contains(ledger, x => x.EntryCode == "DT-EXCH-03" && x.Amount == 100_000m);
-        Assert.Contains(ledger, x => x.EntryCode == "DT-RET-04-RET" && x.Amount == 50_000m);
+        Assert.Equal(2, invoices.Count);
+        Assert.Contains(invoices, i => i.Id == "HD-MIX-BANK-01" && i.Amount == 180_000m && i.PaymentMethod == "MIXED" && i.OrderTotal == 500_000m);
+        Assert.Contains(invoices, i => i.Id == "HD-MIX-CASH-02" && i.Amount == 120_000m && i.PaymentMethod == "MIXED" && i.OrderTotal == 300_000m);
+    }
+
+    [Fact]
+    public async Task CustomerDebtRepository_GetRecentDebtPayments_ExcludesVoidedReceipts()
+    {
+        using var context = CreateDbContext();
+        var repo = new CustomerDebtRepository(context);
+        var customerId = Guid.NewGuid();
+        var accountId = Guid.NewGuid();
+        var t0 = new DateTime(2026, 12, 7, 10, 0, 0, DateTimeKind.Utc);
+
+        var voidedId = Guid.NewGuid();
+        context.CashbookEntries.AddRange(
+            new CashbookEntry
+            {
+                Id = voidedId,
+                TenantId = "tenant-test-01",
+                SourceType = "DEBT_REPAYMENT",
+                SourceId = customerId,
+                EntryCode = "PT-VOID",
+                Amount = 200_000m,
+                AccountId = accountId,
+                EntryType = CashbookEntryType.Receipt,
+                OccurredAtUtc = t0
+            },
+            new CashbookEntry
+            {
+                Id = Guid.NewGuid(),
+                TenantId = "tenant-test-01",
+                SourceType = "COMPENSATING",
+                ReversedEntryId = voidedId,
+                EntryCode = "PC-COMP",
+                Amount = 200_000m,
+                AccountId = accountId,
+                EntryType = CashbookEntryType.Payment,
+                OccurredAtUtc = t0.AddMinutes(1)
+            },
+            new CashbookEntry
+            {
+                Id = Guid.NewGuid(),
+                TenantId = "tenant-test-01",
+                SourceType = "DEBT_REPAYMENT",
+                SourceId = customerId,
+                EntryCode = "PT-ACTIVE",
+                Amount = 150_000m,
+                AccountId = accountId,
+                EntryType = CashbookEntryType.Receipt,
+                OccurredAtUtc = t0.AddMinutes(2)
+            }
+        );
+        await context.SaveChangesAsync();
+
+        var payments = await repo.GetRecentDebtPaymentsAsync("tenant-test-01", customerId, limit: 50);
+
+        var single = Assert.Single(payments);
+        Assert.Equal("PT-ACTIVE", single.Id);
+        Assert.Equal(150_000m, single.Amount);
+    }
+
+    [Fact]
+    public async Task OrderRepository_PaymentMethodFilter_IncludesMixedOrdersWithMatchingSplit()
+    {
+        using var context = CreateDbContext();
+        var repo = new OrderRepository(context);
+        var branchId = Guid.NewGuid();
+        context.Branches.Add(new Branch
+        {
+            Id = branchId,
+            TenantId = "tenant-test-01",
+            BranchCode = "CN-TEST-01",
+            Name = "Chi nhánh Test"
+        });
+
+        context.Orders.AddRange(
+            new Order
+            {
+                TenantId = "tenant-test-01",
+                BranchId = branchId,
+                OrderCode = "HD-DEBT-ONLY",
+                PaymentMethod = "DEBT",
+                PaymentStatus = "DEBT",
+                Status = "Completed",
+                FinalAmount = 100_000m
+            },
+            new Order
+            {
+                TenantId = "tenant-test-01",
+                BranchId = branchId,
+                OrderCode = "HD-MIX-BANK-CREDIT",
+                PaymentMethod = "MIXED",
+                PaymentStatus = "PARTIALLY_PAID",
+                Status = "Completed",
+                FinalAmount = 250_000m,
+                PaymentSplitsJson = OrderPaymentSplitHelper.SerializeSplits(
+                [
+                    new OrderPaymentSplitEntry("BANK", 150_000m),
+                    new OrderPaymentSplitEntry("CREDIT", 100_000m)
+                ])
+            },
+            new Order
+            {
+                TenantId = "tenant-test-01",
+                BranchId = branchId,
+                OrderCode = "HD-CASH-ONLY",
+                PaymentMethod = "CASH",
+                PaymentStatus = "PAID",
+                Status = "Completed",
+                FinalAmount = 50_000m
+            }
+        );
+        await context.SaveChangesAsync();
+
+        var debtOrders = await repo.GetOrdersWithFilterAsync(branchId, null, "DEBT", null, null, null, 1, 20);
+        var debtCount = await repo.CountOrdersWithFilterAsync(branchId, null, "DEBT", null, null, null);
+        Assert.Equal(2, debtCount);
+        Assert.Equal(2, debtOrders.Count);
+        Assert.Contains(debtOrders, o => o.OrderCode == "HD-DEBT-ONLY");
+        Assert.Contains(debtOrders, o => o.OrderCode == "HD-MIX-BANK-CREDIT");
+
+        var bankOrders = await repo.GetOrdersWithFilterAsync(branchId, null, "VIETQR", null, null, null, 1, 20);
+        Assert.Equal("HD-MIX-BANK-CREDIT", Assert.Single(bankOrders).OrderCode);
+
+        var cashOrders = await repo.GetOrdersWithFilterAsync(branchId, null, "CASH", null, null, null, 1, 20);
+        Assert.Equal("HD-CASH-ONLY", Assert.Single(cashOrders).OrderCode);
     }
 
     [Fact]
@@ -277,7 +266,6 @@ public class CustomerDebtDatabaseIntegrationTests
             await ctx1.SaveChangesAsync();
         }
 
-        // Tenant 2 truy vấn không được thấy profile của Tenant 1
         using (var ctx2 = new AppDbContext(options, tenant2))
         {
             var customerForTenant2 = await ctx2.Customers.FirstOrDefaultAsync(p => p.Id == customerId);

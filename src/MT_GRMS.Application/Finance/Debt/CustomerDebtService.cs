@@ -190,14 +190,4 @@ public partial class CustomerDebtService : ICustomerDebtService
                 EntryCode: entry.EntryCode);
         }, ct);
     }
-
-    public Task<List<CustomerDebtLedgerItemResponse>> GetLedgerAsync(
-        Guid customerId,
-        int page = 1,
-        int pageSize = 50,
-        CancellationToken ct = default)
-    {
-        TenantRoleGuard.RequireStoreOwner(_tenantContext, "công nợ khách hàng");
-        return _debtRepo.GetLedgerAsync(customerId, page, pageSize, ct);
-    }
 }

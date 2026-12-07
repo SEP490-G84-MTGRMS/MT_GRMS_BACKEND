@@ -27,12 +27,4 @@ public class CustomerDebtController : BaseApiController
         var result = await _debtService.RepayDebtAsync(request, ct);
         return Ok(ApiResponse<RepaymentResultResponse>.Ok(result, "Thu nợ khách hàng thành công."));
     }
-
-    [HttpGet("ledger/{customerId:guid}")]
-    public async Task<ActionResult<ApiResponse<List<CustomerDebtLedgerItemResponse>>>> GetLedger(
-        Guid customerId, [FromQuery] int page = 1, [FromQuery] int pageSize = 50, CancellationToken ct = default)
-    {
-        var result = await _debtService.GetLedgerAsync(customerId, page, pageSize, ct);
-        return Ok(ApiResponse<List<CustomerDebtLedgerItemResponse>>.Ok(result));
-    }
 }

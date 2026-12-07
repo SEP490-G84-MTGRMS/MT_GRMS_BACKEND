@@ -558,7 +558,39 @@ public class OrderRepository : GenericRepository<Order>, IOrderRepository
         if (!string.IsNullOrWhiteSpace(paymentMethod))
         {
             var normalizedPaymentMethod = paymentMethod.Trim().ToUpper();
-            query = query.Where(o => o.PaymentMethod.ToUpper() == normalizedPaymentMethod);
+            if (normalizedPaymentMethod is "DEBT" or "CREDIT")
+            {
+                query = query.Where(o =>
+                    o.PaymentMethod.ToUpper() == "DEBT"
+                    || o.PaymentMethod.ToUpper() == "CREDIT"
+                    || (o.PaymentMethod.ToUpper() == "MIXED"
+                        && o.PaymentSplitsJson != null
+                        && (o.PaymentSplitsJson.ToUpper().Contains("CREDIT")
+                            || o.PaymentSplitsJson.ToUpper().Contains("DEBT"))));
+            }
+            else if (normalizedPaymentMethod is "BANK" or "VIETQR" or "TRANSFER")
+            {
+                query = query.Where(o =>
+                    o.PaymentMethod.ToUpper() == "BANK"
+                    || o.PaymentMethod.ToUpper() == "VIETQR"
+                    || o.PaymentMethod.ToUpper() == "TRANSFER"
+                    || (o.PaymentMethod.ToUpper() == "MIXED"
+                        && o.PaymentSplitsJson != null
+                        && (o.PaymentSplitsJson.ToUpper().Contains("BANK")
+                            || o.PaymentSplitsJson.ToUpper().Contains("VIETQR"))));
+            }
+            else if (normalizedPaymentMethod == "CASH")
+            {
+                query = query.Where(o =>
+                    o.PaymentMethod.ToUpper() == "CASH"
+                    || (o.PaymentMethod.ToUpper() == "MIXED"
+                        && o.PaymentSplitsJson != null
+                        && o.PaymentSplitsJson.ToUpper().Contains("CASH")));
+            }
+            else
+            {
+                query = query.Where(o => o.PaymentMethod.ToUpper() == normalizedPaymentMethod);
+            }
         }
 
         if (!string.IsNullOrWhiteSpace(status))

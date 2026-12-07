@@ -25,21 +25,34 @@ public sealed class TaxPeriodLockGuard : ITaxPeriodLockGuard
         var quarter = (localDate.Month - 1) / 3 + 1;
         var filings = await _taxRepository.GetPeriodFilingsByYearAsync(localDate.Year, cancellationToken);
 
-        var locked = filings.FirstOrDefault(f =>
-            f.Status == TaxFilingStatus.Submitted &&
-            (f.Quarter == quarter || f.Quarter == 0));
+        var quarterLocked = filings.FirstOrDefault(f =>
+            f.Status == TaxFilingStatus.Submitted && f.Quarter == quarter);
 
-        if (locked == null)
+        if (quarterLocked != null)
+        {
+            throw new BusinessException(
+                "TAX_PERIOD_LOCKED",
+                $"Kỳ tính thuế Quý {quarterLocked.Quarter}/{localDate.Year} đã được đánh dấu đã nộp nên không thể {actionDescription} lùi vào thời gian này. Vui lòng lập hóa đơn điều chỉnh hoặc ghi nhận ở kỳ hiện tại.");
+        }
+
+        var annualLocked = filings.FirstOrDefault(f =>
+            f.Status == TaxFilingStatus.Submitted && f.Quarter == 0);
+
+        if (annualLocked == null)
         {
             return;
         }
 
-        var periodLabel = locked.Quarter == 0
-            ? $"cả năm {localDate.Year}"
-            : $"Quý {locked.Quarter}/{localDate.Year}";
+        // Nhóm 2 (> 1 tỷ/năm) kê khai theo từng quý 1..4; bản ghi nộp cả năm (Quarter = 0) cũ của Nhóm 1 không khóa các quý chưa nộp.
+        var annualSource = await _taxRepository.GetAnnualTaxSourceDataAsync(localDate.Year, cancellationToken);
+        if (annualSource != null &&
+            HouseholdTaxService.ComputeConsolidatedAnnualRevenue(annualSource) > HouseholdTaxService.ExemptionThresholdVnd)
+        {
+            return;
+        }
 
         throw new BusinessException(
             "TAX_PERIOD_LOCKED",
-            $"Kỳ tính thuế {periodLabel} đã được đánh dấu đã nộp nên không thể {actionDescription} lùi vào thời gian này. Vui lòng lập hóa đơn điều chỉnh hoặc ghi nhận ở kỳ hiện tại.");
+            $"Kỳ tính thuế cả năm {localDate.Year} đã được đánh dấu đã nộp nên không thể {actionDescription} lùi vào thời gian này. Vui lòng lập hóa đơn điều chỉnh hoặc ghi nhận ở kỳ hiện tại.");
     }
 }
