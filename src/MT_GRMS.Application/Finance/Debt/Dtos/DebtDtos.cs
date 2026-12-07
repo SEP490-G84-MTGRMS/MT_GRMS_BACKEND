@@ -1,23 +1,22 @@
-using MT_GRMS.Domain.Enums;
-
 namespace MT_GRMS.Application.Debt.Dtos;
 
+/// <summary>Yêu cầu thu nợ khách hàng (loại quỹ thực được xác định từ FinanceAccounts, chặn Két quầy Till và Bank SePay tự động).</summary>
 public record RepayDebtRequest(
     Guid CustomerId,
     decimal Amount,
-    FinanceAccountType PaymentSourceType,
     Guid PaymentSourceAccountId,
-    string? ReferenceCode,
-    string? Notes
+    string? ReferenceCode = null,
+    string? Notes = null
 );
 
-public record CustomerDebtProfileResponse(
-    Guid CustomerId,
-    decimal CurrentDebtBalance,
-    DateTime? LastDebtIncurredAtUtc,
-    DateTime? LastRepaymentAtUtc
+/// <summary>Bộ lọc truy vấn danh sách khách hàng dùng chung giữa Controller và Service.</summary>
+public sealed record CustomerListQuery(
+    string? Search = null,
+    string? Tier = null,
+    string? DebtStatus = null
 );
 
+/// <summary>Dòng sổ biến động công nợ khách hàng (phát sinh mua nợ, trả nợ, trả hàng trừ nợ).</summary>
 public record CustomerDebtLedgerItemResponse(
     Guid Id,
     string EntryCode,
@@ -38,13 +37,26 @@ public record CustomerDebtLedgerItemResponse(
     int? TotalCount = null
 );
 
+/// <summary>Kết quả lập phiếu thu nợ khách hàng.</summary>
 public record RepaymentResultResponse(
-    Guid DebtEntryId,
+    Guid CashbookEntryId,
     string EntryCode,
     decimal RepaidAmount,
     decimal BalanceBefore,
-    decimal RemainingDebt,
-    Guid? CashbookEntryId
+    decimal RemainingDebt
+);
+
+/// <summary>Kết quả đối soát tự động giao dịch thu nợ từ SePay Webhook (mẫu THUNO &lt;CustomerCode&gt;).</summary>
+public sealed record SepayDebtRepaymentResult(
+    bool MatchedCustomer,
+    bool IsIdempotentReplay,
+    Guid? CustomerId = null,
+    string? CustomerCode = null,
+    string? CustomerName = null,
+    decimal AppliedAmount = 0m,
+    decimal OverpaidAmount = 0m,
+    decimal RemainingDebt = 0m,
+    string? EntryCode = null
 );
 
 public record CustomerResponse(
@@ -102,4 +114,10 @@ public record UpdateCustomerRequest(
     string? Email,
     string? Address,
     string? MembershipTier
+);
+
+/// <summary>Thống kê phát sinh công nợ theo từng khách hàng (gom từ các hóa đơn có phần ghi nợ &gt; 0).</summary>
+public sealed record CustomerDebtOrderStat(
+    int OrderCount,
+    decimal TotalDebtPurchased
 );

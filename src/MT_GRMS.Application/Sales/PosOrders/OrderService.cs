@@ -2172,7 +2172,7 @@ public class OrderService : IOrderService
             FinalAmount = Math.Max(0, netAmount),
             ReturnedAmount = totalReturnAmount,
             DebtOffsetAmount = debtOffsetAmount,
-            DepositAmount = netAmount > 0 ? netAmount : 0m,
+            DepositAmount = netAmount > 0 && settlementMethodUpper != "DEBT" ? netAmount : 0m,
             PaymentMethod = settlementMethodUpper,
             PaymentStatus = paymentStatus,
             Status = "Completed",

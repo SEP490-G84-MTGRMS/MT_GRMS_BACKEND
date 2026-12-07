@@ -126,6 +126,18 @@ public partial class CashbookService
                     "Két quầy chỉ dùng cho bán hàng và chi trong ca nhân viên. Vui lòng chọn Két sắt chi nhánh hoặc Tài khoản ngân hàng.");
             }
 
+            if (!string.IsNullOrWhiteSpace(movement.CustomEntryCode))
+            {
+                var duplicateCode = movement.CustomEntryCode;
+                var existingCode = await _cashbookRepo.FindAsync(e => e.EntryCode == duplicateCode, token);
+                if (existingCode.Count > 0)
+                {
+                    throw new BusinessException(
+                        "DUPLICATE_ENTRY_CODE",
+                        "Mã phiếu này đã tồn tại trong sổ quỹ. Vui lòng nhập mã khác hoặc để trống để hệ thống tự sinh.");
+                }
+            }
+
             // Kiểm tra số dư (GBR-CSH-03) + cộng/trừ CurrentBalance + thêm dòng CashbookEntry thực hiện trọn gói tại đây
             var entry = await RecordCashMovementAsync(account, movement, token);
             await _unitOfWork.SaveChangesAsync(token);

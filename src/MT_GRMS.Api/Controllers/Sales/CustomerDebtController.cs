@@ -21,21 +21,16 @@ public class CustomerDebtController : BaseApiController
 
     [HttpPost("repay")]
     [RequireIdempotency(transactional: true)]
-    public async Task<ActionResult<ApiResponse<RepaymentResultResponse>>> RepayDebt([FromBody] RepayDebtRequest request, CancellationToken ct)
+    public async Task<ActionResult<ApiResponse<RepaymentResultResponse>>> RepayDebt(
+        [FromBody] RepayDebtRequest request, CancellationToken ct)
     {
         var result = await _debtService.RepayDebtAsync(request, ct);
         return Ok(ApiResponse<RepaymentResultResponse>.Ok(result, "Thu nợ khách hàng thành công."));
     }
 
-    [HttpGet("profile/{customerId:guid}")]
-    public async Task<ActionResult<ApiResponse<CustomerDebtProfileResponse>>> GetProfile(Guid customerId, CancellationToken ct)
-    {
-        var result = await _debtService.GetProfileAsync(customerId, ct);
-        return Ok(ApiResponse<CustomerDebtProfileResponse>.Ok(result));
-    }
-
     [HttpGet("ledger/{customerId:guid}")]
-    public async Task<ActionResult<ApiResponse<List<CustomerDebtLedgerItemResponse>>>> GetLedger(Guid customerId, [FromQuery] int page = 1, [FromQuery] int pageSize = 50, CancellationToken ct = default)
+    public async Task<ActionResult<ApiResponse<List<CustomerDebtLedgerItemResponse>>>> GetLedger(
+        Guid customerId, [FromQuery] int page = 1, [FromQuery] int pageSize = 50, CancellationToken ct = default)
     {
         var result = await _debtService.GetLedgerAsync(customerId, page, pageSize, ct);
         return Ok(ApiResponse<List<CustomerDebtLedgerItemResponse>>.Ok(result));
