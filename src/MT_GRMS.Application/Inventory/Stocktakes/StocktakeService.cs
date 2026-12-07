@@ -212,6 +212,9 @@ public class StocktakeService : IStocktakeService
 
         // Bước 4: Tạo phiếu kiểm kê; nếu "Hoàn tất ngay" thì cân bằng tồn kho luôn
         var now = DateTime.UtcNow;
+        var createdByUserId = _tenantContext.CurrentUserId != Guid.Empty
+            ? _tenantContext.CurrentUserId
+            : TenantContext.ResolveDeterministicGuid(_tenantContext.CurrentRawUserId);
         var stocktake = new Stocktake
         {
             TenantId = tenantId,
@@ -220,8 +223,11 @@ public class StocktakeService : IStocktakeService
             Scope = "LOT",
             ReasonType = reasonType,
             Status = command.CompleteImmediately ? "COMPLETED" : "DRAFT",
-            CreatedBy = _tenantContext.CurrentUserId != Guid.Empty ? _tenantContext.CurrentUserId : null,
-            CreatedByName = await ResolveActorDisplayNameAsync(command.CreatedByName, "Nhân viên kiểm kê", cancellationToken),
+            CreatedBy = createdByUserId != Guid.Empty ? createdByUserId : null,
+            // Lưu theo CreatedBy (UserId) và resolve động tên từ bảng Users khi đọc; chỉ dùng CreatedByName làm fallback khi không có UserId
+            CreatedByName = createdByUserId != Guid.Empty
+                ? null
+                : await ResolveActorDisplayNameAsync(command.CreatedByName, "Nhân viên kiểm kê", cancellationToken),
             StartedAt = now,
             CompletedAt = command.CompleteImmediately ? now : null,
             Note = command.Note,

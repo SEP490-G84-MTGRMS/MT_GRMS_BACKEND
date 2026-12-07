@@ -6,6 +6,7 @@ using Microsoft.EntityFrameworkCore;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Application.Stocktakes.Dtos;
 using MT_GRMS.Domain.Entities.Catalog;
+using MT_GRMS.Domain.Entities.Identity;
 using MT_GRMS.Domain.Entities.Inventory;
 using MT_GRMS.Domain.Entities.SaaS;
 using MT_GRMS.Infrastructure.Persistence;
@@ -188,6 +189,76 @@ public class InventoryAndStockRepositoriesIntegrationTests
             // 8. GetBranchStockByIdAsync
             var fetchedBStock = await repo.GetBranchStockByIdAsync(TenantId, bStock.Id);
             Assert.NotNull(fetchedBStock);
+        }
+    }
+
+    [Fact]
+    public async Task StocktakeRepository_ResolvesLiveUserNameByCreatedBy_WhenUserRenames()
+    {
+        var (context, _) = CreateDbContext();
+        using (context)
+        {
+            var repo = new StocktakeRepository(context);
+            var branch = new Branch
+            {
+                Id = Guid.NewGuid(),
+                TenantId = TenantId,
+                BranchCode = "BR-LIVE",
+                Name = "Chi nhánh Live",
+                CreatedAt = DateTime.UtcNow
+            };
+            var user = new User
+            {
+                Id = "demo-owner-pro",
+                UserName = "owner.pro",
+                FullName = "Tên Cũ Chủ Quán",
+                Email = "owner@demo.vn",
+                NormalizedEmail = "OWNER@DEMO.VN",
+                PasswordHash = "hash"
+            };
+            var tenantUser = new TenantUser
+            {
+                TenantId = TenantId,
+                UserId = user.Id,
+                Role = "STORE_OWNER"
+            };
+            var createdByGuid = TenantContext.ResolveDeterministicGuid(user.Id);
+            var stocktake = new Stocktake
+            {
+                Id = Guid.NewGuid(),
+                TenantId = TenantId,
+                Code = "KK-LIVE-001",
+                BranchId = branch.Id,
+                Status = "COMPLETED",
+                Scope = "LOT",
+                ReasonType = "PERIODIC",
+                CreatedBy = createdByGuid,
+                CreatedByName = "Tên Cũ Đóng Băng",
+                CreatedAt = DateTime.UtcNow
+            };
+
+            await context.Branches.AddAsync(branch);
+            await context.Users.AddAsync(user);
+            await context.TenantUsers.AddAsync(tenantUser);
+            await repo.AddAsync(stocktake);
+            await context.SaveChangesAsync();
+
+            // Đổi tên người dùng trong bảng Users
+            user.FullName = "Nguyễn Long Nhật";
+            await context.SaveChangesAsync();
+
+            var detail = await repo.GetDetailDtoByIdAsync(TenantId, stocktake.Id);
+            Assert.NotNull(detail);
+            Assert.Equal("Nguyễn Long Nhật", detail!.CreatedByName);
+
+            var paged = await repo.GetPagedAsync(TenantId, new StocktakeFilterQuery
+            {
+                Keyword = "Long Nhật",
+                PageIndex = 1,
+                PageSize = 10
+            });
+            Assert.Single(paged.Items);
+            Assert.Equal("Nguyễn Long Nhật", paged.Items[0].CreatedByName);
         }
     }
 }
