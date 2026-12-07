@@ -166,31 +166,6 @@ public class AuthController : BaseApiController
     }
 
     /// <summary>
-    /// Kiểm tra mã Email OTP đăng ký cửa hàng
-    /// </summary>
-    [HttpPost("register/verify-otp")]
-    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status200OK)]
-    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
-    public async Task<IActionResult> VerifyRegistrationOtp([FromBody] VerifyRegistrationOtpRequest request, CancellationToken cancellationToken)
-    {
-        if (request == null || string.IsNullOrWhiteSpace(request.EmailOrPhone) || string.IsNullOrWhiteSpace(request.OtpCode))
-        {
-            return ProblemResult(StatusCodes.Status400BadRequest, "BAD_REQUEST", "Thiếu thông tin xác thực", "Email và mã OTP không được để trống.");
-        }
-
-        try
-        {
-            await _authService.VerifyRegistrationOtpAsync(request, cancellationToken);
-            return Ok(ApiResponse<object>.Ok(new { success = true }, "Xác thực mã OTP Email thành công.", StatusCodes.Status200OK));
-        }
-        catch (ArgumentException ex)
-        {
-            var (code, msg) = ParseCodedMessage(ex.Message, "BAD_REQUEST");
-            return ProblemResult(StatusCodes.Status400BadRequest, code, "Xác thực OTP thất bại", msg);
-        }
-    }
-
-    /// <summary>
     /// Đăng ký tài khoản chủ cửa hàng và khởi tạo gian hàng mới
     /// </summary>
     [HttpPost("register")]

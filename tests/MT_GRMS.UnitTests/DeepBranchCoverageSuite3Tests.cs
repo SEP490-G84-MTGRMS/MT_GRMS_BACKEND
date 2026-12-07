@@ -200,7 +200,7 @@ public class DeepBranchCoverageSuite3Tests
         var userEmptyHash = new User { Id = "u_empty", Username = "user_empty", PasswordHash = "", IsActive = true };
         repo.Users.Add(userEmptyHash);
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
-            service.LoginAsync(new LoginRequest("user_empty", "pass123", "tenant1")));
+            service.SendLoginOtpAsync(new LoginRequest("user_empty", "pass123", "tenant1")));
 
         // 2. Fallback 1: SHA256 hashed password with auto-rehash to PBKDF2
         var rawPasswordSha = "SecretSha123!";
@@ -208,7 +208,7 @@ public class DeepBranchCoverageSuite3Tests
         var userSha = new User { Id = "u_sha", Username = "user_sha", PasswordHash = shaHex, IsActive = true, TenantUsers = [ActiveOwnerMembership("u_sha")] };
         repo.Users.Add(userSha);
 
-        var loginShaRes = await service.LoginAsync(new LoginRequest("user_sha", rawPasswordSha, "tenant1"));
+        var loginShaRes = (await service.SendLoginOtpAsync(new LoginRequest("user_sha", rawPasswordSha, "tenant1"))).Session;
         Assert.NotNull(loginShaRes);
         Assert.NotEqual(shaHex, userSha.PasswordHash); // rehashed to PBKDF2
 
@@ -217,7 +217,7 @@ public class DeepBranchCoverageSuite3Tests
         var userPlain = new User { Id = "u_plain", Username = "user_plain", PasswordHash = rawPlain, IsActive = true, TenantUsers = [ActiveOwnerMembership("u_plain")] };
         repo.Users.Add(userPlain);
 
-        var loginPlainRes = await service.LoginAsync(new LoginRequest("user_plain", rawPlain, "tenant1"));
+        var loginPlainRes = (await service.SendLoginOtpAsync(new LoginRequest("user_plain", rawPlain, "tenant1"))).Session;
         Assert.NotNull(loginPlainRes);
         Assert.NotEqual(rawPlain, userPlain.PasswordHash);
 
@@ -227,13 +227,13 @@ public class DeepBranchCoverageSuite3Tests
         var cashierUser = new User { Id = "u_csh", Username = "cashier01", PasswordHash = "legacy_demo_hash", IsActive = true, TenantUsers = [ActiveOwnerMembership("u_csh")] };
         repo.Users.AddRange(new[] { adminUser, managerUser, cashierUser });
 
-        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => service.LoginAsync(new LoginRequest("admin", "password123", "tenant1")));
-        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => service.LoginAsync(new LoginRequest("manager01", "123456", "tenant1")));
-        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => service.LoginAsync(new LoginRequest("cashier01", "123456", "tenant1")));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => service.SendLoginOtpAsync(new LoginRequest("admin", "password123", "tenant1")));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => service.SendLoginOtpAsync(new LoginRequest("manager01", "123456", "tenant1")));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => service.SendLoginOtpAsync(new LoginRequest("cashier01", "123456", "tenant1")));
 
         // 5. Wrong password -> UnauthorizedAccessException
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
-            service.LoginAsync(new LoginRequest("admin", "wrong_pass", "tenant1")));
+            service.SendLoginOtpAsync(new LoginRequest("admin", "wrong_pass", "tenant1")));
     }
 
     [Fact]
@@ -254,7 +254,7 @@ public class DeepBranchCoverageSuite3Tests
         };
         repo.Users.Add(inactiveUser);
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
-            service.LoginAsync(new LoginRequest("user_inact", "Pass123!", "tenant1")));
+            service.SendLoginOtpAsync(new LoginRequest("user_inact", "Pass123!", "tenant1")));
 
         // 2. Inactive tenantUser -> UnauthorizedAccessException
         var userWithInactiveTenant = new User
@@ -270,7 +270,7 @@ public class DeepBranchCoverageSuite3Tests
         };
         repo.Users.Add(userWithInactiveTenant);
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
-            service.LoginAsync(new LoginRequest("user_tenant_inact", "Pass123!", "t_inact")));
+            service.SendLoginOtpAsync(new LoginRequest("user_tenant_inact", "Pass123!", "t_inact")));
 
         // 3. Linked employee inactive -> UnauthorizedAccessException
         var userInactiveEmp = new User
@@ -286,7 +286,7 @@ public class DeepBranchCoverageSuite3Tests
             .ReturnsAsync(new Employee { Id = Guid.NewGuid(), Status = EmployeeStatus.Inactive });
 
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
-            service.LoginAsync(new LoginRequest("user_emp_inact", "Pass123!", "tenant1")));
+            service.SendLoginOtpAsync(new LoginRequest("user_emp_inact", "Pass123!", "tenant1")));
 
         // Only the tenant ID associated with the active membership can establish a session.
         var activeUser = new User
@@ -302,9 +302,9 @@ public class DeepBranchCoverageSuite3Tests
         foreach (var alias in new[] { "default-tenant", "TENANT-HCM-01", "TENANT-DEFAULT", "DEFAULT" })
         {
             await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
-                service.LoginAsync(new LoginRequest("user_norm", "Pass123!", alias)));
+                service.SendLoginOtpAsync(new LoginRequest("user_norm", "Pass123!", alias)));
         }
-        var session = await service.LoginAsync(new LoginRequest("user_norm", "Pass123!", "tenant_mt_mart_01"));
+        var session = (await service.SendLoginOtpAsync(new LoginRequest("user_norm", "Pass123!", "tenant_mt_mart_01"))).Session!;
         Assert.Equal("tenant_mt_mart_01", session.User.TenantId);
     }
 

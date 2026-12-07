@@ -261,7 +261,7 @@ public class PosDbSyncOwnerShiftlessAndBranchCatalogTests
     }
 
     [Fact]
-    public async Task LoginAsync_ReturnsEmployeeBranchIdAndEmbedsBranchIdClaimInJwt()
+    public async Task SendLoginOtpAsync_ReturnsEmployeeBranchIdAndEmbedsBranchIdClaimInJwt()
     {
         var user = new User
         {
@@ -292,7 +292,7 @@ public class PosDbSyncOwnerShiftlessAndBranchCatalogTests
         }).Build();
         var authService = new AuthService(userRepoMock.Object, authConfig);
 
-        var loginRes = await authService.LoginAsync(new LoginRequest("0917778888", "123456", "tenant_an_nhien_02"));
+        var loginRes = (await authService.SendLoginOtpAsync(new LoginRequest("0917778888", "123456", "tenant_an_nhien_02"))).Session!;
         Assert.Equal(_branchId, loginRes.User.BranchId);
 
         var jwt = new JwtSecurityTokenHandler().ReadJwtToken(loginRes.AccessToken);

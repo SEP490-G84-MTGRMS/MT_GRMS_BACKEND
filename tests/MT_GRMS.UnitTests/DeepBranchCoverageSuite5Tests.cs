@@ -146,10 +146,6 @@ public class DeepBranchCoverageSuite5Tests
         emailServiceMock.Setup(e => e.SendLoginOtpAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(true);
 
-        var ex2fa = await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
-            authService.LoginAsync(new LoginRequest("user2fa", "Secret@123", null)));
-        Assert.Contains("OTP", ex2fa.Message);
-
         // SendLoginOtpAsync returns requires OTP challenge
         var otpRes = await authService.SendLoginOtpAsync(new LoginRequest("user2fa", "Secret@123", null));
         Assert.True(otpRes.RequiresOtp);
