@@ -1,4 +1,5 @@
 using System;
+using System.Security.Claims;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Authorization;
@@ -10,11 +11,17 @@ using MT_GRMS.Application.PosOrders.Dtos;
 
 namespace MT_GRMS.Api.Controllers;
 
+/// <summary>
+/// Controller quản lý hóa đơn bán lẻ, xem chi tiết đơn hàng, hủy đơn chờ,
+/// xử lý đổi/trả hàng, thống kê doanh thu và in lại hóa đơn nhiệt POS-58.
+/// </summary>
 [ApiController]
 [Route("api/orders")]
 [Authorize(Policy = "TenantOwnerOrAssignedBranchStaff")]
 public class OrdersController : BaseApiController
 {
+    private const string BranchScopePolicy = "TenantOwnerOrAssignedBranchStaff";
+
     private readonly IOrderService _orderService;
     private readonly ITenantContext _tenantContext;
     private readonly IAuthorizationService _authorizationService;
@@ -30,26 +37,29 @@ public class OrdersController : BaseApiController
     }
 
     /// <summary>
-    /// Tạo đơn hàng bán lẻ POS (hỗ trợ Tiền mặt, Ngân hàng VietQR, và Bán nợ công nợ khách hàng)
-    /// Tự động trừ kho FEFO, chốt cứng giá vốn COGS và ghi nhận Sổ quỹ
+    /// Tạo đơn hàng bán lẻ POS (Tiền mặt, VietQR, Ghi nợ, hoặc Thanh toán kết hợp),
+    /// tự động trừ kho FEFO, chốt giá vốn và ghi nhận Sổ quỹ.
     /// </summary>
     [HttpPost]
     [RequireIdempotency]
-    public async Task<ActionResult<ApiResponse<OrderResponse>>> CreateOrder([FromBody] OrderCreateRequest request, CancellationToken cancellationToken)
+    public async Task<ActionResult<ApiResponse<OrderResponse>>> CreateOrder(
+        [FromBody] OrderCreateRequest request,
+        CancellationToken cancellationToken)
     {
-        var scope = new TenantBranchScope(_tenantContext.CurrentTenantId, request.BranchId);
-        var authResult = await _authorizationService.AuthorizeAsync(User, scope, "TenantOwnerOrAssignedBranchStaff");
-        if (!authResult.Succeeded) return Forbid();
+        if (!await AuthorizeBranchScopeAsync(request.BranchId))
+        {
+            return Forbid();
+        }
 
         var response = await _orderService.CreateOrderAsync(request, cancellationToken);
         return Ok(ApiResponse<OrderResponse>.Ok(response, "Tạo đơn hàng POS thành công."));
     }
 
-    /// <summary>
-    /// Lấy thông tin chi tiết một đơn hàng theo ID
-    /// </summary>
+    /// <summary>Lấy thông tin chi tiết một hóa đơn theo ID.</summary>
     [HttpGet("{id:guid}")]
-    public async Task<ActionResult<ApiResponse<OrderResponse>>> GetOrderById([FromRoute] Guid id, CancellationToken cancellationToken)
+    public async Task<ActionResult<ApiResponse<OrderResponse>>> GetOrderById(
+        [FromRoute] Guid id,
+        CancellationToken cancellationToken)
     {
         var order = await _orderService.GetOrderByIdAsync(id, cancellationToken);
         if (order == null)
@@ -57,23 +67,25 @@ public class OrdersController : BaseApiController
             return NotFound(ApiResponse<OrderResponse>.Fail("ORDER_NOT_FOUND", $"Không tìm thấy đơn hàng với ID '{id}'."));
         }
 
-        var scope = new TenantBranchScope(_tenantContext.CurrentTenantId, order.BranchId);
-        var authResult = await _authorizationService.AuthorizeAsync(User, scope, "TenantOwnerOrAssignedBranchStaff");
-        if (!authResult.Succeeded) return Forbid();
+        if (!await AuthorizeBranchScopeAsync(order.BranchId))
+        {
+            return Forbid();
+        }
 
         return Ok(ApiResponse<OrderResponse>.Ok(order));
     }
 
-    /// <summary>
-    /// Danh sách đơn hàng bán lẻ có phân trang và bộ lọc theo chi nhánh, ngày, trạng thái
-    /// </summary>
+    /// <summary>Lấy danh sách hóa đơn bán lẻ có phân trang và bộ lọc theo chi nhánh, ngày, phương thức, trạng thái.</summary>
     [HttpGet]
-    public async Task<IActionResult> GetOrders([FromQuery] OrderFilterRequest filter, CancellationToken cancellationToken)
+    public async Task<IActionResult> GetOrders(
+        [FromQuery] OrderFilterRequest filter,
+        CancellationToken cancellationToken)
     {
-        var effectiveBranchId = filter.BranchId ?? (User.IsInRole("STORE_OWNER") ? null : _tenantContext.CurrentBranchId);
-        var scope = new TenantBranchScope(_tenantContext.CurrentTenantId, effectiveBranchId);
-        var authResult = await _authorizationService.AuthorizeAsync(User, scope, "TenantOwnerOrAssignedBranchStaff");
-        if (!authResult.Succeeded) return Forbid();
+        var effectiveBranchId = ResolveEffectiveBranchId(filter.BranchId);
+        if (!await AuthorizeBranchScopeAsync(effectiveBranchId))
+        {
+            return Forbid();
+        }
 
         var effectiveFilter = !User.IsInRole("STORE_OWNER") && !filter.BranchId.HasValue && effectiveBranchId.HasValue
             ? filter with { BranchId = effectiveBranchId }
@@ -89,11 +101,12 @@ public class OrdersController : BaseApiController
         });
     }
 
-    /// <summary>
-    /// Hủy đơn hàng hoặc đơn đặt trước, tự động hoàn trả tồn kho về BranchStocks
-    /// </summary>
+    /// <summary>Hủy hóa đơn chờ thanh toán và hoàn trả tồn kho về BranchStocks.</summary>
     [HttpPut("{id:guid}/cancel")]
-    public async Task<IActionResult> CancelOrder([FromRoute] Guid id, [FromBody] CancelOrderRequest request, CancellationToken cancellationToken)
+    public async Task<IActionResult> CancelOrder(
+        [FromRoute] Guid id,
+        [FromBody] CancelOrderRequest request,
+        CancellationToken cancellationToken)
     {
         var order = await _orderService.GetOrderByIdAsync(id, cancellationToken);
         if (order == null)
@@ -101,54 +114,31 @@ public class OrdersController : BaseApiController
             return NotFound(new { message = $"Không tìm thấy đơn hàng với ID '{id}'." });
         }
 
-        var scope = new TenantBranchScope(_tenantContext.CurrentTenantId, order.BranchId);
-        var authResult = await _authorizationService.AuthorizeAsync(User, scope, "TenantOwnerOrAssignedBranchStaff");
-        if (!authResult.Succeeded) return Forbid();
-
-        var isOwnerOrAdmin = User.IsInRole("STORE_OWNER") || User.IsInRole("StoreOwner")
-            || User.IsInRole("ADMIN") || User.IsInRole("Admin");
-        var isUnpaidPendingPayment = string.Equals(order.Status, "PendingPayment", StringComparison.OrdinalIgnoreCase)
-            && order.DepositAmount <= 0m
-            && !string.Equals(order.PaymentStatus, "PAID", StringComparison.OrdinalIgnoreCase)
-            && !string.Equals(order.PaymentStatus, "PARTIALLY_PAID", StringComparison.OrdinalIgnoreCase);
-        if (!isOwnerOrAdmin && !isUnpaidPendingPayment)
+        if (!await AuthorizeBranchScopeAsync(order.BranchId))
         {
             return Forbid();
         }
 
-        try
+        if (!CanCallerCancelOrder(order))
         {
-            var userRole = User.FindFirst(System.Security.Claims.ClaimTypes.Role)?.Value
-                           ?? User.FindFirst("role")?.Value
-                           ?? _tenantContext.CurrentRole;
-            var effectiveRequest = request with { UserRole = userRole };
-            var response = await _orderService.CancelOrderAsync(id, effectiveRequest, cancellationToken);
-            return Ok(response);
+            return Forbid();
         }
-        catch (UnauthorizedAccessException authEx)
-        {
-            return StatusCode(403, new { message = authEx.Message });
-        }
-        catch (MT_GRMS.Domain.Exceptions.BusinessException bEx)
-        {
-            return UnprocessableEntity(new { code = bEx.ErrorCode, message = bEx.Message });
-        }
-        catch (InvalidOperationException opEx)
-        {
-            return BadRequest(new { message = opEx.Message });
-        }
-        catch (Exception ex)
-        {
-            return StatusCode(500, new { message = "Lỗi khi hủy đơn hàng.", detail = ex.Message });
-        }
+
+        var userRole = User.FindFirst(ClaimTypes.Role)?.Value
+                       ?? User.FindFirst("role")?.Value
+                       ?? _tenantContext.CurrentRole;
+        var effectiveRequest = request with { UserRole = userRole };
+        var response = await _orderService.CancelOrderAsync(id, effectiveRequest, cancellationToken);
+        return Ok(response);
     }
 
-    /// <summary>
-    /// Xử lý Đổi / Trả hàng chuẩn KiotViet: hoàn kho hàng trả, trừ kho hàng đổi mới (FEFO) và bù trừ chênh lệch
-    /// </summary>
+    /// <summary>Xử lý Đổi / Trả hàng: hoàn kho hàng trả, trừ kho FEFO hàng đổi mới và bù trừ chênh lệch.</summary>
     [HttpPost("{id:guid}/return-exchange")]
     [RequireIdempotency]
-    public async Task<IActionResult> ReturnExchange([FromRoute] Guid id, [FromBody] ReturnExchangeRequest request, CancellationToken cancellationToken)
+    public async Task<IActionResult> ReturnExchange(
+        [FromRoute] Guid id,
+        [FromBody] ReturnExchangeRequest request,
+        CancellationToken cancellationToken)
     {
         var order = await _orderService.GetOrderByIdAsync(id, cancellationToken);
         if (order == null)
@@ -156,36 +146,16 @@ public class OrdersController : BaseApiController
             return NotFound(new { message = $"Không tìm thấy đơn hàng với ID '{id}'." });
         }
 
-        var scope = new TenantBranchScope(_tenantContext.CurrentTenantId, order.BranchId);
-        var authResult = await _authorizationService.AuthorizeAsync(User, scope, "TenantOwnerOrAssignedBranchStaff");
-        if (!authResult.Succeeded) return Forbid();
+        if (!await AuthorizeBranchScopeAsync(order.BranchId))
+        {
+            return Forbid();
+        }
 
-        try
-        {
-            var response = await _orderService.ProcessReturnExchangeAsync(id, request, cancellationToken);
-            return Ok(response);
-        }
-        catch (UnauthorizedAccessException authEx)
-        {
-            return StatusCode(403, new { message = authEx.Message });
-        }
-        catch (MT_GRMS.Domain.Exceptions.BusinessException bEx)
-        {
-            return UnprocessableEntity(new { code = bEx.ErrorCode, message = bEx.Message });
-        }
-        catch (InvalidOperationException opEx)
-        {
-            return BadRequest(new { message = opEx.Message });
-        }
-        catch (Exception ex)
-        {
-            return StatusCode(500, new { message = "Lỗi khi xử lý đổi trả hàng.", detail = ex.Message });
-        }
+        var response = await _orderService.ProcessReturnExchangeAsync(id, request, cancellationToken);
+        return Ok(response);
     }
 
-    /// <summary>
-    /// Lấy thống kê tổng hợp số lượng đơn, doanh thu ca / ngày, tiền mặt vs QR, và đơn đặt trước
-    /// </summary>
+    /// <summary>Lấy thống kê tổng hợp số lượng đơn và doanh thu theo chi nhánh, khoảng thời gian.</summary>
     [HttpGet("summary")]
     public async Task<IActionResult> GetSummary(
         [FromQuery] Guid? branchId,
@@ -193,27 +163,22 @@ public class OrdersController : BaseApiController
         [FromQuery] DateTime? toDate,
         CancellationToken cancellationToken)
     {
-        var effectiveBranchId = branchId ?? (User.IsInRole("STORE_OWNER") ? null : _tenantContext.CurrentBranchId);
-        var scope = new TenantBranchScope(_tenantContext.CurrentTenantId, effectiveBranchId);
-        var authResult = await _authorizationService.AuthorizeAsync(User, scope, "TenantOwnerOrAssignedBranchStaff");
-        if (!authResult.Succeeded) return Forbid();
+        var effectiveBranchId = ResolveEffectiveBranchId(branchId);
+        if (!await AuthorizeBranchScopeAsync(effectiveBranchId))
+        {
+            return Forbid();
+        }
 
-        try
-        {
-            var summary = await _orderService.GetOrderSummaryAsync(effectiveBranchId, fromDate, toDate, cancellationToken);
-            return Ok(summary);
-        }
-        catch (Exception ex)
-        {
-            return StatusCode(500, new { message = "Lỗi thống kê doanh thu.", detail = ex.Message });
-        }
+        var summary = await _orderService.GetOrderSummaryAsync(effectiveBranchId, fromDate, toDate, cancellationToken);
+        return Ok(summary);
     }
 
-    /// <summary>
-    /// In hóa đơn nhiệt siêu thị mini POS-58 (khổ in 43mm) 1-Click trực tiếp qua Windows Spooler RAW
-    /// </summary>
+    /// <summary>In hóa đơn nhiệt POS-58 (khổ in 43mm) trực tiếp qua Windows Spooler RAW.</summary>
     [HttpPost("{id:guid}/print")]
-    public async Task<IActionResult> PrintOrder([FromRoute] Guid id, [FromBody] PrintOrderRequest? printRequest, CancellationToken cancellationToken)
+    public async Task<IActionResult> PrintOrder(
+        [FromRoute] Guid id,
+        [FromBody] PrintOrderRequest? printRequest,
+        CancellationToken cancellationToken)
     {
         var order = await _orderService.GetOrderByIdAsync(id, cancellationToken);
         if (order == null)
@@ -221,51 +186,33 @@ public class OrdersController : BaseApiController
             return NotFound(new { message = $"Không tìm thấy đơn hàng với ID '{id}'." });
         }
 
-        var scope = new TenantBranchScope(_tenantContext.CurrentTenantId, order.BranchId);
-        var authResult = await _authorizationService.AuthorizeAsync(User, scope, "TenantOwnerOrAssignedBranchStaff");
-        if (!authResult.Succeeded) return Forbid();
-
-        try
+        if (!await AuthorizeBranchScopeAsync(order.BranchId))
         {
-            bool printed = await _orderService.PrintOrderInvoiceAsync(id, printRequest, cancellationToken);
-            if (!printed)
-            {
-                return Ok(new
-                {
-                    success = false,
-                    message = "Lệnh in đã được gửi nhưng máy in POS-58 chưa sẵn sàng hoặc không kết nối cổng USB. Vui lòng kiểm tra cáp in!"
-                });
-            }
+            return Forbid();
+        }
 
+        bool printed = await _orderService.PrintOrderInvoiceAsync(id, printRequest, cancellationToken);
+        if (!printed)
+        {
             return Ok(new
             {
-                success = true,
-                message = "Đã gửi lệnh in hóa đơn siêu thị mini POS-58 thành công!"
+                success = false,
+                message = "Lệnh in đã được gửi nhưng máy in POS-58 chưa sẵn sàng hoặc không kết nối cổng USB. Vui lòng kiểm tra cáp in!"
             });
         }
-        catch (UnauthorizedAccessException authEx)
+
+        return Ok(new
         {
-            return StatusCode(403, new { message = authEx.Message });
-        }
-        catch (MT_GRMS.Domain.Exceptions.BusinessException bEx)
-        {
-            return UnprocessableEntity(new { code = bEx.ErrorCode, message = bEx.Message });
-        }
-        catch (InvalidOperationException opEx)
-        {
-            return BadRequest(new { message = opEx.Message });
-        }
-        catch (Exception ex)
-        {
-            return StatusCode(500, new { message = "Lỗi hệ thống khi in hóa đơn.", detail = ex.Message });
-        }
+            success = true,
+            message = "Đã gửi lệnh in hóa đơn siêu thị mini POS-58 thành công!"
+        });
     }
 
-    /// <summary>
-    /// Xác nhận đơn hàng chờ thanh toán (PendingPayment -> Completed / PAID) khi thanh toán VietQR thành công
-    /// </summary>
+    /// <summary>Xác nhận đơn hàng chờ thanh toán (PendingPayment -> Completed / PAID) khi thanh toán VietQR thành công.</summary>
     [HttpPost("{id:guid}/confirm-payment")]
-    public async Task<IActionResult> ConfirmOrderPayment([FromRoute] Guid id, CancellationToken cancellationToken)
+    public async Task<IActionResult> ConfirmOrderPayment(
+        [FromRoute] Guid id,
+        CancellationToken cancellationToken)
     {
         var existingOrder = await _orderService.GetOrderByIdAsync(id, cancellationToken);
         if (existingOrder == null)
@@ -273,32 +220,22 @@ public class OrdersController : BaseApiController
             return NotFound(new { message = $"Không tìm thấy đơn hàng với ID '{id}'." });
         }
 
-        var scope = new TenantBranchScope(_tenantContext.CurrentTenantId, existingOrder.BranchId);
-        var authResult = await _authorizationService.AuthorizeAsync(User, scope, "TenantOwnerOrAssignedBranchStaff");
-        if (!authResult.Succeeded) return Forbid();
+        if (!await AuthorizeBranchScopeAsync(existingOrder.BranchId))
+        {
+            return Forbid();
+        }
 
-        try
-        {
-            var response = await _orderService.ConfirmOrderPaymentAsync(id, null, cancellationToken);
-            return Ok(ApiResponse<OrderResponse>.Ok(response, "Đã xác nhận thanh toán đơn hàng thành công."));
-        }
-        catch (InvalidOperationException opEx)
-        {
-            return BadRequest(new { message = opEx.Message });
-        }
-        catch (Exception ex)
-        {
-            return StatusCode(500, new { message = "Lỗi xác nhận thanh toán đơn hàng.", detail = ex.Message });
-        }
+        var response = await _orderService.ConfirmOrderPaymentAsync(id, null, cancellationToken);
+        return Ok(ApiResponse<OrderResponse>.Ok(response, "Đã xác nhận thanh toán đơn hàng thành công."));
     }
 
-
-
-    /// <summary>
-    /// Lấy mảng byte ESC/POS nhị phân (khổ in 43mm) của hóa đơn để kiểm thử hoặc in client-side
-    /// </summary>
+    /// <summary>Lấy mảng byte ESC/POS nhị phân (khổ in 43mm) của hóa đơn để kiểm thử hoặc in client-side.</summary>
     [HttpGet("{id:guid}/receipt-bytes")]
-    public async Task<IActionResult> GetReceiptBytes([FromRoute] Guid id, [FromQuery] decimal? cashReceived, [FromQuery] string? cashierName, CancellationToken cancellationToken)
+    public async Task<IActionResult> GetReceiptBytes(
+        [FromRoute] Guid id,
+        [FromQuery] decimal? cashReceived,
+        [FromQuery] string? cashierName,
+        CancellationToken cancellationToken)
     {
         var order = await _orderService.GetOrderByIdAsync(id, cancellationToken);
         if (order == null)
@@ -306,30 +243,55 @@ public class OrdersController : BaseApiController
             return NotFound(new { message = $"Không tìm thấy đơn hàng với ID '{id}'." });
         }
 
-        var scope = new TenantBranchScope(_tenantContext.CurrentTenantId, order.BranchId);
-        var authResult = await _authorizationService.AuthorizeAsync(User, scope, "TenantOwnerOrAssignedBranchStaff");
-        if (!authResult.Succeeded) return Forbid();
+        if (!await AuthorizeBranchScopeAsync(order.BranchId))
+        {
+            return Forbid();
+        }
 
-        try
+        byte[] bytes = await _orderService.GetOrderReceiptEscPosBytesAsync(id, cashReceived, cashierName, cancellationToken);
+        return File(bytes, "application/octet-stream", $"invoice_{id}.bin");
+    }
+
+    /// <summary>Kiểm tra quyền truy cập của người dùng hiện tại đối với phạm vi tenant và chi nhánh.</summary>
+    private async Task<bool> AuthorizeBranchScopeAsync(Guid? branchId)
+    {
+        var scope = new TenantBranchScope(_tenantContext.CurrentTenantId, branchId);
+        var authResult = await _authorizationService.AuthorizeAsync(User, scope, BranchScopePolicy);
+        return authResult.Succeeded;
+    }
+
+    /// <summary>Xác định chi nhánh áp dụng bộ lọc (nhân viên tự khóa theo chi nhánh được phân công).</summary>
+    private Guid? ResolveEffectiveBranchId(Guid? requestedBranchId)
+    {
+        if (requestedBranchId.HasValue)
         {
-            byte[] bytes = await _orderService.GetOrderReceiptEscPosBytesAsync(id, cashReceived, cashierName, cancellationToken);
-            return File(bytes, "application/octet-stream", $"invoice_{id}.bin");
+            return requestedBranchId;
         }
-        catch (UnauthorizedAccessException authEx)
+
+        if (User.IsInRole("STORE_OWNER"))
         {
-            return StatusCode(403, new { message = authEx.Message });
+            return null;
         }
-        catch (MT_GRMS.Domain.Exceptions.BusinessException bEx)
+
+        return _tenantContext.CurrentBranchId;
+    }
+
+    /// <summary>Kiểm tra quyền hủy đơn nhanh ở tầng Controller (nhân viên chỉ được hủy đơn chờ chưa thu tiền).</summary>
+    private bool CanCallerCancelOrder(OrderResponse order)
+    {
+        var isOwnerOrAdmin = User.IsInRole("STORE_OWNER")
+            || User.IsInRole("StoreOwner")
+            || User.IsInRole("ADMIN")
+            || User.IsInRole("Admin");
+
+        if (isOwnerOrAdmin)
         {
-            return UnprocessableEntity(new { code = bEx.ErrorCode, message = bEx.Message });
+            return true;
         }
-        catch (InvalidOperationException opEx)
-        {
-            return BadRequest(new { message = opEx.Message });
-        }
-        catch (Exception ex)
-        {
-            return StatusCode(500, new { message = "Lỗi lấy luồng in ESC/POS.", detail = ex.Message });
-        }
+
+        return string.Equals(order.Status, "PendingPayment", StringComparison.OrdinalIgnoreCase)
+            && order.DepositAmount <= 0m
+            && !string.Equals(order.PaymentStatus, "PAID", StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(order.PaymentStatus, "PARTIALLY_PAID", StringComparison.OrdinalIgnoreCase);
     }
 }

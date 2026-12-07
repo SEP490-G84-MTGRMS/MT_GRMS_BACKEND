@@ -12,15 +12,28 @@ using MT_GRMS.Domain.Entities.Supplier;
 
 namespace MT_GRMS.Application.PosOrders;
 
+/// <summary>Kho truy vấn và lưu trữ dữ liệu cho hóa đơn bán lẻ POS, tồn kho lô FEFO và danh mục bán tại quầy.</summary>
 public interface IOrderRepository : IRepository<Order>
 {
+    /// <summary>Lấy thông tin chi nhánh theo ID.</summary>
     Task<Branch?> GetBranchByIdAsync(Guid branchId, CancellationToken cancellationToken = default);
+
+    /// <summary>Lấy thông tin khách hàng theo ID.</summary>
     Task<Customer?> GetCustomerByIdAsync(Guid customerId, CancellationToken cancellationToken = default);
+
+    /// <summary>Lấy danh sách sản phẩm theo tập ID (kèm đơn vị tính quy đổi).</summary>
     Task<Dictionary<Guid, Product>> GetProductsByIdsAsync(IEnumerable<Guid> productIds, CancellationToken cancellationToken = default);
+
+    /// <summary>Lấy danh sách lô tồn kho của sản phẩm tại chi nhánh đã sắp xếp theo thứ tự FEFO.</summary>
     Task<IReadOnlyList<BranchStock>> GetBranchStocksForProductFefoAsync(Guid branchId, Guid productId, CancellationToken cancellationToken = default);
+
+    /// <summary>Lấy đúng 1 lô tồn kho theo chi nhánh, sản phẩm và mã dòng BranchStock.</summary>
     Task<BranchStock?> GetBranchStockByIdAsync(Guid branchId, Guid productId, Guid batchId, CancellationToken cancellationToken = default);
 
+    /// <summary>Lấy chi tiết một hóa đơn kèm chi nhánh, khách hàng và các dòng hàng hóa.</summary>
     Task<Order?> GetOrderWithDetailsAsync(Guid id, CancellationToken cancellationToken = default);
+
+    /// <summary>Lấy danh sách hóa đơn bán lẻ có phân trang theo bộ lọc.</summary>
     Task<IReadOnlyList<Order>> GetOrdersWithFilterAsync(
         Guid? branchId,
         Guid? customerId,
@@ -31,6 +44,8 @@ public interface IOrderRepository : IRepository<Order>
         int pageNumber,
         int pageSize,
         CancellationToken cancellationToken = default);
+
+    /// <summary>Đếm tổng số hóa đơn thỏa mãn bộ lọc phục vụ phân trang.</summary>
     Task<int> CountOrdersWithFilterAsync(
         Guid? branchId,
         Guid? customerId,
@@ -40,7 +55,7 @@ public interface IOrderRepository : IRepository<Order>
         DateTime? toDate,
         CancellationToken cancellationToken = default);
 
-    /// <summary>Lấy chi tiết đơn hàng kèm khóa dòng (FOR UPDATE) để chống xung đột xác nhận thanh toán.</summary>
+    /// <summary>Lấy chi tiết đơn hàng kèm khóa dòng (FOR UPDATE) để chống xung đột xác nhận thanh toán, hủy hoặc đổi/trả đồng thời.</summary>
     Task<Order?> GetOrderWithDetailsForUpdateAsync(Guid id, CancellationToken cancellationToken = default);
 
     /// <summary>Lấy danh mục sản phẩm đang bán tại quầy POS trực tiếp từ Products + ProductUnits + BranchStocks.</summary>
@@ -107,6 +122,9 @@ public interface IOrderRepository : IRepository<Order>
     /// <summary>Lưu chứng từ phiếu nhập kho nhanh (GoodsReceipts + GoodsReceiptDetails).</summary>
     Task AddQuickGoodsReceiptAsync(GoodsReceipt receipt, CancellationToken cancellationToken = default);
 
+    /// <summary>Tìm 1 lô tồn kho theo chi nhánh, sản phẩm và mã lô (nếu có).</summary>
     Task<BranchStock?> GetBranchStockAsync(Guid branchId, Guid productId, string? batchCode, CancellationToken cancellationToken = default);
+
+    /// <summary>Lấy danh sách hóa đơn trong khoảng thời gian phục vụ thống kê tổng hợp doanh thu.</summary>
     Task<IReadOnlyList<Order>> GetAllOrdersForSummaryAsync(Guid? branchId, DateTime? fromDate, DateTime? toDate, CancellationToken cancellationToken = default);
 }

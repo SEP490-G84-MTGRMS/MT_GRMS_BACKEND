@@ -77,7 +77,6 @@ public class HouseholdTaxServiceTests
             BranchId = branch.Id,
             OrderCode = "HD-260110-001",
             OrderDate = new DateTime(2026, 1, 10, 8, 0, 0, DateTimeKind.Utc),
-            BusinessDate = new DateOnly(2026, 1, 10),
             TotalAmount = 800_000_000m,
             FinalAmount = 800_000_000m,
             PaymentStatus = "PAID",
@@ -112,7 +111,6 @@ public class HouseholdTaxServiceTests
             BranchId = branch.Id,
             OrderCode = "HD-Q1-001",
             OrderDate = new DateTime(2026, 2, 10, 5, 0, 0, DateTimeKind.Utc),
-            BusinessDate = new DateOnly(2026, 2, 10),
             TotalAmount = 700_000_000m,
             FinalAmount = 700_000_000m,
             PaymentStatus = "PAID",
@@ -232,7 +230,7 @@ public class HouseholdTaxServiceTests
         var order = new Order
         {
             Id = Guid.NewGuid(), TenantId = TenantId, BranchId = branch.Id, OrderCode = "HD-INTERNAL",
-            OrderDate = new DateTime(2026, 2, 5, 5, 0, 0, DateTimeKind.Utc), BusinessDate = new DateOnly(2026, 2, 5),
+            OrderDate = new DateTime(2026, 2, 5, 5, 0, 0, DateTimeKind.Utc),
             TotalAmount = 2_000_000m, FinalAmount = 2_000_000m, PaymentStatus = "PAID", Status = "Completed"
         };
         db.Orders.Add(order);

@@ -791,6 +791,47 @@ public class PosSalesApiV1Tests
     }
 
     [Fact]
+    public async Task RefundOverpayment_ShiftlessOrder_BlocksStaffWithBusinessException()
+    {
+        var branchId = Guid.NewGuid();
+        var repo = new FakeOrderRepository();
+        repo.Branches.Add(new Branch { Id = branchId, TenantId = "tenant-1", Name = "CN1" });
+
+        var shiftlessOrder = new Order
+        {
+            Id = Guid.NewGuid(),
+            TenantId = "tenant-1",
+            BranchId = branchId,
+            ShiftId = null,
+            OrderCode = "HD-OWNER-OVER",
+            FinalAmount = 100000m,
+            DepositAmount = 100000m,
+            OverpaidAmount = 20000m,
+            OverpaidRefunded = false,
+            PaymentMethod = "VIETQR",
+            PaymentStatus = "PAID",
+            Status = "Completed"
+        };
+        repo.Orders.Add(shiftlessOrder);
+
+        var staffTenant = new Mock<ITenantContext>();
+        staffTenant.SetupGet(t => t.CurrentTenantId).Returns("tenant-1");
+        staffTenant.SetupGet(t => t.CurrentRole).Returns("STAFF");
+        staffTenant.SetupGet(t => t.CurrentBranchId).Returns(branchId);
+
+        var service = new OrderService(
+            repo,
+            new Mock<IUnitOfWork>().Object,
+            new Mock<IThermalPrintService>().Object,
+            cashbookService: new Mock<ICashbookService>().Object,
+            tenantContext: staffTenant.Object);
+
+        var ex = await Assert.ThrowsAsync<BusinessException>(() => service.RefundOverpaymentAsync(shiftlessOrder.Id));
+        Assert.Equal("OWNER_ONLY_SAFE_REFUND", ex.ErrorCode);
+        Assert.False(shiftlessOrder.OverpaidRefunded);
+    }
+
+    [Fact]
     public async Task SaleAndQuickStockIn_PrioritizeProductCostPrice_AndCreateGoodsReceipt()
     {
         var branchId = Guid.NewGuid();
@@ -891,5 +932,80 @@ public class PosSalesApiV1Tests
                 _ = prop.ValidatorMetadata;
             }
         }
+    }
+
+    [Fact]
+    public async Task CreateOrder_OwnerSellingInOpenShift_RecordsOwnerAsShiftParticipant()
+    {
+        var branchId = Guid.NewGuid();
+        var shiftId = Guid.NewGuid();
+        var ownerId = Guid.NewGuid();
+        var productId = Guid.NewGuid();
+
+        var repo = new FakeOrderRepository();
+        repo.Branches.Add(new Branch { Id = branchId, TenantId = "tenant-1", Name = "CN1" });
+        repo.Products.Add(new Product
+        {
+            Id = productId,
+            TenantId = "tenant-1",
+            BranchId = branchId,
+            ProductCode = "SP01",
+            Name = "Nước suối",
+            BaseUnit = "Chai",
+            Status = ProductStatus.Active,
+            Units = new List<ProductUnit>
+            {
+                new() { Id = Guid.NewGuid(), ProductId = productId, UnitName = "Chai", ConversionRate = 1m, Price = 10000m, IsBaseUnit = true }
+            }
+        });
+        repo.BranchStocks.Add(new BranchStock
+        {
+            Id = Guid.NewGuid(),
+            TenantId = "tenant-1",
+            BranchId = branchId,
+            ProductId = productId,
+            BatchCode = "LOT-01",
+            QuantityOnHand = 20m
+        });
+
+        var shiftRepo = new Mock<IShiftRepository>();
+        shiftRepo.Setup(r => r.GetByIdAsync(shiftId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ShiftZReport
+            {
+                Id = shiftId,
+                TenantId = "tenant-1",
+                BranchId = branchId,
+                Status = ShiftState.Open
+            });
+
+        var shiftService = new Mock<IShiftService>();
+        var tenant = new Mock<ITenantContext>();
+        tenant.SetupGet(t => t.CurrentTenantId).Returns("tenant-1");
+        tenant.SetupGet(t => t.CurrentRole).Returns("STORE_OWNER");
+        tenant.SetupGet(t => t.CurrentUserId).Returns(ownerId);
+
+        var service = new OrderService(
+            repo,
+            new Mock<IUnitOfWork>().Object,
+            new Mock<IThermalPrintService>().Object,
+            shiftRepository: shiftRepo.Object,
+            tenantContext: tenant.Object,
+            shiftService: shiftService.Object);
+
+        await service.CreateOrderAsync(new OrderCreateRequest(
+            BranchId: branchId,
+            CustomerId: null,
+            PaymentMethod: "CASH",
+            Items: new List<OrderItemCreateDto> { new(productId, 1m, 10000m) },
+            CashTendered: 10000m,
+            CashierName: "Chủ cửa hàng An",
+            ShiftId: shiftId));
+
+        shiftService.Verify(s => s.RecordParticipantAsync(
+            shiftId,
+            ownerId,
+            "Chủ cửa hàng An",
+            "Chủ cửa hàng An",
+            It.IsAny<CancellationToken>()), Times.Once);
     }
 }

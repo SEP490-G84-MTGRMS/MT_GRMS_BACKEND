@@ -47,8 +47,8 @@ public class PnLReportDatabaseIntegrationTests
         var order1 = new Order
         {
             OrderCode = "ORD-01",
-            StoreId = branchId,
-            SubTotal = 1_000_000m,
+            BranchId = branchId,
+            TotalAmount = 1_000_000m,
             DiscountAmount = 50_000m,
             FinalAmount = 950_000m,
             ReturnedAmount = 100_000m,
@@ -59,8 +59,7 @@ public class PnLReportDatabaseIntegrationTests
         var order2 = new Order
         {
             OrderCode = "ORD-02",
-            StoreId = branchId,
-            SubTotal = 500_000m,
+            BranchId = branchId,
             DiscountAmount = 0m,
             TotalAmount = 500_000m,
             PaymentStatus = "PAID",
@@ -250,7 +249,7 @@ public class PnLReportDatabaseIntegrationTests
         {
             OrderCode = "ORD-TOP-01",
             BranchId = branchId,
-            SubTotal = 300_000m,
+            TotalAmount = 300_000m,
             FinalAmount = 300_000m,
             PaymentStatus = "PAID",
             Status = "Completed",
