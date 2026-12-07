@@ -1449,6 +1449,38 @@ public class AuthService : IAuthService
             return $"{local[0]}***{domain}";
         }
 
+dEmail, string normalizedPhone, string? storeName)
+    {
+        var normalizedStore = (storeName ?? string.Empty).Trim().ToLowerInvariant();
+        var raw = string.IsNullOrWhiteSpace(normalizedPhone)
+            ? normalizedEmail
+            : $"{normalizedEmail}|{normalizedPhone}|{normalizedStore}";
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(raw)));
+    }
+
+    private static string NormalizePhoneKey(string rawPhone)
+    {
+        if (string.IsNullOrWhiteSpace(rawPhone)) return string.Empty;
+        var digits = Regex.Replace(rawPhone.Trim(), @"[^\d]", "");
+        if (digits.StartsWith("84") && digits.Length >= 10)
+        {
+            return "0" + digits[2..];
+        }
+        return digits;
+    }
+
+    private static string MaskEmailDisplay(string email)
+    {
+        if (string.IsNullOrWhiteSpace(email)) return string.Empty;
+        var clean = email.Trim();
+        var atIndex = clean.IndexOf('@');
+        if (atIndex <= 1) return clean;
+        var local = clean[..atIndex];
+        var domain = clean[atIndex..];
+        if (local.Length <= 2)
+        {
+            return $"{local[0]}***{domain}";
+        }
         return $"{local[..2]}***{local[^1]}{domain}";
     }
 }
