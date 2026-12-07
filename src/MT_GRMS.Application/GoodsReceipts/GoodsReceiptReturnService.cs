@@ -177,6 +177,7 @@ public class GoodsReceiptReturnService : IGoodsReceiptReturnService
             {
                 var stock = stocksById[stockId];
                 stock.QuantityOnHand = Math.Max(0m, stock.QuantityOnHand - qtyToDeduct);
+                stock.RowVersion++;
                 stock.UpdatedAt = nowUtc;
             }
 
@@ -678,6 +679,9 @@ public class GoodsReceiptReturnService : IGoodsReceiptReturnService
             resolvedStockIds,
             token) ?? new Dictionary<Guid, SupplierStockAllowance>();
 
+        var shortageMessages = new List<string>();
+        string? firstShortageCode = null;
+
         foreach (var item in resolvedLines)
         {
             if (!supplierAllowances.TryGetValue(item.Stock.Id, out var allowance) || allowance.ImportedBaseQty <= 0m)
@@ -688,28 +692,33 @@ public class GoodsReceiptReturnService : IGoodsReceiptReturnService
             }
 
             var cumulativeRequiredBase = requiredBaseByStockId.GetValueOrDefault(item.Stock.Id) + item.ReturnBaseQty;
+            requiredBaseByStockId[item.Stock.Id] = cumulativeRequiredBase;
 
             // Trần 1: Hạn mức đã nhập còn lại từ đúng Nhà cung cấp đang chọn (chống trả vượt phần NCC này giao khi nhiều NCC gộp chung lô HSD)
             var remainingSupplierBase = Math.Max(0m, allowance.ImportedBaseQty - allowance.ReturnedBaseQty);
-            if (cumulativeRequiredBase > remainingSupplierBase + QtyTolerance)
-            {
-                var remainingSupplierInUnit = Math.Round(remainingSupplierBase / item.ReturnRate, 3, MidpointRounding.AwayFromZero);
-                throw new BusinessException(
-                    "RETURN_QTY_EXCEEDS_SUPPLIER_IMPORT",
-                    $"Số lượng trả của {item.Product.ProductCode}{item.BatchLabel} vượt quá số lượng đã nhập còn lại từ nhà cung cấp đang chọn (Còn có thể trả cho NCC này: {remainingSupplierInUnit:0.###} {item.ReturnUnitName}).");
-            }
-
-            // Trần 2: Tồn kho thực tế khả dụng trên BranchStock
+            // Trần 2: Tồn kho thực tế khả dụng trên BranchStock (có thể vừa bị POS bán giảm ngay lúc đang lập phiếu)
             var availableBaseQty = Math.Max(0m, item.Stock.QuantityOnHand);
-            if (cumulativeRequiredBase > availableBaseQty + QtyTolerance)
-            {
-                var availableInUnit = Math.Round(availableBaseQty / item.ReturnRate, 3, MidpointRounding.AwayFromZero);
-                throw new BusinessException(
-                    "INSUFFICIENT_STOCK_FOR_RETURN",
-                    $"Tồn kho khả dụng của {item.Product.ProductCode}{item.BatchLabel} không đủ để trả (Khả dụng: {availableInUnit:0.###} {item.ReturnUnitName}, Yêu cầu: {item.ReqLine.ReturnQty:0.###} {item.ReturnUnitName}).");
-            }
 
-            requiredBaseByStockId[item.Stock.Id] = cumulativeRequiredBase;
+                if (cumulativeRequiredBase > availableBaseQty + QtyTolerance
+                    || cumulativeRequiredBase > remainingSupplierBase + QtyTolerance)
+                {
+                    var isLiveStockBottleneck = availableBaseQty <= remainingSupplierBase;
+                    if (isLiveStockBottleneck)
+                    {
+                        firstShortageCode ??= "INSUFFICIENT_STOCK_FOR_RETURN";
+                        var availableInUnit = Math.Round(availableBaseQty / item.ReturnRate, 3, MidpointRounding.AwayFromZero);
+                        shortageMessages.Add(
+                            $"{item.Product.ProductCode}{item.BatchLabel}: tồn khả dụng còn {availableInUnit:0.###} {item.ReturnUnitName}, yêu cầu {item.ReqLine.ReturnQty:0.###} {item.ReturnUnitName}");
+                    }
+                    else
+                    {
+                        firstShortageCode ??= "RETURN_QTY_EXCEEDS_SUPPLIER_IMPORT";
+                        var remainingSupplierInUnit = Math.Round(remainingSupplierBase / item.ReturnRate, 3, MidpointRounding.AwayFromZero);
+                        shortageMessages.Add(
+                            $"{item.Product.ProductCode}{item.BatchLabel}: vượt SL đã nhập còn lại từ NCC này (tối đa {remainingSupplierInUnit:0.###} {item.ReturnUnitName})");
+                    }
+                    continue;
+                }
 
             var unitCost = item.Product.CostPrice is > 0m ? item.Product.CostPrice.Value : allowance.LatestPurchaseUnitCost;
             var referenceBasePrice = allowance.LatestPurchaseUnitCost > 0m ? allowance.LatestPurchaseUnitCost : unitCost;
@@ -734,6 +743,15 @@ public class GoodsReceiptReturnService : IGoodsReceiptReturnService
                 unitCost,
                 returnUnitPrice,
                 lineAmount));
+        }
+
+        if (shortageMessages.Count > 0)
+        {
+            var code = firstShortageCode ?? "INSUFFICIENT_STOCK_FOR_RETURN";
+            var summary = shortageMessages.Count == 1
+                ? $"Tồn kho khả dụng không đủ để trả ({shortageMessages[0]})."
+                : $"Tồn kho vừa biến động, {shortageMessages.Count} dòng không đủ để trả: {string.Join("; ", shortageMessages)}.";
+            throw new BusinessException(code, summary);
         }
 
         return (effectiveBranchId, supplierId, stocksById, requiredBaseByStockId, stagedLines);
@@ -795,6 +813,11 @@ public class GoodsReceiptReturnService : IGoodsReceiptReturnService
     {
         for (var current = ex; current != null; current = current.InnerException)
         {
+            if (current.GetType().Name.Contains("Concurrency", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
             var sqlStateProp = current.GetType().GetProperty("SqlState");
             if (sqlStateProp?.GetValue(current) is string sqlState
                 && (sqlState == "40001" || sqlState == "23505"))
