@@ -74,7 +74,9 @@ public record StocktakeLineInputDto(
     Guid? BranchStockId,
     decimal ActualQty,
     string? Note = null,
-    decimal? ExpectedSystemQty = null
+    decimal? ExpectedSystemQty = null,
+    string? BatchCode = null,
+    DateTime? ExpiryDate = null
 );
 
 public record CreateStocktakeCommand(

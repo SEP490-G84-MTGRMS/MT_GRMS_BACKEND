@@ -2,6 +2,7 @@ using Moq;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Application.Stocktakes;
 using MT_GRMS.Application.Stocktakes.Dtos;
+using MT_GRMS.Domain.Entities.Catalog;
 using MT_GRMS.Domain.Entities.Inventory;
 using MT_GRMS.Domain.Exceptions;
 
@@ -440,5 +441,274 @@ public class StocktakeLotAdjustmentTests
         Assert.Equal("STOCKTAKE_STALE_SNAPSHOT", ex.ErrorCode);
         Assert.Equal(100m, lotA.QuantityOnHand); // Lô 1 giữ nguyên, không bị cập nhật dở dang
         Assert.Equal(48m, lotB.QuantityOnHand);
+    }
+
+    [Fact]
+    public async Task CreateAsync_CompleteImmediately_WithSplitLot_ShouldCreateNewBranchStockAndEnableHasBatches()
+    {
+        var branchId = Guid.NewGuid();
+        var productId = Guid.NewGuid();
+        var stockId = Guid.NewGuid();
+        var origExpiry = new DateTime(2027, 3, 6, 0, 0, 0, DateTimeKind.Unspecified);
+        var splitExpiry = new DateTime(2027, 6, 15, 0, 0, 0, DateTimeKind.Unspecified);
+        var tenant = new FakeTenantContext { CurrentBranchId = branchId };
+        var repo = new Mock<IStocktakeRepository>(MockBehavior.Strict);
+        var uow = new Mock<IUnitOfWork>();
+        uow.Setup(x => x.SaveChangesAsync(It.IsAny<CancellationToken>())).ReturnsAsync(1);
+
+        var product = new Product
+        {
+            Id = productId,
+            TenantId = "tenant-test",
+            Name = "Sữa đặc có đường",
+            CostPrice = 15000m,
+            HasBatches = false,
+        };
+        var stock = new BranchStock
+        {
+            Id = stockId,
+            TenantId = "tenant-test",
+            BranchId = branchId,
+            ProductId = productId,
+            Product = product,
+            BatchCode = "20270306",
+            ExpiryDate = origExpiry,
+            QuantityOnHand = 60m,
+        };
+
+        Stocktake? addedStocktake = null;
+        var createdStocks = new List<BranchStock>();
+
+        repo.Setup(r => r.GetBranchStocksForScopeAsync("tenant-test", branchId, "LOT", It.IsAny<List<Guid>?>(), null, It.IsAny<CancellationToken>()))
+            .ReturnsAsync([stock]);
+        repo.Setup(r => r.GetBranchStockByLotAsync("tenant-test", branchId, productId, splitExpiry, It.IsAny<CancellationToken>()))
+            .ReturnsAsync((BranchStock?)null);
+        repo.Setup(r => r.GenerateCodeAsync("tenant-test", It.IsAny<CancellationToken>()))
+            .ReturnsAsync("KK-SPLIT-001");
+        repo.Setup(r => r.AddAsync(It.IsAny<Stocktake>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((Stocktake s, CancellationToken _) =>
+            {
+                addedStocktake = s;
+                return s;
+            });
+        repo.Setup(r => r.AddBranchStocksAsync(It.IsAny<IEnumerable<BranchStock>>(), It.IsAny<CancellationToken>()))
+            .Callback<IEnumerable<BranchStock>, CancellationToken>((items, _) => createdStocks.AddRange(items))
+            .Returns(Task.CompletedTask);
+        repo.Setup(r => r.GetDetailDtoByIdAsync("tenant-test", It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((string _, Guid id, CancellationToken _) => EmptyDetail(id, branchId, "KK-SPLIT-001", "COMPLETED"));
+
+        var svc = new StocktakeService(repo.Object, tenant, uow.Object);
+        var cmd = new CreateStocktakeCommand(
+            BranchId: branchId,
+            Scope: "LOT",
+            ReasonType: "PERIODIC",
+            Note: "Tách lô kiểm kê",
+            BranchStockIds: [stockId],
+            CategoryId: null,
+            Lines:
+            [
+                new StocktakeLineInputDto(null, productId, stockId, ActualQty: 40m, Note: null, ExpectedSystemQty: 60m),
+                new StocktakeLineInputDto(null, productId, null, ActualQty: 20m, Note: "Tách từ lô 20270306", ExpectedSystemQty: 0m, BatchCode: "20270615", ExpiryDate: splitExpiry),
+            ],
+            CompleteImmediately: true);
+
+        var result = await svc.CreateAsync(cmd, CancellationToken.None);
+
+        Assert.Equal("COMPLETED", result.Status);
+        Assert.Equal(40m, stock.QuantityOnHand);
+        var created = Assert.Single(createdStocks);
+        Assert.Equal("20270615", created.BatchCode);
+        Assert.Equal(splitExpiry, created.ExpiryDate);
+        Assert.Equal(20m, created.QuantityOnHand);
+        Assert.True(product.HasBatches);
+        Assert.NotNull(addedStocktake);
+        var splitLine = addedStocktake!.Lines.Single(l => l.BatchCode == "20270615");
+        Assert.Equal(created.Id, splitLine.BranchStockId);
+        Assert.Equal(0m, splitLine.SystemQty);
+        Assert.Equal(20m, splitLine.VarianceQty);
+    }
+
+    [Fact]
+    public async Task CreateAsync_CompleteImmediately_WhenSplitExpiryExistsWithZeroQty_ShouldReuseExistingLot()
+    {
+        var branchId = Guid.NewGuid();
+        var productId = Guid.NewGuid();
+        var stockAId = Guid.NewGuid();
+        var zeroLotId = Guid.NewGuid();
+        var origExpiry = new DateTime(2027, 3, 6, 0, 0, 0, DateTimeKind.Unspecified);
+        var splitExpiry = new DateTime(2027, 6, 15, 0, 0, 0, DateTimeKind.Unspecified);
+        var tenant = new FakeTenantContext { CurrentBranchId = branchId };
+        var repo = new Mock<IStocktakeRepository>(MockBehavior.Strict);
+        var uow = new Mock<IUnitOfWork>();
+        uow.Setup(x => x.SaveChangesAsync(It.IsAny<CancellationToken>())).ReturnsAsync(1);
+
+        var stockA = new BranchStock
+        {
+            Id = stockAId,
+            TenantId = "tenant-test",
+            BranchId = branchId,
+            ProductId = productId,
+            BatchCode = "20270306",
+            ExpiryDate = origExpiry,
+            QuantityOnHand = 60m,
+        };
+        var zeroLot = new BranchStock
+        {
+            Id = zeroLotId,
+            TenantId = "tenant-test",
+            BranchId = branchId,
+            ProductId = productId,
+            BatchCode = "20270615",
+            ExpiryDate = splitExpiry,
+            QuantityOnHand = 0m,
+        };
+
+        repo.Setup(r => r.GetBranchStocksForScopeAsync("tenant-test", branchId, "LOT", It.IsAny<List<Guid>?>(), null, It.IsAny<CancellationToken>()))
+            .ReturnsAsync([stockA]);
+        repo.Setup(r => r.GetBranchStockByLotAsync("tenant-test", branchId, productId, splitExpiry, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(zeroLot);
+        repo.Setup(r => r.GenerateCodeAsync("tenant-test", It.IsAny<CancellationToken>()))
+            .ReturnsAsync("KK-REUSE-001");
+        repo.Setup(r => r.AddAsync(It.IsAny<Stocktake>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((Stocktake s, CancellationToken _) => s);
+        repo.Setup(r => r.GetDetailDtoByIdAsync("tenant-test", It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((string _, Guid id, CancellationToken _) => EmptyDetail(id, branchId, "KK-REUSE-001", "COMPLETED"));
+
+        var svc = new StocktakeService(repo.Object, tenant, uow.Object);
+        var cmd = new CreateStocktakeCommand(
+            BranchId: branchId,
+            Scope: "LOT",
+            ReasonType: "PERIODIC",
+            Note: null,
+            BranchStockIds: [stockAId],
+            CategoryId: null,
+            Lines:
+            [
+                new StocktakeLineInputDto(null, productId, stockAId, ActualQty: 45m, Note: null, ExpectedSystemQty: 60m),
+                new StocktakeLineInputDto(null, productId, null, ActualQty: 15m, Note: "Tách sang lô cũ tồn 0", ExpectedSystemQty: 0m, BatchCode: "20270615", ExpiryDate: splitExpiry),
+            ],
+            CompleteImmediately: true);
+
+        var result = await svc.CreateAsync(cmd, CancellationToken.None);
+
+        Assert.Equal("COMPLETED", result.Status);
+        Assert.Equal(45m, stockA.QuantityOnHand);
+        Assert.Equal(15m, zeroLot.QuantityOnHand);
+        repo.Verify(r => r.AddBranchStocksAsync(It.IsAny<IEnumerable<BranchStock>>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task CreateAsync_WithDuplicateSplitExpiryDate_ShouldThrowDuplicateLot()
+    {
+        var branchId = Guid.NewGuid();
+        var productId = Guid.NewGuid();
+        var stockId = Guid.NewGuid();
+        var origExpiry = new DateTime(2027, 3, 6, 0, 0, 0, DateTimeKind.Unspecified);
+        var tenant = new FakeTenantContext { CurrentBranchId = branchId };
+        var repo = new Mock<IStocktakeRepository>(MockBehavior.Strict);
+        var uow = new Mock<IUnitOfWork>(MockBehavior.Strict);
+
+        var stock = new BranchStock
+        {
+            Id = stockId,
+            TenantId = "tenant-test",
+            BranchId = branchId,
+            ProductId = productId,
+            BatchCode = "20270306",
+            ExpiryDate = origExpiry,
+            QuantityOnHand = 60m,
+        };
+
+        repo.Setup(r => r.GetBranchStocksForScopeAsync("tenant-test", branchId, "LOT", It.IsAny<List<Guid>?>(), null, It.IsAny<CancellationToken>()))
+            .ReturnsAsync([stock]);
+        repo.Setup(r => r.GetBranchStockByLotAsync("tenant-test", branchId, productId, origExpiry, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(stock);
+
+        var svc = new StocktakeService(repo.Object, tenant, uow.Object);
+        var cmd = new CreateStocktakeCommand(
+            BranchId: branchId,
+            Scope: "LOT",
+            ReasonType: "PERIODIC",
+            Note: null,
+            BranchStockIds: [stockId],
+            CategoryId: null,
+            Lines:
+            [
+                new StocktakeLineInputDto(null, productId, stockId, ActualQty: 40m, Note: null),
+                new StocktakeLineInputDto(null, productId, null, ActualQty: 20m, Note: null, BatchCode: "20270306", ExpiryDate: origExpiry),
+            ],
+            CompleteImmediately: false);
+
+        var ex = await Assert.ThrowsAsync<BusinessException>(() => svc.CreateAsync(cmd, CancellationToken.None));
+        Assert.Equal("DUPLICATE_STOCKTAKE_LOT", ex.ErrorCode);
+    }
+
+    [Fact]
+    public async Task Complete_WhenMergingTwoPersistedLots_ShouldZeroSourceAndSumTarget()
+    {
+        var (svc, repo, lotA, lotB, stocktakeId) = BuildServiceWithTwoLots();
+        var entity = (await repo.Object.GetByIdAsync("tenant-test", stocktakeId, CancellationToken.None))!;
+        var lineA = entity.Lines.First(l => l.BranchStockId == lotA.Id);
+        var lineB = entity.Lines.First(l => l.BranchStockId == lotB.Id);
+
+        lineA.ActualQty = 150m;
+        lineA.VarianceQty = 50m;
+        lineB.ActualQty = 0m;
+        lineB.VarianceQty = -50m;
+        lineB.Note = "Đã gộp sang lô LOT-A";
+
+        var result = await svc.CompleteAsync(stocktakeId, CancellationToken.None);
+
+        Assert.Equal("COMPLETED", result.Status);
+        Assert.Equal(150m, lotA.QuantityOnHand);
+        Assert.Equal(0m, lotB.QuantityOnHand);
+    }
+
+    [Fact]
+    public async Task UpdateAsync_AddSplitLotAndComplete_ShouldCreateNewBranchStock()
+    {
+        var (svc, repo, lotA, lotB, stocktakeId) = BuildServiceWithTwoLots();
+        var entity = (await repo.Object.GetByIdAsync("tenant-test", stocktakeId, CancellationToken.None))!;
+        var lineA = entity.Lines.First(l => l.BranchStockId == lotA.Id);
+        var lineB = entity.Lines.First(l => l.BranchStockId == lotB.Id);
+        var splitExpiry = new DateTime(2027, 8, 20, 0, 0, 0, DateTimeKind.Unspecified);
+
+        var product = new Product
+        {
+            Id = lotA.ProductId,
+            TenantId = "tenant-test",
+            Name = "Matcha",
+            CostPrice = 50000m,
+            HasBatches = true,
+        };
+        var createdStocks = new List<BranchStock>();
+
+        repo.Setup(r => r.GetBranchStockByLotAsync("tenant-test", entity.BranchId, lotA.ProductId, splitExpiry, It.IsAny<CancellationToken>()))
+            .ReturnsAsync((BranchStock?)null);
+        repo.Setup(r => r.GetProductByIdAsync("tenant-test", lotA.ProductId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(product);
+        repo.Setup(r => r.AddBranchStocksAsync(It.IsAny<IEnumerable<BranchStock>>(), It.IsAny<CancellationToken>()))
+            .Callback<IEnumerable<BranchStock>, CancellationToken>((items, _) => createdStocks.AddRange(items))
+            .Returns(Task.CompletedTask);
+
+        var cmd = new UpdateStocktakeCommand(
+            ReasonType: "PERIODIC",
+            Note: "Cập nhật tách lô từ bản nháp",
+            Lines:
+            [
+                new StocktakeLineInputDto(lineA.Id, lotA.ProductId, lotA.Id, ActualQty: 70m, Note: null, ExpectedSystemQty: 100m),
+                new StocktakeLineInputDto(lineB.Id, lotB.ProductId, lotB.Id, ActualQty: 50m, Note: null, ExpectedSystemQty: 50m),
+                new StocktakeLineInputDto(null, lotA.ProductId, null, ActualQty: 30m, Note: "Tách lô mới", ExpectedSystemQty: 0m, BatchCode: "20270820", ExpiryDate: splitExpiry),
+            ],
+            CompleteImmediately: true);
+
+        var result = await svc.UpdateAsync(stocktakeId, cmd, CancellationToken.None);
+
+        Assert.Equal("COMPLETED", result.Status);
+        Assert.Equal(70m, lotA.QuantityOnHand);
+        Assert.Equal(50m, lotB.QuantityOnHand);
+        var created = Assert.Single(createdStocks);
+        Assert.Equal("20270820", created.BatchCode);
+        Assert.Equal(30m, created.QuantityOnHand);
     }
 }

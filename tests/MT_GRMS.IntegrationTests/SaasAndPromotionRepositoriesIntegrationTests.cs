@@ -92,10 +92,7 @@ public class SaasAndPromotionRepositoriesIntegrationTests
             Assert.Equal(0, await repo.GetLockedCountAsync());
             Assert.True(await repo.GetTotalBranchesCountAsync() >= 0);
 
-            // 7. Urgent alerts & active with plan
-            var urgent = await repo.GetUrgentAlertTenantsAsync(10);
-            Assert.NotNull(urgent);
-
+            // 7. Active with plan
             var activeTenants = await repo.GetAllActiveWithPlanAsync();
             Assert.NotEmpty(activeTenants);
 

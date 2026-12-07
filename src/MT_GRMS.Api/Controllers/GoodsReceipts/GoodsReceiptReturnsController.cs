@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using MT_GRMS.Api.Filters;
 using MT_GRMS.Application.Common;
+using MT_GRMS.Application.Common.Interfaces;
 using MT_GRMS.Application.GoodsReceipts;
 using MT_GRMS.Application.GoodsReceipts.Dtos;
 
@@ -62,6 +63,14 @@ public class GoodsReceiptReturnsController : BaseApiController
     public async Task<IActionResult> Create([FromBody] CreateGoodsReceiptReturnRequest request, CancellationToken ct)
     {
         var created = await _returnService.CreateAsync(request, ct);
+        await TryAuditAsync(new AuditLogEntry(
+            Module: AuditModules.GoodsReceipt,
+            ActionType: "GOODS_RECEIPT_RETURN_CREATED",
+            TargetEntity: "GoodsReceiptReturn",
+            TargetId: created.Code,
+            Description: $"Lập phiếu trả hàng NCC {created.Code} ({created.SupplierName})",
+            BranchId: created.BranchId,
+            NewValues: new { created.Code, created.GoodsReceiptCode, created.SupplierName }), ct);
         return CreatedAtAction(nameof(GetById), new { id = created.Id }, ApiResponse<GoodsReceiptReturnDto>.Ok(created));
     }
 }

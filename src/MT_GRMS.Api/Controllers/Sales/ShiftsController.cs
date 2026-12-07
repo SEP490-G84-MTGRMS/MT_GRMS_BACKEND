@@ -6,6 +6,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using MT_GRMS.Api.Filters;
 using MT_GRMS.Application.Common;
+using MT_GRMS.Application.Common.Interfaces;
 using MT_GRMS.Application.PosShifts;
 using MT_GRMS.Application.PosShifts.Dtos;
 using MT_GRMS.Domain.Constants;
@@ -25,6 +26,34 @@ public class ShiftsController : BaseApiController
     {
         _shiftService = shiftService;
         _tenantContext = tenantContext;
+    }
+
+    /// <summary>
+    /// Mở ca làm việc POS mới. Tự động liên kết chuỗi tiền ca trước (OpeningFloatExpected).
+    /// </summary>
+    [HttpPost("open")]
+    [RequireIdempotency]
+    public async Task<ActionResult<ApiResponse<ShiftDetailResponse>>> OpenShift(
+        [FromBody] OpenShiftRequest request,
+        CancellationToken cancellationToken)
+    {
+        if (_tenantContext.CurrentUserId == Guid.Empty)
+        {
+            return Unauthorized();
+        }
+
+        var cashierId = _tenantContext.CurrentUserId;
+
+        var shift = await _shiftService.OpenShiftAsync(request, cashierId, cancellationToken);
+        await TryAuditAsync(new AuditLogEntry(
+            Module: AuditModules.Shift,
+            ActionType: "SHIFT_OPENED",
+            TargetEntity: "Shift",
+            TargetId: shift.ShiftCode,
+            Description: $"Mở ca bán hàng {shift.ShiftCode} (tiền đầu ca {shift.OpeningFloat:N0} đ)",
+            BranchId: shift.BranchId,
+            NewValues: new { shift.ShiftCode, shift.OpeningFloat, shift.OpeningFloatExpected }), cancellationToken);
+        return Ok(ApiResponse<ShiftDetailResponse>.Ok(shift, "Mở ca làm việc thành công."));
     }
 
     /// <summary>
@@ -85,7 +114,41 @@ public class ShiftsController : BaseApiController
         }
 
         var result = await _shiftService.AddCashMovementAsync(id, request, _tenantContext.CurrentUserId, cancellationToken);
+        await TryAuditAsync(new AuditLogEntry(
+            Module: AuditModules.Shift,
+            ActionType: "SHIFT_CASH_MOVEMENT_CREATED",
+            TargetEntity: "ShiftCashMovement",
+            TargetId: result.Id.ToString(),
+            Description: $"Tạo phiếu {result.MovementType} két quầy {result.Amount:N0} đ ({result.Reason})",
+            NewValues: new { result.MovementType, result.Category, result.Amount, result.Reason, result.Status }), cancellationToken);
         return Ok(ApiResponse<ShiftCashMovementDto>.Ok(result, "Tạo phiếu thu/chi két thành công."));
+    }
+
+    /// <summary>
+    /// Chốt ca bán hàng POS và kết toán kiểm đếm tiền mặt.
+    /// </summary>
+    [HttpPost("{id:guid}/close")]
+    [RequireIdempotency]
+    public async Task<ActionResult<ApiResponse<ShiftDetailResponse>>> CloseShift(
+        [FromRoute] Guid id,
+        [FromBody] CloseShiftRequest request,
+        CancellationToken cancellationToken)
+    {
+        if (_tenantContext.CurrentUserId == Guid.Empty)
+        {
+            return Unauthorized();
+        }
+
+        var result = await _shiftService.CloseShiftAsync(id, request, _tenantContext.CurrentUserId, cancellationToken);
+        await TryAuditAsync(new AuditLogEntry(
+            Module: AuditModules.Shift,
+            ActionType: "SHIFT_CLOSED",
+            TargetEntity: "Shift",
+            TargetId: result.ShiftCode,
+            Description: $"Chốt ca bán hàng {result.ShiftCode}",
+            BranchId: result.BranchId,
+            NewValues: new { result.ShiftCode, result.OpeningFloat, result.ClosedAtUtc }), cancellationToken);
+        return Ok(ApiResponse<ShiftDetailResponse>.Ok(result, "Chốt ca làm việc thành công."));
     }
 
     /// <summary>
@@ -112,6 +175,13 @@ public class ShiftsController : BaseApiController
         var receiverId = _tenantContext.CurrentUserId.ToString();
 
         var result = await _shiftService.ConfirmHandoverAsync(id, request, receiverId, cancellationToken);
+        await TryAuditAsync(new AuditLogEntry(
+            Module: AuditModules.Shift,
+            ActionType: "SHIFT_HANDOVER_CONFIRMED",
+            TargetEntity: "Shift",
+            TargetId: result.ShiftCode,
+            Description: $"Xác nhận bàn giao ca {result.ShiftCode}",
+            BranchId: result.BranchId), cancellationToken);
         return Ok(ApiResponse<ShiftDetailResponse>.Ok(result, "Xác nhận bàn giao ca thành công."));
     }
 
@@ -152,6 +222,13 @@ public class ShiftsController : BaseApiController
             : "Chủ cửa hàng";
 
         var result = await _shiftService.ApproveCashMovementAsync(id, approverName, cancellationToken);
+        await TryAuditAsync(new AuditLogEntry(
+            Module: AuditModules.Shift,
+            ActionType: "SHIFT_CASH_MOVEMENT_APPROVED",
+            TargetEntity: "ShiftCashMovement",
+            TargetId: id.ToString(),
+            Description: $"Phê duyệt phiếu chi két {result.Amount:N0} đ ({result.Reason})",
+            NewValues: new { result.Amount, result.Reason, result.Status }), cancellationToken);
         return Ok(ApiResponse<ShiftCashMovementDto>.Ok(result, "Phê duyệt phiếu chi thành công."));
     }
 

@@ -508,11 +508,11 @@ public class BranchProductService : IBranchProductService
 
         foreach (var row in unitPrices)
         {
-            if (row.Price <= 0 || row.Price > 1_000_000_000m)
+            if (row.Price < 0 || row.Price > 1_000_000_000m)
             {
                 throw new BusinessException(
                     "VALIDATION_ERROR",
-                    $"Giá bán theo đơn vị '{row.UnitName}' phải lớn hơn 0 và không vượt quá 1.000.000.000 VNĐ.");
+                    $"Giá bán theo đơn vị '{row.UnitName}' phải từ 0 đến 1.000.000.000 VNĐ.");
             }
 
             if (!row.UnitId.HasValue || row.UnitId.Value == Guid.Empty)

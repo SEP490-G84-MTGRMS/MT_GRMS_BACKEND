@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using MT_GRMS.Api.Middlewares;
 using MT_GRMS.Application.Common;
+using MT_GRMS.Application.Common.Interfaces;
 using MT_GRMS.Application.HR.Employees;
 using MT_GRMS.Application.HR.Employees.Dtos;
 using MT_GRMS.Domain.Constants;
@@ -117,6 +118,14 @@ public class EmployeesController : BaseApiController
         try
         {
             EmployeeResponse result = await _employeeService.CreateEmployeeAsync(request, cancellationToken);
+            await TryAuditAsync(new AuditLogEntry(
+                Module: AuditModules.Employee,
+                ActionType: "EMPLOYEE_CREATED",
+                TargetEntity: "Employee",
+                TargetId: result.EmployeeCode,
+                Description: $"Thêm mới nhân viên {result.FullName} ({result.EmployeeCode}) tại {result.BranchName}",
+                BranchId: result.BranchId,
+                NewValues: new { result.EmployeeCode, result.FullName, result.Phone, result.BranchName }), cancellationToken);
             return CreatedAtAction(nameof(GetById), new { id = result.Id }, ApiResponse<EmployeeResponse>.Ok(result, "Tạo hồ sơ nhân viên thành công."));
         }
         catch (DbUpdateException dbEx) when (dbEx.InnerException is Npgsql.PostgresException pgEx && pgEx.SqlState == "23505")
@@ -147,6 +156,14 @@ public class EmployeesController : BaseApiController
         try
         {
             EmployeeResponse result = await _employeeService.UpdateEmployeeAsync(id, request, cancellationToken);
+            await TryAuditAsync(new AuditLogEntry(
+                Module: AuditModules.Employee,
+                ActionType: "EMPLOYEE_UPDATED",
+                TargetEntity: "Employee",
+                TargetId: result.EmployeeCode,
+                Description: $"Cập nhật hồ sơ nhân viên {result.FullName} ({result.EmployeeCode})",
+                BranchId: result.BranchId,
+                NewValues: new { result.EmployeeCode, result.FullName, result.Phone, result.BranchName }), cancellationToken);
             return Ok(ApiResponse<EmployeeResponse>.Ok(result));
         }
         catch (NotFoundException ex)
@@ -181,6 +198,13 @@ public class EmployeesController : BaseApiController
         try
         {
             await _employeeService.UpdateStatusAsync(id, request.Status, cancellationToken);
+            await TryAuditAsync(new AuditLogEntry(
+                Module: AuditModules.Employee,
+                ActionType: "EMPLOYEE_STATUS_UPDATED",
+                TargetEntity: "Employee",
+                TargetId: id.ToString(),
+                Description: $"Cập nhật trạng thái nhân viên sang {request.Status}",
+                NewValues: new { request.Status }), cancellationToken);
             return Ok(ApiResponse<object>.Ok(new { message = "Cập nhật trạng thái nhân viên thành công." }));
         }
         catch (NotFoundException ex)
@@ -208,6 +232,13 @@ public class EmployeesController : BaseApiController
         {
             CreateIdentityAccountRequest normalizedRequest = request with { Role = NormalizeIdentityRole(request.Role) };
             string userId = await _employeeService.CreateIdentityAccountAsync(id, normalizedRequest, cancellationToken);
+            await TryAuditAsync(new AuditLogEntry(
+                Module: AuditModules.Employee,
+                ActionType: "EMPLOYEE_ACCOUNT_CREATED",
+                TargetEntity: "Employee",
+                TargetId: normalizedRequest.Username,
+                Description: $"Cấp tài khoản đăng nhập {normalizedRequest.Username} cho nhân viên",
+                NewValues: new { userId, normalizedRequest.Username, role = SystemRoles.Staff }), cancellationToken);
             return Ok(ApiResponse<object>.Ok(new
             {
                 userId,

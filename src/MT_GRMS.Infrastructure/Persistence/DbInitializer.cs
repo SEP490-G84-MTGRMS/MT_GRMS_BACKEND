@@ -80,6 +80,7 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
         await context.Database.ExecuteSqlRawAsync(Migrations.SyncCleanGoodsReceiptSchema.UpSql);
         await context.Database.ExecuteSqlRawAsync(Migrations.SimplifyStocktakeSchema.UpSql);
         await context.Database.ExecuteSqlRawAsync(Migrations.SimplifyTransferSchema.UpSql);
+        await context.Database.ExecuteSqlRawAsync(Migrations.EnhanceAuditLogsForActivityTracking.UpSql);
 
         await EnsureMissingModelSchemaAsync(context, logger);
         await SyncMissingColumnsAsync(context, logger);
@@ -1385,6 +1386,7 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
                     await context.Database.ExecuteSqlRawAsync(Migrations.SyncCleanGoodsReceiptSchema.UpSql);
                     await context.Database.ExecuteSqlRawAsync(Migrations.SimplifyStocktakeSchema.UpSql);
         await context.Database.ExecuteSqlRawAsync(Migrations.SimplifyTransferSchema.UpSql);
+        await context.Database.ExecuteSqlRawAsync(Migrations.EnhanceAuditLogsForActivityTracking.UpSql);
                 }
                 catch (Exception ex)
                 {
@@ -1512,14 +1514,14 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
     private record Scenario(string Key, string Name, string? Plan, int Branches, string State, int DaysLeft);
     private static readonly Scenario[] Scenarios =
     [
-        new("new", "Demo - Chưa đăng ký gói", null, 1, "NO_PLAN", 0),
-        new("trial", "Demo - Dùng thử 3 ngày", "TRIAL", 1, "TRIAL", 3),
-        new("standard", "Demo - Tạp hóa Việt một cửa hàng", "STANDARD", 1, "ACTIVE", 30),
-        new("pro", "Demo - Chuỗi Việt hai chi nhánh", "PRO", 2, "ACTIVE", 90),
-        new("pro-extra", "Demo - Chuỗi Việt ba chi nhánh", "PRO", 3, "ACTIVE", 365),
-        new("expiring", "Demo - Gói sắp hết hạn", "STANDARD", 1, "ACTIVE", 2),
-        new("grace", "Demo - Gói đang ân hạn", "STANDARD", 1, "EXPIRED", -2),
-        new("locked", "Demo - Cửa hàng bị khóa", "PRO", 2, "EXPIRED", -10)
+        new("new", "Tạp hóa Trung Ngân", null, 1, "NO_PLAN", 0),
+        new("trial", "Tạp hóa Thu Thủy", "TRIAL", 1, "TRIAL", 3),
+        new("standard", "Tạp hóa Nam Hoài", "STANDARD", 1, "ACTIVE", 30),
+        new("pro", "Tạp hóa Mạnh Quân", "PRO", 2, "ACTIVE", 90),
+        new("pro-extra", "Tạp hóa Hà Nam", "PRO", 3, "ACTIVE", 365),
+        new("expiring", "Tạp hóa Vân Phong", "STANDARD", 1, "ACTIVE", 2),
+        new("grace", "Tạp hóa Trung Quân", "STANDARD", 1, "EXPIRED", -2),
+        new("locked", "Tạp hóa Long Nhật", "PRO", 2, "EXPIRED", -10)
     ];
 
     public static async Task ResetDemoAsync(AppDbContext db, CancellationToken ct = default)
