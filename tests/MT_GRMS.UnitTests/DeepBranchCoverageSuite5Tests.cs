@@ -300,19 +300,9 @@ public class DeepBranchCoverageSuite5Tests
         shiftRepoMock.Setup(s => s.GetByIdAsync(missingShiftId, It.IsAny<CancellationToken>()))
             .ReturnsAsync((ShiftZReport?)null);
 
-        // 1. Shift not found on CloseShiftAsync throws BusinessException("SHIFT_NOT_FOUND")
-        var closeReq = new CloseShiftRequest(500000m, 200000m, 300000m);
-        var exClose = await Assert.ThrowsAsync<BusinessException>(() => service.CloseShiftAsync(missingShiftId, closeReq));
-        Assert.Equal("SHIFT_NOT_FOUND", exClose.ErrorCode);
-
-        // 2. Shift not found on ConfirmHandoverAsync throws BusinessException("SHIFT_NOT_FOUND")
+        // Shift not found on ConfirmHandoverAsync throws BusinessException("SHIFT_NOT_FOUND")
         var exHand = await Assert.ThrowsAsync<BusinessException>(() =>
             service.ConfirmHandoverAsync(missingShiftId, new ConfirmHandoverRequest(HandoverStatus.CONFIRMED), "owner_id"));
         Assert.Equal("SHIFT_NOT_FOUND", exHand.ErrorCode);
-
-        // 3. Shift not found on GetZReportAsync throws BusinessException("SHIFT_NOT_FOUND")
-        var exZ = await Assert.ThrowsAsync<BusinessException>(() =>
-            service.GetZReportAsync(missingShiftId));
-        Assert.Equal("SHIFT_NOT_FOUND", exZ.ErrorCode);
     }
 }

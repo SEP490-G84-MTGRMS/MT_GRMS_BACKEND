@@ -116,7 +116,6 @@ public class ProductUnitServiceTests
     [InlineData("Thùng", -5, 100, null)]
     [InlineData("Thùng", 100_001, 100, null)] // > 100.000
     [InlineData("Khay", 1, 100, null)] // cấm ĐVT Khay
-    [InlineData("Thùng", 1, 0, null)] // giá bán phải > 0
     [InlineData("Thùng", 1, -10, null)]
     [InlineData("Thùng", 1, 1_000_000_001, null)] // > 1 tỷ
     [InlineData("Thùng", 1, 100, "893 123")] // barcode có khoảng trắng

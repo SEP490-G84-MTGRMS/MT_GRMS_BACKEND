@@ -318,9 +318,12 @@ public class TenantStoreController : BaseApiController
                 ActorId = user.Id,
                 ActorName = user.FullName,
                 ActorRole = MT_GRMS.Domain.Enums.UserRoleNames.StoreOwner,
+                Module = MT_GRMS.Application.Common.Interfaces.AuditModules.Subscription,
+                Scope = MT_GRMS.Application.Common.Interfaces.AuditScopes.Platform,
                 ActionType = "TRIAL_ACTIVATED",
                 TargetEntity = "Tenant",
                 TargetId = tenant.Id,
+                Description = $"Kích hoạt gói dùng thử 3 ngày cho cửa hàng {tenant.Name}",
                 IpAddress = HttpContext?.Connection?.RemoteIpAddress?.ToString(),
                 NewValuesJson = System.Text.Json.JsonSerializer.Serialize(new
                 {

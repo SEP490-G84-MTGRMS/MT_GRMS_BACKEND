@@ -7,6 +7,7 @@ using MT_GRMS.Application.Auth;
 using MT_GRMS.Api.Filters;
 using MT_GRMS.Application.Auth.Dtos;
 using MT_GRMS.Application.Common;
+using MT_GRMS.Application.Common.Interfaces;
 
 namespace MT_GRMS.API.Controllers;
 
@@ -43,7 +44,10 @@ public class AuthController : BaseApiController
         {
             var result = await _authService.SendLoginOtpAsync(request, cancellationToken);
             if (result.Session is not null)
+            {
                 SetAuthCookies(result.Session.AccessToken, result.Session.RefreshToken, result.Session.ExpiresAt, result.Session.RefreshExpiresAt);
+                await LogUserSessionAsync(result.Session.User, "AUTH_LOGIN", "Đăng nhập hệ thống", cancellationToken);
+            }
             return Ok(ApiResponse<SendLoginOtpResponse>.Ok(result, result.Message, StatusCodes.Status200OK));
         }
         catch (UnauthorizedAccessException ex)
@@ -78,7 +82,10 @@ public class AuthController : BaseApiController
         {
             var result = await _authService.SendLoginOtpAsync(request, cancellationToken);
             if (result.Session is not null)
+            {
                 SetAuthCookies(result.Session.AccessToken, result.Session.RefreshToken, result.Session.ExpiresAt, result.Session.RefreshExpiresAt);
+                await LogUserSessionAsync(result.Session.User, "AUTH_LOGIN", "Đăng nhập hệ thống", cancellationToken);
+            }
             return Ok(ApiResponse<SendLoginOtpResponse>.Ok(result, result.Message, StatusCodes.Status200OK));
         }
         catch (UnauthorizedAccessException ex)
@@ -113,6 +120,7 @@ public class AuthController : BaseApiController
         {
             var result = await _authService.VerifyLoginOtpAsync(request, cancellationToken);
             SetAuthCookies(result.AccessToken, result.RefreshToken, result.ExpiresAt, result.RefreshExpiresAt);
+            await LogUserSessionAsync(result.User, "AUTH_LOGIN", "Đăng nhập hệ thống (xác thực 2FA)", cancellationToken);
             return Ok(ApiResponse<UserInfo>.Ok(result.User, "Xác thực OTP và đăng nhập thành công.", StatusCodes.Status200OK));
         }
         catch (UnauthorizedAccessException ex)
@@ -297,6 +305,7 @@ public class AuthController : BaseApiController
         try
         {
             var updated = await _authService.UpdateProfileAsync(userId, request, cancellationToken);
+            await LogUserSessionAsync(updated, "AUTH_PROFILE_UPDATED", $"Cập nhật hồ sơ cá nhân ({updated.FullName})", cancellationToken);
             return Ok(ApiResponse<UserInfo>.Ok(updated, "Cập nhật thông tin cá nhân thành công.", StatusCodes.Status200OK));
         }
         catch (UnauthorizedAccessException ex)
@@ -377,6 +386,7 @@ public class AuthController : BaseApiController
         {
             var session = await _authService.ChangePasswordAsync(userId, request, cancellationToken);
             SetAuthCookies(session.AccessToken, session.RefreshToken, session.ExpiresAt, session.RefreshExpiresAt);
+            await LogUserSessionAsync(session.User, "AUTH_PASSWORD_CHANGED", "Đổi mật khẩu tài khoản", cancellationToken);
             return Ok(ApiResponse<UserInfo>.Ok(
                 session.User,
                 "Đổi mật khẩu thành công. Các phiên đăng nhập cũ trên thiết bị khác đã được thu hồi.",
@@ -401,10 +411,46 @@ public class AuthController : BaseApiController
     public async Task<IActionResult> Logout(CancellationToken cancellationToken = default)
     {
         var userId = User?.FindFirstValue(ClaimTypes.NameIdentifier) ?? User?.FindFirstValue("sub") ?? string.Empty;
+        var role = User?.FindFirstValue(ClaimTypes.Role) ?? User?.FindFirstValue("role");
+        var tenantId = User?.FindFirstValue("tenant_id");
         await _authService.RevokeRefreshTokenAsync(userId, cancellationToken, Request?.Cookies["refresh_token"]);
+
+        if (!string.IsNullOrWhiteSpace(userId))
+        {
+            await TryAuditAsync(new AuditLogEntry(
+                Module: AuditModules.Auth,
+                ActionType: "AUTH_LOGOUT",
+                TargetEntity: "User",
+                TargetId: userId,
+                Description: "Đăng xuất khỏi hệ thống",
+                Scope: string.IsNullOrWhiteSpace(tenantId) ? AuditScopes.Platform : AuditScopes.Tenant,
+                TenantIdOverride: tenantId,
+                ActorIdOverride: userId,
+                ActorNameOverride: User?.Identity?.Name,
+                ActorRoleOverride: role), cancellationToken);
+        }
 
         DeleteAuthCookies();
         return Ok(ApiResponse<object>.Ok(new { success = true }, "Đăng xuất thành công.", StatusCodes.Status200OK));
+    }
+
+    private Task LogUserSessionAsync(UserInfo user, string actionType, string description, CancellationToken cancellationToken)
+    {
+        var isPlatformAdmin = user.IsAdmin || string.IsNullOrWhiteSpace(user.TenantId);
+        Guid? branchId = user.BranchId.HasValue && user.BranchId.Value != Guid.Empty ? user.BranchId : null;
+        return TryAuditAsync(new AuditLogEntry(
+            Module: AuditModules.Auth,
+            ActionType: actionType,
+            TargetEntity: "User",
+            TargetId: user.Id,
+            Description: description,
+            BranchId: branchId,
+            Scope: isPlatformAdmin ? AuditScopes.Platform : AuditScopes.Tenant,
+            NewValues: new { user.Username, user.FullName, user.Role, user.BranchId },
+            TenantIdOverride: user.TenantId,
+            ActorIdOverride: user.Id,
+            ActorNameOverride: user.FullName,
+            ActorRoleOverride: user.Role), cancellationToken);
     }
 
     private void SetAuthCookies(string accessToken, string refreshToken, DateTime expiresAt, DateTime? refreshExpiresAt = null)

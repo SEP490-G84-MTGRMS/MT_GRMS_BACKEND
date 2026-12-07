@@ -4,6 +4,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Application.Stocktakes.Dtos;
+using MT_GRMS.Domain.Entities.Catalog;
 using MT_GRMS.Domain.Entities.Inventory;
 
 namespace MT_GRMS.Application.Stocktakes;
@@ -48,5 +49,21 @@ public interface IStocktakeRepository
     Task<BranchStock?> GetBranchStockByIdAsync(
         string tenantId,
         Guid branchStockId,
+        CancellationToken cancellationToken = default);
+
+    Task<BranchStock?> GetBranchStockByLotAsync(
+        string tenantId,
+        Guid branchId,
+        Guid productId,
+        DateTime? expiryDate,
+        CancellationToken cancellationToken = default);
+
+    Task<Product?> GetProductByIdAsync(
+        string tenantId,
+        Guid productId,
+        CancellationToken cancellationToken = default);
+
+    Task AddBranchStocksAsync(
+        IEnumerable<BranchStock> stocks,
         CancellationToken cancellationToken = default);
 }

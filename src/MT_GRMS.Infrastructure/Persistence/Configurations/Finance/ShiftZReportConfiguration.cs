@@ -18,25 +18,19 @@ public class ShiftZReportConfiguration : IEntityTypeConfiguration<ShiftZReport>
             .HasMaxLength(100)
             .IsRequired();
 
-        builder.Property(s => s.ReceiverUserId)
-            .HasMaxLength(100);
-
         builder.Property(s => s.Notes)
-            .HasMaxLength(500);
+            .HasMaxLength(1000);
 
-        builder.Property(s => s.OpeningFloatExpected).HasColumnType("decimal(18,2)");
         builder.Property(s => s.OpeningFloat).HasColumnType("decimal(18,2)");
-        builder.Property(s => s.OpeningDiscrepancy).HasColumnType("decimal(18,2)");
         builder.Property(s => s.TotalCashIn).HasColumnType("decimal(18,2)");
         builder.Property(s => s.TotalCashOut).HasColumnType("decimal(18,2)");
+        builder.Property(s => s.TotalCashRefunds).HasColumnType("decimal(18,2)");
         builder.Property(s => s.TotalBankRevenue).HasColumnType("decimal(18,2)");
         builder.Property(s => s.TotalCashSales).HasColumnType("decimal(18,2)");
         builder.Property(s => s.ExpectedCash).HasColumnType("decimal(18,2)");
         builder.Property(s => s.ActualCashCounted).HasColumnType("decimal(18,2)");
         builder.Property(s => s.Discrepancy).HasColumnType("decimal(18,2)");
-        builder.Property(s => s.DiscrepancyReason).HasMaxLength(500);
         builder.Property(s => s.ParticipantsJson).HasColumnType("jsonb").HasDefaultValue("[]");
-        builder.Property(s => s.ClosingVersion).IsConcurrencyToken().HasDefaultValue(1L);
         builder.Property(s => s.RetainedFloatAmount).HasColumnType("decimal(18,2)");
         builder.Property(s => s.DroppedToSafeAmount).HasColumnType("decimal(18,2)");
 
@@ -48,6 +42,11 @@ public class ShiftZReportConfiguration : IEntityTypeConfiguration<ShiftZReport>
         builder.HasOne(s => s.Branch)
             .WithMany()
             .HasForeignKey(s => s.BranchId)
+            .OnDelete(DeleteBehavior.Restrict);
+
+        builder.HasOne(s => s.TillAccount)
+            .WithMany()
+            .HasForeignKey(s => s.TillId)
             .OnDelete(DeleteBehavior.Restrict);
 
         builder.HasOne(s => s.DestinationFund)

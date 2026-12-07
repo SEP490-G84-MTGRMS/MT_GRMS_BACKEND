@@ -7,6 +7,7 @@ using Microsoft.EntityFrameworkCore;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Application.Stocktakes;
 using MT_GRMS.Application.Stocktakes.Dtos;
+using MT_GRMS.Domain.Entities.Catalog;
 using MT_GRMS.Domain.Entities.Inventory;
 using MT_GRMS.Infrastructure.Persistence;
 
@@ -44,8 +45,10 @@ public class StocktakeRepository : GenericRepository<Stocktake>, IStocktakeRepos
         if (!string.IsNullOrWhiteSpace(query.Keyword))
         {
             var kw = query.Keyword.Trim().ToLower();
+            var matchingUserGuids = await FindMatchingUserGuidsAsync(tenantId, kw, cancellationToken);
             dbQuery = dbQuery.Where(s =>
                 s.Code.ToLower().Contains(kw) ||
+                (s.CreatedBy.HasValue && matchingUserGuids.Contains(s.CreatedBy.Value)) ||
                 (s.CreatedByName != null && s.CreatedByName.ToLower().Contains(kw)) ||
                 (s.Branch != null && s.Branch.Name.ToLower().Contains(kw)) ||
                 (s.Note != null && s.Note.ToLower().Contains(kw)));
@@ -59,7 +62,7 @@ public class StocktakeRepository : GenericRepository<Stocktake>, IStocktakeRepos
             .Take(query.PageSize)
             .ToListAsync(cancellationToken);
 
-        var userNames = await ResolveStocktakeUserNamesAsync(entities, cancellationToken);
+        var userNames = await ResolveStocktakeUserNamesAsync(tenantId, entities, cancellationToken);
 
         var items = entities.Select(s => new StocktakeListItemDto(
             Id: s.Id,
@@ -147,7 +150,7 @@ public class StocktakeRepository : GenericRepository<Stocktake>, IStocktakeRepos
             );
         }).ToList();
 
-        var userNames = await ResolveStocktakeUserNamesAsync([entity], cancellationToken);
+        var userNames = await ResolveStocktakeUserNamesAsync(tenantId, [entity], cancellationToken);
 
         return new StocktakeDetailDto(
             Id: entity.Id,
@@ -166,65 +169,148 @@ public class StocktakeRepository : GenericRepository<Stocktake>, IStocktakeRepos
         );
     }
 
-    private static bool ShouldReplaceStocktakeUserName(string? storedName)
+    private async Task<List<Guid>> FindMatchingUserGuidsAsync(
+        string tenantId,
+        string normalizedKeyword,
+        CancellationToken cancellationToken)
     {
-        if (string.IsNullOrWhiteSpace(storedName)) return true;
-        var trimmed = storedName.Trim();
-        if (Guid.TryParse(trimmed, out _)) return true;
-        if (trimmed.StartsWith("usr_", StringComparison.OrdinalIgnoreCase)
-            || trimmed.StartsWith("user-", StringComparison.OrdinalIgnoreCase))
-            return true;
-        return string.Equals(trimmed, "Nhân viên kiểm kê", StringComparison.OrdinalIgnoreCase)
-            || string.Equals(trimmed, "Chủ cửa hàng (Store Owner)", StringComparison.OrdinalIgnoreCase);
+        var tenantUserIds = await _appContext.TenantUsers.AsNoTracking()
+            .Where(tu => tu.TenantId == tenantId)
+            .Select(tu => tu.UserId)
+            .Distinct()
+            .ToListAsync(cancellationToken);
+
+        if (tenantUserIds.Count == 0)
+            return new List<Guid>();
+
+        var matchedIds = await _appContext.Users.AsNoTracking()
+            .Where(u => tenantUserIds.Contains(u.Id) && (
+                (u.FullName != null && u.FullName.ToLower().Contains(normalizedKeyword)) ||
+                (u.UserName != null && u.UserName.ToLower().Contains(normalizedKeyword)) ||
+                (u.Email != null && u.Email.ToLower().Contains(normalizedKeyword))))
+            .Select(u => u.Id)
+            .ToListAsync(cancellationToken);
+
+        return matchedIds
+            .Select(TenantContext.ResolveDeterministicGuid)
+            .Where(g => g != Guid.Empty)
+            .Distinct()
+            .ToList();
     }
 
     private async Task<Dictionary<string, string>> ResolveStocktakeUserNamesAsync(
+        string tenantId,
         IEnumerable<Stocktake> stocktakes,
         CancellationToken cancellationToken)
     {
-        var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var rawIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var targetGuids = new HashSet<Guid>();
         foreach (var s in stocktakes)
         {
             if (s.CreatedBy.HasValue && s.CreatedBy.Value != Guid.Empty)
-                ids.Add(s.CreatedBy.Value.ToString());
-            if (!string.IsNullOrWhiteSpace(s.CreatedByName) && (Guid.TryParse(s.CreatedByName.Trim(), out _) || s.CreatedByName.Trim().StartsWith("usr_", StringComparison.OrdinalIgnoreCase) || s.CreatedByName.Trim().StartsWith("user-", StringComparison.OrdinalIgnoreCase)))
-                ids.Add(s.CreatedByName.Trim());
+            {
+                targetGuids.Add(s.CreatedBy.Value);
+                rawIds.Add(s.CreatedBy.Value.ToString());
+            }
+
+            if (!string.IsNullOrWhiteSpace(s.CreatedByName))
+            {
+                var trimmed = s.CreatedByName.Trim();
+                if (Guid.TryParse(trimmed, out var parsedGuid) && parsedGuid != Guid.Empty)
+                {
+                    targetGuids.Add(parsedGuid);
+                    rawIds.Add(trimmed);
+                }
+                else if (trimmed.StartsWith("usr_", StringComparison.OrdinalIgnoreCase)
+                    || trimmed.StartsWith("user-", StringComparison.OrdinalIgnoreCase))
+                {
+                    rawIds.Add(trimmed);
+                }
+            }
         }
 
-        if (ids.Count == 0)
+        if (rawIds.Count == 0 && targetGuids.Count == 0)
             return new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
-        var idList = ids.ToList();
-        var users = await _appContext.Users.AsNoTracking()
-            .Where(u => idList.Contains(u.Id))
-            .Select(u => new { u.Id, u.FullName, u.UserName, u.Email })
-            .ToListAsync(cancellationToken);
-
         var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var u in users)
+        var resolvedGuids = new HashSet<Guid>();
+
+        // Bước 1: Tra trực tiếp theo khóa chính Users.Id (hỗ trợ UUID chuẩn và raw string ID)
+        if (rawIds.Count > 0)
         {
-            var display = !string.IsNullOrWhiteSpace(u.FullName)
-                ? u.FullName.Trim()
-                : !string.IsNullOrWhiteSpace(u.UserName)
-                    ? u.UserName.Trim()
-                    : u.Email?.Trim();
-            if (!string.IsNullOrWhiteSpace(display))
+            var idList = rawIds.ToList();
+            var directUsers = await _appContext.Users.AsNoTracking()
+                .Where(u => idList.Contains(u.Id))
+                .Select(u => new { u.Id, u.FullName, u.UserName, u.Email })
+                .ToListAsync(cancellationToken);
+
+            foreach (var u in directUsers)
+            {
+                var display = FormatUserDisplayName(u.FullName, u.UserName, u.Email);
+                if (string.IsNullOrWhiteSpace(display)) continue;
+
                 map[u.Id] = display;
+                var deterministic = TenantContext.ResolveDeterministicGuid(u.Id);
+                if (deterministic != Guid.Empty)
+                {
+                    map[deterministic.ToString()] = display;
+                    resolvedGuids.Add(deterministic);
+                }
+            }
+        }
+
+        // Bước 2: Với tài khoản có Users.Id không phải UUID (VD: "demo-owner-pro"),
+        // tra gọn user thuộc tenant rồi khớp qua TenantContext.ResolveDeterministicGuid
+        if (targetGuids.Any(g => !resolvedGuids.Contains(g)) && !string.IsNullOrWhiteSpace(tenantId))
+        {
+            var tenantUserIds = await _appContext.TenantUsers.AsNoTracking()
+                .Where(tu => tu.TenantId == tenantId)
+                .Select(tu => tu.UserId)
+                .Distinct()
+                .ToListAsync(cancellationToken);
+
+            if (tenantUserIds.Count > 0)
+            {
+                var tenantUsers = await _appContext.Users.AsNoTracking()
+                    .Where(u => tenantUserIds.Contains(u.Id))
+                    .Select(u => new { u.Id, u.FullName, u.UserName, u.Email })
+                    .ToListAsync(cancellationToken);
+
+                foreach (var u in tenantUsers)
+                {
+                    var deterministic = TenantContext.ResolveDeterministicGuid(u.Id);
+                    if (deterministic == Guid.Empty || !targetGuids.Contains(deterministic) || resolvedGuids.Contains(deterministic))
+                        continue;
+
+                    var display = FormatUserDisplayName(u.FullName, u.UserName, u.Email);
+                    if (string.IsNullOrWhiteSpace(display)) continue;
+
+                    map[u.Id] = display;
+                    map[deterministic.ToString()] = display;
+                    resolvedGuids.Add(deterministic);
+                }
+            }
         }
 
         return map;
     }
 
+    private static string? FormatUserDisplayName(string? fullName, string? userName, string? email)
+    {
+        if (!string.IsNullOrWhiteSpace(fullName)) return fullName.Trim();
+        if (!string.IsNullOrWhiteSpace(userName)) return userName.Trim();
+        if (!string.IsNullOrWhiteSpace(email)) return email.Trim();
+        return null;
+    }
+
     private static string? ResolveStocktakeDisplayName(string? storedName, Guid? userId, Dictionary<string, string> userNames)
     {
-        if (!ShouldReplaceStocktakeUserName(storedName))
-            return storedName;
+        // Ưu tiên tên hiện tại từ bảng Users theo CreatedBy (UserId) để tự đồng bộ khi người dùng đổi tên
+        if (userId.HasValue && userId.Value != Guid.Empty && userNames.TryGetValue(userId.Value.ToString(), out var byId))
+            return byId;
 
         if (!string.IsNullOrWhiteSpace(storedName) && userNames.TryGetValue(storedName.Trim(), out var byStored))
             return byStored;
-
-        if (userId.HasValue && userId.Value != Guid.Empty && userNames.TryGetValue(userId.Value.ToString(), out var byId))
-            return byId;
 
         return storedName;
     }
@@ -293,5 +379,55 @@ public class StocktakeRepository : GenericRepository<Stocktake>, IStocktakeRepos
         return await _appContext.BranchStocks
             .Include(bs => bs.Product)
             .FirstOrDefaultAsync(bs => bs.TenantId == tenantId && bs.Id == branchStockId && !bs.IsDeleted, cancellationToken);
+    }
+
+    public async Task<BranchStock?> GetBranchStockByLotAsync(
+        string tenantId,
+        Guid branchId,
+        Guid productId,
+        DateTime? expiryDate,
+        CancellationToken cancellationToken = default)
+    {
+        if (expiryDate.HasValue)
+        {
+            var dayStart = DateTime.SpecifyKind(expiryDate.Value.Date, DateTimeKind.Unspecified);
+            var dayEnd = dayStart.AddDays(1);
+            return await _appContext.BranchStocks
+                .Include(bs => bs.Product)
+                .FirstOrDefaultAsync(
+                    bs => bs.TenantId == tenantId
+                        && bs.BranchId == branchId
+                        && bs.ProductId == productId
+                        && !bs.IsDeleted
+                        && bs.ExpiryDate >= dayStart
+                        && bs.ExpiryDate < dayEnd,
+                    cancellationToken);
+        }
+
+        return await _appContext.BranchStocks
+            .Include(bs => bs.Product)
+            .FirstOrDefaultAsync(
+                bs => bs.TenantId == tenantId
+                    && bs.BranchId == branchId
+                    && bs.ProductId == productId
+                    && !bs.IsDeleted
+                    && bs.ExpiryDate == null,
+                cancellationToken);
+    }
+
+    public async Task<Product?> GetProductByIdAsync(
+        string tenantId,
+        Guid productId,
+        CancellationToken cancellationToken = default)
+    {
+        return await _appContext.Products
+            .FirstOrDefaultAsync(p => p.TenantId == tenantId && p.Id == productId && !p.IsDeleted, cancellationToken);
+    }
+
+    public async Task AddBranchStocksAsync(
+        IEnumerable<BranchStock> stocks,
+        CancellationToken cancellationToken = default)
+    {
+        await _appContext.BranchStocks.AddRangeAsync(stocks, cancellationToken);
     }
 }

@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using MT_GRMS.Application.Common;
+using MT_GRMS.Application.Common.Interfaces;
 using MT_GRMS.Domain.Constants;
 using MT_GRMS.Domain.Entities.SaaS;
 using MT_GRMS.Infrastructure.Persistence;
@@ -58,6 +59,14 @@ public class TenantBranchAddonController(AppDbContext context) : BaseApiControll
         context.WalletTransactions.Add(new WalletTransaction { TenantId = tenant.Id, TransactionCode = code, Type = "PURCHASE_ADDON", Amount = quote.Total, BalanceBefore = before, BalanceAfter = tenant.WalletBalance, PaymentMethod = "WALLET", Status = "SUCCESS", Description = $"Mua thêm {request.ExtraBranches} chi nhánh đến {quote.ExpiresAt:yyyy-MM-dd}" });
         await context.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
+        await TryAuditAsync(new AuditLogEntry(
+            Module: AuditModules.Subscription,
+            ActionType: "BRANCH_ADDON_PURCHASED",
+            TargetEntity: "Tenant",
+            TargetId: tenant.Id,
+            Description: $"Mua thêm {request.ExtraBranches} chi nhánh ({quote.Total:N0} đ)",
+            Scope: AuditScopes.Tenant,
+            NewValues: new { addedBranches = request.ExtraBranches, quote.Total, totalExtraBranches = tenant.ExtraBranches }), cancellationToken);
         return Ok(ApiResponse<BranchAddonQuote>.Ok(quote));
     }
 }

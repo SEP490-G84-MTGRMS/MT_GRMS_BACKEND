@@ -6,6 +6,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using MT_GRMS.Api.Filters;
 using MT_GRMS.Application.Common;
+using MT_GRMS.Application.Common.Interfaces;
 using MT_GRMS.Application.PosOrders;
 using MT_GRMS.Application.PosOrders.Dtos;
 
@@ -52,6 +53,14 @@ public class OrdersController : BaseApiController
         }
 
         var response = await _orderService.CreateOrderAsync(request, cancellationToken);
+        await TryAuditAsync(new AuditLogEntry(
+            Module: AuditModules.Order,
+            ActionType: "ORDER_CREATED",
+            TargetEntity: "Order",
+            TargetId: response.OrderCode,
+            Description: $"Tạo hóa đơn {response.OrderCode} trị giá {response.FinalAmount:N0} đ ({response.PaymentMethod})",
+            BranchId: response.BranchId,
+            NewValues: new { response.OrderCode, response.FinalAmount, response.DiscountAmount, response.PaymentMethod, response.PaymentStatus }), cancellationToken);
         return Ok(ApiResponse<OrderResponse>.Ok(response, "Tạo đơn hàng POS thành công."));
     }
 
@@ -129,6 +138,14 @@ public class OrdersController : BaseApiController
                        ?? _tenantContext.CurrentRole;
         var effectiveRequest = request with { UserRole = userRole };
         var response = await _orderService.CancelOrderAsync(id, effectiveRequest, cancellationToken);
+        await TryAuditAsync(new AuditLogEntry(
+            Module: AuditModules.Order,
+            ActionType: "ORDER_CANCELLED",
+            TargetEntity: "Order",
+            TargetId: order.OrderCode,
+            Description: $"Hủy hóa đơn {order.OrderCode} ({order.FinalAmount:N0} đ){(string.IsNullOrWhiteSpace(request.Reason) ? string.Empty : $" — Lý do: {request.Reason}")}",
+            BranchId: order.BranchId,
+            NewValues: new { order.OrderCode, order.FinalAmount, request.Reason }), cancellationToken);
         return Ok(response);
     }
 
@@ -152,6 +169,14 @@ public class OrdersController : BaseApiController
         }
 
         var response = await _orderService.ProcessReturnExchangeAsync(id, request, cancellationToken);
+        await TryAuditAsync(new AuditLogEntry(
+            Module: AuditModules.Order,
+            ActionType: "ORDER_RETURN_EXCHANGE",
+            TargetEntity: "Order",
+            TargetId: order.OrderCode,
+            Description: $"Đổi / Trả hàng cho hóa đơn {order.OrderCode}",
+            BranchId: order.BranchId,
+            NewValues: new { order.OrderCode, request.Reason }), cancellationToken);
         return Ok(response);
     }
 
@@ -191,6 +216,14 @@ public class OrdersController : BaseApiController
         }
 
         var response = await _orderService.ConfirmOrderPaymentAsync(id, null, cancellationToken);
+        await TryAuditAsync(new AuditLogEntry(
+            Module: AuditModules.Order,
+            ActionType: "ORDER_PAYMENT_CONFIRMED",
+            TargetEntity: "Order",
+            TargetId: response.OrderCode,
+            Description: $"Xác nhận thanh toán hóa đơn {response.OrderCode} ({response.FinalAmount:N0} đ)",
+            BranchId: response.BranchId,
+            NewValues: new { response.OrderCode, response.FinalAmount, response.PaymentStatus }), cancellationToken);
         return Ok(ApiResponse<OrderResponse>.Ok(response, "Đã xác nhận thanh toán đơn hàng thành công."));
     }
 

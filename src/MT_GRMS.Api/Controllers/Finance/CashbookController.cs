@@ -4,6 +4,7 @@ using MT_GRMS.Api.Filters;
 using MT_GRMS.Application.Cashbook;
 using MT_GRMS.Application.Cashbook.Dtos;
 using MT_GRMS.Application.Common;
+using MT_GRMS.Application.Common.Interfaces;
 using MT_GRMS.Domain.Constants;
 
 namespace MT_GRMS.Api.Controllers;
@@ -66,6 +67,14 @@ public class CashbookController : BaseApiController
     {
         ApplyRequestedBranchContextIfMissing();
         var result = await _cashbookService.CreateReceiptAsync(request, ct);
+        await TryAuditAsync(new AuditLogEntry(
+            Module: AuditModules.Cashbook,
+            ActionType: "CASHBOOK_RECEIPT_CREATED",
+            TargetEntity: "CashbookEntry",
+            TargetId: result.EntryCode,
+            Description: $"Lập phiếu thu {result.EntryCode} số tiền {result.Amount:N0} đ ({result.Description})",
+            BranchId: result.BranchId,
+            NewValues: new { result.EntryCode, result.AccountType, result.Amount, result.Description }), ct);
         return Ok(ApiResponse<CashbookEntryResponse>.Ok(result, "Ghi nhận phiếu thu thành công."));
     }
 
@@ -79,6 +88,14 @@ public class CashbookController : BaseApiController
     {
         ApplyRequestedBranchContextIfMissing();
         var result = await _cashbookService.CreatePaymentAsync(request, ct);
+        await TryAuditAsync(new AuditLogEntry(
+            Module: AuditModules.Cashbook,
+            ActionType: "CASHBOOK_PAYMENT_CREATED",
+            TargetEntity: "CashbookEntry",
+            TargetId: result.EntryCode,
+            Description: $"Lập phiếu chi {result.EntryCode} số tiền {result.Amount:N0} đ ({result.Description})",
+            BranchId: result.BranchId,
+            NewValues: new { result.EntryCode, result.AccountType, result.Amount, result.Description }), ct);
         return Ok(ApiResponse<CashbookEntryResponse>.Ok(result, "Ghi nhận phiếu chi thành công."));
     }
 
@@ -92,6 +109,14 @@ public class CashbookController : BaseApiController
         CancellationToken ct)
     {
         var result = await _cashbookService.VoidTransactionAsync(id, request, ct);
+        await TryAuditAsync(new AuditLogEntry(
+            Module: AuditModules.Cashbook,
+            ActionType: "CASHBOOK_ENTRY_VOIDED",
+            TargetEntity: "CashbookEntry",
+            TargetId: result.EntryCode,
+            Description: $"Hủy / đảo bút toán sổ quỹ {result.EntryCode} ({result.Amount:N0} đ)",
+            BranchId: result.BranchId,
+            NewValues: new { result.EntryCode, result.Amount, request.Reason }), ct);
         return Ok(ApiResponse<CashbookEntryResponse>.Ok(result, "Đã đảo bút toán và hoàn lại số dư thành công."));
     }
 
@@ -109,6 +134,13 @@ public class CashbookController : BaseApiController
     {
         ApplyRequestedBranchContextIfMissing();
         var result = await _cashbookService.TransferFundsAsync(request, ct);
+        await TryAuditAsync(new AuditLogEntry(
+            Module: AuditModules.Cashbook,
+            ActionType: "CASHBOOK_FUND_TRANSFERRED",
+            TargetEntity: "CashbookTransfer",
+            TargetId: request.FromAccountId.ToString(),
+            Description: $"Chuyển quỹ nội bộ số tiền {request.Amount:N0} đ ({request.Note})",
+            NewValues: new { request.FromAccountId, request.ToAccountId, request.Amount, request.Note }), ct);
         return Ok(ApiResponse<TransferFundResponse>.Ok(result, "Chuyển quỹ nội bộ thành công."));
     }
 

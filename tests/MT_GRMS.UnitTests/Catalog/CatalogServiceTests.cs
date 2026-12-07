@@ -777,5 +777,73 @@ public class CatalogServiceTests
         Assert.Equal(3, updatedPrimaryOnly.ImageUrls!.Count);
         Assert.Equal("https://cdn.test/mat-ben.jpg", updatedPrimaryOnly.ImageUrls[0]);
     }
+
+    [Fact]
+    public async Task CreateProductAsync_WithInactiveComponentProduct_ThrowsBusinessException()
+    {
+        var (service, prodRepo, _, _, _, _, catId) = CreateSut();
+
+        var inactiveRaw = new Product
+        {
+            Id = Guid.NewGuid(),
+            TenantId = "tenant-test",
+            Name = "Bột mì cũ",
+            ProductCode = "NL001",
+            CategoryId = catId,
+            BaseUnit = "Kg",
+            CostPrice = 20000m,
+            IsRawMaterial = true,
+            Status = ProductStatus.Inactive
+        };
+        await prodRepo.AddAsync(inactiveRaw);
+
+        var ex = await Assert.ThrowsAsync<BusinessException>(() => service.CreateProductAsync(new ProductCreateRequest(
+            Name: "Bánh mì thành phẩm",
+            CategoryId: catId,
+            SellingPrice: 15000m,
+            BaseUnit: "Ổ",
+            ProductType: "MANUFACTURED",
+            ComboComponents: new List<ComboComponentDto>
+            {
+                new(Id: null, ProductId: inactiveRaw.Id, ProductCode: inactiveRaw.ProductCode, ProductName: inactiveRaw.Name, BaseUnit: inactiveRaw.BaseUnit, Quantity: 0.5m, CostPrice: 20000m, SellingPrice: null)
+            }
+        )));
+
+        Assert.Equal("COMPONENT_PRODUCT_INACTIVE", ex.ErrorCode);
+    }
+
+    [Fact]
+    public async Task CreateProductAsync_WithNonRawMaterialComponent_ThrowsBusinessException()
+    {
+        var (service, prodRepo, _, _, _, _, catId) = CreateSut();
+
+        var normalProduct = new Product
+        {
+            Id = Guid.NewGuid(),
+            TenantId = "tenant-test",
+            Name = "Nước ngọt lon",
+            ProductCode = "SP009",
+            CategoryId = catId,
+            BaseUnit = "Lon",
+            CostPrice = 8000m,
+            IsRawMaterial = false,
+            Status = ProductStatus.Active
+        };
+        await prodRepo.AddAsync(normalProduct);
+
+        var ex = await Assert.ThrowsAsync<BusinessException>(() => service.CreateProductAsync(new ProductCreateRequest(
+            Name: "Combo sản xuất sai",
+            CategoryId: catId,
+            SellingPrice: 25000m,
+            BaseUnit: "Phần",
+            ProductType: "MANUFACTURED",
+            ComboComponents: new List<ComboComponentDto>
+            {
+                new(Id: null, ProductId: normalProduct.Id, ProductCode: normalProduct.ProductCode, ProductName: normalProduct.Name, BaseUnit: normalProduct.BaseUnit, Quantity: 1m, CostPrice: 8000m, SellingPrice: null)
+            }
+        )));
+
+        Assert.Equal("COMPONENT_PRODUCT_NOT_RAW_MATERIAL", ex.ErrorCode);
+    }
 }
 

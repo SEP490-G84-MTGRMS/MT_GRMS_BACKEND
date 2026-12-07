@@ -80,6 +80,7 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
         await context.Database.ExecuteSqlRawAsync(Migrations.SyncCleanGoodsReceiptSchema.UpSql);
         await context.Database.ExecuteSqlRawAsync(Migrations.SimplifyStocktakeSchema.UpSql);
         await context.Database.ExecuteSqlRawAsync(Migrations.SimplifyTransferSchema.UpSql);
+        await context.Database.ExecuteSqlRawAsync(Migrations.EnhanceAuditLogsForActivityTracking.UpSql);
 
         await EnsureMissingModelSchemaAsync(context, logger);
         await SyncMissingColumnsAsync(context, logger);
@@ -901,11 +902,15 @@ CREATE UNIQUE INDEX IF NOT EXISTS ""IX_OutboxMessages_TenantId_IdempotencyKey""
                 {
                     await context.Database.ExecuteSqlRawAsync(@"
                         ALTER TABLE IF EXISTS ""ShiftZReports""
-                            ADD COLUMN IF NOT EXISTS ""ClosingVersion"" bigint NOT NULL DEFAULT 1;
-                        ALTER TABLE IF EXISTS ""ShiftZReports""
                             ADD COLUMN IF NOT EXISTS ""DestinationFundId"" uuid;
                         ALTER TABLE IF EXISTS ""ShiftZReports""
-                            ADD COLUMN IF NOT EXISTS ""DiscrepancyReason"" character varying(500);
+                            ADD COLUMN IF NOT EXISTS ""TotalCashRefunds"" numeric(18,2) NOT NULL DEFAULT 0;
+                        ALTER TABLE IF EXISTS ""ShiftZReports""
+                            ADD COLUMN IF NOT EXISTS ""ReturnOrdersCount"" integer NOT NULL DEFAULT 0;
+                        ALTER TABLE IF EXISTS ""ShiftZReports""
+                            ADD COLUMN IF NOT EXISTS ""CashInCount"" integer NOT NULL DEFAULT 0;
+                        ALTER TABLE IF EXISTS ""ShiftZReports""
+                            ADD COLUMN IF NOT EXISTS ""CashOutCount"" integer NOT NULL DEFAULT 0;
                     ");
                 }
                 catch (Exception ex)
@@ -949,13 +954,14 @@ CREATE UNIQUE INDEX IF NOT EXISTS ""IX_OutboxMessages_TenantId_IdempotencyKey""
                         ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""CashierUserId"" uuid;
                         ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""OpenedScheduleId"" uuid;
                         ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""ClosedScheduleId"" uuid;
-                        ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""ReceiverUserId"" text;
                         ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""PrevShiftId"" uuid;
-                        ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""OpeningFloatExpected"" numeric(18,2) DEFAULT 0;
                         ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""OpeningFloat"" numeric(18,2) DEFAULT 0;
-                        ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""OpeningDiscrepancy"" numeric(18,2) DEFAULT 0;
                         ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""TotalCashIn"" numeric(18,2) DEFAULT 0;
+                        ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""CashInCount"" integer NOT NULL DEFAULT 0;
                         ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""TotalCashOut"" numeric(18,2) DEFAULT 0;
+                        ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""CashOutCount"" integer NOT NULL DEFAULT 0;
+                        ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""TotalCashRefunds"" numeric(18,2) NOT NULL DEFAULT 0;
+                        ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""ReturnOrdersCount"" integer NOT NULL DEFAULT 0;
                         ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""TotalBankRevenue"" numeric(18,2) DEFAULT 0;
                         ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""TotalOrdersCount"" integer DEFAULT 0;
                         ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""ExpectedCash"" numeric(18,2) DEFAULT 0;
@@ -966,17 +972,20 @@ CREATE UNIQUE INDEX IF NOT EXISTS ""IX_OutboxMessages_TenantId_IdempotencyKey""
                         ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""DroppedToSafeAmount"" numeric(18,2) DEFAULT 0;
                         ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""HandoverStatus"" integer DEFAULT 1;
                         ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""Notes"" text;
-                        ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""ClosingStartedByUserId"" uuid;
-                        ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""ClosingStartedAtUtc"" timestamp without time zone;
                         ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""ClosedByUserId"" uuid;
                         ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""ForceCloseReason"" text;
                         ALTER TABLE IF EXISTS ""ShiftZReports"" DROP COLUMN IF EXISTS ""BusinessDate"";
                         ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""TotalCashSales"" numeric(18,2) DEFAULT 0;
-                        ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""SnapshotLocked"" boolean DEFAULT false;
                         ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""CashbookPostingStatus"" integer DEFAULT 1;
-                        ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""DiscrepancyReason"" character varying(500);
-                        ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""ClosingVersion"" bigint NOT NULL DEFAULT 1;
                         ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""DestinationFundId"" uuid;
+                        ALTER TABLE IF EXISTS ""ShiftZReports"" DROP COLUMN IF EXISTS ""ReceiverUserId"";
+                        ALTER TABLE IF EXISTS ""ShiftZReports"" DROP COLUMN IF EXISTS ""OpeningFloatExpected"";
+                        ALTER TABLE IF EXISTS ""ShiftZReports"" DROP COLUMN IF EXISTS ""OpeningDiscrepancy"";
+                        ALTER TABLE IF EXISTS ""ShiftZReports"" DROP COLUMN IF EXISTS ""DiscrepancyReason"";
+                        ALTER TABLE IF EXISTS ""ShiftZReports"" DROP COLUMN IF EXISTS ""ClosingVersion"";
+                        ALTER TABLE IF EXISTS ""ShiftZReports"" DROP COLUMN IF EXISTS ""ClosingStartedByUserId"";
+                        ALTER TABLE IF EXISTS ""ShiftZReports"" DROP COLUMN IF EXISTS ""ClosingStartedAtUtc"";
+                        ALTER TABLE IF EXISTS ""ShiftZReports"" DROP COLUMN IF EXISTS ""SnapshotLocked"";
                         ALTER TABLE IF EXISTS ""ShiftCashMovements"" DROP COLUMN IF EXISTS ""PostedCashbookEntryId"";
                         ALTER TABLE IF EXISTS ""ShiftCashMovements"" ADD COLUMN IF NOT EXISTS ""PostedAtUtc"" timestamp without time zone;
 
@@ -1377,6 +1386,7 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
                     await context.Database.ExecuteSqlRawAsync(Migrations.SyncCleanGoodsReceiptSchema.UpSql);
                     await context.Database.ExecuteSqlRawAsync(Migrations.SimplifyStocktakeSchema.UpSql);
         await context.Database.ExecuteSqlRawAsync(Migrations.SimplifyTransferSchema.UpSql);
+        await context.Database.ExecuteSqlRawAsync(Migrations.EnhanceAuditLogsForActivityTracking.UpSql);
                 }
                 catch (Exception ex)
                 {
@@ -1504,14 +1514,14 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
     private record Scenario(string Key, string Name, string? Plan, int Branches, string State, int DaysLeft);
     private static readonly Scenario[] Scenarios =
     [
-        new("new", "Demo - Chưa đăng ký gói", null, 1, "NO_PLAN", 0),
-        new("trial", "Demo - Dùng thử 3 ngày", "TRIAL", 1, "TRIAL", 3),
-        new("standard", "Demo - Tạp hóa Việt một cửa hàng", "STANDARD", 1, "ACTIVE", 30),
-        new("pro", "Demo - Chuỗi Việt hai chi nhánh", "PRO", 2, "ACTIVE", 90),
-        new("pro-extra", "Demo - Chuỗi Việt ba chi nhánh", "PRO", 3, "ACTIVE", 365),
-        new("expiring", "Demo - Gói sắp hết hạn", "STANDARD", 1, "ACTIVE", 2),
-        new("grace", "Demo - Gói đang ân hạn", "STANDARD", 1, "EXPIRED", -2),
-        new("locked", "Demo - Cửa hàng bị khóa", "PRO", 2, "EXPIRED", -10)
+        new("new", "Tạp hóa Trung Ngân", null, 1, "NO_PLAN", 0),
+        new("trial", "Tạp hóa Thu Thủy", "TRIAL", 1, "TRIAL", 3),
+        new("standard", "Tạp hóa Nam Hoài", "STANDARD", 1, "ACTIVE", 30),
+        new("pro", "Tạp hóa Mạnh Quân", "PRO", 2, "ACTIVE", 90),
+        new("pro-extra", "Tạp hóa Hà Nam", "PRO", 3, "ACTIVE", 365),
+        new("expiring", "Tạp hóa Vân Phong", "STANDARD", 1, "ACTIVE", 2),
+        new("grace", "Tạp hóa Trung Quân", "STANDARD", 1, "EXPIRED", -2),
+        new("locked", "Tạp hóa Long Nhật", "PRO", 2, "EXPIRED", -10)
     ];
 
     public static async Task ResetDemoAsync(AppDbContext db, CancellationToken ct = default)
@@ -2216,7 +2226,11 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
             ("NL-003", "Sữa tươi thanh trùng không đường", "lít", 28000m, 35000m, 30m),
             ("NL-004", "Bột trà xanh Matcha Nhật", "kg", 480000m, 580000m, 10m),
             ("NL-005", "Đường cát trắng Biên Hòa", "kg", 22000m, 28000m, 40m),
-            ("NL-006", "Ly nhựa nắp cầu 500ml", "cái", 1200m, 2000m, 500m)
+            ("NL-006", "Ly nhựa nắp cầu 500ml", "cái", 1200m, 2000m, 500m),
+            ("NL-007", "Trà đen thượng hạng", "kg", 190000m, 240000m, 15m),
+            ("NL-008", "Đào ngâm đóng hộp (820g)", "hộp", 42000m, 55000m, 35m),
+            ("NL-009", "Bột cacao nguyên chất", "kg", 260000m, 320000m, 12m),
+            ("NL-010", "Bột mì đa dụng Baker's Choice", "kg", 26000m, 32000m, 50m)
         };
 
         var rawByCode = new Dictionary<string, Product>();
@@ -2263,7 +2277,11 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
         {
             ("SX-001", "Cà phê sữa đá pha máy (Ly 500ml)", "ly", 29000m, 12m, new[] { ("NL-001", 0.025m), ("NL-002", 0.12m), ("NL-006", 1m) }),
             ("SX-002", "Matcha Latte đá xay (Ly 500ml)", "ly", 39000m, 8m, new[] { ("NL-004", 0.015m), ("NL-003", 0.18m), ("NL-005", 0.02m), ("NL-006", 1m) }),
-            ("SX-003", "Bạc xỉu cốt dừa đặc biệt", "ly", 32000m, 10m, new[] { ("NL-001", 0.015m), ("NL-002", 0.10m), ("NL-003", 0.12m), ("NL-006", 1m) })
+            ("SX-003", "Bạc xỉu cốt dừa đặc biệt", "ly", 32000m, 10m, new[] { ("NL-001", 0.015m), ("NL-002", 0.10m), ("NL-003", 0.12m), ("NL-006", 1m) }),
+            ("SX-004", "Trà đào cam sả (Ly 500ml)", "ly", 35000m, 15m, new[] { ("NL-007", 0.012m), ("NL-008", 0.20m), ("NL-005", 0.025m), ("NL-006", 1m) }),
+            ("SX-005", "Cacao sữa đá (Ly 500ml)", "ly", 34000m, 9m, new[] { ("NL-009", 0.025m), ("NL-002", 0.10m), ("NL-003", 0.15m), ("NL-006", 1m) }),
+            ("SX-006", "Trà sữa truyền thống (Ly 500ml)", "ly", 30000m, 14m, new[] { ("NL-007", 0.015m), ("NL-002", 0.12m), ("NL-005", 0.02m), ("NL-006", 1m) }),
+            ("SX-007", "Bánh mì bơ sữa nướng (Ổ)", "ổ", 22000m, 20m, new[] { ("NL-010", 0.15m), ("NL-002", 0.05m), ("NL-005", 0.02m) })
         };
 
         var mfgProducts = new List<Product>();

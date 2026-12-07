@@ -2131,7 +2131,8 @@ public class OrderService : IOrderService
                         CreatedByName = exchangeCashierName, OccurredAtUtc = DateTime.UtcNow,
                         Status = CashMovementStatus.Recorded, IsConfirmedByOwner = true
                     }, cancellationToken);
-                    currentOpenShift.TotalCashOut += refundAmount;
+                    currentOpenShift.TotalCashRefunds += refundAmount;
+                    currentOpenShift.ReturnOrdersCount += 1;
                     currentOpenShift.ExpectedCash = availableShiftCash - refundAmount;
                 }
             }
@@ -2728,7 +2729,8 @@ public class OrderService : IOrderService
                         UpdatedAt = DateTime.UtcNow
                     };
                     await _shiftRepository.AddCashMovementAsync(movement, cancellationToken);
-                    shift.TotalCashOut += refundAmount;
+                    shift.TotalCashRefunds += refundAmount;
+                    shift.ReturnOrdersCount += 1;
                     shift.ExpectedCash = availableCash - refundAmount;
                     shift.UpdatedAt = DateTime.UtcNow;
                     refundedFromShift = true;
@@ -3497,7 +3499,7 @@ public class OrderService : IOrderService
             cashSales = shiftCashSales;
         }
 
-        decimal availableCash = shift.OpeningFloat + cashSales + shift.TotalCashIn - shift.TotalCashOut;
+        decimal availableCash = shift.OpeningFloat + cashSales + shift.TotalCashIn - shift.TotalCashOut - shift.TotalCashRefunds;
         if (availableCash == 0m
             && shift.ExpectedCash > 0m
             && shift.OpeningFloat == 0m

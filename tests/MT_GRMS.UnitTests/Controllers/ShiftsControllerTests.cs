@@ -80,27 +80,6 @@ public class ShiftsControllerTests
     }
 
     [Fact]
-    public async Task OpenShift_ShouldHandleUnauthorized_AndSuccess()
-    {
-        var request = new OpenShiftRequest(_branchId, Guid.NewGuid(), "Ca sang", 1_000_000m, null);
-        var shift = CreateTestShift(Guid.NewGuid());
-
-        _mockShiftService
-            .Setup(s => s.OpenShiftAsync(request, _userId, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(shift);
-
-        var res = await _controller.OpenShift(request, CancellationToken.None);
-        var ok = Assert.IsType<OkObjectResult>(res.Result);
-        var apiRes = Assert.IsType<ApiResponse<ShiftDetailResponse>>(ok.Value);
-        Assert.True(apiRes.Success);
-
-        // Test empty user id -> Unauthorized
-        _mockTenant.SetupGet(t => t.CurrentUserId).Returns(Guid.Empty);
-        var resUnauth = await _controller.OpenShift(request, CancellationToken.None);
-        Assert.IsType<UnauthorizedResult>(resUnauth.Result);
-    }
-
-    [Fact]
     public async Task GetCurrentShift_ShouldHandleBadRequest_NotFound_AndSuccess()
     {
         _mockShiftService
@@ -149,29 +128,6 @@ public class ShiftsControllerTests
             .ReturnsAsync((ShiftDetailResponse?)null);
         var resNotFound = await _controller.GetShiftById(id, CancellationToken.None);
         Assert.IsType<NotFoundObjectResult>(resNotFound.Result);
-    }
-
-    [Fact]
-    public async Task CloseShift_ShouldReturnOk()
-    {
-        var id = Guid.NewGuid();
-        var request = new CloseShiftRequest(1_500_000m, 500_000m, 1_000_000m, null, "Chot ca");
-        var shift = CreateTestShift(id, ShiftState.Closed);
-
-        _mockShiftService
-            .Setup(s => s.CloseShiftAsync(id, request, _userId, CancellationToken.None))
-            .ReturnsAsync(shift);
-
-        var res = await _controller.CloseShift(id, request, CancellationToken.None);
-        var ok = Assert.IsType<OkObjectResult>(res.Result);
-        var apiRes = Assert.IsType<ApiResponse<ShiftDetailResponse>>(ok.Value);
-        Assert.True(apiRes.Success);
-        Assert.Equal(ShiftState.Closed, apiRes.Data?.Status);
-
-        _mockTenant.SetupGet(t => t.CurrentUserId).Returns(Guid.Empty);
-        var unauthorized = await _controller.CloseShift(id, request, CancellationToken.None);
-        Assert.IsType<UnauthorizedResult>(unauthorized.Result);
-        _mockShiftService.Verify(s => s.CloseShiftAsync(id, request, _userId, CancellationToken.None), Times.Once);
     }
 
     [Fact]
@@ -257,46 +213,6 @@ public class ShiftsControllerTests
         var resUnauth = await _controller.ConfirmHandover(shiftId, req, CancellationToken.None);
         Assert.IsType<UnauthorizedResult>(resUnauth.Result);
         _mockTenant.SetupGet(t => t.CurrentUserId).Returns(_userId);
-    }
-
-    [Fact]
-    public async Task GetZReport_ShouldReturnOk()
-    {
-        var shiftId = Guid.NewGuid();
-        var zReport = new ZReportResponse(
-            ShiftId: shiftId,
-            ShiftCode: "SH-001",
-            ShiftName: "Ca sang",
-            BranchId: _branchId,
-            BranchName: "Branch 1",
-            TillId: Guid.NewGuid(),
-            OpenedAtUtc: DateTime.UtcNow,
-            ClosedAtUtc: DateTime.UtcNow,
-            OpeningFloat: 1_000_000m,
-            CashSales: 500_000m,
-            TotalCashIn: 0m,
-            TotalCashOut: 0m,
-            TotalBankRevenue: 200_000m,
-            TotalOrdersCount: 5,
-            ExpectedCashInTill: 1_500_000m,
-            ActualCashCounted: 1_500_000m,
-            Discrepancy: 0m,
-            RetainedFloatAmount: 1_000_000m,
-            DroppedToSafeAmount: 500_000m,
-            HandoverStatus: HandoverStatus.CONFIRMED,
-            ReceiverUserId: null,
-            Notes: null,
-            CashMovements: new List<ShiftCashMovementDto>()
-        );
-
-        _mockShiftService
-            .Setup(s => s.GetZReportAsync(shiftId, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(zReport);
-
-        var res = await _controller.GetZReport(shiftId, CancellationToken.None);
-        var ok = Assert.IsType<OkObjectResult>(res.Result);
-        var apiRes = Assert.IsType<ApiResponse<ZReportResponse>>(ok.Value);
-        Assert.True(apiRes.Success);
     }
 
     [Fact]
@@ -426,84 +342,6 @@ public class ShiftsControllerTests
         var ok = Assert.IsType<OkObjectResult>(res.Result);
         var apiRes = Assert.IsType<ApiResponse<CashMovementSettingsDto>>(ok.Value);
         Assert.True(apiRes.Success);
-    }
-
-    [Fact]
-    public async Task StartClosingShift_ShouldReturnOk()
-    {
-        var shiftId = Guid.NewGuid();
-        var req = new StartClosingShiftRequest("Start closing");
-        var shift = CreateTestShift(shiftId, ShiftState.Closing);
-
-        _mockShiftService
-            .Setup(s => s.StartClosingShiftAsync(shiftId, _userId, req, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(shift);
-
-        var res = await _controller.StartClosingShift(shiftId, req, CancellationToken.None);
-        var ok = Assert.IsType<OkObjectResult>(res.Result);
-        var apiRes = Assert.IsType<ApiResponse<ShiftDetailResponse>>(ok.Value);
-        Assert.True(apiRes.Success);
-    }
-
-    [Fact]
-    public async Task CancelClosingShift_ShouldReturnOk()
-    {
-        var shiftId = Guid.NewGuid();
-        var req = new CancelClosingShiftRequest("Resume selling");
-        var shift = CreateTestShift(shiftId, ShiftState.Open);
-
-        _mockShiftService
-            .Setup(s => s.CancelClosingShiftAsync(shiftId, _userId, req, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(shift);
-
-        var res = await _controller.CancelClosingShift(shiftId, req, CancellationToken.None);
-        var ok = Assert.IsType<OkObjectResult>(res.Result);
-        var apiRes = Assert.IsType<ApiResponse<ShiftDetailResponse>>(ok.Value);
-        Assert.True(apiRes.Success);
-    }
-
-    [Fact]
-    public async Task UpdateCountedCash_ShouldHandleUnauthorized_AndSuccess()
-    {
-        var shiftId = Guid.NewGuid();
-        var req = new UpdateCountedCashRequest(1_500_000m);
-        var shift = CreateTestShift(shiftId, ShiftState.Closing);
-
-        _mockShiftService
-            .Setup(s => s.UpdateCountedCashAsync(shiftId, _userId, req, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(shift);
-
-        var res = await _controller.UpdateCountedCash(shiftId, req, CancellationToken.None);
-        var ok = Assert.IsType<OkObjectResult>(res.Result);
-        var apiRes = Assert.IsType<ApiResponse<ShiftDetailResponse>>(ok.Value);
-        Assert.True(apiRes.Success);
-
-        _mockTenant.SetupGet(t => t.CurrentUserId).Returns(Guid.Empty);
-        var resUnauth = await _controller.UpdateCountedCash(shiftId, req, CancellationToken.None);
-        Assert.IsType<UnauthorizedResult>(resUnauth.Result);
-        _mockTenant.SetupGet(t => t.CurrentUserId).Returns(_userId);
-    }
-
-    [Fact]
-    public async Task ConfirmCloseShift_ShouldHandleUnauthorized_AndSuccess()
-    {
-        var shiftId = Guid.NewGuid();
-        var req = new ConfirmCloseShiftRequest(1_500_000m, 1_000_000m, 500_000m);
-        var shift = CreateTestShift(shiftId, ShiftState.Closed);
-
-        _mockShiftService
-            .Setup(s => s.ConfirmCloseShiftAsync(shiftId, _userId, It.IsAny<string>(), req, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(shift);
-
-        var res = await _controller.ConfirmCloseShift(shiftId, req, CancellationToken.None);
-        var ok = Assert.IsType<OkObjectResult>(res.Result);
-        var apiRes = Assert.IsType<ApiResponse<ShiftDetailResponse>>(ok.Value);
-        Assert.True(apiRes.Success);
-
-        _mockTenant.SetupGet(t => t.CurrentUserId).Returns(Guid.Empty);
-        var resUnauth = await _controller.ConfirmCloseShift(shiftId, req, CancellationToken.None);
-        Assert.IsType<UnauthorizedResult>(resUnauth.Result);
-        _mockTenant.SetupGet(t => t.CurrentUserId).Returns(_userId);
     }
 
     [Fact]

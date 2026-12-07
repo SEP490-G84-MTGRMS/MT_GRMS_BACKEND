@@ -33,6 +33,7 @@ public static class DependencyInjection
         services.AddScoped<ICatalogService, CatalogService>();
         services.AddScoped<ICategoryService, CategoryService>();
         services.AddScoped<IProductUnitService, ProductUnitService>();
+        services.AddScoped<Productions.IProductionService, Productions.ProductionService>();
         services.AddScoped<ICashbookService, CashbookService>();
         services.AddScoped<Finance.FinanceAccounts.IFinanceAccountService, Finance.FinanceAccounts.FinanceAccountService>();
         services.AddScoped<Debt.ICustomerDebtService, Debt.CustomerDebtService>();
@@ -53,6 +54,7 @@ public static class DependencyInjection
         services.AddScoped<IBranchAttendancePolicyService, BranchAttendancePolicyService>();
         services.AddScoped<IScheduleService, ScheduleService>();
         services.AddScoped<IScheduleApprovalService, ScheduleApprovalService>();
+        services.AddScoped<HR.WorkShifts.IEmployeeWorkShiftService, HR.WorkShifts.EmployeeWorkShiftService>();
         services.AddScoped<HR.Payslips.IPayslipService, HR.Payslips.PayslipService>();
         services.AddScoped<Notifications.INotificationService, Notifications.NotificationService>();
         services.AddScoped<Notifications.NotificationOutbox>();

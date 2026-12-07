@@ -28,16 +28,7 @@ public class AdminDashboardOverviewController(AppDbContext context) : Controller
         if (start == DateTime.MinValue)
             return BadRequest(new { success = false, message = "Khoảng thời gian không hợp lệ." });
         var end = period == "lastMonth" ? month : now;
-        var tenants = context.Tenants.AsNoTracking().Where(t => !t.IsDeleted);
-        var active = await tenants.CountAsync(t => t.Status == "ACTIVE" && t.LockType == null &&
-            (t.SubscriptionExpiresAt == null || t.SubscriptionExpiresAt > now), cancellationToken);
-        var total = await tenants.CountAsync(cancellationToken);
-        // Global aggregates only. Exclude deleted tenants when bypassing branch isolation.
-        var tenantIds = tenants.Select(t => t.Id);
-        var branches = context.Branches.IgnoreQueryFilters().AsNoTracking()
-            .Where(b => !b.IsDeleted && b.IsActive && tenantIds.Contains(b.TenantId));
-        var branchCount = await branches.CountAsync(cancellationToken);
-        var newBranches = await branches.CountAsync(b => b.CreatedAt >= start && b.CreatedAt < end, cancellationToken);
+        var tenantIds = context.Tenants.AsNoTracking().Where(t => !t.IsDeleted).Select(t => t.Id);
         var purchases = await context.WalletTransactions.IgnoreQueryFilters().AsNoTracking()
             .Where(t => !t.IsDeleted && tenantIds.Contains(t.TenantId) && t.Status == "SUCCESS" &&
                 t.Type == "PURCHASE_PLAN" && t.CreatedAt >= start && t.CreatedAt < end)
@@ -47,12 +38,15 @@ public class AdminDashboardOverviewController(AppDbContext context) : Controller
         var points = new List<object>();
         for (var day = start.AddHours(7).Date; day <= end.AddHours(7).Date && day < (period == "lastMonth" ? month.AddHours(7).Date : DateTime.MaxValue); day = day.AddDays(1))
             points.Add(new { date = day.ToString("yyyy-MM-dd"), amount = daily.GetValueOrDefault(day) });
-        return Ok(new { success = true, data = new
+        return Ok(new
         {
-            totalTenants = total, activeTenants = active, totalBranches = branchCount, newBranches,
-            averageBranches = total == 0 ? 0 : Math.Round((decimal)branchCount / total, 1),
-            activePercentage = total == 0 ? 0 : Math.Round((decimal)active / total * 100, 1),
-            purchaseAmount = purchases.Sum(t => t.Amount), purchaseCount = purchases.Count, points
-        }});
+            success = true,
+            data = new
+            {
+                purchaseAmount = purchases.Sum(t => t.Amount),
+                purchaseCount = purchases.Count,
+                points
+            }
+        });
     }
 }
