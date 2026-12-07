@@ -148,3 +148,45 @@ public class GoodsReceiptReturnLineDto
     /// <summary>Chênh lệch tổn thất phản ánh vào P&amp;L (= InventoryOutValue - LineAmount).</summary>
     public decimal LossAmount => InventoryOutValue - LineAmount;
 }
+
+/// <summary>Hạn mức trả hàng của một lớp tồn kho (BranchStock) đối với một Nhà cung cấp cụ thể tại chi nhánh.</summary>
+public record SupplierStockAllowance(
+    decimal ImportedBaseQty,
+    decimal ReturnedBaseQty,
+    decimal LatestPurchaseUnitCost);
+
+/// <summary>DTO lô tồn kho còn khả dụng đã từng được nhập (COMPLETED) từ đúng Nhà cung cấp tại chi nhánh.</summary>
+public class SupplierReturnableStockDto
+{
+    public Guid BranchStockId { get; set; }
+    public Guid ProductId { get; set; }
+    public string ProductCode { get; set; } = string.Empty;
+    public string ProductName { get; set; } = string.Empty;
+    public string? Barcode { get; set; }
+    public string BaseUnit { get; set; } = string.Empty;
+    public bool HasBatches { get; set; }
+    public bool SellRawByWeight { get; set; }
+    public int? NearExpiryThresholdDays { get; set; }
+    public string BatchCode { get; set; } = string.Empty;
+    public DateTime? ExpiryDate { get; set; }
+
+    /// <summary>Tồn thực tế hiện tại của lô trên BranchStocks (theo ĐV cơ sở).</summary>
+    public decimal QuantityOnHand { get; set; }
+
+    /// <summary>Tổng SL (theo ĐV cơ sở) đã từng nhập COMPLETED từ NCC này vào lớp tồn kho này.</summary>
+    public decimal ImportedFromSupplierBaseQty { get; set; }
+
+    /// <summary>Tổng SL (theo ĐV cơ sở) đã trả COMPLETED cho NCC này từ lớp tồn kho này.</summary>
+    public decimal ReturnedToSupplierBaseQty { get; set; }
+
+    /// <summary>Trần SL tối đa còn có thể trả cho NCC này (= min(QuantityOnHand, Imported - Returned)) theo ĐV cơ sở.</summary>
+    public decimal MaxReturnableBaseQty { get; set; }
+
+    /// <summary>Giá nhập thực tế gần nhất (trên 1 ĐV cơ sở) từ NCC này.</summary>
+    public decimal LatestPurchaseUnitCost { get; set; }
+
+    /// <summary>Giá vốn bình quân hiện tại của sản phẩm (trên 1 ĐV cơ sở).</summary>
+    public decimal CostPrice { get; set; }
+
+    public List<GoodsReceiptProductUnitOptionDto> AvailableUnits { get; set; } = new();
+}

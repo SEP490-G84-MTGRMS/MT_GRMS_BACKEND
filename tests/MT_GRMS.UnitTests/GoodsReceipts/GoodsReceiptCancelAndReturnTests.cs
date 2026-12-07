@@ -1255,6 +1255,16 @@ public class GoodsReceiptCancelAndReturnTests
             .Returns(Task.CompletedTask);
 
         var returnRepo = new Mock<IGoodsReceiptReturnRepository>();
+        returnRepo.Setup(x => x.GetSupplierStockAllowancesAsync(
+                BranchId,
+                SupplierId,
+                It.IsAny<IReadOnlyCollection<Guid>>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new Dictionary<Guid, SupplierStockAllowance>
+            {
+                [stockA.Id] = new(10m, 0m, 18_000m),
+                [stockB.Id] = new(8m, 0m, 20_000m)
+            });
         returnRepo.Setup(x => x.AddAsync(It.IsAny<GoodsReceiptReturn>(), It.IsAny<CancellationToken>()))
             .Callback<GoodsReceiptReturn, CancellationToken>((r, _) => saved = r)
             .Returns(Task.CompletedTask);
@@ -1361,8 +1371,19 @@ public class GoodsReceiptCancelAndReturnTests
         receiptRepo.Setup(x => x.GetBranchStocksByIdsAsync(It.IsAny<IReadOnlyCollection<Guid>>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new List<BranchStock> { stock });
 
+        var returnRepo = new Mock<IGoodsReceiptReturnRepository>();
+        returnRepo.Setup(x => x.GetSupplierStockAllowancesAsync(
+                BranchId,
+                SupplierId,
+                It.IsAny<IReadOnlyCollection<Guid>>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new Dictionary<Guid, SupplierStockAllowance>
+            {
+                [stock.Id] = new(10m, 0m, 20_000m)
+            });
+
         var service = new GoodsReceiptReturnService(
-            new Mock<IGoodsReceiptReturnRepository>().Object,
+            returnRepo.Object,
             receiptRepo.Object,
             CreateUnitOfWorkMock().Object,
             CreateTenantContextMock().Object);
@@ -1376,5 +1397,122 @@ public class GoodsReceiptCancelAndReturnTests
         }));
 
         Assert.Equal("INSUFFICIENT_STOCK_FOR_RETURN", ex.ErrorCode);
+    }
+
+    [Fact]
+    public async Task StandaloneReturn_StockNotFromSelectedSupplier_ShouldThrowStockNotFromSupplier()
+    {
+        var product = new Product
+        {
+            Id = ProductId,
+            TenantId = "tenant-test",
+            BranchId = BranchId,
+            ProductCode = "SP-OTHER-SUP",
+            Name = "Sữa tươi NCC khác",
+            BaseUnit = "Hộp",
+            CostPrice = 20_000m,
+            HasBatches = true
+        };
+        var stock = new BranchStock
+        {
+            Id = Guid.NewGuid(),
+            TenantId = "tenant-test",
+            BranchId = BranchId,
+            ProductId = ProductId,
+            BatchCode = "20261220",
+            ExpiryDate = new DateTime(2026, 12, 20, 0, 0, 0, DateTimeKind.Utc),
+            QuantityOnHand = 10m
+        };
+
+        var receiptRepo = new Mock<IGoodsReceiptRepository>();
+        receiptRepo.Setup(x => x.GetProductsWithUnitsAsync(It.IsAny<IReadOnlyCollection<Guid>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new Dictionary<Guid, Product> { [ProductId] = product });
+        receiptRepo.Setup(x => x.GetBranchStocksByIdsAsync(It.IsAny<IReadOnlyCollection<Guid>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<BranchStock> { stock });
+
+        var returnRepo = new Mock<IGoodsReceiptReturnRepository>();
+        // NCC đang chọn chưa từng nhập lô này
+        returnRepo.Setup(x => x.GetSupplierStockAllowancesAsync(
+                BranchId,
+                SupplierId,
+                It.IsAny<IReadOnlyCollection<Guid>>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new Dictionary<Guid, SupplierStockAllowance>());
+
+        var service = new GoodsReceiptReturnService(
+            returnRepo.Object,
+            receiptRepo.Object,
+            CreateUnitOfWorkMock().Object,
+            CreateTenantContextMock().Object);
+
+        var ex = await Assert.ThrowsAsync<BusinessException>(() => service.CreateAsync(new CreateGoodsReceiptReturnRequest
+        {
+            GoodsReceiptId = null,
+            BranchId = BranchId,
+            SupplierId = SupplierId,
+            Lines = new() { new() { ProductId = ProductId, BranchStockId = stock.Id, ReturnQty = 2m } }
+        }));
+
+        Assert.Equal("STOCK_NOT_FROM_SUPPLIER", ex.ErrorCode);
+    }
+
+    [Fact]
+    public async Task StandaloneReturn_ExceedsSupplierImportAllowanceOnSharedBatch_ShouldThrowReturnQtyExceedsSupplierImport()
+    {
+        // Cùng 1 lô HSD tồn 10 hộp (NCC A nhập 5 hộp, NCC B nhập 5 hộp) -> trả cho NCC A tối đa 5 hộp (trả 6 bị chặn)
+        var product = new Product
+        {
+            Id = ProductId,
+            TenantId = "tenant-test",
+            BranchId = BranchId,
+            ProductCode = "SP-SHARED",
+            Name = "Sữa tươi gộp lô",
+            BaseUnit = "Hộp",
+            CostPrice = 20_000m,
+            HasBatches = true
+        };
+        var sharedStock = new BranchStock
+        {
+            Id = Guid.NewGuid(),
+            TenantId = "tenant-test",
+            BranchId = BranchId,
+            ProductId = ProductId,
+            BatchCode = "20261230",
+            ExpiryDate = new DateTime(2026, 12, 30, 0, 0, 0, DateTimeKind.Utc),
+            QuantityOnHand = 10m
+        };
+
+        var receiptRepo = new Mock<IGoodsReceiptRepository>();
+        receiptRepo.Setup(x => x.GetProductsWithUnitsAsync(It.IsAny<IReadOnlyCollection<Guid>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new Dictionary<Guid, Product> { [ProductId] = product });
+        receiptRepo.Setup(x => x.GetBranchStocksByIdsAsync(It.IsAny<IReadOnlyCollection<Guid>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<BranchStock> { sharedStock });
+
+        var returnRepo = new Mock<IGoodsReceiptReturnRepository>();
+        returnRepo.Setup(x => x.GetSupplierStockAllowancesAsync(
+                BranchId,
+                SupplierId,
+                It.IsAny<IReadOnlyCollection<Guid>>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new Dictionary<Guid, SupplierStockAllowance>
+            {
+                [sharedStock.Id] = new(ImportedBaseQty: 5m, ReturnedBaseQty: 0m, LatestPurchaseUnitCost: 19_500m)
+            });
+
+        var service = new GoodsReceiptReturnService(
+            returnRepo.Object,
+            receiptRepo.Object,
+            CreateUnitOfWorkMock().Object,
+            CreateTenantContextMock().Object);
+
+        var ex = await Assert.ThrowsAsync<BusinessException>(() => service.CreateAsync(new CreateGoodsReceiptReturnRequest
+        {
+            GoodsReceiptId = null,
+            BranchId = BranchId,
+            SupplierId = SupplierId,
+            Lines = new() { new() { ProductId = ProductId, BranchStockId = sharedStock.Id, ReturnQty = 6m } }
+        }));
+
+        Assert.Equal("RETURN_QTY_EXCEEDS_SUPPLIER_IMPORT", ex.ErrorCode);
     }
 }

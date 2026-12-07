@@ -31,6 +31,17 @@ public class GoodsReceiptReturnsController : BaseApiController
         return Ok(ApiResponse<PagedResult<GoodsReceiptReturnDto>>.Ok(result));
     }
 
+    /// <summary>Lấy danh sách sản phẩm &amp; lô còn tồn đã từng nhập (COMPLETED) từ đúng Nhà cung cấp tại chi nhánh.</summary>
+    [HttpGet("returnable-stocks")]
+    public async Task<IActionResult> GetReturnableStocks(
+        [FromQuery] Guid branchId,
+        [FromQuery] Guid supplierId,
+        CancellationToken ct)
+    {
+        var result = await _returnService.GetReturnableStocksAsync(branchId, supplierId, ct);
+        return Ok(ApiResponse<System.Collections.Generic.IReadOnlyList<SupplierReturnableStockDto>>.Ok(result));
+    }
+
     /// <summary>Lấy chi tiết 1 phiếu trả hàng nhập theo ID.</summary>
     [HttpGet("{id:guid}")]
     public async Task<IActionResult> GetById(Guid id, CancellationToken ct)
