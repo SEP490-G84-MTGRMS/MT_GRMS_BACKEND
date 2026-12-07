@@ -476,10 +476,12 @@ public class CatalogService : ICatalogService
     {
         if (product.HasBatches)
         {
-            var rawLots = new List<(DateTime? ExpiryDate, decimal Quantity)>();
+            var rawLots = new List<(DateTime ExpiryDate, decimal Quantity)>();
+            var todayVn = Inventory.BranchStockAvailability.StoreToday;
 
             if (request.InitialLots != null && request.InitialLots.Count > 0)
             {
+                var seenExpiryDates = new HashSet<DateTime>();
                 foreach (var lot in request.InitialLots)
                 {
                     if (lot.Quantity < 0m)
@@ -487,9 +489,20 @@ public class CatalogService : ICatalogService
                         throw new ArgumentException("Tồn kho ban đầu không được âm.");
                     }
 
+                    var expiryDateOnly = lot.ExpiryDate.Date;
+                    if (expiryDateOnly < todayVn)
+                    {
+                        throw new ArgumentException("Hạn sử dụng không được nhỏ hơn ngày hiện tại.");
+                    }
+
+                    if (!seenExpiryDates.Add(expiryDateOnly))
+                    {
+                        throw new ArgumentException("Không được chọn trùng hạn sử dụng giữa các lô.");
+                    }
+
                     if (lot.Quantity > 0m)
                     {
-                        rawLots.Add((lot.ExpiryDate, lot.Quantity));
+                        rawLots.Add((expiryDateOnly, lot.Quantity));
                     }
                 }
             }
@@ -507,7 +520,13 @@ public class CatalogService : ICatalogService
                         throw new ArgumentException("Vui lòng chọn hạn sử dụng cho tồn kho ban đầu của sản phẩm quản lý theo lô.");
                     }
 
-                    rawLots.Add((request.InitialExpiryDate, request.InitialStock.Value));
+                    var expiryDateOnly = request.InitialExpiryDate.Value.Date;
+                    if (expiryDateOnly < todayVn)
+                    {
+                        throw new ArgumentException("Hạn sử dụng không được nhỏ hơn ngày hiện tại.");
+                    }
+
+                    rawLots.Add((expiryDateOnly, request.InitialStock.Value));
                 }
             }
 
@@ -516,12 +535,7 @@ public class CatalogService : ICatalogService
                 return;
             }
 
-            // Gộp các lô có cùng ngày hết hạn
-            var mergedByExpiry = rawLots
-                .GroupBy(x => x.ExpiryDate!.Value.Date)
-                .Select(g => new { ExpiryDate = g.Key, Quantity = g.Sum(x => x.Quantity) });
-
-            foreach (var lot in mergedByExpiry)
+            foreach (var lot in rawLots)
             {
                 await AddInitialBranchStockRecordAsync(product, hasBatches: true, lot.ExpiryDate, lot.Quantity, cancellationToken);
             }
@@ -711,9 +725,9 @@ public class CatalogService : ICatalogService
                 throw new ArgumentException($"Tỷ lệ quy đổi của '{uName}' phải lớn hơn 0 và không vượt quá 100.000.");
             }
 
-            if (u.Price <= 0 || u.Price > MaxAllowedPrice)
+            if (u.Price < 0 || u.Price > MaxAllowedPrice)
             {
-                throw new ArgumentException($"Giá bán của đơn vị '{uName}' phải lớn hơn 0 và không vượt quá 1.000.000.000 đ.");
+                throw new ArgumentException($"Giá bán của đơn vị '{uName}' phải từ 0 đến 1.000.000.000 đ.");
             }
 
             string? uBarcode = null;
@@ -775,16 +789,9 @@ public class CatalogService : ICatalogService
             throw new ArgumentException("Tên đơn vị cơ bản không được vượt quá 30 ký tự.");
         }
 
-        if (request.IsRawMaterial)
+        if (request.SellingPrice < 0 || request.SellingPrice > MaxAllowedPrice)
         {
-            if (request.SellingPrice < 0 || request.SellingPrice > MaxAllowedPrice)
-            {
-                throw new ArgumentException("Giá bán không được nhỏ hơn 0 hoặc vượt quá 1.000.000.000 đ.");
-            }
-        }
-        else if (request.SellingPrice <= 0 || request.SellingPrice > MaxAllowedPrice)
-        {
-            throw new ArgumentException("Giá bán phải lớn hơn 0 và không vượt quá 1.000.000.000 đ.");
+            throw new ArgumentException("Giá bán không được nhỏ hơn 0 hoặc vượt quá 1.000.000.000 đ.");
         }
 
         if (request.VatRate < 0 || request.VatRate > 100)
@@ -993,9 +1000,9 @@ public class CatalogService : ICatalogService
                     {
                         throw new ArgumentException($"Tỷ lệ quy đổi của '{uName}' phải lớn hơn 0 và không vượt quá 100.000.");
                     }
-                    if (u.Price <= 0 || u.Price > MaxAllowedPrice)
+                    if (u.Price < 0 || u.Price > MaxAllowedPrice)
                     {
-                        throw new ArgumentException($"Giá bán của đơn vị '{uName}' phải lớn hơn 0 và không vượt quá 1.000.000.000 đ.");
+                        throw new ArgumentException($"Giá bán của đơn vị '{uName}' phải từ 0 đến 1.000.000.000 đ.");
                     }
 
                     var uBarcode = string.IsNullOrWhiteSpace(u.Barcode) ? null : u.Barcode.Trim();

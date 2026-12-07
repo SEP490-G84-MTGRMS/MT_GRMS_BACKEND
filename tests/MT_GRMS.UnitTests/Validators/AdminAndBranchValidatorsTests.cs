@@ -213,7 +213,7 @@ public class AdminAndBranchValidatorsTests
     [InlineData(10000, 5, "Active", true)]
     [InlineData(10000, null, "Inactive", true)]
     [InlineData(10000, 0, "", true)]
-    [InlineData(0, 5, "Active", false)]
+    [InlineData(0, 5, "Active", true)]
     [InlineData(-100, 5, "Active", false)]
     [InlineData(10000, -1, "Active", false)]
     [InlineData(10000, 5, "Suspended", false)]

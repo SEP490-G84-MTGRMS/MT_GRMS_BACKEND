@@ -5,7 +5,9 @@ using System.Threading;
 using System.Threading.Tasks;
 using MT_GRMS.Application.Auth;
 using MT_GRMS.Application.Common;
+using MT_GRMS.Application.Inventory;
 using MT_GRMS.Application.Stocktakes.Dtos;
+using MT_GRMS.Domain.Entities.Catalog;
 using MT_GRMS.Domain.Entities.Inventory;
 using MT_GRMS.Domain.Exceptions;
 
@@ -76,11 +78,17 @@ public class StocktakeService : IStocktakeService
             throw new BusinessException("Phiếu kiểm kê hàng lỗi đổi/trả chỉ được tạo tự động từ giao dịch đổi/trả.");
         }
 
-        // Bước 2: Lấy danh sách tồn kho trong DB của chi nhánh (hỗ trợ cả SP có lô HSD lẫn SP không theo lô)
-        var stocks = await _repository.GetBranchStocksForScopeAsync(
-            tenantId, branchId, "LOT", command.BranchStockIds, null, cancellationToken);
-
         var inputLines = command.Lines ?? new List<StocktakeLineInputDto>();
+        var onlyNewLotInputs = (command.BranchStockIds == null || command.BranchStockIds.Count == 0)
+            && inputLines.Count > 0
+            && inputLines.All(IsNewLotInput);
+
+        // Bước 2: Lấy danh sách tồn kho trong DB của chi nhánh (hỗ trợ cả SP có lô HSD lẫn SP không theo lô)
+        var stocks = onlyNewLotInputs
+            ? new List<BranchStock>()
+            : await _repository.GetBranchStocksForScopeAsync(
+                tenantId, branchId, "LOT", command.BranchStockIds, null, cancellationToken);
+
         if (stocks.Count == 0 && inputLines.Count == 0)
         {
             throw new BusinessException("Không tìm thấy lô hàng hoặc tồn kho nào thuộc phạm vi kiểm kê đã chọn.");
@@ -121,7 +129,7 @@ public class StocktakeService : IStocktakeService
             });
         }
 
-        // Kiểm tra thêm trường hợp lô người dùng chọn không còn trong kết quả DB
+        // Kiểm tra thêm trường hợp lô người dùng chọn không còn trong kết quả DB + xử lý các dòng lô tách mới (ExpiryDate mới)
         foreach (var input in inputLines)
         {
             if (input.BranchStockId.HasValue
@@ -129,9 +137,77 @@ public class StocktakeService : IStocktakeService
                 && input.ExpectedSystemQty.HasValue)
             {
                 staleConflicts.Add(FormatStaleLot(null, input.BranchStockId.Value, null, 0m, input.ExpectedSystemQty.Value));
+                continue;
+            }
+
+            if (!IsNewLotInput(input))
+                continue;
+
+            ValidateNonNegativeActualQty(input.ActualQty);
+            var normalizedExpiry = NormalizeExpiryDate(input.ExpiryDate)!.Value;
+            var existingLotStock = await _repository.GetBranchStockByLotAsync(
+                tenantId, branchId, input.ProductId, normalizedExpiry, cancellationToken);
+
+            if (existingLotStock != null)
+            {
+                if (stocksById.ContainsKey(existingLotStock.Id))
+                {
+                    throw new BusinessException(
+                        "DUPLICATE_STOCKTAKE_LOT",
+                        $"Lô hạn sử dụng {normalizedExpiry:dd/MM/yyyy} đã có trên phiếu kiểm kê. Vui lòng gộp lô thay vì tạo trùng.");
+                }
+
+                if (input.ExpectedSystemQty.HasValue && input.ExpectedSystemQty.Value != existingLotStock.QuantityOnHand)
+                {
+                    staleConflicts.Add(FormatStaleLot(
+                        existingLotStock.BatchCode,
+                        existingLotStock.Id,
+                        existingLotStock.Product?.Name,
+                        existingLotStock.QuantityOnHand,
+                        input.ExpectedSystemQty.Value));
+                }
+
+                stocksById[existingLotStock.Id] = existingLotStock;
+                lines.Add(new StocktakeDetail
+                {
+                    TenantId = tenantId,
+                    ProductId = existingLotStock.ProductId,
+                    BranchStockId = existingLotStock.Id,
+                    BatchCode = existingLotStock.BatchCode,
+                    ExpiryDate = existingLotStock.ExpiryDate ?? normalizedExpiry,
+                    UnitCost = existingLotStock.Product?.CostPrice ?? 0m,
+                    SystemQty = existingLotStock.QuantityOnHand,
+                    ActualQty = input.ActualQty,
+                    VarianceQty = input.ActualQty - existingLotStock.QuantityOnHand,
+                    Note = input.Note
+                });
+            }
+            else
+            {
+                var knownProduct = stocks.FirstOrDefault(s => s.ProductId == input.ProductId)?.Product
+                    ?? await _repository.GetProductByIdAsync(tenantId, input.ProductId, cancellationToken);
+                if (knownProduct == null)
+                {
+                    throw new BusinessException("PRODUCT_NOT_FOUND", "Không tìm thấy sản phẩm cho dòng lô tách mới.");
+                }
+
+                lines.Add(new StocktakeDetail
+                {
+                    TenantId = tenantId,
+                    ProductId = input.ProductId,
+                    BranchStockId = null,
+                    BatchCode = normalizedExpiry.ToString("yyyyMMdd"),
+                    ExpiryDate = normalizedExpiry,
+                    UnitCost = knownProduct.CostPrice ?? 0m,
+                    SystemQty = 0m,
+                    ActualQty = input.ActualQty,
+                    VarianceQty = input.ActualQty,
+                    Note = input.Note
+                });
             }
         }
 
+        EnsureNoDuplicateDatedLots(lines);
         ThrowIfStale(staleConflicts);
 
         // Bước 4: Tạo phiếu kiểm kê; nếu "Hoàn tất ngay" thì cân bằng tồn kho luôn
@@ -249,16 +325,94 @@ public class StocktakeService : IStocktakeService
         {
             ValidateNonNegativeActualQty(input.ActualQty);
 
-            // Tìm dòng đã có trên phiếu theo Line Id hoặc BranchStockId (lô)
+            // Tìm dòng đã có trên phiếu theo Line Id, BranchStockId, hoặc cặp (ProductId, ExpiryDate) với dòng lô mới tách
+            var normalizedInputExpiry = NormalizeExpiryDate(input.ExpiryDate);
             var existingLine = entity.Lines.FirstOrDefault(l =>
                 (input.Id.HasValue && l.Id == input.Id.Value) ||
-                (input.BranchStockId.HasValue && l.BranchStockId == input.BranchStockId.Value));
+                (input.BranchStockId.HasValue && l.BranchStockId == input.BranchStockId.Value) ||
+                (!input.Id.HasValue && !input.BranchStockId.HasValue && normalizedInputExpiry.HasValue
+                    && !l.BranchStockId.HasValue
+                    && l.ProductId == input.ProductId
+                    && l.ExpiryDate.HasValue
+                    && l.ExpiryDate.Value.Date == normalizedInputExpiry.Value.Date));
 
             if (existingLine == null)
             {
                 // Dòng mới thêm vào phiếu nháp
-                if (isCustomerReturn || !input.BranchStockId.HasValue)
+                if (isCustomerReturn)
                     continue;
+
+                if (!input.BranchStockId.HasValue)
+                {
+                    if (!normalizedInputExpiry.HasValue)
+                        continue;
+
+                    var matchedLot = await _repository.GetBranchStockByLotAsync(
+                        tenantId, entity.BranchId, input.ProductId, normalizedInputExpiry.Value, cancellationToken);
+
+                    if (matchedLot != null)
+                    {
+                        if (entity.Lines.Any(l => l.BranchStockId == matchedLot.Id && keptLineIds.Contains(l.Id)))
+                        {
+                            throw new BusinessException(
+                                "DUPLICATE_STOCKTAKE_LOT",
+                                $"Lô hạn sử dụng {normalizedInputExpiry.Value:dd/MM/yyyy} đã có trên phiếu kiểm kê. Vui lòng gộp lô thay vì tạo trùng.");
+                        }
+
+                        if (input.ExpectedSystemQty.HasValue && input.ExpectedSystemQty.Value != matchedLot.QuantityOnHand)
+                        {
+                            staleConflicts.Add(FormatStaleLot(
+                                matchedLot.BatchCode,
+                                matchedLot.Id,
+                                matchedLot.Product?.Name,
+                                matchedLot.QuantityOnHand,
+                                input.ExpectedSystemQty.Value));
+                            continue;
+                        }
+
+                        var reusedLine = new StocktakeDetail
+                        {
+                            TenantId = tenantId,
+                            StocktakeId = entity.Id,
+                            ProductId = matchedLot.ProductId,
+                            BranchStockId = matchedLot.Id,
+                            BatchCode = matchedLot.BatchCode,
+                            ExpiryDate = matchedLot.ExpiryDate ?? normalizedInputExpiry.Value,
+                            UnitCost = matchedLot.Product?.CostPrice ?? 0m,
+                            SystemQty = matchedLot.QuantityOnHand,
+                            ActualQty = input.ActualQty,
+                            VarianceQty = input.ActualQty - matchedLot.QuantityOnHand,
+                            Note = input.Note
+                        };
+                        entity.Lines.Add(reusedLine);
+                        keptLineIds.Add(reusedLine.Id);
+                    }
+                    else
+                    {
+                        var knownProduct = entity.Lines.FirstOrDefault(l => l.ProductId == input.ProductId)?.Product
+                            ?? await _repository.GetProductByIdAsync(tenantId, input.ProductId, cancellationToken);
+                        if (knownProduct == null)
+                            throw new BusinessException("PRODUCT_NOT_FOUND", "Không tìm thấy sản phẩm cho dòng lô tách mới.");
+
+                        var splitLine = new StocktakeDetail
+                        {
+                            TenantId = tenantId,
+                            StocktakeId = entity.Id,
+                            ProductId = input.ProductId,
+                            BranchStockId = null,
+                            BatchCode = normalizedInputExpiry.Value.ToString("yyyyMMdd"),
+                            ExpiryDate = normalizedInputExpiry.Value,
+                            UnitCost = knownProduct.CostPrice ?? 0m,
+                            SystemQty = 0m,
+                            ActualQty = input.ActualQty,
+                            VarianceQty = input.ActualQty,
+                            Note = input.Note
+                        };
+                        entity.Lines.Add(splitLine);
+                        keptLineIds.Add(splitLine.Id);
+                    }
+                    continue;
+                }
 
                 var stock = await _repository.GetBranchStockByIdAsync(tenantId, input.BranchStockId.Value, cancellationToken);
                 if (stock == null || stock.BranchId != entity.BranchId)
@@ -322,6 +476,12 @@ public class StocktakeService : IStocktakeService
                     existingLine.SystemQty = currentOnHand;
                 }
 
+                if (!isCustomerReturn && !existingLine.BranchStockId.HasValue && normalizedInputExpiry.HasValue)
+                {
+                    existingLine.ExpiryDate = normalizedInputExpiry.Value;
+                    existingLine.BatchCode = normalizedInputExpiry.Value.ToString("yyyyMMdd");
+                }
+
                 existingLine.ActualQty = input.ActualQty;
                 existingLine.VarianceQty = input.ActualQty - existingLine.SystemQty;
                 existingLine.Note = input.Note;
@@ -339,6 +499,8 @@ public class StocktakeService : IStocktakeService
                 entity.Lines.Remove(rem);
             }
         }
+
+        EnsureNoDuplicateDatedLots(entity.Lines);
     }
 
     private async Task CompleteEntityAsync(
@@ -369,15 +531,74 @@ public class StocktakeService : IStocktakeService
         if (entity.ReasonType == "CUSTOMER_RETURN")
             return;
 
-        var stocksToUpdate = new List<(BranchStock Stock, decimal TargetQty)>();
+        EnsureNoDuplicateDatedLots(entity.Lines);
+
+        var stocksToUpdate = new List<(StocktakeDetail Line, BranchStock Stock, decimal TargetQty)>();
+        var newStocksToCreate = new List<(StocktakeDetail Line, BranchStock Stock, Product? Product)>();
+        var targetedStockIds = new HashSet<Guid>();
         var staleConflicts = new List<string>();
+        var now = DateTime.UtcNow;
 
         // Vòng 1: Kiểm tra tất cả các lô trước
         foreach (var line in entity.Lines)
         {
             ValidateNonNegativeActualQty(line.ActualQty);
             if (!line.BranchStockId.HasValue)
+            {
+                if (!line.ExpiryDate.HasValue)
+                    continue;
+
+                var normalizedExpiry = NormalizeExpiryDate(line.ExpiryDate)!.Value;
+                var existingLot = await _repository.GetBranchStockByLotAsync(
+                    tenantId, entity.BranchId, line.ProductId, normalizedExpiry, cancellationToken);
+
+                if (existingLot != null)
+                {
+                    if (!targetedStockIds.Add(existingLot.Id))
+                    {
+                        throw new BusinessException(
+                            "DUPLICATE_STOCKTAKE_LOT",
+                            $"Lô hạn sử dụng {normalizedExpiry:dd/MM/yyyy} bị trùng lặp trên phiếu kiểm kê. Vui lòng gộp lô trước khi hoàn thành.");
+                    }
+
+                    if (existingLot.QuantityOnHand != line.SystemQty)
+                    {
+                        staleConflicts.Add(FormatStaleLot(
+                            line.BatchCode ?? existingLot.BatchCode,
+                            existingLot.Id,
+                            line.Product?.Name ?? existingLot.Product?.Name,
+                            existingLot.QuantityOnHand,
+                            line.SystemQty));
+                        continue;
+                    }
+
+                    stocksToUpdate.Add((line, existingLot, Math.Max(0m, line.ActualQty)));
+                }
+                else if (line.ActualQty > 0m)
+                {
+                    var product = line.Product
+                        ?? preloadedStocks?.Values.FirstOrDefault(s => s.ProductId == line.ProductId)?.Product
+                        ?? await _repository.GetProductByIdAsync(tenantId, line.ProductId, cancellationToken);
+
+                    var newStockId = Domain.Common.Uuid7.NewGuid();
+                    var (normExp, normBatchCode) = BranchStockAvailability.ResolveLotIdentity(true, normalizedExpiry, newStockId);
+                    var createdStock = new BranchStock
+                    {
+                        Id = newStockId,
+                        TenantId = tenantId,
+                        BranchId = entity.BranchId,
+                        ProductId = line.ProductId,
+                        BatchCode = normBatchCode,
+                        ExpiryDate = normExp,
+                        QuantityOnHand = line.ActualQty,
+                        CreatedBy = entity.CreatedBy,
+                        CreatedAt = now,
+                        UpdatedAt = now
+                    };
+                    newStocksToCreate.Add((line, createdStock, product));
+                }
                 continue;
+            }
 
             BranchStock? stock = null;
             if (preloadedStocks == null || !preloadedStocks.TryGetValue(line.BranchStockId.Value, out stock))
@@ -403,17 +624,43 @@ public class StocktakeService : IStocktakeService
                 continue;
             }
 
-            stocksToUpdate.Add((stock, Math.Max(0m, line.ActualQty)));
+            if (!targetedStockIds.Add(stock.Id))
+            {
+                throw new BusinessException(
+                    "DUPLICATE_STOCKTAKE_LOT",
+                    $"Lô {stock.BatchCode ?? stock.Id.ToString("N")[..8]} bị trùng lặp trên phiếu kiểm kê. Vui lòng gộp lô trước khi hoàn thành.");
+            }
+            stocksToUpdate.Add((line, stock, Math.Max(0m, line.ActualQty)));
         }
 
         ThrowIfStale(staleConflicts);
 
-        // Vòng 2: Tất cả đã khớp -> cập nhật tồn kho (AppDbContext tự tăng RowVersion++ chống xung đột POS)
-        var now = DateTime.UtcNow;
-        foreach (var (stock, targetQty) in stocksToUpdate)
+        // Vòng 2: Tất cả đã khớp -> cập nhật tồn kho & thêm các lô mới tách (AppDbContext tự tăng RowVersion++ chống xung đột POS)
+        foreach (var (line, stock, targetQty) in stocksToUpdate)
         {
             stock.QuantityOnHand = targetQty;
             stock.UpdatedAt = now;
+            if (!line.BranchStockId.HasValue)
+            {
+                line.BranchStockId = stock.Id;
+                line.BatchCode = stock.BatchCode;
+            }
+        }
+
+        if (newStocksToCreate.Count > 0)
+        {
+            foreach (var (line, createdStock, product) in newStocksToCreate)
+            {
+                line.BranchStockId = createdStock.Id;
+                line.BatchCode = createdStock.BatchCode;
+                line.ExpiryDate = createdStock.ExpiryDate;
+                if (product != null && !product.HasBatches)
+                {
+                    product.HasBatches = true;
+                    product.UpdatedAt = now;
+                }
+            }
+            await _repository.AddBranchStocksAsync(newStocksToCreate.Select(x => x.Stock), cancellationToken);
         }
     }
 
@@ -428,10 +675,34 @@ public class StocktakeService : IStocktakeService
         }
         foreach (var item in inputs)
         {
-            if (!item.BranchStockId.HasValue && item.ProductId == stock.ProductId)
+            if (!item.BranchStockId.HasValue && !item.ExpiryDate.HasValue && item.ProductId == stock.ProductId)
                 return item;
         }
         return null;
+    }
+
+    private static bool IsNewLotInput(StocktakeLineInputDto input)
+        => !input.BranchStockId.HasValue && input.ExpiryDate.HasValue;
+
+    private static DateTime? NormalizeExpiryDate(DateTime? value)
+        => value.HasValue ? DateTime.SpecifyKind(value.Value.Date, DateTimeKind.Unspecified) : null;
+
+    private static void EnsureNoDuplicateDatedLots(IEnumerable<StocktakeDetail> lines)
+    {
+        var seen = new HashSet<(Guid ProductId, DateTime ExpiryDate)>();
+        foreach (var line in lines)
+        {
+            if (!line.ExpiryDate.HasValue)
+                continue;
+
+            var key = (line.ProductId, ExpiryDate: line.ExpiryDate.Value.Date);
+            if (!seen.Add(key))
+            {
+                throw new BusinessException(
+                    "DUPLICATE_STOCKTAKE_LOT",
+                    $"Lô hạn sử dụng {key.ExpiryDate:dd/MM/yyyy} bị trùng lặp trên phiếu kiểm kê. Vui lòng gộp lô trước khi lưu.");
+            }
+        }
     }
 
     private static string FormatStaleLot(

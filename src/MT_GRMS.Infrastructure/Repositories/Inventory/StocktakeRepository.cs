@@ -7,6 +7,7 @@ using Microsoft.EntityFrameworkCore;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Application.Stocktakes;
 using MT_GRMS.Application.Stocktakes.Dtos;
+using MT_GRMS.Domain.Entities.Catalog;
 using MT_GRMS.Domain.Entities.Inventory;
 using MT_GRMS.Infrastructure.Persistence;
 
@@ -293,5 +294,55 @@ public class StocktakeRepository : GenericRepository<Stocktake>, IStocktakeRepos
         return await _appContext.BranchStocks
             .Include(bs => bs.Product)
             .FirstOrDefaultAsync(bs => bs.TenantId == tenantId && bs.Id == branchStockId && !bs.IsDeleted, cancellationToken);
+    }
+
+    public async Task<BranchStock?> GetBranchStockByLotAsync(
+        string tenantId,
+        Guid branchId,
+        Guid productId,
+        DateTime? expiryDate,
+        CancellationToken cancellationToken = default)
+    {
+        if (expiryDate.HasValue)
+        {
+            var dayStart = DateTime.SpecifyKind(expiryDate.Value.Date, DateTimeKind.Unspecified);
+            var dayEnd = dayStart.AddDays(1);
+            return await _appContext.BranchStocks
+                .Include(bs => bs.Product)
+                .FirstOrDefaultAsync(
+                    bs => bs.TenantId == tenantId
+                        && bs.BranchId == branchId
+                        && bs.ProductId == productId
+                        && !bs.IsDeleted
+                        && bs.ExpiryDate >= dayStart
+                        && bs.ExpiryDate < dayEnd,
+                    cancellationToken);
+        }
+
+        return await _appContext.BranchStocks
+            .Include(bs => bs.Product)
+            .FirstOrDefaultAsync(
+                bs => bs.TenantId == tenantId
+                    && bs.BranchId == branchId
+                    && bs.ProductId == productId
+                    && !bs.IsDeleted
+                    && bs.ExpiryDate == null,
+                cancellationToken);
+    }
+
+    public async Task<Product?> GetProductByIdAsync(
+        string tenantId,
+        Guid productId,
+        CancellationToken cancellationToken = default)
+    {
+        return await _appContext.Products
+            .FirstOrDefaultAsync(p => p.TenantId == tenantId && p.Id == productId && !p.IsDeleted, cancellationToken);
+    }
+
+    public async Task AddBranchStocksAsync(
+        IEnumerable<BranchStock> stocks,
+        CancellationToken cancellationToken = default)
+    {
+        await _appContext.BranchStocks.AddRangeAsync(stocks, cancellationToken);
     }
 }

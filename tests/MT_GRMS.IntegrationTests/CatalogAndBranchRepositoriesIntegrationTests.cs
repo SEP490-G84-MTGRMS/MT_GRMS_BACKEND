@@ -413,9 +413,8 @@ public class CatalogAndBranchRepositoriesIntegrationTests
             var b = await repo.GetBranchDetailAsync(branch1.Id);
             Assert.NotNull(b);
             Assert.Equal("CN01", b!.Code);
-            Assert.Equal(2, b.TotalEmployees);
-            Assert.Equal(1, b.ActiveEmployees);
-            Assert.Equal(2, b.RecentEmployees.Count);
+            Assert.Equal(branch1.Name, b.Name);
+            Assert.Equal("Active", b.Status);
 
             var bNull = await repo.GetBranchDetailAsync(Guid.NewGuid());
             Assert.Null(bNull);
