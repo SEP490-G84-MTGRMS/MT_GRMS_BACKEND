@@ -111,7 +111,7 @@ public class ScheduleService : IScheduleService
             out TimeSpan plannedEndTime,
             out decimal durationHours,
             out bool isNextDay);
-        DateTime workDate = request.WorkDate.Date;
+        DateTime workDate = DateTime.SpecifyKind(request.WorkDate.Date, DateTimeKind.Unspecified);
 
         await EnsurePeriodNotLockedByPaidPayslipAsync(request.EmployeeId, workDate, employee.FullName, cancellationToken);
 
@@ -267,7 +267,7 @@ public class ScheduleService : IScheduleService
                 out TimeSpan plannedEndTime,
                 out decimal durationHours,
                 out bool isNextDay);
-            DateTime workDate = item.WorkDate.Date;
+            DateTime workDate = DateTime.SpecifyKind(item.WorkDate.Date, DateTimeKind.Unspecified);
 
             await EnsurePeriodNotLockedByPaidPayslipAsync(
                 item.EmployeeId,
@@ -808,7 +808,7 @@ public class ScheduleService : IScheduleService
             shiftConfig = await _shiftConfigRepository.GetByIdAsync(shiftConfigId.Value, cancellationToken);
         }
 
-        DateTime workDate = (request.WorkDate ?? schedule.WorkDate).Date;
+        DateTime workDate = DateTime.SpecifyKind((request.WorkDate ?? schedule.WorkDate).Date, DateTimeKind.Unspecified);
         if (employeeId != schedule.EmployeeId || workDate != schedule.WorkDate.Date)
         {
             await EnsurePeriodNotLockedByPaidPayslipAsync(employeeId, workDate, employee.FullName, cancellationToken);
@@ -1708,7 +1708,7 @@ public class ScheduleService : IScheduleService
         TimeSpan inTime = request.CheckInTime ?? schedule.PlannedStartTime;
         TimeSpan outTime = request.CheckOutTime ?? schedule.PlannedEndTime;
 
-        DateTime workDate = schedule.WorkDate.Date;
+        DateTime workDate = DateTime.SpecifyKind(schedule.WorkDate.Date, DateTimeKind.Unspecified);
         DateTime checkInDateTime = workDate.Add(inTime);
         DateTime checkOutDateTime = workDate.Add(outTime);
 

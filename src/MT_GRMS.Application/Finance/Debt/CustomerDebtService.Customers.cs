@@ -33,7 +33,19 @@ public partial class CustomerDebtService
         var customers = await _debtRepo.QueryCustomersAsync(
             tenantId, query.Search, normalizedDebtStatus, includeDebtOrderSearch: isOwner, ct);
 
-        return customers.Select(c => CustomerDebtMapper.ToCustomerResponse(c, includeDebt: isOwner)).ToList();
+        var debtStats = isOwner && customers.Count > 0
+            ? await _debtRepo.GetDebtOrderStatsByCustomerAsync(tenantId, customers.Select(c => c.Id).ToList(), ct)
+            : new Dictionary<Guid, CustomerDebtOrderStat>();
+
+        return customers.Select(c =>
+        {
+            debtStats.TryGetValue(c.Id, out var stat);
+            return CustomerDebtMapper.ToCustomerResponse(
+                c,
+                includeDebt: isOwner,
+                debtOrderCount: stat?.OrderCount ?? 0,
+                totalDebtPurchased: stat?.TotalDebtPurchased ?? 0m);
+        }).ToList();
     }
 
     public async Task<CustomerResponse> GetCustomerByIdAsync(Guid id, CancellationToken ct = default)
@@ -54,12 +66,16 @@ public partial class CustomerDebtService
 
         var invoices = await _debtRepo.GetRecentDebtInvoicesAsync(tenantId, id, limit: 50, ct);
         var payments = await _debtRepo.GetRecentDebtPaymentsAsync(tenantId, id, limit: 50, ct);
+        var debtStats = await _debtRepo.GetDebtOrderStatsByCustomerAsync(tenantId, [id], ct);
+        debtStats.TryGetValue(id, out var stat);
 
         return CustomerDebtMapper.ToCustomerResponse(
             customer,
             includeDebt: true,
             invoices: invoices,
-            payments: payments);
+            payments: payments,
+            debtOrderCount: stat?.OrderCount ?? 0,
+            totalDebtPurchased: stat?.TotalDebtPurchased ?? 0m);
     }
 
     public async Task<CustomerResponse> CreateCustomerAsync(CreateCustomerRequest request, CancellationToken ct = default)
@@ -67,18 +83,6 @@ public partial class CustomerDebtService
         await _createValidator.ValidateAndThrowAsync(request, ct);
 
         var tenantId = _tenantContext.CurrentTenantId;
-        var isOwner = IsOwnerCaller();
-        var requestedTier = request.MembershipTier?.Trim();
-        if (!isOwner && !string.IsNullOrWhiteSpace(requestedTier) &&
-            !requestedTier.Equals("Standard", StringComparison.OrdinalIgnoreCase))
-        {
-            throw new UnauthorizedAccessException("Chỉ chủ cửa hàng mới có quyền gán hạng thành viên cho khách hàng.");
-        }
-
-        var tier = !isOwner || string.IsNullOrWhiteSpace(requestedTier)
-            ? "Standard"
-            : CustomerValidationRules.CanonicalTiers[requestedTier];
-
         var phone = request.PhoneNumber.Trim();
         if (await _debtRepo.ExistsByPhoneAsync(tenantId, phone, ct))
             throw new BusinessException("PHONE_EXISTS", "Số điện thoại này đã được sử dụng cho một khách hàng khác.");
@@ -91,7 +95,6 @@ public partial class CustomerDebtService
             Phone = phone,
             Email = string.IsNullOrWhiteSpace(request.Email) ? null : request.Email.Trim(),
             Address = string.IsNullOrWhiteSpace(request.Address) ? null : request.Address.Trim(),
-            MembershipTier = tier,
             TotalDebt = 0m
         };
 
@@ -114,8 +117,6 @@ public partial class CustomerDebtService
             customer.Email = string.IsNullOrWhiteSpace(request.Email) ? null : request.Email.Trim();
         if (request.Address != null)
             customer.Address = string.IsNullOrWhiteSpace(request.Address) ? null : request.Address.Trim();
-        if (!string.IsNullOrWhiteSpace(request.MembershipTier))
-            customer.MembershipTier = CustomerValidationRules.CanonicalTiers[request.MembershipTier.Trim()];
 
         customer.UpdatedAt = DateTime.UtcNow;
         await _unitOfWork.SaveChangesAsync(ct);

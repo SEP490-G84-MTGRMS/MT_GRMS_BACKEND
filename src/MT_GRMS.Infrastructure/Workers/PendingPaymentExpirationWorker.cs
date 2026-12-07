@@ -12,9 +12,8 @@ using MT_GRMS.Infrastructure.Persistence;
 namespace MT_GRMS.Infrastructure.Workers;
 
 /// <summary>
-/// Worker chạy nền mỗi 30 giây xử lý 2 nhóm đơn giữ tồn quá hạn:
-/// 1. Đơn chờ chuyển khoản VietQR (Status = PendingPayment): tự hủy &amp; hoàn kho sau 5 phút nếu chưa có tiền vào.
-/// 2. Tab giữ hàng POS (Status = Draft): tự nhả &amp; hoàn kho sau 15 phút không có thao tác sửa giỏ.
+/// Worker chạy nền mỗi 30 giây tự động hủy và hoàn kho các đơn chờ chuyển khoản VietQR (Status = PendingPayment)
+/// quá 5 phút mà chưa có bất kỳ khoản tiền nào vào (DepositAmount &lt;= 0 và chưa có PaymentTransactions).
 /// </summary>
 public sealed class PendingPaymentExpirationWorker(
     IServiceScopeFactory scopes,
@@ -24,9 +23,9 @@ public sealed class PendingPaymentExpirationWorker(
 {
     private const long SchedulerLockId = 0x4D5447524D531020;
     private const int DefaultTimeoutMinutes = 5;
-    private const int DefaultHoldTimeoutMinutes = 15;
     private static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(30);
 
+    /// <summary>Vòng lặp nền chạy mỗi 30 giây để quét và hủy các đơn chờ chuyển khoản VietQR quá hạn.</summary>
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         using var timer = new PeriodicTimer(PollInterval);
@@ -54,7 +53,7 @@ public sealed class PendingPaymentExpirationWorker(
         }
     }
 
-    /// <summary>Quét và xử lý toàn bộ đơn PendingPayment quá hạn 5 phút, sau đó nhả các Hold Tab Draft quá hạn 15 phút.</summary>
+    /// <summary>Quét và tự hủy toàn bộ đơn PendingPayment chờ chuyển khoản VietQR quá hạn 5 phút chưa nhận tiền.</summary>
     public async Task<int> CancelExpiredPendingOrdersAsync(CancellationToken ct = default)
     {
         var configuredTimeout = configuration.GetValue<int?>("Payments:PendingOrderTimeoutMinutes");
@@ -112,68 +111,7 @@ public sealed class PendingPaymentExpirationWorker(
             }
         }
 
-        // Bước 2: Sau khi quét đơn chờ VietQR, tiếp tục nhả các Hold Tab (Draft) bỏ quên quá 15 phút
-        return cancelledCount + await ReleaseExpiredHoldOrdersAsync(utcNow, ct);
-    }
-
-    /// <summary>Tự động hoàn kho và đóng các tab giữ hàng nháp (Status=Draft) không tương tác quá 15 phút.</summary>
-    private async Task<int> ReleaseExpiredHoldOrdersAsync(DateTime utcNow, CancellationToken ct)
-    {
-        var configuredHold = configuration.GetValue<int?>("Payments:HoldOrderTimeoutMinutes");
-        var holdTimeoutMinutes = DefaultHoldTimeoutMinutes;
-        if (configuredHold.HasValue && configuredHold.Value >= 1)
-        {
-            holdTimeoutMinutes = configuredHold.Value;
-        }
-        var holdCutoffUtc = utcNow.AddMinutes(-holdTimeoutMinutes);
-
-        // Dùng (UpdatedAt ?? CreatedAt) để mỗi lần thu ngân thêm/sửa món thì bộ đếm 15 phút được làm mới
-        List<ExpiredPendingOrderCandidate> holdCandidates;
-        using (var scanScope = scopes.CreateScope())
-        {
-            var db = scanScope.ServiceProvider.GetRequiredService<AppDbContext>();
-            holdCandidates = await db.Orders
-                .IgnoreQueryFilters()
-                .AsNoTracking()
-                .Where(o => !o.IsDeleted
-                    && o.Status == "Draft"
-                    && o.PaymentStatus == "DRAFT"
-                    && (o.UpdatedAt ?? o.CreatedAt) <= holdCutoffUtc)
-                .OrderBy(o => o.UpdatedAt ?? o.CreatedAt)
-                .Select(o => new ExpiredPendingOrderCandidate(o.Id, o.TenantId, o.OrderCode))
-                .Take(50)
-                .ToListAsync(ct);
-        }
-
-        var releasedCount = 0;
-        foreach (var candidate in holdCandidates)
-        {
-            ct.ThrowIfCancellationRequested();
-            try
-            {
-                using var scope = scopes.CreateScope();
-                var services = scope.ServiceProvider;
-                var tenantContext = services.GetRequiredService<ITenantContext>();
-                tenantContext.SetContext(candidate.TenantId, Guid.Empty, null);
-                tenantContext.SetRole(SystemRoles.StoreOwner);
-
-                // Gọi ReleaseHoldOrderAsync với isSystemTimeout = true để hoàn tồn về đúng lô BranchStocks và bắn SignalR BranchStockUpdated
-                var orderService = services.GetRequiredService<IOrderService>();
-                if (await orderService.ReleaseHoldOrderAsync(candidate.Id, isSystemTimeout: true, ct))
-                {
-                    releasedCount++;
-                    logger.LogInformation(
-                        "Auto-released expired POS hold order {OrderCode} ({OrderId}) for tenant {TenantId} after {TimeoutMinutes} minutes.",
-                        candidate.OrderCode, candidate.Id, candidate.TenantId, holdTimeoutMinutes);
-                }
-            }
-            catch (Exception ex) when (!ct.IsCancellationRequested)
-            {
-                logger.LogWarning(ex, "Failed to auto-release expired POS hold order {OrderCode} ({OrderId}).", candidate.OrderCode, candidate.Id);
-            }
-        }
-
-        return releasedCount;
+        return cancelledCount;
     }
 
     /// <summary>Hủy an toàn 1 đơn PendingPayment quá hạn trong transaction (có advisory lock chống chạy trùng nhiều server &amp; kiểm tra lại trước khi hủy).</summary>
@@ -219,7 +157,7 @@ public sealed class PendingPaymentExpirationWorker(
                 return false;
             }
 
-            // Gọi CancelOrderAsync để hoàn 100% tồn kho theo StockAllocationsJson, hoàn điểm/voucher và bắn SignalR BranchStockUpdated
+            // Gọi CancelOrderAsync để hoàn 100% tồn kho theo StockAllocationsJson và hoàn điểm/voucher
             await orderService.CancelOrderAsync(
                 candidate.Id,
                 new CancelOrderRequest(

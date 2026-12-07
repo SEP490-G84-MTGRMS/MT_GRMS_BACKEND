@@ -74,7 +74,6 @@ builder.Services.AddApplicationServices();
 builder.Services.AddInfrastructureServices(builder.Configuration, allowInMemory: !builder.Environment.IsProduction());
 builder.Services.AddHealthChecks().AddCheck<DatabaseReadinessCheck>("database", timeout: TimeSpan.FromSeconds(5));
 builder.Services.AddSignalR();
-builder.Services.AddScoped<MT_GRMS.Application.PosOrders.IPosStockRealtimeNotifier, MT_GRMS.Api.Hubs.PosStockRealtimeNotifier>();
 
 // 5. Cấu hình CORS (cho phép frontend gọi API từ localhost bất kỳ port nào)
 builder.Services.AddCors(options =>

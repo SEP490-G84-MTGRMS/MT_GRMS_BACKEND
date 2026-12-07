@@ -14,7 +14,7 @@ public class GoodsReceiptConfiguration : IEntityTypeConfiguration<GoodsReceipt>
 
         builder.Property(x => x.TenantId).HasMaxLength(50).IsRequired();
         builder.Property(x => x.Code).HasMaxLength(50).IsRequired();
-        builder.Property(x => x.SupplierId).IsRequired();
+        builder.Property(x => x.SupplierId).IsRequired(false);
         builder.Property(x => x.BranchId).IsRequired();
         builder.Property(x => x.Status).HasMaxLength(30).HasDefaultValue("DRAFT");
         builder.Property(x => x.InvoiceNo).HasMaxLength(100);
@@ -34,6 +34,7 @@ public class GoodsReceiptConfiguration : IEntityTypeConfiguration<GoodsReceipt>
         builder.HasOne(x => x.Supplier)
             .WithMany()
             .HasForeignKey(x => x.SupplierId)
+            .IsRequired(false)
             .OnDelete(DeleteBehavior.Restrict);
 
         builder.HasOne(x => x.Branch)

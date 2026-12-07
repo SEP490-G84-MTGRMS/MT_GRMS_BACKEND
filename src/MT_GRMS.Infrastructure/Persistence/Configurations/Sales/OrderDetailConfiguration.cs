@@ -4,8 +4,10 @@ using MT_GRMS.Domain.Entities.Sales;
 
 namespace MT_GRMS.Infrastructure.Persistence.Configurations.Sales;
 
+/// <summary>Cấu hình ánh xạ EF Core cho bảng OrderDetails (chi tiết từng dòng hàng trên hóa đơn POS).</summary>
 public class OrderDetailConfiguration : IEntityTypeConfiguration<OrderDetail>
 {
+    /// <summary>Khai báo khóa chính, độ chính xác số lượng/đơn giá/VAT và quan hệ khóa ngoại của bảng OrderDetails.</summary>
     public void Configure(EntityTypeBuilder<OrderDetail> builder)
     {
         builder.ToTable("OrderDetails");

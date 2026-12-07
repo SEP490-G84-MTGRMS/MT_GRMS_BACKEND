@@ -14,14 +14,18 @@ internal static partial class CustomerDebtMapper
         Customer customer,
         bool includeDebt = true,
         List<CustomerInvoiceSummaryResponse>? invoices = null,
-        List<CustomerPaymentSummaryResponse>? payments = null)
+        List<CustomerPaymentSummaryResponse>? payments = null,
+        int debtOrderCount = 0,
+        decimal totalDebtPurchased = 0m)
     {
         return MapCustomerCore(
             customer,
             currentDebtAR: includeDebt ? customer.TotalDebt : 0m,
             status: "Active",
             invoices: invoices,
-            payments: payments);
+            payments: payments,
+            debtOrderCount: includeDebt ? debtOrderCount : 0,
+            totalDebtPurchased: includeDebt ? totalDebtPurchased : 0m);
     }
 
     [MapProperty(nameof(Customer.Name), nameof(CustomerResponse.FullName))]
@@ -32,5 +36,7 @@ internal static partial class CustomerDebtMapper
         decimal currentDebtAR,
         string status,
         List<CustomerInvoiceSummaryResponse>? invoices,
-        List<CustomerPaymentSummaryResponse>? payments);
+        List<CustomerPaymentSummaryResponse>? payments,
+        int debtOrderCount,
+        decimal totalDebtPurchased);
 }

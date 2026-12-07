@@ -597,7 +597,8 @@ public class PosSalesApiV1Tests
         var refunded = await service.RefundOverpaymentAsync(overpaidOrder.Id, new RefundOverpaymentRequest("Thối tiền lẻ 25k"));
         Assert.True(refunded.OverpaidRefunded);
         Assert.Contains("ĐÃ THỐI TIỀN MẶT CHUYỂN THỪA", refunded.Note ?? string.Empty);
-        Assert.Equal(25000m, shift.TotalCashOut);
+        Assert.Equal(25000m, shift.TotalCashRefunds);
+        Assert.Equal(0m, shift.TotalCashOut);
         Assert.Equal(75000m, shift.ExpectedCash);
         shiftRepo.Verify(s => s.AddCashMovementAsync(
             It.Is<ShiftCashMovement>(m => m.MovementType == CashMovementType.OUT && m.Amount == 25000m),
@@ -775,7 +776,8 @@ public class PosSalesApiV1Tests
         openShift.TotalCashIn += 50000m;
         var refunded = await staffService.RefundOverpaymentAsync(smallOverpaid.Id);
         Assert.True(refunded.OverpaidRefunded);
-        Assert.Equal(40000m, openShift.TotalCashOut);
+        Assert.Equal(40000m, openShift.TotalCashRefunds);
+        Assert.Equal(0m, openShift.TotalCashOut);
         Assert.Equal(30000m, openShift.ExpectedCash);
     }
 
@@ -882,9 +884,56 @@ public class PosSalesApiV1Tests
         Assert.Equal(10m, stocked.QuantityOnHand);
         Assert.Single(repo.GoodsReceipts);
         Assert.StartsWith("GRN-QUICK-", repo.GoodsReceipts[0].Code);
+        Assert.Null(repo.GoodsReceipts[0].SupplierId);
         Assert.Equal("COMPLETED", repo.GoodsReceipts[0].Status);
         Assert.Equal(75000m, repo.GoodsReceipts[0].GrandTotal);
         Assert.Equal(7500m, repo.GoodsReceipts[0].Lines.First().UnitPrice);
+    }
+
+    [Fact]
+    public async Task QuickImportPos_RequiresPositiveCostPriceAndSellingPrice_AndLeavesSupplierNull()
+    {
+        var branchId = Guid.NewGuid();
+        var repo = new FakeOrderRepository();
+        repo.Branches.Add(new Branch { Id = branchId, TenantId = "tenant-1", Name = "CN1" });
+
+        var noCostProdId = Guid.NewGuid();
+        repo.Products.Add(new Product
+        {
+            Id = noCostProdId,
+            TenantId = "tenant-1",
+            BranchId = branchId,
+            ProductCode = "SP-NOCOST",
+            Name = "Sản phẩm chưa có giá vốn",
+            BaseUnit = "Cái",
+            CostPrice = 0m,
+            Status = ProductStatus.Active,
+            Units = new List<ProductUnit> { new(noCostProdId, "Cái", 1m, 22000m, null, isBaseUnit: true) }
+        });
+
+        var tenant = new Mock<ITenantContext>();
+        tenant.SetupGet(t => t.CurrentTenantId).Returns("tenant-1");
+        tenant.SetupGet(t => t.CurrentRole).Returns("STORE_OWNER");
+        var service = new OrderService(repo, new Mock<IUnitOfWork>().Object, tenantContext: tenant.Object);
+
+        // QuickCreate: thiếu giá bán hoặc giá vốn đều bị chặn
+        await Assert.ThrowsAsync<BusinessException>(() => service.QuickCreatePosProductAsync(
+            new QuickCreatePosProductRequest(branchId, "Món mới", SellingPrice: 0m, CostPrice: 10000m, InitialStock: 5m)));
+        await Assert.ThrowsAsync<BusinessException>(() => service.QuickCreatePosProductAsync(
+            new QuickCreatePosProductRequest(branchId, "Món mới", SellingPrice: 20000m, CostPrice: 0m, InitialStock: 5m)));
+
+        // QuickStockIn: SP chưa có giá vốn và không truyền giá vốn -> bị chặn; truyền giá vốn <= 0 -> bị chặn
+        await Assert.ThrowsAsync<BusinessException>(() => service.QuickStockInPosProductAsync(
+            noCostProdId, new QuickStockInPosProductRequest(branchId, Quantity: 5m, CostPrice: null)));
+        await Assert.ThrowsAsync<BusinessException>(() => service.QuickStockInPosProductAsync(
+            noCostProdId, new QuickStockInPosProductRequest(branchId, Quantity: 5m, CostPrice: 0m)));
+
+        // Nhập đủ giá vốn > 0 -> thành công, phiếu nhập nhanh có SupplierId = null
+        var ok = await service.QuickStockInPosProductAsync(
+            noCostProdId, new QuickStockInPosProductRequest(branchId, Quantity: 5m, CostPrice: 14000m));
+        Assert.Equal(5m, ok.QuantityOnHand);
+        Assert.Single(repo.GoodsReceipts);
+        Assert.Null(repo.GoodsReceipts[0].SupplierId);
     }
 
     [Fact]
@@ -992,5 +1041,114 @@ public class PosSalesApiV1Tests
             "Chủ cửa hàng An",
             "Chủ cửa hàng An",
             It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task QuickImport_EnforcesBatchValidationAndMergesOrCreatesLotMatchingGoodsReceiptRules()
+    {
+        var branchId = Guid.NewGuid();
+        var nonBatchProdId = Guid.NewGuid();
+        var batchProdId = Guid.NewGuid();
+        var todayVn = MT_GRMS.Application.Inventory.BranchStockAvailability.StoreToday;
+        var existingLotExpiry = DateTime.SpecifyKind(todayVn.AddDays(30), DateTimeKind.Utc);
+        var newLotExpiry = DateTime.SpecifyKind(todayVn.AddDays(90), DateTimeKind.Utc);
+        var pastExpiry = DateTime.SpecifyKind(todayVn.AddDays(-1), DateTimeKind.Utc);
+
+        var repo = new FakeOrderRepository();
+        repo.Branches.Add(new Branch { Id = branchId, TenantId = "tenant-1", Name = "CN1" });
+
+        // SP 1: Không quản lý theo lô
+        repo.Products.Add(new Product
+        {
+            Id = nonBatchProdId,
+            TenantId = "tenant-1",
+            BranchId = branchId,
+            ProductCode = "SP-NOBATCH",
+            Name = "Nước suối không lô",
+            BaseUnit = "Chai",
+            CostPrice = 4000m,
+            HasBatches = false,
+            Status = ProductStatus.Active,
+            Units = new List<ProductUnit> { new(nonBatchProdId, "Chai", 1m, 8000m, null, isBaseUnit: true) }
+        });
+
+        // SP 2: Có quản lý theo lô, đã có sẵn 1 lô còn hạn
+        repo.Products.Add(new Product
+        {
+            Id = batchProdId,
+            TenantId = "tenant-1",
+            BranchId = branchId,
+            ProductCode = "SP-BATCH",
+            Name = "Sữa tươi quản lý lô",
+            BaseUnit = "Hộp",
+            CostPrice = 20000m,
+            HasBatches = true,
+            Status = ProductStatus.Active,
+            Units = new List<ProductUnit> { new(batchProdId, "Hộp", 1m, 32000m, null, isBaseUnit: true) }
+        });
+        repo.BranchStocks.Add(new BranchStock
+        {
+            Id = Guid.NewGuid(),
+            TenantId = "tenant-1",
+            BranchId = branchId,
+            ProductId = batchProdId,
+            BatchCode = existingLotExpiry.ToString("yyyyMMdd"),
+            ExpiryDate = existingLotExpiry,
+            QuantityOnHand = 4m
+        });
+
+        var tenant = new Mock<ITenantContext>();
+        tenant.SetupGet(t => t.CurrentTenantId).Returns("tenant-1");
+        tenant.SetupGet(t => t.CurrentRole).Returns("STORE_OWNER");
+
+        var service = new OrderService(repo, new Mock<IUnitOfWork>().Object, tenantContext: tenant.Object);
+
+        // 1. SP không quản lý theo lô: không cần HSD, và nếu FE gửi nhầm HSD thì BE vẫn ép ExpiryDate = null
+        var nonBatchRes = await service.QuickStockInPosProductAsync(
+            nonBatchProdId,
+            new QuickStockInPosProductRequest(branchId, Quantity: 5m, CostPrice: 4000m, ExpiryDate: newLotExpiry));
+        Assert.Equal(5m, nonBatchRes.QuantityOnHand);
+        var nonBatchStock = Assert.Single(repo.BranchStocks.Where(s => s.ProductId == nonBatchProdId));
+        Assert.Null(nonBatchStock.ExpiryDate);
+
+        // 2. SP có quản lý theo lô: thiếu HSD -> BATCH_REQUIRED; HSD quá khứ -> EXPIRY_DATE_IN_PAST
+        var missingEx = await Assert.ThrowsAsync<BusinessException>(() => service.QuickStockInPosProductAsync(
+            batchProdId,
+            new QuickStockInPosProductRequest(branchId, Quantity: 3m, CostPrice: 20000m, ExpiryDate: null)));
+        Assert.Equal("BATCH_REQUIRED", missingEx.ErrorCode);
+
+        var pastEx = await Assert.ThrowsAsync<BusinessException>(() => service.QuickStockInPosProductAsync(
+            batchProdId,
+            new QuickStockInPosProductRequest(branchId, Quantity: 3m, CostPrice: 20000m, ExpiryDate: pastExpiry)));
+        Assert.Equal("EXPIRY_DATE_IN_PAST", pastEx.ErrorCode);
+
+        // 3. Nhập vào đúng lô có sẵn -> cộng dồn số lượng vào lô đó (vẫn chỉ 1 lô)
+        await service.QuickStockInPosProductAsync(
+            batchProdId,
+            new QuickStockInPosProductRequest(branchId, Quantity: 6m, CostPrice: 20000m, ExpiryDate: existingLotExpiry));
+        var mergedLot = Assert.Single(repo.BranchStocks.Where(s => s.ProductId == batchProdId));
+        Assert.Equal(10m, mergedLot.QuantityOnHand);
+
+        // 4. Thêm lô mới (HSD khác) -> tạo dòng BranchStock thứ 2 với BatchCode = yyyyMMdd
+        await service.QuickStockInPosProductAsync(
+            batchProdId,
+            new QuickStockInPosProductRequest(branchId, Quantity: 5m, CostPrice: 21000m, ExpiryDate: newLotExpiry));
+        var lots = repo.BranchStocks.Where(s => s.ProductId == batchProdId).ToList();
+        Assert.Equal(2, lots.Count);
+        Assert.Contains(lots, l => l.BatchCode == newLotExpiry.ToString("yyyyMMdd") && l.QuantityOnHand == 5m);
+
+        // 5. QuickCreate SP mới bật quản lý theo lô: thiếu HSD hoặc HSD quá khứ -> bị chặn; HSD hợp lệ -> thành công
+        var createMissingEx = await Assert.ThrowsAsync<BusinessException>(() => service.QuickCreatePosProductAsync(
+            new QuickCreatePosProductRequest(branchId, "Sữa chua mới", SellingPrice: 12000m, CostPrice: 8000m, InitialStock: 4m, HasBatches: true, ExpiryDate: null)));
+        Assert.Equal("BATCH_REQUIRED", createMissingEx.ErrorCode);
+
+        var createPastEx = await Assert.ThrowsAsync<BusinessException>(() => service.QuickCreatePosProductAsync(
+            new QuickCreatePosProductRequest(branchId, "Sữa chua mới", SellingPrice: 12000m, CostPrice: 8000m, InitialStock: 4m, HasBatches: true, ExpiryDate: pastExpiry)));
+        Assert.Equal("EXPIRY_DATE_IN_PAST", createPastEx.ErrorCode);
+
+        var createdBatchProd = await service.QuickCreatePosProductAsync(
+            new QuickCreatePosProductRequest(branchId, "Sữa chua mới", SellingPrice: 12000m, CostPrice: 8000m, InitialStock: 4m, HasBatches: true, ExpiryDate: newLotExpiry));
+        Assert.True(createdBatchProd.HasBatches);
+        Assert.Equal(4m, createdBatchProd.QuantityOnHand);
     }
 }

@@ -4,26 +4,28 @@ using Microsoft.Extensions.Configuration;
 
 namespace MT_GRMS.Infrastructure.Services.SePay;
 
-/// <summary>
-/// Helper endpoints and response parsers for SePay Sandbox/Test Mode.
-/// </summary>
+/// <summary>Helper tích hợp môi trường SePay Test Mode (Sandbox) để xác minh tài khoản và đối soát giao dịch thử nghiệm.</summary>
 public static class SePayTestMode
 {
     private const string BaseUrl = "https://userapi-sandbox.sepay.vn/v2";
 
+    /// <summary>Kiểm tra cờ cấu hình SePay:UseTestMode có đang bật hay không.</summary>
     public static bool IsEnabled(IConfiguration configuration) =>
         bool.TryParse(configuration["SePay:UseTestMode"], out var enabled) && enabled;
 
+    /// <summary>Tạo URL truy vấn danh sách tài khoản ngân hàng trên SePay Sandbox.</summary>
     public static string BankAccountsUrl(string? accountNumber = null)
     {
         var url = $"{BaseUrl}/bank-accounts?active=1&per_page=100";
         return string.IsNullOrWhiteSpace(accountNumber) ? url : $"{url}&q={Uri.EscapeDataString(accountNumber)}";
     }
 
+    /// <summary>Kiểm tra phản hồi Sandbox có chứa số tài khoản khớp hay không.</summary>
     public static bool ContainsAccount(JsonElement response, string accountNumber) =>
         !string.IsNullOrWhiteSpace(accountNumber) &&
         ReadResults(response).Any(account => ReadString(account, "account_number") == accountNumber);
 
+    /// <summary>Đối soát chéo giao dịch tiền vào theo mã tham chiếu, số tài khoản, số tiền và mã đơn trên SePay Sandbox.</summary>
     public static async Task<Guid?> VerifyIncomingPaymentAsync(
         HttpClient client, string token, string reference, string accountNumber, decimal amount,
         Func<string, bool> matchesOrderCode, CancellationToken ct)
@@ -52,6 +54,7 @@ public static class SePayTestMode
             : null;
     }
 
+    /// <summary>Đọc mảng kết quả data từ phản hồi chuẩn của SePay Sandbox.</summary>
     public static IEnumerable<JsonElement> ReadResults(JsonElement response)
     {
         if (response.ValueKind != JsonValueKind.Object || ReadString(response, "status") != "success" ||

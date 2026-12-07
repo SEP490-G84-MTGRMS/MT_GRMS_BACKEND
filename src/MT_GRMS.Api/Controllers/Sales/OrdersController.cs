@@ -14,7 +14,7 @@ namespace MT_GRMS.Api.Controllers;
 
 /// <summary>
 /// Controller quản lý hóa đơn bán lẻ, xem chi tiết đơn hàng, hủy đơn chờ,
-/// xử lý đổi/trả hàng, thống kê doanh thu và in lại hóa đơn nhiệt POS-58.
+/// xử lý đổi/trả hàng và thống kê doanh thu.
 /// </summary>
 [ApiController]
 [Route("api/orders")]
@@ -27,6 +27,7 @@ public class OrdersController : BaseApiController
     private readonly ITenantContext _tenantContext;
     private readonly IAuthorizationService _authorizationService;
 
+    /// <summary>Khởi tạo controller quản lý hóa đơn bán lẻ.</summary>
     public OrdersController(
         IOrderService orderService,
         ITenantContext tenantContext,

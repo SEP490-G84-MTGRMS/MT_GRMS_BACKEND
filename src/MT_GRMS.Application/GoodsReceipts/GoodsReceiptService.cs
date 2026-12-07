@@ -240,8 +240,11 @@ public class GoodsReceiptService : IGoodsReceiptService
             if (activeLines.Count == 0)
                 throw new BusinessException("VALIDATION_ERROR", "Phiếu nhập phải có ít nhất 1 dòng hàng hóa.");
 
+            if (!receipt.SupplierId.HasValue || receipt.SupplierId.Value == Guid.Empty)
+                throw new BusinessException("VALIDATION_ERROR", "Vui lòng chọn nhà cung cấp trước khi hoàn thành phiếu nhập.");
+
             var lineRequests = activeLines.Select(ToLineRequest).ToList();
-            var products = await ValidateAndLoadMasterDataAsync(receipt.BranchId, receipt.SupplierId, lineRequests, token);
+            var products = await ValidateAndLoadMasterDataAsync(receipt.BranchId, receipt.SupplierId.Value, lineRequests, token);
             ValidateBatchRequirements(lineRequests, products);
             var calculation = GoodsReceiptCostCalculator.CalculateLinesAndTotals(lineRequests, receipt.DiscountAmount, products);
 
@@ -407,7 +410,10 @@ public class GoodsReceiptService : IGoodsReceiptService
         DateTime nowUtc,
         CancellationToken ct)
     {
-        var runningDebt = await _receiptRepo.GetSupplierCurrentDebtAsync(receipt.SupplierId, receipt.BranchId, ct);
+        if (!receipt.SupplierId.HasValue || receipt.SupplierId.Value == Guid.Empty)
+            return;
+
+        var runningDebt = await _receiptRepo.GetSupplierCurrentDebtAsync(receipt.SupplierId.Value, receipt.BranchId, ct);
         var entries = new List<SupplierDebtHistory>(2);
         var actorName = ResolveActorDisplayName();
 
@@ -516,7 +522,10 @@ public class GoodsReceiptService : IGoodsReceiptService
             stock.UpdatedAt = nowUtc;
         }
 
-        var runningDebt = await _receiptRepo.GetSupplierCurrentDebtAsync(receipt.SupplierId, receipt.BranchId, ct);
+        if (!receipt.SupplierId.HasValue || receipt.SupplierId.Value == Guid.Empty)
+            return;
+
+        var runningDebt = await _receiptRepo.GetSupplierCurrentDebtAsync(receipt.SupplierId.Value, receipt.BranchId, ct);
         var reversalEntries = new List<SupplierDebtHistory>(2);
         var actorName = ResolveActorDisplayName();
 
@@ -721,7 +730,7 @@ public class GoodsReceiptService : IGoodsReceiptService
         string actorName, DateTime nowUtc) => new()
         {
             TenantId = _tenantContext.CurrentTenantId,
-            SupplierId = receipt.SupplierId,
+            SupplierId = receipt.SupplierId!.Value,
             BranchId = receipt.BranchId,
             GoodsReceiptId = receipt.Id,
             TransactionDate = nowUtc,

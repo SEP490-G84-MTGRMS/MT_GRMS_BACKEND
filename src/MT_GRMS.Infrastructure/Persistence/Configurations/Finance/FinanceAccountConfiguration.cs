@@ -5,8 +5,10 @@ using MT_GRMS.Domain.Enums;
 
 namespace MT_GRMS.Infrastructure.Persistence.Configurations.Finance;
 
+/// <summary>Cấu hình ánh xạ EF Core cho bảng FinanceAccounts (két quầy Till, két sắt Safe và tài khoản ngân hàng Bank).</summary>
 public class FinanceAccountConfiguration : IEntityTypeConfiguration<FinanceAccount>
 {
+    /// <summary>Khai báo kiểu dữ liệu, chỉ mục ngân hàng và ràng buộc mỗi chi nhánh tối đa 1 két Till / 1 két Safe đang bật.</summary>
     public void Configure(EntityTypeBuilder<FinanceAccount> builder)
     {
         builder.ToTable("FinanceAccounts");

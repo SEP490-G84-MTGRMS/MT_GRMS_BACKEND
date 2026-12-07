@@ -492,7 +492,10 @@ public class GoodsReceiptReturnService : IGoodsReceiptReturnService
                 lineAmount));
         }
 
-        return (receipt.BranchId, receipt.SupplierId, receipt.Id, receipt.Code, stocksById, requiredBaseByStockId, stagedLines);
+        if (!receipt.SupplierId.HasValue || receipt.SupplierId.Value == Guid.Empty)
+            throw new BusinessException("GRN_NO_SUPPLIER", "Phiếu nhập nhanh tại quầy POS không gắn nhà cung cấp nên không thể lập phiếu trả hàng nhà cung cấp.");
+
+        return (receipt.BranchId, receipt.SupplierId.Value, receipt.Id, receipt.Code, stocksById, requiredBaseByStockId, stagedLines);
     }
 
     private async Task<(

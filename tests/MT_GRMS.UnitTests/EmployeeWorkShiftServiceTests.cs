@@ -366,4 +366,40 @@ public class EmployeeWorkShiftServiceTests
             Notes: "Bàn giao đủ"));
         Assert.True(validClose.IsValid);
     }
+
+    [Fact]
+    public async Task GetHandoverSummaryAsync_ConvertsLocalTimestampsToTrueUtcWithoutPlus7Drift()
+    {
+        var shiftId = Guid.NewGuid();
+        var openedUtcExpected = new DateTime(2026, 12, 7, 18, 59, 7, DateTimeKind.Utc);
+        var closedUtcExpected = new DateTime(2026, 12, 7, 19, 18, 31, DateTimeKind.Utc);
+
+        // Mô phỏng Npgsql (EnableLegacyTimestampBehavior=true) đọc cột timestamptz thành DateTimeKind.Local
+        var shift = new ShiftZReport
+        {
+            Id = shiftId,
+            TenantId = "tenant-1",
+            BranchId = _branchId,
+            TillId = _tillId,
+            ShiftCode = "CA-20261208-04",
+            ShiftName = "Ca Đêm - Sáng",
+            CashierUserId = _userId,
+            Status = ShiftState.Closed,
+            OpeningFloat = 1_000_000m,
+            ExpectedCash = 1_000_000m,
+            OpenedAtUtc = openedUtcExpected.ToLocalTime(),
+            ClosedAtUtc = closedUtcExpected.ToLocalTime(),
+        };
+
+        _shiftRepo.Setup(r => r.GetByIdAsync(shiftId, It.IsAny<CancellationToken>())).ReturnsAsync(shift);
+
+        var service = CreateService(new DateTime(2026, 12, 7, 19, 30, 0, DateTimeKind.Utc));
+        var summary = await service.GetHandoverSummaryAsync(shiftId);
+
+        Assert.Equal(DateTimeKind.Utc, summary.OpenedAtUtc.Kind);
+        Assert.Equal(openedUtcExpected, summary.OpenedAtUtc);
+        Assert.NotNull(summary.ClosedAtUtc);
+        Assert.Equal(DateTimeKind.Utc, summary.ClosedAtUtc!.Value.Kind);
+        Assert.Equal(closedUtcExpected, summary.ClosedAtUtc.Value);
+    }
 }
