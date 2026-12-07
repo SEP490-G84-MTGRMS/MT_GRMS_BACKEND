@@ -1,0 +1,210 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Security.Claims;
+using System.Text.Json;
+using System.Threading.Tasks;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
+using MT_GRMS.Api.Controllers;
+using MT_GRMS.Api.Services;
+using MT_GRMS.Application.Common;
+using MT_GRMS.Application.Common.Interfaces;
+using MT_GRMS.Domain.Entities.Identity;
+using MT_GRMS.Domain.Entities.SaaS;
+using MT_GRMS.Domain.Entities.System;
+using MT_GRMS.Infrastructure.Persistence;
+using Xunit;
+
+namespace MT_GRMS.UnitTests;
+
+public class AuditLogServiceAndStoreActivityControllerTests
+{
+    private static AppDbContext CreateDb(string dbName, ITenantContext tenantContext)
+    {
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseInMemoryDatabase(dbName)
+            .Options;
+        return new AppDbContext(options, tenantContext);
+    }
+
+    [Fact]
+    public async Task TryLogAsync_WritesAuditLogWithBranchModuleDescriptionAndIp()
+    {
+        var tenantId = "tenant-audit-01";
+        var branchId = Guid.NewGuid();
+        var userId = "usr-staff-01";
+
+        var tenantCtx = new TenantContext();
+        tenantCtx.SetContext(tenantId, TenantContext.ResolveDeterministicGuid(userId), branchId);
+        tenantCtx.SetRawUserId(userId);
+        tenantCtx.SetRole("STAFF");
+
+        await using var db = CreateDb($"audit-svc-{Guid.NewGuid():N}", tenantCtx);
+        db.Tenants.Add(new Tenant { Id = tenantId, Name = "Tạp hóa Test", Subdomain = "test-audit" });
+        db.Branches.Add(new Branch { Id = branchId, TenantId = tenantId, BranchCode = "BR-1", Name = "Chi nhánh 1" });
+        db.Users.Add(new User
+        {
+            Id = userId,
+            UserName = "nhanvien1",
+            FullName = "Nguyễn Thu Ngân",
+            Email = "nv1@test.vn",
+            NormalizedEmail = "NV1@TEST.VN",
+            PasswordHash = "hash"
+        });
+        await db.SaveChangesAsync();
+
+        var httpContext = new DefaultHttpContext();
+        httpContext.Request.Headers["X-Forwarded-For"] = "203.0.113.10";
+        httpContext.Request.Headers.UserAgent = "UnitTestAgent/1.0";
+        var accessor = new HttpContextAccessor { HttpContext = httpContext };
+
+        var service = new AuditLogService(db, tenantCtx, accessor, NullLogger<AuditLogService>.Instance);
+        await service.TryLogAsync(new AuditLogEntry(
+            Module: AuditModules.Order,
+            ActionType: "ORDER_CREATED",
+            TargetEntity: "Order",
+            TargetId: "HD-001",
+            Description: "Tạo hóa đơn HD-001 trị giá 150.000 đ",
+            BranchId: branchId,
+            NewValues: new { total = 150000 }));
+
+        var saved = await db.AuditLogs.SingleAsync();
+        Assert.Equal(tenantId, saved.TenantId);
+        Assert.Equal(branchId, saved.BranchId);
+        Assert.Equal(userId, saved.ActorId);
+        Assert.Equal("Nguyễn Thu Ngân", saved.ActorName);
+        Assert.Equal("ORDER", saved.Module);
+        Assert.Equal("TENANT", saved.Scope);
+        Assert.Equal("ORDER_CREATED", saved.ActionType);
+        Assert.Equal("203.0.113.10", saved.IpAddress);
+        Assert.Contains("HD-001", saved.Description);
+    }
+
+    [Fact]
+    public async Task StoreActivityLogsController_IsolatesTenantScope_FiltersByBranchAndResolvesLiveRenamedUser()
+    {
+        var tenantA = "tenant-store-a";
+        var tenantB = "tenant-store-b";
+        var branch1 = Guid.NewGuid();
+        var branch2 = Guid.NewGuid();
+        var staffId = "usr-staff-a1";
+
+        var tenantCtx = new TenantContext();
+        tenantCtx.SetContext(tenantA, Guid.NewGuid(), null);
+        tenantCtx.SetRole("STORE_OWNER");
+
+        await using var db = CreateDb($"store-activity-{Guid.NewGuid():N}", tenantCtx);
+        db.Tenants.AddRange(
+            new Tenant { Id = tenantA, Name = "Cửa hàng A", Subdomain = "store-a" },
+            new Tenant { Id = tenantB, Name = "Cửa hàng B", Subdomain = "store-b" });
+        db.Branches.AddRange(
+            new Branch { Id = branch1, TenantId = tenantA, BranchCode = "CN1", Name = "Chi nhánh 1" },
+            new Branch { Id = branch2, TenantId = tenantA, BranchCode = "CN2", Name = "Chi nhánh 2" });
+        var staffUser = new User
+        {
+            Id = staffId,
+            UserName = "staff.a1",
+            FullName = "Tên Cũ Nhân Viên",
+            Email = "staff@a.vn",
+            NormalizedEmail = "STAFF@A.VN",
+            PasswordHash = "hash"
+        };
+        db.Users.Add(staffUser);
+        db.TenantUsers.Add(new TenantUser { TenantId = tenantA, UserId = staffId, Role = "STAFF" });
+
+        db.AuditLogs.AddRange(
+            new AuditLog
+            {
+                TenantId = tenantA,
+                BranchId = branch1,
+                ActorId = staffId,
+                ActorName = "Tên Cũ Nhân Viên",
+                ActorRole = "STAFF",
+                Module = AuditModules.Order,
+                Scope = AuditScopes.Tenant,
+                ActionType = "ORDER_CREATED",
+                TargetEntity = "Order",
+                TargetId = "HD-A1",
+                Description = "Tạo hóa đơn HD-A1"
+            },
+            new AuditLog
+            {
+                TenantId = tenantA,
+                BranchId = branch2,
+                ActorId = staffId,
+                ActorName = "Tên Cũ Nhân Viên",
+                ActorRole = "STAFF",
+                Module = AuditModules.Stocktake,
+                Scope = AuditScopes.Tenant,
+                ActionType = "STOCKTAKE_COMPLETED",
+                TargetEntity = "Stocktake",
+                TargetId = "KK-A2",
+                Description = "Hoàn thành kiểm kê KK-A2"
+            },
+            // Platform log của chính tenant A -> chủ cửa hàng KHÔNG được xem
+            new AuditLog
+            {
+                TenantId = tenantA,
+                ActorRole = "ADMIN",
+                Module = AuditModules.Tenant,
+                Scope = AuditScopes.Platform,
+                ActionType = "TENANT_LOCKED",
+                TargetEntity = "Tenant",
+                TargetId = tenantA,
+                Description = "Admin khóa nội bộ"
+            },
+            // Log của tenant B -> tuyệt đối không lộ sang tenant A
+            new AuditLog
+            {
+                TenantId = tenantB,
+                ActorRole = "STAFF",
+                Module = AuditModules.Order,
+                Scope = AuditScopes.Tenant,
+                ActionType = "ORDER_CREATED",
+                TargetEntity = "Order",
+                TargetId = "HD-B1",
+                Description = "Đơn của cửa hàng khác"
+            });
+        await db.SaveChangesAsync();
+
+        // Nhân viên đổi tên sau khi log đã được ghi
+        staffUser.FullName = "Trần Thị Đổi Tên";
+        await db.SaveChangesAsync();
+
+        var controller = new StoreActivityLogsController(db, tenantCtx)
+        {
+            ControllerContext = new ControllerContext
+            {
+                HttpContext = new DefaultHttpContext
+                {
+                    User = new ClaimsPrincipal(new ClaimsIdentity(new[]
+                    {
+                        new Claim("tenant_id", tenantA),
+                        new Claim(ClaimTypes.Role, "STORE_OWNER")
+                    }, "Test"))
+                }
+            }
+        };
+
+        var allResult = Assert.IsType<OkObjectResult>(await controller.Get(null, null, null, null, null, "all", 1, 20));
+        using var allDoc = JsonDocument.Parse(JsonSerializer.Serialize(allResult.Value));
+        var allItems = allDoc.RootElement.GetProperty("data").GetProperty("items");
+        Assert.Equal(2, allItems.GetArrayLength());
+        Assert.All(allItems.EnumerateArray(), item =>
+        {
+            Assert.Equal("Trần Thị Đổi Tên", item.GetProperty("actorName").GetString());
+            Assert.NotEqual("HD-B1", item.GetProperty("targetId").GetString());
+            Assert.NotEqual("TENANT_LOCKED", item.GetProperty("actionType").GetString());
+        });
+
+        var branch1Result = Assert.IsType<OkObjectResult>(await controller.Get(null, branch1, null, null, null, "all", 1, 20));
+        using var b1Doc = JsonDocument.Parse(JsonSerializer.Serialize(branch1Result.Value));
+        var b1Items = b1Doc.RootElement.GetProperty("data").GetProperty("items");
+        Assert.Equal(1, b1Items.GetArrayLength());
+        Assert.Equal("HD-A1", b1Items[0].GetProperty("targetId").GetString());
+        Assert.Equal("Chi nhánh 1", b1Items[0].GetProperty("branchName").GetString());
+    }
+}

@@ -34,16 +34,6 @@ public class MockDashboardService : IAdminDashboardService
         return Task.FromResult<IReadOnlyList<PlanDistributionResponse>>(list);
     }
 
-    public Task<IReadOnlyList<UrgentAlertResponse>> GetUrgentAlertsAsync(CancellationToken cancellationToken = default)
-    {
-        var list = new List<UrgentAlertResponse>
-        {
-            new("tenant_01", "bachhoa-hn", "Bách Hóa Hà Nội", "Anh Tuấn", "0912345678", "Gói Cơ Bản", "Còn 2 ngày", "Sắp hết hạn", "warning"),
-            new("tenant_02", "sieuthi-sg", "Siêu Thị Sài Gòn", "Chị Mai", "0987654321", "Gói Pro", "Còn 5 ngày ân hạn", "Đang ân hạn", "error")
-        };
-        return Task.FromResult<IReadOnlyList<UrgentAlertResponse>>(list);
-    }
-
     public Task<IReadOnlyList<MonthlyAnalyticsResponse>> GetMonthlyAnalyticsAsync(CancellationToken cancellationToken = default)
     {
         var list = new List<MonthlyAnalyticsResponse>
@@ -106,19 +96,6 @@ public class AdminDashboardApiControllerTests
         Assert.Equal(3, resp.Data!.Count);
         Assert.Equal("Gói Cơ Bản", resp.Data[0].PlanName);
         Assert.Equal(44.4, resp.Data[0].Percentage);
-    }
-
-    [Fact]
-    public async Task GetUrgentAlerts_Returns200Ok_WithAlerts()
-    {
-        var result = await _controller.GetUrgentAlerts(CancellationToken.None);
-
-        var ok = Assert.IsType<OkObjectResult>(result);
-        var resp = Assert.IsType<ApiResponse<IReadOnlyList<UrgentAlertResponse>>>(ok.Value);
-        Assert.True(resp.Success);
-        Assert.Equal(2, resp.Data!.Count);
-        Assert.Equal("bachhoa-hn", resp.Data[0].Subdomain);
-        Assert.Equal("warning", resp.Data[0].StatusType);
     }
 
     [Fact]

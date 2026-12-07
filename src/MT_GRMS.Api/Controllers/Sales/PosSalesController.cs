@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using MT_GRMS.Api.Filters;
 using MT_GRMS.Application.Common;
+using MT_GRMS.Application.Common.Interfaces;
 using MT_GRMS.Application.Finance.Payments;
 using MT_GRMS.Application.Finance.Payments.Dtos;
 using MT_GRMS.Application.PosOrders;
@@ -77,6 +78,14 @@ public class PosSalesController : BaseApiController
         CancellationToken cancellationToken)
     {
         var result = await _orderService.QuickCreatePosProductAsync(request, cancellationToken);
+        await TryAuditAsync(new AuditLogEntry(
+            Module: AuditModules.Product,
+            ActionType: "PRODUCT_QUICK_CREATED",
+            TargetEntity: "Product",
+            TargetId: result.Sku,
+            Description: $"Thêm nhanh hàng hóa {result.Name} ({result.Sku}) tại quầy POS",
+            BranchId: result.BranchId,
+            NewValues: new { result.Sku, result.Name, result.BasePrice, result.CostPrice }), cancellationToken);
         return StatusCode(201, ApiResponse<PosProductDto>.Ok(result, "Đã thêm nhanh sản phẩm và nhập tồn kho ban đầu thành công.", statusCode: 201));
     }
 
@@ -88,6 +97,14 @@ public class PosSalesController : BaseApiController
         CancellationToken cancellationToken)
     {
         var result = await _orderService.QuickStockInPosProductAsync(productId, request, cancellationToken);
+        await TryAuditAsync(new AuditLogEntry(
+            Module: AuditModules.GoodsReceipt,
+            ActionType: "GOODS_RECEIPT_QUICK_STOCK_IN",
+            TargetEntity: "Product",
+            TargetId: result.Sku,
+            Description: $"Nhập nhanh tồn kho cho {result.Name} ({result.Sku}) tại quầy POS",
+            BranchId: result.BranchId,
+            NewValues: new { result.Sku, result.Name, request.Quantity, request.CostPrice }), cancellationToken);
         return Ok(ApiResponse<PosProductDto>.Ok(result, "Đã nhập nhanh tồn kho và tạo phiếu nhập hàng thành công."));
     }
 
@@ -141,6 +158,14 @@ public class PosSalesController : BaseApiController
         CancellationToken cancellationToken)
     {
         var response = await _orderService.CreateOrderAsync(request, cancellationToken);
+        await TryAuditAsync(new AuditLogEntry(
+            Module: AuditModules.Order,
+            ActionType: "ORDER_CREATED",
+            TargetEntity: "Order",
+            TargetId: response.OrderCode,
+            Description: $"Tạo hóa đơn POS {response.OrderCode} trị giá {response.FinalAmount:N0} đ ({response.PaymentMethod})",
+            BranchId: response.BranchId,
+            NewValues: new { response.OrderCode, response.FinalAmount, response.DiscountAmount, response.PaymentMethod, response.PaymentStatus }), cancellationToken);
         return StatusCode(201, ApiResponse<OrderResponse>.Ok(response, "Tạo đơn hàng POS thành công.", statusCode: 201));
     }
 
@@ -155,6 +180,14 @@ public class PosSalesController : BaseApiController
         await EnsureOrderBranchAccessAsync(id, cancellationToken);
 
         var response = await _orderService.ConfirmOrderPaymentAsync(id, request, cancellationToken);
+        await TryAuditAsync(new AuditLogEntry(
+            Module: AuditModules.Order,
+            ActionType: "ORDER_PAYMENT_CONFIRMED",
+            TargetEntity: "Order",
+            TargetId: response.OrderCode,
+            Description: $"Xác nhận thanh toán hóa đơn {response.OrderCode} ({response.FinalAmount:N0} đ)",
+            BranchId: response.BranchId,
+            NewValues: new { response.OrderCode, response.FinalAmount, response.PaymentStatus }), cancellationToken);
         return Ok(ApiResponse<OrderResponse>.Ok(response, "Đã xác nhận thanh toán đơn hàng thành công."));
     }
 
@@ -183,6 +216,14 @@ public class PosSalesController : BaseApiController
 
         var effectiveRequest = request with { UserRole = _tenantContext.CurrentRole };
         var response = await _orderService.CancelOrderAsync(id, effectiveRequest, cancellationToken);
+        await TryAuditAsync(new AuditLogEntry(
+            Module: AuditModules.Order,
+            ActionType: "ORDER_CANCELLED",
+            TargetEntity: "Order",
+            TargetId: response.OrderCode,
+            Description: $"Hủy hóa đơn {response.OrderCode} ({response.FinalAmount:N0} đ){(string.IsNullOrWhiteSpace(request.Reason) ? string.Empty : $" — Lý do: {request.Reason}")}",
+            BranchId: response.BranchId,
+            NewValues: new { response.OrderCode, response.FinalAmount, request.Reason }), cancellationToken);
         return Ok(ApiResponse<OrderResponse>.Ok(response, "Đã hủy đơn hàng thành công."));
     }
 

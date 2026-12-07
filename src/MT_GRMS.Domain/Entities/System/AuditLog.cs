@@ -17,6 +17,8 @@ public class AuditLog : IAuditableEntity, ISoftDeletable
     [MaxLength(50)]
     public string? TenantId { get; set; }
 
+    public Guid? BranchId { get; set; }
+
     [MaxLength(50)]
     public string? ActorId { get; set; }
 
@@ -26,6 +28,12 @@ public class AuditLog : IAuditableEntity, ISoftDeletable
     [MaxLength(50)]
     public string? ActorRole { get; set; }
 
+    [Required, MaxLength(50)]
+    public string Module { get; set; } = "SYSTEM";
+
+    [Required, MaxLength(20)]
+    public string Scope { get; set; } = "TENANT";
+
     [Required, MaxLength(100)]
     public string ActionType { get; set; } = string.Empty;
 
@@ -34,6 +42,9 @@ public class AuditLog : IAuditableEntity, ISoftDeletable
 
     [MaxLength(100)]
     public string? TargetId { get; set; }
+
+    [MaxLength(500)]
+    public string? Description { get; set; }
 
     public string? OldValuesJson { get; set; }
     public string? NewValuesJson { get; set; }
@@ -51,6 +62,9 @@ public class AuditLog : IAuditableEntity, ISoftDeletable
     // Navigations
     [ForeignKey(nameof(TenantId))]
     public Tenant? Tenant { get; set; }
+
+    [ForeignKey(nameof(BranchId))]
+    public Branch? Branch { get; set; }
 
     [ForeignKey(nameof(ActorId))]
     public User? Actor { get; set; }

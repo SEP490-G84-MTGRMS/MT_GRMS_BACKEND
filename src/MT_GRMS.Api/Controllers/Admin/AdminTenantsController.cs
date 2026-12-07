@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Mvc;
 using MT_GRMS.Application.Admin.Dtos;
 using MT_GRMS.Application.Admin.Services;
 using MT_GRMS.Application.Common;
+using MT_GRMS.Application.Common.Interfaces;
 using MT_GRMS.Domain.Constants;
 
 namespace MT_GRMS.Api.Controllers;
@@ -94,6 +95,15 @@ public class AdminTenantsController : BaseApiController
         try
         {
             var updated = await _tenantService.UpdateTenantAsync(id, request, cancellationToken);
+            await TryAuditAsync(new AuditLogEntry(
+                Module: AuditModules.Tenant,
+                ActionType: "TENANT_UPDATED",
+                TargetEntity: "Tenant",
+                TargetId: id,
+                Description: $"Cập nhật thông tin cửa hàng {updated.Name}",
+                Scope: AuditScopes.Platform,
+                NewValues: new { updated.Name, updated.TaxCode, updated.Hotline, updated.Address },
+                TenantIdOverride: id), cancellationToken);
             return Ok(ApiResponse<TenantDetailResponse>.Ok(updated, "Cập nhật thông tin gian hàng thành công"));
         }
         catch (KeyNotFoundException ex)
@@ -119,6 +129,15 @@ public class AdminTenantsController : BaseApiController
         {
             var adminUsername = User.Identity?.Name ?? "SuperAdmin";
             await _tenantService.LockTenantAsync(id, request, adminUsername, cancellationToken);
+            await TryAuditAsync(new AuditLogEntry(
+                Module: AuditModules.Tenant,
+                ActionType: "TENANT_LOCKED",
+                TargetEntity: "Tenant",
+                TargetId: id,
+                Description: $"Khóa gian hàng ({request.LockType.ToUpperInvariant()}): {request.Reason}",
+                Scope: AuditScopes.Platform,
+                NewValues: new { request.LockType, request.Reason },
+                TenantIdOverride: id), cancellationToken);
             return Ok(ApiResponse<bool>.Ok(true, $"Đã áp dụng khóa {request.LockType.ToUpperInvariant()} thành công"));
         }
         catch (KeyNotFoundException ex)
@@ -140,6 +159,14 @@ public class AdminTenantsController : BaseApiController
         try
         {
             await _tenantService.UnlockTenantAsync(id, cancellationToken);
+            await TryAuditAsync(new AuditLogEntry(
+                Module: AuditModules.Tenant,
+                ActionType: "TENANT_UNLOCKED",
+                TargetEntity: "Tenant",
+                TargetId: id,
+                Description: "Mở khóa gian hàng và khôi phục hoạt động",
+                Scope: AuditScopes.Platform,
+                TenantIdOverride: id), cancellationToken);
             return Ok(ApiResponse<bool>.Ok(true, "Mở khóa gian hàng thành công"));
         }
         catch (KeyNotFoundException ex)
@@ -164,6 +191,15 @@ public class AdminTenantsController : BaseApiController
         try
         {
             await _tenantService.ExtendGracePeriodAsync(id, request, cancellationToken);
+            await TryAuditAsync(new AuditLogEntry(
+                Module: AuditModules.Tenant,
+                ActionType: "TENANT_GRACE_EXTENDED",
+                TargetEntity: "Tenant",
+                TargetId: id,
+                Description: $"Gia hạn ân hạn thêm {request.AdditionalDays} ngày ({request.Reason})",
+                Scope: AuditScopes.Platform,
+                NewValues: new { request.AdditionalDays, request.Reason },
+                TenantIdOverride: id), cancellationToken);
             return Ok(ApiResponse<bool>.Ok(true, $"Đã gia hạn ân hạn thêm {request.AdditionalDays} ngày thành công"));
         }
         catch (KeyNotFoundException ex)

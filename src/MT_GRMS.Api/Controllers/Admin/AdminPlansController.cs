@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Mvc;
 using MT_GRMS.Application.Admin.Dtos;
 using MT_GRMS.Application.Admin.Services;
 using MT_GRMS.Application.Common;
+using MT_GRMS.Application.Common.Interfaces;
 using MT_GRMS.Domain.Constants;
 
 namespace MT_GRMS.Api.Controllers;
@@ -80,6 +81,14 @@ public class AdminPlansController : BaseApiController
         try
         {
             var created = await _planService.CreatePlanAsync(request, cancellationToken);
+            await TryAuditAsync(new AuditLogEntry(
+                Module: AuditModules.Plan,
+                ActionType: "PLAN_CREATED",
+                TargetEntity: "SubscriptionPlan",
+                TargetId: created.Id,
+                Description: $"Tạo gói dịch vụ mới {created.Name} ({created.Code})",
+                Scope: AuditScopes.Platform,
+                NewValues: new { created.Code, created.Name, created.MonthlyPrice, created.YearlyPrice }), cancellationToken);
             return CreatedAtAction(nameof(GetById), new { id = created.Id }, ApiResponse<PlanDetailResponse>.Ok(created, "Tạo gói dịch vụ thành công"));
         }
         catch (InvalidOperationException ex)
@@ -104,6 +113,14 @@ public class AdminPlansController : BaseApiController
         try
         {
             var updated = await _planService.UpdatePlanAsync(id, request, cancellationToken);
+            await TryAuditAsync(new AuditLogEntry(
+                Module: AuditModules.Plan,
+                ActionType: "PLAN_UPDATED",
+                TargetEntity: "SubscriptionPlan",
+                TargetId: id,
+                Description: $"Cập nhật gói dịch vụ {updated.Name} ({updated.Code})",
+                Scope: AuditScopes.Platform,
+                NewValues: new { updated.Name, updated.MonthlyPrice, updated.YearlyPrice, updated.Status }), cancellationToken);
             return Ok(ApiResponse<PlanDetailResponse>.Ok(updated, "Cập nhật gói dịch vụ thành công"));
         }
         catch (KeyNotFoundException ex)
@@ -122,6 +139,14 @@ public class AdminPlansController : BaseApiController
         {
             var newStatus = await _planService.ToggleStatusAsync(id, cancellationToken);
             var message = newStatus ? "Đã kích hoạt gói dịch vụ" : "Đã tạm dừng gói dịch vụ";
+            await TryAuditAsync(new AuditLogEntry(
+                Module: AuditModules.Plan,
+                ActionType: "PLAN_STATUS_TOGGLED",
+                TargetEntity: "SubscriptionPlan",
+                TargetId: id,
+                Description: message,
+                Scope: AuditScopes.Platform,
+                NewValues: new { isActive = newStatus }), cancellationToken);
             return Ok(ApiResponse<bool>.Ok(newStatus, message));
         }
         catch (KeyNotFoundException ex)
@@ -139,6 +164,13 @@ public class AdminPlansController : BaseApiController
         try
         {
             await _planService.DeletePlanAsync(id, cancellationToken);
+            await TryAuditAsync(new AuditLogEntry(
+                Module: AuditModules.Plan,
+                ActionType: "PLAN_DELETED",
+                TargetEntity: "SubscriptionPlan",
+                TargetId: id,
+                Description: $"Xóa gói dịch vụ {id}",
+                Scope: AuditScopes.Platform), cancellationToken);
             return Ok(ApiResponse<bool>.Ok(true, "Xóa gói cước thành công"));
         }
         catch (KeyNotFoundException ex)

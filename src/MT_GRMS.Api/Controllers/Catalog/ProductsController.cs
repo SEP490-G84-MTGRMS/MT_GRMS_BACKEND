@@ -11,6 +11,7 @@ using MT_GRMS.Application.Admin.Services;
 using MT_GRMS.Application.Catalog;
 using MT_GRMS.Application.Catalog.Dtos;
 using MT_GRMS.Application.Common;
+using MT_GRMS.Application.Common.Interfaces;
 using MT_GRMS.Domain.Constants;
 using MT_GRMS.Domain.Exceptions;
 
@@ -92,6 +93,13 @@ public class ProductsController : BaseApiController
         try
         {
             var result = await _catalogService.CreateProductAsync(request, cancellationToken);
+            await TryAuditAsync(new AuditLogEntry(
+                Module: AuditModules.Product,
+                ActionType: "PRODUCT_CREATED",
+                TargetEntity: "Product",
+                TargetId: result.ProductCode,
+                Description: $"Thêm mới hàng hóa {result.Name} ({result.ProductCode}) — Giá bán {result.SellingPrice:N0} đ",
+                NewValues: new { result.ProductCode, result.Name, result.BaseUnit, result.SellingPrice, result.CostPrice }), cancellationToken);
             return CreatedAtAction(nameof(GetById), new { id = result.Id }, ApiResponse<ProductResponse>.Ok(result, "Tạo sản phẩm thành công."));
         }
         catch (DbUpdateException dbEx) when (dbEx.InnerException is Npgsql.PostgresException pgEx && pgEx.SqlState == "23505")
@@ -134,6 +142,13 @@ public class ProductsController : BaseApiController
         try
         {
             var result = await _catalogService.UpdateProductAsync(id, request, cancellationToken);
+            await TryAuditAsync(new AuditLogEntry(
+                Module: AuditModules.Product,
+                ActionType: "PRODUCT_UPDATED",
+                TargetEntity: "Product",
+                TargetId: result.ProductCode,
+                Description: $"Cập nhật hàng hóa {result.Name} ({result.ProductCode}) — Giá bán {result.SellingPrice:N0} đ",
+                NewValues: new { result.ProductCode, result.Name, result.BaseUnit, result.SellingPrice, result.CostPrice, result.Status }), cancellationToken);
             return Ok(ApiResponse<ProductResponse>.Ok(result, "Cập nhật sản phẩm thành công."));
         }
         catch (DbUpdateException dbEx) when (dbEx.InnerException is Npgsql.PostgresException pgEx && pgEx.SqlState == "23505")
@@ -180,6 +195,12 @@ public class ProductsController : BaseApiController
         try
         {
             await _catalogService.DeleteProductAsync(id, cancellationToken);
+            await TryAuditAsync(new AuditLogEntry(
+                Module: AuditModules.Product,
+                ActionType: "PRODUCT_DELETED",
+                TargetEntity: "Product",
+                TargetId: id.ToString(),
+                Description: $"Xóa sản phẩm {id}"), cancellationToken);
             return Ok(ApiResponse<object>.Ok(null!, "Xóa sản phẩm thành công."));
         }
         catch (NotFoundException ex)
@@ -202,6 +223,13 @@ public class ProductsController : BaseApiController
         try
         {
             var updatedCount = await _catalogService.BulkUpdateStatusAsync(request.ProductIds, request.Status, cancellationToken);
+            await TryAuditAsync(new AuditLogEntry(
+                Module: AuditModules.Product,
+                ActionType: "PRODUCT_STATUS_UPDATED",
+                TargetEntity: "Product",
+                TargetId: $"{updatedCount} sản phẩm",
+                Description: $"Đổi trạng thái {updatedCount} sản phẩm sang {(request.Status == "Active" ? "Đang bán" : "Ngừng kinh doanh")}",
+                NewValues: new { request.Status, updatedCount, productIds = request.ProductIds }), cancellationToken);
             return Ok(ApiResponse<object>.Ok(new { updatedCount }, $"Đã cập nhật trạng thái cho {updatedCount} sản phẩm."));
         }
         catch (ArgumentException ex)

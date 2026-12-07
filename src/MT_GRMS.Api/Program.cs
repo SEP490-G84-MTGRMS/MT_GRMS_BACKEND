@@ -64,8 +64,10 @@ builder.Services.AddAuthorization(options =>
 builder.Services.AddScoped<Microsoft.AspNetCore.Authorization.IAuthorizationHandler, MT_GRMS.Api.Authorization.BranchScopedResourceAuthorizationHandler>();
 builder.Services.AddDataProtection();
 
-// 3. Đăng ký Scoped Context đa người thuê
+// 3. Đăng ký Scoped Context đa người thuê & Nhật ký kiểm toán
+builder.Services.AddHttpContextAccessor();
 builder.Services.AddScoped<ITenantContext, TenantContext>();
+builder.Services.AddScoped<MT_GRMS.Application.Common.Interfaces.IAuditLogService, MT_GRMS.Api.Services.AuditLogService>();
 
 // 4. Đăng ký các tầng Application & Infrastructure
 builder.Services.AddApplicationServices();

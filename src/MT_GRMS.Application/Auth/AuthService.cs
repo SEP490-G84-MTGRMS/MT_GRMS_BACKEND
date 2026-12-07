@@ -403,9 +403,14 @@ public class AuthService : IAuthService
             ActorId = userId,
             ActorName = user.FullName,
             ActorRole = UserRoleNames.StoreOwner,
+            Module = MT_GRMS.Application.Common.Interfaces.AuditModules.Tenant,
+            Scope = MT_GRMS.Application.Common.Interfaces.AuditScopes.Platform,
             ActionType = request.StartTrial ? "TRIAL_ACTIVATED" : "TENANT_REGISTERED",
             TargetEntity = "Tenant",
             TargetId = tenantId,
+            Description = request.StartTrial
+                ? $"Đăng ký cửa hàng mới {tenant.Name} kèm dùng thử"
+                : $"Đăng ký cửa hàng mới {tenant.Name}",
             NewValuesJson = JsonSerializer.Serialize(new
             {
                 idempotencyKey,

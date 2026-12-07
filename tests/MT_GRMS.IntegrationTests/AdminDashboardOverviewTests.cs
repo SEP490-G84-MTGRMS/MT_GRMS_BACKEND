@@ -40,9 +40,9 @@ public class AdminDashboardOverviewTests
         var data = json.GetProperty("data");
         Assert.Equal(1, data.GetProperty("purchaseCount").GetInt32());
         Assert.Equal(99000, data.GetProperty("purchaseAmount").GetDecimal());
-        Assert.Equal(2, data.GetProperty("totalBranches").GetInt32());
-        Assert.Equal(2, data.GetProperty("activeTenants").GetInt32());
         Assert.Equal(99000, data.GetProperty("points").EnumerateArray().Sum(p => p.GetProperty("amount").GetDecimal()));
+        Assert.False(data.TryGetProperty("totalBranches", out _));
+        Assert.False(data.TryGetProperty("activeTenants", out _));
         Assert.IsType<BadRequestObjectResult>(await controller.Get("invalid"));
     }
 }

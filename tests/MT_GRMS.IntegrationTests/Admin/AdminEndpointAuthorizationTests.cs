@@ -195,9 +195,6 @@ public class FakeDashboardService : IAdminDashboardService
     public Task<IReadOnlyList<PlanDistributionResponse>> GetPlanDistributionAsync(CancellationToken cancellationToken = default)
         => Task.FromResult<IReadOnlyList<PlanDistributionResponse>>(new List<PlanDistributionResponse>());
 
-    public Task<IReadOnlyList<UrgentAlertResponse>> GetUrgentAlertsAsync(CancellationToken cancellationToken = default)
-        => Task.FromResult<IReadOnlyList<UrgentAlertResponse>>(new List<UrgentAlertResponse>());
-
     public Task<IReadOnlyList<MonthlyAnalyticsResponse>> GetMonthlyAnalyticsAsync(CancellationToken cancellationToken = default)
         => Task.FromResult<IReadOnlyList<MonthlyAnalyticsResponse>>(new List<MonthlyAnalyticsResponse>());
 }

@@ -85,54 +85,6 @@ public class AdminDashboardServiceTests
     }
 
     [Fact]
-    public async Task GetUrgentAlertsAsync_ShouldHandleVariousTenantStatuses()
-    {
-        var user = new User { Id = "u1", FullName = "Chu Cua Hang", Phone = "0901234567" };
-        var tu = new TenantUser { UserId = "u1", User = user, Role = "STORE_OWNER", IsActive = true };
-
-        var lockedTenant = new Tenant
-        {
-            Subdomain = "locked-sub",
-            Name = "Locked Shop",
-            Status = "LOCKED",
-            LockType = "HARD",
-            LockReason = "Vi pham chinh sach",
-            TenantUsers = new List<TenantUser> { tu }
-        };
-
-        var graceTenant = new Tenant
-        {
-            Subdomain = "grace-sub",
-            Name = "Grace Shop",
-            Status = "GRACE_PERIOD",
-            GracePeriodExpiresAt = DateTime.UtcNow.AddDays(3),
-            TenantUsers = new List<TenantUser> { tu }
-        };
-
-        var expiringTenant = new Tenant
-        {
-            Subdomain = "exp-sub",
-            Name = "Expiring Shop",
-            Status = "ACTIVE",
-            SubscriptionExpiresAt = DateTime.UtcNow.AddDays(5),
-            TenantUsers = new List<TenantUser> { tu }
-        };
-
-        _mockTenantRepo.Setup(r => r.GetUrgentAlertTenantsAsync(10, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new List<Tenant> { lockedTenant, graceTenant, expiringTenant });
-
-        var alerts = await _service.GetUrgentAlertsAsync();
-        Assert.Equal(3, alerts.Count);
-        Assert.Equal(lockedTenant.Id, alerts[0].Id);
-        Assert.Equal("locked", alerts[0].StatusType);
-        Assert.Contains("Vi pham chinh sach", alerts[0].ExpiryNotice);
-        Assert.Equal(graceTenant.Id, alerts[1].Id);
-        Assert.Equal("grace", alerts[1].StatusType);
-        Assert.Equal(expiringTenant.Id, alerts[2].Id);
-        Assert.Equal("expiring", alerts[2].StatusType);
-    }
-
-    [Fact]
     public async Task GetMonthlyAnalyticsAsync_DoesNotEstimatePastMonthsFromCurrentSubscriptions()
     {
         var plans = new List<SubscriptionPlan>

@@ -176,27 +176,6 @@ public class TenantRepository : ITenantRepository
                 cancellationToken);
     }
 
-    public async Task<IReadOnlyList<Tenant>> GetUrgentAlertTenantsAsync(int limit = 10, CancellationToken cancellationToken = default)
-    {
-        var now = DateTime.UtcNow;
-        var weekAhead = now.AddDays(7);
-
-        return await _context.Tenants
-            .Include(t => t.SubscriptionPlan)
-            .Include(t => t.TenantUsers.Where(tu => tu.IsActive))
-                .ThenInclude(tu => tu.User)
-            .Where(t => !t.IsDeleted && (
-                t.LockType != null ||
-                t.Status == "LOCKED" ||
-                t.Status == "GRACE_PERIOD" ||
-                (t.SubscriptionExpiresAt != null && t.SubscriptionExpiresAt <= now) ||
-                (t.SubscriptionExpiresAt != null && t.SubscriptionExpiresAt <= weekAhead)
-            ))
-            .OrderBy(t => t.GracePeriodExpiresAt ?? t.SubscriptionExpiresAt ?? DateTime.MaxValue)
-            .Take(limit)
-            .ToListAsync(cancellationToken);
-    }
-
     public async Task<IReadOnlyList<Tenant>> GetAllActiveWithPlanAsync(CancellationToken cancellationToken = default)
     {
         return await _context.Tenants
