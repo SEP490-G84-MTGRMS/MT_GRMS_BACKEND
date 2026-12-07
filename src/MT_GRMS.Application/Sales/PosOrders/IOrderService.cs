@@ -7,6 +7,12 @@ using MT_GRMS.Application.PosOrders.Dtos;
 
 namespace MT_GRMS.Application.PosOrders;
 
+/// <summary>Kênh phát tín hiệu realtime (SignalR) khi tồn kho chi nhánh thay đổi để các máy POS cập nhật tức thì.</summary>
+public interface IPosStockRealtimeNotifier
+{
+    Task NotifyBranchStockChangedAsync(string tenantId, Guid branchId, CancellationToken cancellationToken = default);
+}
+
 public interface IOrderService
 {
     /// <summary>
@@ -55,16 +61,6 @@ public interface IOrderService
     Task<List<OrderResponse>> GetOrdersAsync(Guid? branchId = null, Guid? customerId = null, DateTime? fromDate = null, DateTime? toDate = null, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// In hóa đơn nhiệt POS-58 (khổ in 43mm siêu thị mini / tạp hóa) gửi thẳng qua Windows Print Spooler RAW
-    /// </summary>
-    Task<bool> PrintOrderInvoiceAsync(Guid orderId, PrintOrderRequest? printRequest = null, CancellationToken cancellationToken = default);
-
-    /// <summary>
-    /// Lấy luồng byte nhị phân ESC/POS phục vụ kiểm thử hoặc in từ client
-    /// </summary>
-    Task<byte[]> GetOrderReceiptEscPosBytesAsync(Guid orderId, decimal? cashReceived = null, string? cashierName = null, CancellationToken cancellationToken = default);
-
-    /// <summary>
     /// Hủy hóa đơn chờ thanh toán (và đơn lịch sử được phép hủy), tự động hoàn trả tồn kho về BranchStocks.
     /// </summary>
     Task<OrderResponse> CancelOrderAsync(Guid orderId, CancelOrderRequest request, CancellationToken cancellationToken = default);
@@ -89,5 +85,12 @@ public interface IOrderService
     /// </summary>
     Task<OrderResponse> RefundOverpaymentAsync(Guid orderId, RefundOverpaymentRequest? request = null, CancellationToken cancellationToken = default);
 
+    /// <summary>Lấy danh sách các tab giữ hàng (Status=Draft) đang hoạt động của thu ngân tại chi nhánh.</summary>
+    Task<IReadOnlyList<PosHoldOrderResponse>> GetHoldOrdersAsync(Guid branchId, CancellationToken cancellationToken = default);
 
+    /// <summary>Tạo mới hoặc cập nhật tab giữ hàng (khóa và trừ/hoàn BranchStocks trong 1 transaction; trả null nếu giỏ rỗng đã nhả hold).</summary>
+    Task<PosHoldOrderResponse?> SaveHoldOrderAsync(SavePosHoldOrderRequest request, CancellationToken cancellationToken = default);
+
+    /// <summary>Giải phóng tab giữ hàng (hoàn 100% tồn kho về BranchStocks và đánh dấu xóa mềm đơn Draft).</summary>
+    Task<bool> ReleaseHoldOrderAsync(Guid holdOrderId, bool isSystemTimeout = false, CancellationToken cancellationToken = default);
 }

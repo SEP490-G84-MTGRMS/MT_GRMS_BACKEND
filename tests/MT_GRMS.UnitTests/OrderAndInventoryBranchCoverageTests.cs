@@ -25,7 +25,6 @@ using MT_GRMS.Domain.Entities.Sales;
 using MT_GRMS.Domain.Entities.Supplier;
 using MT_GRMS.Domain.Enums;
 using MT_GRMS.Domain.Exceptions;
-using MT_GRMS.Infrastructure.Services.Printer;
 
 namespace MT_GRMS.UnitTests;
 
@@ -70,7 +69,6 @@ public class OrderAndInventoryBranchCoverageTests
         var tenantContext = new FakeTenantContext { CurrentRole = "CASHIER" };
         var orderRepo = new FakeOrderRepository();
         var uow = new LocalUnitOfWork();
-        var printMock = new Mock<IThermalPrintService>();
         var shiftRepoMock = new Mock<IShiftRepository>();
 
         var branchId = tenantContext.CurrentBranchId!.Value;
@@ -91,7 +89,7 @@ public class OrderAndInventoryBranchCoverageTests
             .ReturnsAsync(activeShift);
 
         var orderService = new OrderService(
-            orderRepo, uow, printMock.Object,
+            orderRepo, uow,
             shiftRepository: shiftRepoMock.Object,
             tenantContext: tenantContext);
 
@@ -116,7 +114,6 @@ public class OrderAndInventoryBranchCoverageTests
         var tenantContext = new FakeTenantContext();
         var orderRepo = new FakeOrderRepository();
         var uow = new LocalUnitOfWork();
-        var printMock = new Mock<IThermalPrintService>();
 
         var branchId = tenantContext.CurrentBranchId!.Value;
         orderRepo.Branches.Add(new Branch { Id = branchId, TenantId = tenantContext.CurrentTenantId, Name = "Branch 1" });
@@ -168,7 +165,7 @@ public class OrderAndInventoryBranchCoverageTests
         orderRepo.BranchStocks.Add(stock);
 
         var orderService = new OrderService(
-            orderRepo, uow, printMock.Object,
+            orderRepo, uow,
             tenantContext: tenantContext);
 
         // Line 1: UnitId is null, matched by UnitName = "Thung"
@@ -197,7 +194,6 @@ public class OrderAndInventoryBranchCoverageTests
         var tenantContext = new FakeTenantContext();
         var orderRepo = new FakeOrderRepository();
         var uow = new LocalUnitOfWork();
-        var printMock = new Mock<IThermalPrintService>();
 
         var branchId = tenantContext.CurrentBranchId!.Value;
         var bankAccountId = Guid.NewGuid();
@@ -217,7 +213,7 @@ public class OrderAndInventoryBranchCoverageTests
         orderRepo.BranchStocks.Add(new BranchStock { Id = Guid.NewGuid(), TenantId = tenantContext.CurrentTenantId, BranchId = branchId, ProductId = p1.Id, QuantityOnHand = 10m });
         orderRepo.BranchStocks.Add(new BranchStock { Id = Guid.NewGuid(), TenantId = tenantContext.CurrentTenantId, BranchId = branchId, ProductId = p2.Id, QuantityOnHand = 10m });
 
-        var orderService = new OrderService(orderRepo, uow, printMock.Object, tenantContext: tenantContext);
+        var orderService = new OrderService(orderRepo, uow, tenantContext: tenantContext);
 
         var longSummary = new string('A', 350);
         var req = new OrderCreateRequest(

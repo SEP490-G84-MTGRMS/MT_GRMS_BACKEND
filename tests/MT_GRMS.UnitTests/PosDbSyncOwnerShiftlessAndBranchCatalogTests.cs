@@ -30,7 +30,6 @@ using MT_GRMS.Domain.Entities.SaaS;
 using MT_GRMS.Domain.Entities.Sales;
 using MT_GRMS.Domain.Enums;
 using MT_GRMS.Domain.Exceptions;
-using MT_GRMS.Infrastructure.Services.Printer;
 using Xunit;
 
 namespace MT_GRMS.UnitTests;
@@ -174,7 +173,6 @@ public class PosDbSyncOwnerShiftlessAndBranchCatalogTests
         var orderService = new OrderService(
             orderRepoMock.Object,
             uowMock.Object,
-            new ThermalPrintService(),
             cashbookService: cashbookMock.Object,
             validator: new OrderCreateRequestValidator(),
             shiftRepository: shiftRepoMock.Object,
@@ -215,7 +213,6 @@ public class PosDbSyncOwnerShiftlessAndBranchCatalogTests
         var staffOrderService = new OrderService(
             orderRepoMock.Object,
             uowMock.Object,
-            new ThermalPrintService(),
             cashbookService: cashbookMock.Object,
             validator: new OrderCreateRequestValidator(),
             shiftRepository: shiftRepoMock.Object,
@@ -261,7 +258,7 @@ public class PosDbSyncOwnerShiftlessAndBranchCatalogTests
     }
 
     [Fact]
-    public async Task LoginAsync_ReturnsEmployeeBranchIdAndEmbedsBranchIdClaimInJwt()
+    public async Task SendLoginOtpAsync_ReturnsEmployeeBranchIdAndEmbedsBranchIdClaimInJwt()
     {
         var user = new User
         {
@@ -292,7 +289,7 @@ public class PosDbSyncOwnerShiftlessAndBranchCatalogTests
         }).Build();
         var authService = new AuthService(userRepoMock.Object, authConfig);
 
-        var loginRes = await authService.LoginAsync(new LoginRequest("0917778888", "123456", "tenant_an_nhien_02"));
+        var loginRes = (await authService.SendLoginOtpAsync(new LoginRequest("0917778888", "123456", "tenant_an_nhien_02"))).Session!;
         Assert.Equal(_branchId, loginRes.User.BranchId);
 
         var jwt = new JwtSecurityTokenHandler().ReadJwtToken(loginRes.AccessToken);

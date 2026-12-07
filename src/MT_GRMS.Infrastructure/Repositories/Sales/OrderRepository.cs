@@ -483,12 +483,12 @@ public class OrderRepository : GenericRepository<Order>, IOrderRepository
         return await query.OrderBy(s => s.Id).FirstOrDefaultAsync(cancellationToken);
     }
 
-    /// <summary>Lấy danh sách hóa đơn trong khoảng thời gian phục vụ thống kê tổng hợp doanh thu.</summary>
+    /// <summary>Lấy danh sách hóa đơn trong khoảng thời gian phục vụ thống kê tổng hợp doanh thu (bỏ qua đơn nháp Draft).</summary>
     public async Task<IReadOnlyList<Order>> GetAllOrdersForSummaryAsync(Guid? branchId, DateTime? fromDate, DateTime? toDate, CancellationToken cancellationToken = default)
     {
         var query = _dbSet
             .AsNoTracking()
-            .Where(o => !o.IsDeleted);
+            .Where(o => !o.IsDeleted && o.Status != "Draft");
 
         if (branchId.HasValue && branchId.Value != Guid.Empty)
         {
@@ -506,6 +506,30 @@ public class OrderRepository : GenericRepository<Order>, IOrderRepository
         }
 
         return await query.ToListAsync(cancellationToken);
+    }
+
+    /// <summary>Lấy danh sách đơn giữ hàng (Status=Draft) đang hoạt động của chi nhánh (lọc theo người tạo nếu có).</summary>
+    public async Task<IReadOnlyList<Order>> GetActiveHoldOrdersAsync(Guid branchId, Guid? ownerUserId, CancellationToken cancellationToken = default)
+    {
+        var query = _dbSet
+            .AsNoTracking()
+            .Include(o => o.Customer)
+            .Include(o => o.Details.Where(d => !d.IsDeleted))
+                .ThenInclude(d => d.Product)
+            .Where(o => !o.IsDeleted && o.BranchId == branchId && o.Status == "Draft" && o.PaymentStatus == "DRAFT");
+
+        if (ownerUserId.HasValue && ownerUserId.Value != Guid.Empty)
+        {
+            query = query.Where(o => o.CreatedBy == ownerUserId.Value);
+        }
+
+        return await query.OrderBy(o => o.CreatedAt).ToListAsync(cancellationToken);
+    }
+
+    /// <summary>Xóa các dòng chi tiết cũ khi cập nhật giỏ của đơn giữ hàng (Draft).</summary>
+    public void RemoveOrderDetails(IEnumerable<OrderDetail> details)
+    {
+        _context.OrderDetails.RemoveRange(details);
     }
 
     /// <summary>Xây dựng truy vấn lọc hóa đơn chỉ đọc (AsNoTracking) trước khi gắn Include hoặc đếm phân trang.</summary>
@@ -541,6 +565,11 @@ public class OrderRepository : GenericRepository<Order>, IOrderRepository
         {
             var normalizedStatus = status.Trim().ToUpper();
             query = query.Where(o => o.Status.ToUpper() == normalizedStatus);
+        }
+        else
+        {
+            // Không hiển thị đơn giữ hàng tạm (Draft) trên danh sách hóa đơn chính
+            query = query.Where(o => o.Status != "Draft");
         }
 
         if (fromDate.HasValue)

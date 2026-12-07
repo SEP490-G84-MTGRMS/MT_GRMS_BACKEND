@@ -121,7 +121,6 @@ public class Wave0TaxPosAuditProbeTests
     private static OrderService CreateOrderService(
         IOrderRepository orderRepo,
         IUnitOfWork uow,
-        IThermalPrintService printService,
         ITenantContext tenantContext,
         ITaxPeriodLockGuard taxPeriodLockGuard,
         IHouseholdTaxRepository taxRepo,
@@ -138,7 +137,6 @@ public class Wave0TaxPosAuditProbeTests
             var pt = parameters[i].ParameterType;
             if (pt == typeof(IOrderRepository)) args[i] = orderRepo;
             else if (pt == typeof(IUnitOfWork)) args[i] = uow;
-            else if (pt == typeof(IThermalPrintService)) args[i] = printService;
             else if (pt == typeof(ITenantContext)) args[i] = tenantContext;
             else if (pt == typeof(ITaxPeriodLockGuard)) args[i] = taxPeriodLockGuard;
             else if (pt == typeof(IHouseholdTaxRepository)) args[i] = taxRepo;
@@ -875,10 +873,9 @@ public class Wave0TaxPosAuditProbeTests
         });
 
         var lockGuardMock = new Mock<ITaxPeriodLockGuard>();
-        var printMock = new Mock<IThermalPrintService>();
         var uow = new FakeUnitOfWork();
         var orderService = CreateOrderService(
-            orderRepo, uow, printMock.Object, tenantCtx, lockGuardMock.Object, taxRepo, eInvRepo);
+            orderRepo, uow, tenantCtx, lockGuardMock.Object, taxRepo, eInvRepo);
 
         var allocJson = JsonSerializer.Serialize(new List<OrderStockAllocationDto>
         {

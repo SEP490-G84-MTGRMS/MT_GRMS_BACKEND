@@ -217,7 +217,7 @@ public class GoodsReceiptRepository : IGoodsReceiptRepository
 
         var usedInOrderDirectBatch = await _db.OrderDetails
             .AsNoTracking()
-            .Join(_db.Orders.AsNoTracking().Where(o => !o.IsDeleted),
+            .Join(_db.Orders.AsNoTracking().Where(o => !o.IsDeleted && o.Status != "Draft"),
                 od => od.OrderId,
                 o => o.Id,
                 (od, o) => od)
@@ -231,7 +231,7 @@ public class GoodsReceiptRepository : IGoodsReceiptRepository
         var stockIdStrings = branchStockIds.Select(id => id.ToString()).ToList();
         var ordersWithAllocations = _db.OrderDetails
             .AsNoTracking()
-            .Join(_db.Orders.AsNoTracking().Where(o => !o.IsDeleted),
+            .Join(_db.Orders.AsNoTracking().Where(o => !o.IsDeleted && o.Status != "Draft"),
                 od => od.OrderId,
                 o => o.Id,
                 (od, o) => od)
@@ -265,6 +265,7 @@ public class GoodsReceiptRepository : IGoodsReceiptRepository
                      && o.BranchId == branchId
                      && o.Status != "Cancelled"
                      && o.Status != "CANCELLED"
+                     && o.Status != "Draft"
                      && o.CreatedAt >= receiptCreatedAtUtc)
             .AnyAsync(o => o.Details.Any(d => !d.IsDeleted && productIds.Contains(d.ProductId)), ct);
         if (hasSalesAfter)

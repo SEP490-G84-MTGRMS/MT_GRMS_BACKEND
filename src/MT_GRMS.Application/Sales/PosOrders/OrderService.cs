@@ -25,15 +25,14 @@ using MT_GRMS.Domain.Exceptions;
 namespace MT_GRMS.Application.PosOrders;
 
 /// <summary>
-/// Service nghiệp vụ bán hàng POS, quản lý hóa đơn, hủy đơn chờ, xử lý đổi/trả hàng,
-/// in hóa đơn nhiệt POS-58 và đối soát thanh toán VietQR.
+/// Service nghiệp vụ bán hàng POS, quản lý hóa đơn, hủy đơn chờ, xử lý đổi/trả hàng
+/// và đối soát thanh toán VietQR.
 /// </summary>
 public class OrderService : IOrderService
 {
     private const int MaxOrderNoteLength = 1000;
     private readonly IOrderRepository _orderRepository;
     private readonly IUnitOfWork _unitOfWork;
-    private readonly IThermalPrintService _thermalPrintService;
     private readonly ICashbookService? _cashbookService;
     private readonly IValidator<OrderCreateRequest>? _validator;
     private readonly PosShifts.IShiftRepository? _shiftRepository;
@@ -45,12 +44,12 @@ public class OrderService : IOrderService
     private readonly Tax.ITaxPeriodLockGuard? _taxPeriodLockGuard;
     private readonly Tax.IHouseholdTaxRepository? _householdTaxRepository;
     private readonly Tax.IEInvoiceRepository? _eInvoiceRepository;
+    private readonly IPosStockRealtimeNotifier? _posStockNotifier;
     private readonly Tax.TaxPolicy _taxPolicy;
 
     public OrderService(
         IOrderRepository orderRepository,
         IUnitOfWork unitOfWork,
-        IThermalPrintService thermalPrintService,
         ICashbookService? cashbookService = null,
         IValidator<OrderCreateRequest>? validator = null,
         PosShifts.IShiftRepository? shiftRepository = null,
@@ -63,11 +62,11 @@ public class OrderService : IOrderService
         IStocktakeRepository? stocktakeRepository = null,
         IConfiguration? configuration = null,
         Tax.IHouseholdTaxRepository? householdTaxRepository = null,
-        Tax.IEInvoiceRepository? eInvoiceRepository = null)
+        Tax.IEInvoiceRepository? eInvoiceRepository = null,
+        IPosStockRealtimeNotifier? posStockNotifier = null)
     {
         _orderRepository = orderRepository;
         _unitOfWork = unitOfWork;
-        _thermalPrintService = thermalPrintService;
         _cashbookService = cashbookService;
         _validator = validator;
         _shiftRepository = shiftRepository;
@@ -80,6 +79,7 @@ public class OrderService : IOrderService
         _stocktakeRepository = stocktakeRepository;
         _householdTaxRepository = householdTaxRepository;
         _eInvoiceRepository = eInvoiceRepository;
+        _posStockNotifier = posStockNotifier;
         _taxPolicy = Tax.TaxPolicy.Load(configuration);
     }
 
@@ -791,11 +791,13 @@ public class OrderService : IOrderService
     }
 
     /// <summary>Tạo đơn hàng bán lẻ POS trong transaction Serializable để khóa tồn kho FEFO an toàn.</summary>
-    public Task<OrderResponse> CreateOrderAsync(OrderCreateRequest request, CancellationToken cancellationToken = default)
+    public async Task<OrderResponse> CreateOrderAsync(OrderCreateRequest request, CancellationToken cancellationToken = default)
     {
-        return RunInTransactionIfSupportedAsync(
+        var response = await RunInTransactionIfSupportedAsync(
             ct => ExecuteCreateOrderCoreAsync(request, ct),
             cancellationToken);
+        await NotifyBranchStockChangedSafeAsync(_tenantContext?.CurrentTenantId, response.BranchId, cancellationToken);
+        return response;
     }
 
     private async Task<OrderResponse> ExecuteCreateOrderCoreAsync(OrderCreateRequest request, CancellationToken cancellationToken)
@@ -1016,92 +1018,17 @@ public class OrderService : IOrderService
             throw new ValidationException("Đơn hàng bắt buộc phải có ít nhất 1 mặt hàng mua trả tiền (không thể chỉ gồm quà tặng khuyến mãi).");
         }
 
-        // 4. Trừ tồn kho BranchStocks theo FEFO: ưu tiên mặt hàng khách mua chính (!IsGift) trước, quà tặng (IsGift) trừ trên tồn dư (REQ-POS-11, REQ-ORD-BOGO-02)
+        // Nếu thanh toán từ tab đang giữ hàng (Status=Draft) -> hoàn tồn & đóng đơn Draft ngay trong cùng transaction trước khi trừ kho chốt đơn
+        if (request.HoldOrderId.HasValue && request.HoldOrderId.Value != Guid.Empty)
+        {
+            await ReleaseHoldOrderInsideTransactionAsync(request.HoldOrderId.Value, branchId, isSystemTimeout: false, cancellationToken);
+        }
+
+        // 4. Trừ tồn kho BranchStocks (chọn lô đích danh trước, tự động FEFO→FIFO sau); quà tặng trừ trên tồn dư phía dưới
         var selectedStocks = new Dictionary<Guid, Domain.Entities.Inventory.BranchStock>();
         var stocksCache = new Dictionary<Guid, IReadOnlyList<Domain.Entities.Inventory.BranchStock>>();
-        async Task<IReadOnlyList<Domain.Entities.Inventory.BranchStock>> GetStocksCachedAsync(Guid pId)
-        {
-            if (!stocksCache.TryGetValue(pId, out var list))
-            {
-                var loaded = (await _orderRepository.GetBranchStocksForProductFefoAsync(branchId, pId, cancellationToken))?.ToList()
-                    ?? new List<Domain.Entities.Inventory.BranchStock>();
-                for (var idx = 0; idx < loaded.Count; idx++)
-                {
-                    if (selectedStocks.TryGetValue(loaded[idx].Id, out var alreadyTracked))
-                    {
-                        loaded[idx] = alreadyTracked;
-                    }
-                }
-                list = loaded;
-                stocksCache[pId] = list;
-            }
-            return list;
-        }
-
-        decimal GetConversionRate(OrderItemCreateDto item)
-        {
-            var prod = products[item.ProductId];
-            if (item.UnitId.HasValue && item.UnitId.Value != Guid.Empty)
-            {
-                var matchedUnit = prod.Units?.FirstOrDefault(u => u.Id == item.UnitId.Value && !u.IsDeleted);
-                if (matchedUnit != null && matchedUnit.ConversionRate > 0)
-                {
-                    return matchedUnit.ConversionRate;
-                }
-            }
-            if (!string.IsNullOrWhiteSpace(item.UnitName) && prod.Units != null)
-            {
-                var matchedByName = prod.Units.FirstOrDefault(u => string.Equals(u.UnitName, item.UnitName, StringComparison.OrdinalIgnoreCase) && !u.IsDeleted);
-                if (matchedByName != null && matchedByName.ConversionRate > 0)
-                {
-                    return matchedByName.ConversionRate;
-                }
-            }
-            return 1.00m;
-        }
-
-        var allocationsByItem = new Dictionary<int, List<OrderStockAllocationDto>>();
-        for (var itemIndex = 0; itemIndex < request.Items.Count; itemIndex++)
-        {
-            var item = request.Items[itemIndex];
-            if (item.IsGift || !item.BatchId.HasValue) continue;
-            var batchId = item.BatchId!.Value;
-            if (!selectedStocks.TryGetValue(batchId, out var selectedStock))
-            {
-                var cachedForProd = stocksCache.TryGetValue(item.ProductId, out var cachedList)
-                    ? cachedList
-                    : null;
-                selectedStock = cachedForProd?.FirstOrDefault(s => s.Id == batchId)
-                    ?? await _orderRepository.GetBranchStockByIdAsync(branchId, item.ProductId, batchId, cancellationToken)
-                    ?? throw new BusinessException("BATCH_NOT_FOUND", "Lô được chọn không tồn tại hoặc không thuộc sản phẩm/chi nhánh hiện tại.");
-                selectedStocks[batchId] = selectedStock;
-            }
-
-            if (selectedStock.ExpiryDate.HasValue && selectedStock.ExpiryDate.Value.Date < BranchStockAvailability.StoreToday)
-                throw new BusinessException("BATCH_EXPIRED", $"Lô {selectedStock.BatchCode} đã hết hạn và không được phép bán.");
-
-            var required = item.Quantity * GetConversionRate(item);
-            var available = BranchStockAvailability.GetSellableAvailable(selectedStock);
-            if (available < required)
-                throw new BusinessException("BATCH_INSUFFICIENT_STOCK", $"Lô {selectedStock.BatchCode} không đủ tồn khả dụng (còn {available:0.##}, cần {required:0.##}).");
-
-            selectedStock.QuantityOnHand -= required;
-            selectedStock.UpdatedAt = DateTime.UtcNow;
-            var selectedUnitCost = products[item.ProductId].CostPrice ?? 0m;
-            allocationsByItem[itemIndex] = new List<OrderStockAllocationDto> { new(selectedStock.Id, selectedStock.BatchCode, required, CostPerBase: selectedUnitCost, IsManualSelection: true) };
-        }
-
-        for (var itemIndex = 0; itemIndex < request.Items.Count; itemIndex++)
-        {
-            var item = request.Items[itemIndex];
-            if (item.IsGift || item.BatchId.HasValue) continue;
-            var pId = item.ProductId;
-            var requiredBaseQty = item.Quantity * GetConversionRate(item);
-            var prod = products[pId];
-
-            var branchStocks = await GetStocksCachedAsync(pId);
-            allocationsByItem[itemIndex] = DeductSellableFefo(branchStocks, requiredBaseQty, prod.Name, "bán", costPerBase: prod.CostPrice ?? 0m);
-        }
+        var allocationsByItem = await DeductPurchasedItemsStockAsync(
+            branchId, request.Items, products, selectedStocks, stocksCache, "bán", cancellationToken);
 
         // 5. Tính toán chi tiết đơn hàng (Phân giải giá Product/ProductUnit & xử lý dòng quà tặng IsGift = 0đ) (REQ-POS-09, REQ-POS-10, REQ-ORD-BOGO-02)
         decimal totalAmount = 0m;
@@ -1144,8 +1071,8 @@ public class OrderService : IOrderService
                     continue;
                 }
 
-                var rate = GetConversionRate(item);
-                var giftStocks = await GetStocksCachedAsync(item.ProductId);
+                var rate = ResolveItemConversionRate(item, prod);
+                var giftStocks = await GetStocksCachedAsync(branchId, item.ProductId, selectedStocks, stocksCache, cancellationToken);
                 var remainingBaseStock = SumRawSellable(giftStocks);
                 var availableGiftUnits = Math.Floor(remainingBaseStock / rate);
                 var actualGiftQty = Math.Min(item.Quantity, Math.Max(0m, availableGiftUnits));
@@ -1167,7 +1094,7 @@ public class OrderService : IOrderService
                 var refGiftValue = resolvedUnitPrice * actualGiftQty;
                 giftEquivalenceTotal += refGiftValue;
 
-                var giftConvRate = GetConversionRate(item);
+                var giftConvRate = ResolveItemConversionRate(item, prod);
                 var giftUnitName = !string.IsNullOrWhiteSpace(item.UnitName)
                     ? item.UnitName
                     : (item.UnitId.HasValue && item.UnitId.Value != Guid.Empty
@@ -1229,7 +1156,7 @@ public class OrderService : IOrderService
             totalAmount += lineTotal;
             itemDiscountTotal += itemDiscount;
 
-            var itemConvRate = GetConversionRate(item);
+            var itemConvRate = ResolveItemConversionRate(item, prod);
             var itemUnitName = !string.IsNullOrWhiteSpace(item.UnitName)
                 ? item.UnitName
                 : (item.UnitId.HasValue && item.UnitId.Value != Guid.Empty
@@ -1812,39 +1739,14 @@ public class OrderService : IOrderService
         return items.ToList();
     }
 
-    /// <summary>Gửi lệnh in hóa đơn nhiệt POS-58 trực tiếp qua Windows Print Spooler.</summary>
-    public async Task<bool> PrintOrderInvoiceAsync(Guid orderId, PrintOrderRequest? printRequest = null, CancellationToken cancellationToken = default)
-    {
-        var order = await _orderRepository.GetOrderWithDetailsAsync(orderId, cancellationToken);
-        if (order == null)
-        {
-            throw new InvalidOperationException($"Không tìm thấy đơn hàng với ID '{orderId}'.");
-        }
-
-        string printer = string.IsNullOrWhiteSpace(printRequest?.PrinterName) ? "POS-58" : printRequest.PrinterName;
-        var (cash, change) = ResolvePrintCashAndChange(order, printRequest?.CashTendered);
-        return _thermalPrintService.PrintOrderInvoice(order, printer, cash, change, printRequest?.CashierName);
-    }
-
-    /// <summary>Sinh mảng byte ESC/POS cho hóa đơn nhiệt POS-58.</summary>
-    public async Task<byte[]> GetOrderReceiptEscPosBytesAsync(Guid orderId, decimal? cashReceived = null, string? cashierName = null, CancellationToken cancellationToken = default)
-    {
-        var order = await _orderRepository.GetOrderWithDetailsAsync(orderId, cancellationToken);
-        if (order == null)
-        {
-            throw new InvalidOperationException($"Không tìm thấy đơn hàng với ID '{orderId}'.");
-        }
-
-        var (cash, change) = ResolvePrintCashAndChange(order, cashReceived);
-        return _thermalPrintService.BuildEscPosReceipt(order, cash, change, cashierName);
-    }
-
     /// <summary>Hủy đơn chờ thanh toán (hoặc đơn lịch sử được phép hủy) trong transaction và hoàn tồn kho về BranchStocks.</summary>
-    public Task<OrderResponse> CancelOrderAsync(Guid orderId, CancelOrderRequest request, CancellationToken cancellationToken = default)
+    public async Task<OrderResponse> CancelOrderAsync(Guid orderId, CancelOrderRequest request, CancellationToken cancellationToken = default)
     {
-        return RunInTransactionIfSupportedAsync(
+        var response = await RunInTransactionIfSupportedAsync(
             ct => ExecuteCancelOrderCoreAsync(orderId, request, ct),
             cancellationToken);
+        await NotifyBranchStockChangedSafeAsync(_tenantContext?.CurrentTenantId, response.BranchId, cancellationToken);
+        return response;
     }
 
     private async Task<OrderResponse> ExecuteCancelOrderCoreAsync(Guid orderId, CancelOrderRequest request, CancellationToken cancellationToken)
@@ -1887,20 +1789,7 @@ public class OrderService : IOrderService
             throw new UnauthorizedAccessException("Chỉ Chủ cửa hàng (STORE_OWNER) mới có quyền hủy và hoàn cọc đơn đặt trước.");
 
         // 2. Hoàn trả tồn kho về đúng các lô BranchStocks đã xuất
-        foreach (var detail in order.Details)
-        {
-            var allocations = ResolveDetailAllocationsWithFallback(detail);
-            if (allocations.Count == 0)
-                throw new BusinessException("ORDER_STOCK_TRACE_MISSING", "Hóa đơn cũ không có thông tin lô xuất; cần đối soát kho trước khi hủy.");
-
-            foreach (var allocation in allocations)
-            {
-                var stock = await _orderRepository.GetBranchStockByIdAsync(order.BranchId, detail.ProductId, allocation.BranchStockId, cancellationToken)
-                    ?? throw new BusinessException("ORDER_STOCK_TRACE_MISSING", "Lô xuất trên hóa đơn không còn tồn tại.");
-                stock.QuantityOnHand += allocation.QuantityBase - allocation.ReturnedBase;
-                stock.UpdatedAt = DateTime.UtcNow;
-            }
-        }
+        await RestoreOrderDetailsStockAsync(order, throwIfMissingTrace: true, cancellationToken);
 
         // 3. Hoàn công nợ và điểm tích lũy đã quy đổi của khách hàng (nếu có)
         if (order.CustomerId.HasValue)
@@ -1957,11 +1846,15 @@ public class OrderService : IOrderService
     /// Xử lý Đổi / Trả hàng trong transaction Serializable:
     /// hoàn kho hoặc cách ly kiểm kê hàng trả, trừ kho FEFO hàng mới, bù trừ công nợ/tiền và sinh phiếu DT.
     /// </summary>
-    public Task<OrderResponse> ProcessReturnExchangeAsync(Guid orderId, ReturnExchangeRequest request, CancellationToken cancellationToken = default)
-        => RunInTransactionIfSupportedAsync(
+    public async Task<OrderResponse> ProcessReturnExchangeAsync(Guid orderId, ReturnExchangeRequest request, CancellationToken cancellationToken = default)
+    {
+        var response = await RunInTransactionIfSupportedAsync(
             ct => ProcessReturnExchangeCoreAsync(orderId, request, ct),
             cancellationToken,
             System.Data.IsolationLevel.Serializable);
+        await NotifyBranchStockChangedSafeAsync(_tenantContext?.CurrentTenantId, response.BranchId, cancellationToken);
+        return response;
+    }
 
     private async Task<OrderResponse> ProcessReturnExchangeCoreAsync(Guid orderId, ReturnExchangeRequest request, CancellationToken cancellationToken)
     {
@@ -2875,6 +2768,565 @@ public class OrderService : IOrderService
         return MapToOrderResponse(order, order.DepositAmount, 0m);
     }
 
+    // ── Hold Tab POS (đơn nháp Status=Draft dùng chung bảng Orders) ────────────
+
+    /// <summary>Lấy danh sách các tab giữ hàng (Status=Draft) đang hoạt động của thu ngân tại chi nhánh.</summary>
+    public async Task<IReadOnlyList<PosHoldOrderResponse>> GetHoldOrdersAsync(Guid branchId, CancellationToken cancellationToken = default)
+    {
+        EnsureNotSystemAdmin();
+
+        var effectiveBranchId = branchId;
+        if (effectiveBranchId == Guid.Empty && _tenantContext != null)
+        {
+            effectiveBranchId = _tenantContext.CurrentBranchId ?? Guid.Empty;
+        }
+        if (effectiveBranchId == Guid.Empty)
+        {
+            return Array.Empty<PosHoldOrderResponse>();
+        }
+
+        var ownerUserId = GetCurrentUserIdOrNull();
+        var holds = await _orderRepository.GetActiveHoldOrdersAsync(effectiveBranchId, ownerUserId, cancellationToken);
+        return holds.Select(MapToHoldOrderResponse).ToList();
+    }
+
+    /// <summary>Tạo mới hoặc đồng bộ lại tab giữ hàng (Status=Draft): hoàn tồn cũ rồi trừ lại tồn mới trong cùng 1 transaction FOR UPDATE.</summary>
+    public async Task<PosHoldOrderResponse?> SaveHoldOrderAsync(SavePosHoldOrderRequest request, CancellationToken cancellationToken = default)
+    {
+        EnsureNotSystemAdmin();
+        if (request == null || request.BranchId == Guid.Empty)
+        {
+            throw new BusinessException("BRANCH_REQUIRED", "Chi nhánh bán hàng là bắt buộc khi giữ đơn.");
+        }
+
+        var (saved, tenantId, branchId) = await RunInTransactionIfSupportedAsync(
+            ct => SaveHoldOrderCoreAsync(request, ct),
+            cancellationToken);
+
+        await NotifyBranchStockChangedSafeAsync(tenantId, branchId, cancellationToken);
+        return saved;
+    }
+
+    /// <summary>Giải phóng 1 tab giữ hàng (hoàn tồn kho và xóa mềm đơn Draft); an toàn nếu đã giải phóng trước đó.</summary>
+    public async Task<bool> ReleaseHoldOrderAsync(Guid holdOrderId, bool isSystemTimeout = false, CancellationToken cancellationToken = default)
+    {
+        if (holdOrderId == Guid.Empty)
+        {
+            return false;
+        }
+        if (!isSystemTimeout)
+        {
+            EnsureNotSystemAdmin();
+        }
+
+        var released = await RunInTransactionIfSupportedAsync(
+            ct => ReleaseHoldOrderInsideTransactionAsync(holdOrderId, Guid.Empty, isSystemTimeout, ct),
+            cancellationToken);
+
+        if (released == null)
+        {
+            return false;
+        }
+
+        await NotifyBranchStockChangedSafeAsync(released.TenantId, released.BranchId, cancellationToken);
+        return true;
+    }
+
+    /// <summary>Xử lý lõi lưu/cập nhật Hold Tab trong transaction: hoàn tồn cũ, khóa và trừ tồn mới theo lô thủ công hoặc FEFO.</summary>
+    private async Task<(PosHoldOrderResponse? Response, string TenantId, Guid BranchId)> SaveHoldOrderCoreAsync(
+        SavePosHoldOrderRequest request,
+        CancellationToken cancellationToken)
+    {
+        var branch = await _orderRepository.GetBranchByIdAsync(request.BranchId, cancellationToken);
+        if (branch == null)
+        {
+            throw new InvalidOperationException($"Chi nhánh với ID '{request.BranchId}' không tồn tại.");
+        }
+
+        var tenantId = branch.TenantId;
+        if (string.IsNullOrWhiteSpace(tenantId))
+        {
+            tenantId = _tenantContext?.CurrentTenantId ?? string.Empty;
+        }
+
+        var validItems = (request.Items ?? new List<OrderItemCreateDto>())
+            .Where(i => !i.IsGift && i.ProductId != Guid.Empty && i.Quantity > 0m)
+            .ToList();
+
+        // 1. Nếu tab đã có HoldOrder trước đó -> hoàn tồn cũ về BranchStocks trước khi trừ lại
+        Order? existing = null;
+        if (request.HoldOrderId.HasValue && request.HoldOrderId.Value != Guid.Empty)
+        {
+            existing = await LoadActiveHoldOrderForActorAsync(request.HoldOrderId.Value, request.BranchId, isSystemTimeout: false, cancellationToken);
+            if (existing != null)
+            {
+                await RestoreOrderDetailsStockAsync(existing, throwIfMissingTrace: false, cancellationToken);
+                _orderRepository.RemoveOrderDetails(existing.Details.ToList());
+                existing.Details.Clear();
+
+                if (validItems.Count == 0)
+                {
+                    MarkHoldOrderReleased(existing);
+                    await _unitOfWork.SaveChangesAsync(cancellationToken);
+                    return (null, existing.TenantId, existing.BranchId);
+                }
+
+                // Flush tồn vừa hoàn trong transaction để câu query FOR UPDATE phía dưới thấy ngay
+                await _unitOfWork.SaveChangesAsync(cancellationToken);
+            }
+        }
+
+        if (validItems.Count == 0)
+        {
+            return (null, tenantId, request.BranchId);
+        }
+
+        // 2. Kiểm tra sản phẩm hợp lệ tại chi nhánh
+        var products = await _orderRepository.GetProductsByIdsAsync(validItems.Select(i => i.ProductId).Distinct(), cancellationToken);
+        foreach (var item in validItems)
+        {
+            if (!products.TryGetValue(item.ProductId, out var prod))
+            {
+                throw new InvalidOperationException($"Sản phẩm với ID '{item.ProductId}' không tồn tại.");
+            }
+            if (prod.IsRawMaterial || prod.BranchId != request.BranchId || prod.Status != ProductStatus.Active)
+            {
+                throw new BusinessException("PRODUCT_NOT_IN_BRANCH", $"Sản phẩm '{prod.Name}' không thuộc danh mục bán của chi nhánh.");
+            }
+            if (item.Quantity % 1m != 0m && !prod.SellRawByWeight)
+            {
+                throw new BusinessException("FRACTIONAL_QUANTITY_NOT_ALLOWED", $"Sản phẩm '{prod.Name}' không hỗ trợ số lượng lẻ.");
+            }
+        }
+
+        // 3. Khóa & trừ tồn kho (dùng chung logic lô đích danh + FEFO với luồng tạo đơn chính)
+        var selectedStocks = new Dictionary<Guid, BranchStock>();
+        var stocksCache = new Dictionary<Guid, IReadOnlyList<BranchStock>>();
+        var allocationsByIdx = await DeductPurchasedItemsStockAsync(
+            request.BranchId, validItems, products, selectedStocks, stocksCache, "giữ hàng", cancellationToken);
+
+        // 4. Tạo mới hoặc cập nhật bản ghi Orders (Status = Draft) và OrderDetails
+        var nowUtc = DateTime.UtcNow;
+        if (existing == null)
+        {
+            existing = new Order
+            {
+                Id = Guid.NewGuid(),
+                TenantId = tenantId,
+                BranchId = request.BranchId,
+                OrderCode = $"HOLD-{nowUtc:yyMMddHHmmss}{Random.Shared.Next(100, 999)}",
+                OrderDate = nowUtc,
+                Status = "Draft",
+                PaymentStatus = "DRAFT",
+                CreatedBy = GetCurrentUserIdOrNull(),
+                CreatedAt = nowUtc,
+            };
+            await _orderRepository.AddAsync(existing, cancellationToken);
+        }
+
+        decimal totalAmount = 0m;
+        for (var i = 0; i < validItems.Count; i++)
+        {
+            var item = validItems[i];
+            var prod = products[item.ProductId];
+            var conv = ResolveItemConversionRate(item, prod);
+
+            decimal unitPrice;
+            if (item.UnitPrice > 0m)
+            {
+                unitPrice = item.UnitPrice;
+            }
+            else
+            {
+                unitPrice = prod.GetBaseSellingPrice() * conv;
+            }
+
+            decimal discountAmount = Math.Max(0m, item.DiscountAmount ?? 0m);
+            decimal discountPerUnit = 0m;
+            if (item.Quantity > 0m)
+            {
+                discountPerUnit = discountAmount / item.Quantity;
+            }
+            decimal actualPrice = Math.Max(0m, unitPrice - discountPerUnit);
+            totalAmount += actualPrice * item.Quantity;
+
+            var allocs = allocationsByIdx[i];
+            string? manualBatchCode = null;
+            DateTime? manualBatchExpiry = null;
+            if (item.BatchId.HasValue)
+            {
+                manualBatchCode = allocs[0].BatchCode;
+                if (selectedStocks.TryGetValue(item.BatchId.Value, out var manualStock))
+                {
+                    manualBatchExpiry = manualStock.ExpiryDate;
+                }
+            }
+
+            var displayProductName = prod.Name;
+            if (!string.IsNullOrWhiteSpace(item.ProductName))
+            {
+                displayProductName = item.ProductName;
+            }
+
+            var displayUnitName = prod.BaseUnit;
+            if (!string.IsNullOrWhiteSpace(item.UnitName))
+            {
+                displayUnitName = item.UnitName;
+            }
+
+            existing.Details.Add(new OrderDetail
+            {
+                Id = Guid.NewGuid(),
+                OrderId = existing.Id,
+                ProductId = item.ProductId,
+                LineNumber = i + 1,
+                Qty = item.Quantity,
+                UnitPrice = unitPrice,
+                DiscountAmount = discountAmount,
+                ActualPrice = actualPrice,
+                CostPriceAtSale = (prod.CostPrice ?? 0m) * conv,
+                BatchId = item.BatchId,
+                BatchCode = manualBatchCode,
+                BatchExpiryDate = manualBatchExpiry,
+                StockAllocationsJson = JsonSerializer.Serialize(allocs),
+                IsGift = false,
+                ProductName = displayProductName,
+                ProductUnitId = item.UnitId,
+                UnitName = displayUnitName,
+                ConversionRate = conv,
+                Product = prod
+            });
+        }
+
+        if (request.CustomerId.HasValue && request.CustomerId.Value != Guid.Empty)
+        {
+            existing.CustomerId = request.CustomerId;
+        }
+        else
+        {
+            existing.CustomerId = null;
+        }
+
+        if (string.IsNullOrWhiteSpace(request.TabName))
+        {
+            existing.CashierName = "Hóa đơn 1";
+        }
+        else
+        {
+            existing.CashierName = request.TabName.Trim();
+        }
+
+        if (string.IsNullOrWhiteSpace(request.PaymentMethod))
+        {
+            existing.PaymentMethod = "CASH";
+        }
+        else
+        {
+            existing.PaymentMethod = request.PaymentMethod.Trim().ToUpperInvariant();
+        }
+
+        if (string.IsNullOrWhiteSpace(request.CouponCode))
+        {
+            existing.AppliedVoucherCode = null;
+        }
+        else
+        {
+            existing.AppliedVoucherCode = request.CouponCode.Trim();
+        }
+
+        existing.Note = TruncateOrderNote(request.Note);
+        existing.TotalAmount = totalAmount;
+        existing.FinalAmount = totalAmount;
+        existing.UpdatedAt = nowUtc;
+
+        await _unitOfWork.SaveChangesAsync(cancellationToken);
+        return (MapToHoldOrderResponse(existing), existing.TenantId, existing.BranchId);
+    }
+
+    /// <summary>Hoàn tồn và đóng đơn Hold (Draft) ngay trong transaction hiện tại (dùng cho nhả tay, timeout 15p và thanh toán chốt đơn).</summary>
+    private async Task<Order?> ReleaseHoldOrderInsideTransactionAsync(
+        Guid holdOrderId,
+        Guid expectedBranchId,
+        bool isSystemTimeout,
+        CancellationToken cancellationToken)
+    {
+        var holdOrder = await LoadActiveHoldOrderForActorAsync(holdOrderId, expectedBranchId, isSystemTimeout, cancellationToken);
+        if (holdOrder == null)
+        {
+            return null;
+        }
+
+        await RestoreOrderDetailsStockAsync(holdOrder, throwIfMissingTrace: false, cancellationToken);
+        MarkHoldOrderReleased(holdOrder);
+        await _unitOfWork.SaveChangesAsync(cancellationToken);
+        return holdOrder;
+    }
+
+    /// <summary>Tải bản ghi Hold Order đang hoạt động (khóa dòng) và kiểm tra đúng chi nhánh / chủ sở hữu tab.</summary>
+    private async Task<Order?> LoadActiveHoldOrderForActorAsync(
+        Guid holdOrderId,
+        Guid expectedBranchId,
+        bool isSystemTimeout,
+        CancellationToken cancellationToken)
+    {
+        var holdOrder = await _orderRepository.GetOrderWithDetailsForUpdateAsync(holdOrderId, cancellationToken);
+        if (holdOrder == null)
+        {
+            holdOrder = await _orderRepository.GetOrderWithDetailsAsync(holdOrderId, cancellationToken);
+        }
+
+        if (holdOrder == null || holdOrder.IsDeleted || !string.Equals(holdOrder.Status, "Draft", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        if (expectedBranchId != Guid.Empty && holdOrder.BranchId != expectedBranchId)
+        {
+            throw new BusinessException("HOLD_ORDER_BRANCH_MISMATCH", "Tab giữ hàng không thuộc chi nhánh hiện tại.");
+        }
+
+        var actorUserId = GetCurrentUserIdOrNull();
+        var isOtherCashierHold = !isSystemTimeout
+            && !IsOwnerCaller()
+            && actorUserId.HasValue
+            && holdOrder.CreatedBy.HasValue
+            && holdOrder.CreatedBy.Value != actorUserId.Value;
+
+        if (isOtherCashierHold)
+        {
+            throw new UnauthorizedAccessException("Bạn không có quyền thao tác tab giữ hàng của thu ngân khác.");
+        }
+
+        return holdOrder;
+    }
+
+    /// <summary>Lấy UserId hiện tại từ TenantContext (trả null nếu gọi từ tác vụ nền/chưa gán user).</summary>
+    private Guid? GetCurrentUserIdOrNull()
+    {
+        if (_tenantContext != null && _tenantContext.CurrentUserId != Guid.Empty)
+        {
+            return _tenantContext.CurrentUserId;
+        }
+        return null;
+    }
+
+    /// <summary>Đánh dấu đơn nháp Hold đã được giải phóng (xóa mềm và chuyển trạng thái Cancelled).</summary>
+    private static void MarkHoldOrderReleased(Order holdOrder)
+    {
+        holdOrder.IsDeleted = true;
+        holdOrder.Status = "Cancelled";
+        holdOrder.PaymentStatus = "CANCELLED";
+        holdOrder.UpdatedAt = DateTime.UtcNow;
+    }
+
+    /// <summary>Trừ tồn kho cho các mặt hàng mua (chọn lô đích danh trước, tự động FEFO→FIFO sau), dùng chung cho Tạo đơn và Hold Tab.</summary>
+    private async Task<Dictionary<int, List<OrderStockAllocationDto>>> DeductPurchasedItemsStockAsync(
+        Guid branchId,
+        IReadOnlyList<OrderItemCreateDto> items,
+        IReadOnlyDictionary<Guid, Product> products,
+        Dictionary<Guid, BranchStock> selectedStocks,
+        Dictionary<Guid, IReadOnlyList<BranchStock>> stocksCache,
+        string actionLabel,
+        CancellationToken cancellationToken)
+    {
+        var allocationsByItem = new Dictionary<int, List<OrderStockAllocationDto>>();
+
+        // Bước 1: Ưu tiên trừ các dòng thu ngân chọn đích danh lô (BatchId != null)
+        for (var i = 0; i < items.Count; i++)
+        {
+            var item = items[i];
+            if (item.IsGift || !item.BatchId.HasValue)
+            {
+                continue;
+            }
+
+            var batchId = item.BatchId.Value;
+            if (!selectedStocks.TryGetValue(batchId, out var stock))
+            {
+                if (stocksCache.TryGetValue(item.ProductId, out var cachedList))
+                {
+                    stock = cachedList.FirstOrDefault(s => s.Id == batchId);
+                }
+                if (stock == null)
+                {
+                    stock = await _orderRepository.GetBranchStockByIdAsync(branchId, item.ProductId, batchId, cancellationToken);
+                }
+                if (stock == null)
+                {
+                    throw new BusinessException("BATCH_NOT_FOUND", "Lô được chọn không tồn tại hoặc không thuộc sản phẩm/chi nhánh hiện tại.");
+                }
+                selectedStocks[batchId] = stock;
+            }
+
+            if (stock.ExpiryDate.HasValue && stock.ExpiryDate.Value.Date < BranchStockAvailability.StoreToday)
+            {
+                throw new BusinessException("BATCH_EXPIRED", $"Lô {stock.BatchCode} đã hết hạn và không được phép bán.");
+            }
+
+            var prod = products[item.ProductId];
+            var required = item.Quantity * ResolveItemConversionRate(item, prod);
+            var available = BranchStockAvailability.GetSellableAvailable(stock);
+            if (available < required)
+            {
+                throw new BusinessException("BATCH_INSUFFICIENT_STOCK", $"Lô {stock.BatchCode} không đủ tồn khả dụng (còn {available:0.##}, cần {required:0.##}).");
+            }
+
+            stock.QuantityOnHand -= required;
+            stock.UpdatedAt = DateTime.UtcNow;
+            allocationsByItem[i] = new List<OrderStockAllocationDto>
+            {
+                new(stock.Id, stock.BatchCode, required, CostPerBase: prod.CostPrice ?? 0m, IsManualSelection: true)
+            };
+        }
+
+        // Bước 2: Trừ các dòng không chọn lô theo thứ tự tự động FEFO -> FIFO
+        for (var i = 0; i < items.Count; i++)
+        {
+            var item = items[i];
+            if (item.IsGift || item.BatchId.HasValue)
+            {
+                continue;
+            }
+
+            var prod = products[item.ProductId];
+            var requiredBaseQty = item.Quantity * ResolveItemConversionRate(item, prod);
+            var branchStocks = await GetStocksCachedAsync(branchId, item.ProductId, selectedStocks, stocksCache, cancellationToken);
+            allocationsByItem[i] = DeductSellableFefo(branchStocks, requiredBaseQty, prod.Name, actionLabel, costPerBase: prod.CostPrice ?? 0m);
+        }
+
+        return allocationsByItem;
+    }
+
+    /// <summary>Tải và cache danh sách lô tồn kho theo FEFO của 1 sản phẩm trong phiên transaction hiện tại.</summary>
+    private async Task<IReadOnlyList<BranchStock>> GetStocksCachedAsync(
+        Guid branchId,
+        Guid productId,
+        Dictionary<Guid, BranchStock> selectedStocks,
+        Dictionary<Guid, IReadOnlyList<BranchStock>> stocksCache,
+        CancellationToken cancellationToken)
+    {
+        if (stocksCache.TryGetValue(productId, out var existingList))
+        {
+            return existingList;
+        }
+
+        var loaded = (await _orderRepository.GetBranchStocksForProductFefoAsync(branchId, productId, cancellationToken))?.ToList()
+            ?? new List<BranchStock>();
+
+        for (var idx = 0; idx < loaded.Count; idx++)
+        {
+            if (selectedStocks.TryGetValue(loaded[idx].Id, out var tracked))
+            {
+                loaded[idx] = tracked;
+            }
+        }
+
+        stocksCache[productId] = loaded;
+        return loaded;
+    }
+
+    /// <summary>Xác định hệ số quy đổi đơn vị tính (UnitId -> UnitName -> mặc định 1) về ĐVT cơ bản.</summary>
+    private static decimal ResolveItemConversionRate(OrderItemCreateDto item, Product prod)
+    {
+        if (prod.Units == null)
+        {
+            return 1.00m;
+        }
+
+        if (item.UnitId.HasValue && item.UnitId.Value != Guid.Empty)
+        {
+            var matchedById = prod.Units.FirstOrDefault(u => u.Id == item.UnitId.Value && !u.IsDeleted);
+            if (matchedById != null && matchedById.ConversionRate > 0m)
+            {
+                return matchedById.ConversionRate;
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(item.UnitName))
+        {
+            var matchedByName = prod.Units.FirstOrDefault(u =>
+                string.Equals(u.UnitName, item.UnitName, StringComparison.OrdinalIgnoreCase) && !u.IsDeleted);
+            if (matchedByName != null && matchedByName.ConversionRate > 0m)
+            {
+                return matchedByName.ConversionRate;
+            }
+        }
+
+        return 1.00m;
+    }
+
+    /// <summary>Hoàn tồn kho các lô đã lưu trong OrderDetails.StockAllocationsJson về đúng dòng BranchStocks (dùng chung cho Hủy đơn và Nhả Hold Tab).</summary>
+    private async Task RestoreOrderDetailsStockAsync(Order order, bool throwIfMissingTrace, CancellationToken cancellationToken)
+    {
+        foreach (var detail in order.Details)
+        {
+            var allocations = ResolveDetailAllocationsWithFallback(detail);
+            if (allocations.Count == 0)
+            {
+                if (throwIfMissingTrace)
+                {
+                    throw new BusinessException("ORDER_STOCK_TRACE_MISSING", "Hóa đơn cũ không có thông tin lô xuất; cần đối soát kho trước khi hủy.");
+                }
+                continue;
+            }
+
+            foreach (var allocation in allocations)
+            {
+                var stock = await _orderRepository.GetBranchStockByIdAsync(order.BranchId, detail.ProductId, allocation.BranchStockId, cancellationToken);
+                if (stock == null)
+                {
+                    if (throwIfMissingTrace)
+                    {
+                        throw new BusinessException("ORDER_STOCK_TRACE_MISSING", "Lô xuất trên hóa đơn không còn tồn tại.");
+                    }
+                    continue;
+                }
+
+                var restoreQty = allocation.QuantityBase - allocation.ReturnedBase;
+                if (restoreQty > 0m)
+                {
+                    stock.QuantityOnHand += restoreQty;
+                    stock.UpdatedAt = DateTime.UtcNow;
+                }
+            }
+        }
+    }
+
+    /// <summary>Bắn sự kiện SignalR cập nhật tồn kho chi nhánh (bỏ qua an toàn nếu thiếu cấu hình notifier hoặc tenant/chi nhánh).</summary>
+    private Task NotifyBranchStockChangedSafeAsync(string? tenantId, Guid branchId, CancellationToken cancellationToken)
+    {
+        if (_posStockNotifier == null || string.IsNullOrWhiteSpace(tenantId) || branchId == Guid.Empty)
+        {
+            return Task.CompletedTask;
+        }
+        return _posStockNotifier.NotifyBranchStockChangedAsync(tenantId, branchId, cancellationToken);
+    }
+
+    /// <summary>Ánh xạ đơn nháp Draft sang PosHoldOrderResponse trả về FE để khôi phục tab giữ hàng đa máy.</summary>
+    private static PosHoldOrderResponse MapToHoldOrderResponse(Order order)
+    {
+        var mapped = MapToOrderResponse(order, 0m, 0m);
+        var tabName = "Hóa đơn 1";
+        if (!string.IsNullOrWhiteSpace(order.CashierName))
+        {
+            tabName = order.CashierName;
+        }
+
+        return new PosHoldOrderResponse(
+            Id: order.Id,
+            OrderCode: order.OrderCode,
+            BranchId: order.BranchId,
+            TabName: tabName,
+            CustomerId: order.CustomerId,
+            CustomerName: order.Customer?.Name,
+            PaymentMethod: order.PaymentMethod,
+            AppliedVoucherCode: order.AppliedVoucherCode,
+            Note: order.Note,
+            UpdatedAt: order.UpdatedAt ?? order.CreatedAt,
+            Items: mapped.Items
+        );
+    }
+
     /// <summary>Ánh xạ entity Order cùng danh sách dòng hàng và phân bổ thanh toán sang OrderResponse trả về FE.</summary>
     private static OrderResponse MapToOrderResponse(
         Order order,
@@ -2953,7 +3405,9 @@ public class OrderService : IOrderService
             PaymentSplits: splitDtos,
             DebtAmount: debtAmount,
             OverpaidAmount: order.OverpaidAmount,
-            OverpaidRefunded: order.OverpaidRefunded
+            OverpaidRefunded: order.OverpaidRefunded,
+            CustomerAddress: order.Customer?.Address,
+            CustomerLoyaltyPoints: order.Customer?.RewardPoints ?? 0
         );
     }
 
@@ -2990,14 +3444,6 @@ public class OrderService : IOrderService
         decimal cash = order.DepositAmount;
         decimal change = order.PaymentMethod == "CASH" ? Math.Max(0, cash - order.FinalAmount) : 0m;
         return MapToOrderResponse(order, cash, change);
-    }
-
-    /// <summary>Tính tiền khách đưa và tiền thối phục vụ in hóa đơn nhiệt POS-58.</summary>
-    private static (decimal? Cash, decimal? Change) ResolvePrintCashAndChange(Order order, decimal? requestedCash)
-    {
-        decimal? cash = requestedCash ?? (order.PaymentMethod == "CASH" ? order.DepositAmount : null);
-        decimal? change = cash.HasValue ? Math.Max(0, cash.Value - order.FinalAmount) : null;
-        return (cash, change);
     }
 
     /// <summary>Đọc phân bổ lô đã xuất của dòng hàng hóa đơn, có fallback sang BatchId cũ nếu JSON rỗng.</summary>

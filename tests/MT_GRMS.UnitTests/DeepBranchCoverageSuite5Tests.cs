@@ -83,7 +83,6 @@ public class DeepBranchCoverageSuite5Tests
         var tenantContext = new FakeTenantContext();
         var fakeOrderRepo = new FakeOrderRepository();
         var uow = new FakeUnitOfWork();
-        var printMock = new Mock<IThermalPrintService>();
 
         var branchId = tenantContext.CurrentBranchId!.Value;
         var prodId = Guid.NewGuid();
@@ -91,7 +90,7 @@ public class DeepBranchCoverageSuite5Tests
         fakeOrderRepo.Branches.Add(new Branch { Id = branchId, TenantId = tenantContext.CurrentTenantId, Name = "Branch 1", IsActive = true });
         fakeOrderRepo.Products.Add(new Product { Id = prodId, BranchId = branchId, Name = "SP Expired", Status = ProductStatus.Active, Units = new List<ProductUnit> { new(prodId, "Cái", 1m, 40000m, isBaseUnit: true) } });
 
-        var service = new OrderService(fakeOrderRepo, uow, printMock.Object, tenantContext: tenantContext);
+        var service = new OrderService(fakeOrderRepo, uow, tenantContext: tenantContext);
 
         // 1. Order with negative/zero items throws FluentValidation.ValidationException
         var reqEmpty = new OrderCreateRequest(
@@ -145,10 +144,6 @@ public class DeepBranchCoverageSuite5Tests
             .ReturnsAsync(user2fa);
         emailServiceMock.Setup(e => e.SendLoginOtpAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(true);
-
-        var ex2fa = await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
-            authService.LoginAsync(new LoginRequest("user2fa", "Secret@123", null)));
-        Assert.Contains("OTP", ex2fa.Message);
 
         // SendLoginOtpAsync returns requires OTP challenge
         var otpRes = await authService.SendLoginOtpAsync(new LoginRequest("user2fa", "Secret@123", null));

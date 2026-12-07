@@ -422,6 +422,56 @@ public class VoucherManagementTests
         Assert.Equal("VALIDATION_ERROR", ex.ErrorCode);
     }
 
+    [Fact]
+    public async Task GenerateVoucherCodesAsync_AdditionalCodes_ExpandsUsageLimitToMatchTotalQuantity()
+    {
+        var batch = await _service.CreateVoucherBatchAsync(new VoucherBatchCreateRequest(
+            BatchCode: "VCH-EXPAND",
+            Name: "Đợt sinh thêm mã",
+            DiscountType: "FIXED_AMOUNT",
+            DiscountValue: 20_000m,
+            MinOrderValue: 100_000m,
+            MaxDiscountAmount: null,
+            TotalQuantity: 5,
+            StartDate: DateTime.UtcNow.AddDays(-1),
+            EndDate: DateTime.UtcNow.AddDays(10),
+            Prefix: "EXP"
+        ));
+
+        var entity = _repo.Promotions.Single(p => p.Id == batch.Id);
+        Assert.Equal(5, entity.TotalVoucherQuantity);
+        Assert.Equal(5, entity.UsageLimit);
+
+        var added = await _service.GenerateVoucherCodesAsync(batch.Id, new GenerateVoucherCodesRequest(3, "EXP"));
+        Assert.Equal(3, added);
+        Assert.Equal(8, entity.TotalVoucherQuantity);
+        Assert.Equal(8, entity.UsageLimit);
+    }
+
+    [Fact]
+    public async Task RedeemVoucherAsync_IncrementsUsedCountExactlyOnce()
+    {
+        var batch = await _service.CreateVoucherBatchAsync(new VoucherBatchCreateRequest(
+            BatchCode: "VCH-ONCE",
+            Name: "Đợt kiểm tra chống cộng đúp",
+            DiscountType: "FIXED_AMOUNT",
+            DiscountValue: 10_000m,
+            MinOrderValue: 50_000m,
+            MaxDiscountAmount: null,
+            TotalQuantity: 2,
+            StartDate: DateTime.UtcNow.AddDays(-1),
+            EndDate: DateTime.UtcNow.AddDays(10),
+            Prefix: "ONE"
+        ));
+
+        var code = _repo.VoucherCodes.First(v => v.PromotionId == batch.Id).Code;
+        var res = await _service.RedeemVoucherAsync(new RedeemVoucherRequest(code, Guid.NewGuid(), "HD-ONCE-1"));
+
+        Assert.True(res.Success);
+        var entity = _repo.Promotions.Single(p => p.Id == batch.Id);
+        Assert.Equal(1, entity.UsedCount);
+    }
+
     #region Fakes
     private class FakePromotionRepository : IPromotionRepository
     {
@@ -488,6 +538,11 @@ public class VoucherManagementTests
             v.CustomerName = customerName;
             v.CustomerPhone = customerPhone;
             v.UsedAt = DateTime.UtcNow;
+            var promo = Promotions.FirstOrDefault(p => p.Id == v.PromotionId);
+            if (promo != null)
+            {
+                promo.UsedCount += 1;
+            }
             return Task.FromResult(true);
         }
 

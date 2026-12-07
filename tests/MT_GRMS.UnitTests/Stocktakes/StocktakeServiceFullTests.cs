@@ -127,7 +127,7 @@ public class StocktakeServiceFullTests
             CategoryId: null,
             Lines: new List<StocktakeLineInputDto>()
         );
-        _mockRepo.Setup(r => r.GetBranchStocksForScopeAsync(TenantId, branchId, "ALL", null, null, It.IsAny<CancellationToken>()))
+        _mockRepo.Setup(r => r.GetBranchStocksForScopeAsync(TenantId, branchId, "LOT", null, null, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new List<BranchStock>());
 
         await Assert.ThrowsAsync<BusinessException>(() => _service.CreateAsync(command));
@@ -151,7 +151,7 @@ public class StocktakeServiceFullTests
         };
 
         Stocktake? savedEntity = null;
-        _mockRepo.Setup(r => r.GetBranchStocksForScopeAsync(TenantId, branchId, "ALL", null, null, It.IsAny<CancellationToken>()))
+        _mockRepo.Setup(r => r.GetBranchStocksForScopeAsync(TenantId, branchId, "LOT", null, null, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new List<BranchStock> { stock });
         _mockRepo.Setup(r => r.GenerateCodeAsync(TenantId, It.IsAny<CancellationToken>()))
             .ReturnsAsync("KK-20261206-001");
@@ -205,7 +205,7 @@ public class StocktakeServiceFullTests
             QuantityOnHand = 50
         };
 
-        _mockRepo.Setup(r => r.GetBranchStocksForScopeAsync(TenantId, branchId, "ALL", null, null, It.IsAny<CancellationToken>()))
+        _mockRepo.Setup(r => r.GetBranchStocksForScopeAsync(TenantId, branchId, "LOT", null, null, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new List<BranchStock> { stock });
 
         var command = new CreateStocktakeCommand(

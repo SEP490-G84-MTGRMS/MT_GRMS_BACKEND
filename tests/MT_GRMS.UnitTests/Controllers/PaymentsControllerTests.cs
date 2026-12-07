@@ -1230,6 +1230,29 @@ public class PaymentsControllerTests
         Assert.Contains("HD998877", triageEntry.Description);
     }
 
+    [Fact]
+    public void NotificationHub_BuildOrderGroup_ScopesByTenantId()
+    {
+        var groupA = NotificationHub.BuildOrderGroup("tenant-a", "hd1005");
+        var groupB = NotificationHub.BuildOrderGroup("tenant-b", "HD1005");
+
+        Assert.NotEqual(groupA, groupB);
+        Assert.Equal("tenant:tenant-a:order:HD1005", groupA);
+        Assert.Equal("tenant:tenant-b:order:HD1005", groupB);
+    }
+
+    [Fact]
+    public void ExtractTenantPrefixAndOrderCode_DoesNotMisclassifyVietnameseWordsAsTenantPrefix()
+    {
+        var method = typeof(PaymentsController).GetMethod("ExtractTenantPrefixAndOrderCode", BindingFlags.NonPublic | BindingFlags.Static);
+        Assert.NotNull(method);
+        (string, string) Extract(string content) => (((string, string))method.Invoke(null, new object[] { content })!);
+
+        Assert.Equal(("", "HD1234"), Extract("CHUYEN TIEN HD1234"));
+        Assert.Equal(("8A2F", "HD1234"), Extract("8A2FHD1234"));
+        Assert.Equal(("AN02", "HD261207001"), Extract("AN02HD261207001"));
+    }
+
     private class MockHttpMessageHandler : System.Net.Http.HttpMessageHandler
     {
         private readonly Func<System.Net.Http.HttpRequestMessage, System.Net.Http.HttpResponseMessage> _responseFactory;
@@ -1269,6 +1292,7 @@ internal static class PaymentTestSupport
         var hub = new Mock<IHubContext<NotificationHub>>();
         var hubClients = new Mock<IHubClients>();
         hubClients.Setup(clients => clients.Group(It.IsAny<string>())).Returns(Mock.Of<IClientProxy>());
+        hubClients.Setup(clients => clients.Groups(It.IsAny<IReadOnlyList<string>>())).Returns(Mock.Of<IClientProxy>());
         hub.SetupGet(value => value.Clients).Returns(hubClients.Object);
         return new PaymentsController(context, clients, configuration, logger, tenant, new EphemeralDataProtectionProvider(),
             environment.Object, Mock.Of<INotificationService>(), hub.Object);

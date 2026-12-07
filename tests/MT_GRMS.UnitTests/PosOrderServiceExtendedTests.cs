@@ -18,7 +18,6 @@ using MT_GRMS.Domain.Entities.SaaS;
 using MT_GRMS.Domain.Entities.Sales;
 using MT_GRMS.Domain.Enums;
 using MT_GRMS.Domain.Exceptions;
-using MT_GRMS.Infrastructure.Services.Printer;
 using Xunit;
 
 namespace MT_GRMS.UnitTests;
@@ -31,7 +30,6 @@ public class PosOrderServiceExtendedTests
     private readonly Mock<IShiftRepository> _shiftRepoMock = new();
     private readonly Mock<IShiftService> _shiftServiceMock = new();
     private readonly Mock<IPromotionRepository> _promotionRepoMock = new();
-    private readonly ThermalPrintService _printService = new();
 
     private readonly Guid _branchId = Guid.Parse("11111111-1111-1111-1111-111111111111");
     private readonly Guid _customerId = Guid.Parse("22222222-2222-2222-2222-222222222222");
@@ -110,7 +108,6 @@ public class PosOrderServiceExtendedTests
         return new OrderService(
             _orderRepoMock.Object,
             _uowMock.Object,
-            _printService,
             cashbookService: null,
             validator: null,
             shiftRepository: _shiftRepoMock.Object,

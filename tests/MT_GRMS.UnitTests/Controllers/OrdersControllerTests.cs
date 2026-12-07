@@ -205,37 +205,6 @@ public class OrdersControllerTests
     }
 
     [Fact]
-    public async Task PrintOrder_ShouldHandleSuccess_NotPrinted_AndPropagateExceptions()
-    {
-        var id = Guid.NewGuid();
-        _mockOrderService.Setup(service => service.GetOrderByIdAsync(id, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(CreateTestOrder(id));
-        var printReq = new PrintOrderRequest("POS-58");
-
-        _mockOrderService
-            .Setup(s => s.PrintOrderInvoiceAsync(id, printReq, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(true);
-        var resOk = await _controller.PrintOrder(id, printReq, CancellationToken.None);
-        Assert.IsType<OkObjectResult>(resOk);
-
-        _mockOrderService
-            .Setup(s => s.PrintOrderInvoiceAsync(id, printReq, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(false);
-        var resOffline = await _controller.PrintOrder(id, printReq, CancellationToken.None);
-        Assert.IsType<OkObjectResult>(resOffline);
-
-        _mockOrderService
-            .Setup(s => s.PrintOrderInvoiceAsync(id, printReq, It.IsAny<CancellationToken>()))
-            .ThrowsAsync(new UnauthorizedAccessException("No access"));
-        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => _controller.PrintOrder(id, printReq, CancellationToken.None));
-
-        _mockOrderService
-            .Setup(s => s.PrintOrderInvoiceAsync(id, printReq, It.IsAny<CancellationToken>()))
-            .ThrowsAsync(new BusinessException("ERR", "Business error"));
-        await Assert.ThrowsAsync<BusinessException>(() => _controller.PrintOrder(id, printReq, CancellationToken.None));
-    }
-
-    [Fact]
     public async Task ConfirmOrderPayment_ShouldReturnOk_AndPropagateExceptions()
     {
         var id = Guid.NewGuid();
@@ -255,25 +224,5 @@ public class OrdersControllerTests
             .Setup(s => s.ConfirmOrderPaymentAsync(id, It.IsAny<ConfirmOrderPaymentRequest?>(), It.IsAny<CancellationToken>()))
             .ThrowsAsync(new InvalidOperationException("Already paid"));
         await Assert.ThrowsAsync<InvalidOperationException>(() => _controller.ConfirmOrderPayment(id, CancellationToken.None));
-    }
-
-    [Fact]
-    public async Task GetReceiptBytes_ShouldReturnFile_AndPropagateExceptions()
-    {
-        var id = Guid.NewGuid();
-        _mockOrderService.Setup(service => service.GetOrderByIdAsync(id, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(CreateTestOrder(id));
-        var bytes = new byte[] { 0x1B, 0x40, 0x0A };
-
-        _mockOrderService
-            .Setup(s => s.GetOrderReceiptEscPosBytesAsync(id, null, null, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(bytes);
-        var resOk = await _controller.GetReceiptBytes(id, null, null, CancellationToken.None);
-        Assert.IsType<FileContentResult>(resOk);
-
-        _mockOrderService
-            .Setup(s => s.GetOrderReceiptEscPosBytesAsync(id, null, null, It.IsAny<CancellationToken>()))
-            .ThrowsAsync(new BusinessException("ERR", "Biz error"));
-        await Assert.ThrowsAsync<BusinessException>(() => _controller.GetReceiptBytes(id, null, null, CancellationToken.None));
     }
 }

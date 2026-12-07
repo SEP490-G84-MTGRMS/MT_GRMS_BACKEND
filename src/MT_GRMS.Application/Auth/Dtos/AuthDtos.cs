@@ -92,11 +92,6 @@ public record SendRegistrationOtpResponse(
     string? ChallengeId = null
 );
 
-public record VerifyRegistrationOtpRequest(
-    string EmailOrPhone,
-    string OtpCode
-);
-
 public record ForgotPasswordRequest(
     string Email
 );

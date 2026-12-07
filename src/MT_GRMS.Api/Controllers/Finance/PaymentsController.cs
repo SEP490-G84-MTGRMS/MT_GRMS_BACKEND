@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Net;
@@ -26,6 +27,7 @@ using Microsoft.Extensions.Logging;
 using MT_GRMS.Api.Common;
 using MT_GRMS.Api.Hubs;
 using MT_GRMS.Application.Common;
+using MT_GRMS.Application.Finance.Payments;
 using MT_GRMS.Application.Notifications;
 using MT_GRMS.Application.Tax;
 using MT_GRMS.Domain.Common;
@@ -734,13 +736,15 @@ public class PaymentsController : BaseApiController
             return BadRequest(new { message = "Tiền tố cửa hàng không khớp với token SePay." });
 
         var orderCodes = new List<string> { orderCode, $"HD{orderCode}" };
-        // Hỗ trợ mã tiền tố dính liền trong nội dung chuyển khoản cũ.
+        // Hỗ trợ mã tiền tố dính liền kiểu cũ (VD: AN021005 / CH01HD1005); tránh hiểu nhầm từ tiếng Việt như "CHUYEN"
         if (string.IsNullOrEmpty(extractedPrefix) && orderCode.Length > 4 &&
-            (orderCode.StartsWith("AN") || orderCode.StartsWith("MT") || orderCode.StartsWith("CG") || orderCode.StartsWith("CH")))
+            System.Text.RegularExpressions.Regex.IsMatch(orderCode, @"^(AN|MT|CG|CH)\d{2}(?:HD)?\d+$"))
         {
             var prefix = orderCode[..4];
             if (!string.Equals(prefix, GetTenantPrefix(authenticatedTenant.Id), StringComparison.OrdinalIgnoreCase))
+            {
                 return BadRequest(new { message = "Tiền tố cửa hàng không khớp với token SePay." });
+            }
             var trimmedCode = orderCode[4..];
             orderCodes.Add(trimmedCode);
             orderCodes.Add($"HD{trimmedCode}");
@@ -928,8 +932,8 @@ public class PaymentsController : BaseApiController
                     if (doc.RootElement.TryGetProperty("transaction", out var txElem))
                     {
                         if (txElem.TryGetProperty("amount_in", out var amtProp) &&
-                            decimal.TryParse(amtProp.ToString(), out var parsedAmt) &&
-                            parsedAmt >= 0)
+                            decimal.TryParse(amtProp.ToString(), NumberStyles.Number, CultureInfo.InvariantCulture, out var parsedAmt) &&
+                            parsedAmt > 0m)
                         {
                             verifiedAmountIn = parsedAmt;
                         }
@@ -1014,10 +1018,14 @@ public class PaymentsController : BaseApiController
         if (await _context.PaymentTransactions.AnyAsync(p => p.TenantId == order.TenantId && p.BankTransactionId == bankTxId, ct))
             return Ok(new { success = true, isIdempotentReplay = true });
         // Order đã được track trước khi chờ khóa Bank; reload để đọc trạng thái
-        // vừa được transaction webhook khác commit.
+        // vừa được transaction webhook khác commit (chặn gạch nợ lần 2 kể cả đơn MIXED + Ghi nợ đã Completed).
         await _context.Entry(order).ReloadAsync(ct);
-        if (order.PaymentStatus == "PAID" && order.Status == "Completed")
+        bool isOrderAlreadySettled = string.Equals(order.Status, "Completed", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(order.PaymentStatus, "PAID", StringComparison.OrdinalIgnoreCase);
+        if (isOrderAlreadySettled)
+        {
             return Conflict(new { message = "Đơn đã được thanh toán đủ; giao dịch mới cần đối soát thủ công." });
+        }
         if (string.Equals(order.Status, "Cancelled", StringComparison.OrdinalIgnoreCase))
         {
             if (settlement != null) await settlement.RollbackAsync(ct);
@@ -1203,8 +1211,18 @@ public class PaymentsController : BaseApiController
             entryDescription = $"SePay thanh toán một phần đơn {order.OrderCode} (thiếu {remainingAmount:N0}đ)";
         }
 
+        string cashbookCodeSuffix;
+        if (payload.Id > 0)
+        {
+            cashbookCodeSuffix = payload.Id.ToString(CultureInfo.InvariantCulture);
+        }
+        else
+        {
+            cashbookCodeSuffix = bankTxId;
+        }
+
         var entry = new CashbookEntry {
-            TenantId = order.TenantId, EntryCode = $"CB-SEPAY-{payload.Id}",
+            TenantId = order.TenantId, EntryCode = $"CB-SEPAY-{cashbookCodeSuffix}",
             AccountId = bankAccount.Id, BranchId = order.BranchId,
             EntryType = CashbookEntryType.Receipt, Amount = verifiedAmountIn,
             BalanceAfter = bankAccount.CurrentBalance, SourceType = "POS_SALE",
@@ -1246,7 +1264,7 @@ public class PaymentsController : BaseApiController
             var safeEntry = new CashbookEntry
             {
                 TenantId = order.TenantId,
-                EntryCode = $"CB-SEPAY-CASH-{payload.Id}",
+                EntryCode = $"CB-SEPAY-CASH-{cashbookCodeSuffix}",
                 AccountId = safeAccount.Id,
                 BranchId = order.BranchId,
                 EntryType = CashbookEntryType.Receipt,
@@ -1271,7 +1289,7 @@ public class PaymentsController : BaseApiController
         await _context.SaveChangesAsync(ct);
         if (settlement != null) await settlement.CommitAsync(ct);
 
-        // Bắn SignalR realtime cho màn hình POS (kèm thông tin chuyển thừa nếu có)
+        // Bắn SignalR realtime 1 lần duy nhất cho cả group đơn hàng & group cửa hàng (SignalR tự khử trùng lặp trên cùng kết nối)
         var paymentRealtimePayload = new
         {
             orderCode = order.OrderCode,
@@ -1290,9 +1308,12 @@ public class PaymentsController : BaseApiController
 
         try
         {
-            await _hubContext.Clients.Group(NotificationHub.BuildOrderGroup(order.OrderCode))
-                .SendAsync("PaymentReceived", paymentRealtimePayload, ct);
-            await _hubContext.Clients.Group(NotificationHub.BuildTenantGroup(order.TenantId))
+            var targetGroups = new[]
+            {
+                NotificationHub.BuildOrderGroup(order.TenantId, order.OrderCode),
+                NotificationHub.BuildTenantGroup(order.TenantId)
+            };
+            await _hubContext.Clients.Groups(targetGroups)
                 .SendAsync("PaymentReceived", paymentRealtimePayload, ct);
         }
         catch (Exception ex)
@@ -1441,15 +1462,7 @@ public class PaymentsController : BaseApiController
     }
 
     private static string GetTenantPrefix(string tenantId)
-    {
-        if (string.IsNullOrWhiteSpace(tenantId)) return "MT01";
-        if (tenantId.Contains("an_nhien_02", StringComparison.OrdinalIgnoreCase)) return "AN02";
-        if (tenantId.Contains("an_nhien_01", StringComparison.OrdinalIgnoreCase)) return "AN01";
-        if (tenantId.Contains("cau_giay", StringComparison.OrdinalIgnoreCase)) return "CG01";
-
-        var clean = new string(tenantId.Where(char.IsLetterOrDigit).ToArray()).ToUpperInvariant();
-        return clean.Length >= 4 ? clean[^4..] : "MT01";
-    }
+        => PosPaymentService.GetTenantPrefix(tenantId);
 
     private bool IsStoreOwnerOrAdminIfAuthenticated()
     {
@@ -1559,9 +1572,28 @@ public class PaymentsController : BaseApiController
         return HttpContext.Connection.RemoteIpAddress?.ToString() ?? "127.0.0.1";
     }
 
+    /// <summary>Kiểm tra giới hạn tần suất gọi Webhook theo IP và tự dọn bộ đệm khi quá nhiều IP cũ.</summary>
     private static bool CheckRateLimit(string clientIp)
     {
         var now = DateTime.UtcNow;
+        if (_ipRateLimitTracker.Count > 512)
+        {
+            foreach (var kv in _ipRateLimitTracker)
+            {
+                lock (kv.Value)
+                {
+                    while (kv.Value.Count > 0 && (now - kv.Value.Peek()).TotalSeconds > 1.0)
+                    {
+                        kv.Value.Dequeue();
+                    }
+                    if (kv.Value.Count == 0)
+                    {
+                        _ipRateLimitTracker.TryRemove(kv.Key, out _);
+                    }
+                }
+            }
+        }
+
         var queue = _ipRateLimitTracker.GetOrAdd(clientIp, _ => new Queue<DateTime>());
 
         lock (queue)
@@ -1585,15 +1617,17 @@ public class PaymentsController : BaseApiController
     {
         if (string.IsNullOrWhiteSpace(content)) return ("", "");
 
-        // ƯU TIÊN 1: Tìm mẫu chuẩn "HD" + chuỗi số (VD: "AN02_HD261119151132768", "AN02HD261119151132768", "HD261119151132768")
-        // Các ngân hàng (như MBBank, Techcombank, BIDV) thường lược bỏ dấu gạch dưới "_" trong nội dung chuyển tiền
+        // ƯU TIÊN 1: Tìm mẫu chuẩn "HD" + chuỗi số (VD: "AN02_HD261119151132768", "AN02HD261119151132768", "8A2FHD1005")
         var hdMatch = System.Text.RegularExpressions.Regex.Match(content, @"(HD\d+)", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
         if (hdMatch.Success)
         {
             var matchedOrderCode = hdMatch.Groups[1].Value.ToUpperInvariant();
 
-            // Tìm tiền tố cửa hàng đứng trước HD (VD: "AN02", "MT01", "CG01") có hoặc không có dấu gạch/khoảng trắng
-            var prefixMatch = System.Text.RegularExpressions.Regex.Match(content, @"([A-Za-z]{2}\d{2})[\s\-_.]*HD", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            // Tìm tiền tố 4 ký tự có ít nhất 1 chữ số ngay trước HD (tránh bắt nhầm từ tiếng Việt 4 chữ như "TIEN")
+            var prefixMatch = System.Text.RegularExpressions.Regex.Match(
+                content,
+                @"(?:^|[\s\-_.,:;])((?=[A-Za-z0-9]*\d)[A-Za-z0-9]{4})[\s\-_.]*HD\d+",
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase);
             var detectedPrefix = prefixMatch.Success ? prefixMatch.Groups[1].Value.ToUpperInvariant() : "";
 
             return (detectedPrefix, matchedOrderCode);

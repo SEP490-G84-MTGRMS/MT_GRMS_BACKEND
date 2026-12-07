@@ -22,7 +22,6 @@ using MT_GRMS.Application.PosOrders.Dtos;
 using MT_GRMS.Application.PosOrders.Validators;
 using MT_GRMS.Domain.Entities.Identity;
 using MT_GRMS.Domain.Entities.SaaS;
-using MT_GRMS.Infrastructure.Services.Printer;
 using Xunit;
 
 namespace MT_GRMS.UnitTests;
@@ -290,7 +289,6 @@ public class P0ContainmentSliceAuthorizationTests
         var orderService = new OrderService(
             mockOrderRepo.Object,
             Mock.Of<IUnitOfWork>(),
-            Mock.Of<IThermalPrintService>(),
             cashbookService: null,
             validator: new OrderCreateRequestValidator(),
             shiftRepository: null,
@@ -330,7 +328,6 @@ public class P0ContainmentSliceAuthorizationTests
         var orderService = new OrderService(
             Mock.Of<IOrderRepository>(),
             Mock.Of<IUnitOfWork>(),
-            Mock.Of<IThermalPrintService>(),
             cashbookService: null,
             validator: new OrderCreateRequestValidator(),
             shiftRepository: null,

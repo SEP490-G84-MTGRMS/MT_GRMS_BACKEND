@@ -22,7 +22,7 @@ public class Stocktake : ITenantEntity
     public Guid BranchId { get; set; }
 
     [Required, MaxLength(50)]
-    public string Scope { get; set; } = "LOT"; // ALL, CATEGORY, PRODUCT, LOT
+    public string Scope { get; set; } = "LOT"; // ALL, LOT
 
     [Required, MaxLength(50)]
     public string ReasonType { get; set; } = "PERIODIC"; // PERIODIC, ANOMALY, OWNER_REQUEST, CUSTOMER_RETURN
