@@ -79,7 +79,7 @@ public record StocktakeLineInputDto(
 
 public record CreateStocktakeCommand(
     Guid BranchId,
-    string Scope, // ALL, CATEGORY, PRODUCT, LOT
+    string? Scope,
     string ReasonType, // PERIODIC, ANOMALY, OWNER_REQUEST
     string? Note,
     List<Guid>? BranchStockIds,

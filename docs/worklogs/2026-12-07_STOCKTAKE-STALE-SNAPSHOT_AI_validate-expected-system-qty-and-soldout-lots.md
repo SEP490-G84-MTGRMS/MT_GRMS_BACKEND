@@ -18,7 +18,9 @@
 - `src/MT_GRMS.Application/Inventory/Stocktakes/StocktakeService.cs`:
   - `CreateAsync`: đối chiếu `ExpectedSystemQty` (nếu có) với `stock.QuantityOnHand` (kể cả lô không còn trong `stocks`); gom toàn bộ lô bị lệch và ném `BusinessException("STOCKTAKE_STALE_SNAPSHOT", ...)` kèm tồn `snapshot → hiện tại`.
   - `UpdateAsync`: hỗ trợ đồng bộ lại `line.SystemQty` cho phiếu `DRAFT` khi người kiểm đã làm mới tồn trên UI và `ExpectedSystemQty` khớp `BranchStock.QuantityOnHand` hiện tại; nếu DB đã đổi tiếp thì ném `STOCKTAKE_STALE_SNAPSHOT`. Kiểm tra cả dòng mới thêm vào phiếu nháp.
-  - `ApplyStockBalanceAsync`: kiểm tra toàn bộ dòng trước khi cập nhật `QuantityOnHand` (all-or-nothing, không sửa dở dang), giữ nguyên cơ chế auto-increment `BranchStock.RowVersion` của `AppDbContext.SaveChangesAsync`.
+  - `ApplyStockBalanceAsync` (rút gọn thành `BalanceStockAsync`): kiểm tra toàn bộ dòng trước khi cập nhật `QuantityOnHand` (all-or-nothing, không sửa dở dang), giữ nguyên cơ chế auto-increment `BranchStock.RowVersion` của `AppDbContext.SaveChangesAsync`.
+  - Tái cấu trúc `StocktakeService.cs` sang dạng `if / else` tuần tự từng bước, tách helper `SyncDraftLinesAsync`, `FindInputForStock`, `ThrowIfStale` để code dễ đọc hơn (giữ nguyên 100% hành vi và hợp đồng API).
+  - Bỏ hẳn luồng chọn `Scope` trên cả Backend và Frontend (chỉ chạy 1 luồng thống nhất theo danh sách `BranchStockIds` trong đúng 1 chi nhánh, cột DB `Stocktakes.Scope` mặc định `"LOT"`), và ẩn chuỗi UID 32 ký tự hex trong thông báo lỗi `FormatStaleLot` cho sản phẩm không theo lô.
 - `src/MT_GRMS.Api/Middlewares/ExceptionHandlingMiddleware.cs`:
   - Map mã lỗi `STOCKTAKE_STALE_SNAPSHOT` sang HTTP `409 Conflict`.
 - `tests/MT_GRMS.UnitTests/StocktakeLotAdjustmentTests.cs`:

@@ -278,10 +278,6 @@ public class StocktakeRepository : GenericRepository<Stocktake>, IStocktakeRepos
         else
         {
             query = query.Where(bs => bs.QuantityOnHand > 0);
-            if (scope == "CATEGORY" && categoryId.HasValue && categoryId.Value != Guid.Empty)
-            {
-                query = query.Where(bs => bs.Product != null && bs.Product.CategoryId == categoryId.Value);
-            }
         }
 
         return await query
