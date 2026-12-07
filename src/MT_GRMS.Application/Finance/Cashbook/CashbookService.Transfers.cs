@@ -203,6 +203,7 @@ public partial class CashbookService
     {
         var now = DateTime.UtcNow;
         activeShift.TotalCashIn += amount;
+        activeShift.CashInCount += 1;
         activeShift.ExpectedCash += amount;
 
         var rawReason = $"Bù tiền vào két quầy từ {source.AccountName} · {note}";

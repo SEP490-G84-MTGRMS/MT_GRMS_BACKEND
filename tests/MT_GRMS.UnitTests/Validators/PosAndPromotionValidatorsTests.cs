@@ -13,35 +13,6 @@ namespace MT_GRMS.UnitTests.Validators;
 public class PosAndPromotionValidatorsTests
 {
     [Fact]
-    public void OpenShiftRequestValidator_ShouldValidate()
-    {
-        var validator = new OpenShiftRequestValidator();
-
-        var valid = new OpenShiftRequest(
-            BranchId: Guid.NewGuid(),
-            TillId: Guid.NewGuid(),
-            ShiftName: "Morning Shift",
-            OpeningFloat: 500000m,
-            Notes: "Note"
-        );
-        validator.TestValidate(valid).ShouldNotHaveAnyValidationErrors();
-
-        var invalid = new OpenShiftRequest(
-            BranchId: Guid.Empty,
-            TillId: Guid.Empty,
-            ShiftName: "",
-            OpeningFloat: -100m,
-            Notes: new string('N', 501)
-        );
-        var res = validator.TestValidate(invalid);
-        res.ShouldHaveValidationErrorFor(x => x.BranchId);
-        res.ShouldHaveValidationErrorFor(x => x.TillId);
-        res.ShouldHaveValidationErrorFor(x => x.ShiftName);
-        res.ShouldHaveValidationErrorFor(x => x.OpeningFloat);
-        res.ShouldHaveValidationErrorFor(x => x.Notes);
-    }
-
-    [Fact]
     public void CashMovementRequestValidator_ShouldValidate()
     {
         var validator = new CashMovementRequestValidator();
@@ -66,34 +37,6 @@ public class PosAndPromotionValidatorsTests
         res.ShouldHaveValidationErrorFor(x => x.Amount);
         res.ShouldHaveValidationErrorFor(x => x.Reason);
         res.ShouldHaveValidationErrorFor(x => x.CreatedByName);
-    }
-
-    [Fact]
-    public void ConfirmCloseShiftRequestValidator_ShouldValidate()
-    {
-        var validator = new ConfirmCloseShiftRequestValidator();
-
-        var valid = new ConfirmCloseShiftRequest(
-            ActualCashCounted: 1000000m,
-            RetainedFloatAmount: 300000m,
-            DroppedToSafeAmount: 700000m,
-            ReceiverUserId: "user-123",
-            Notes: "All balanced",
-            EarlyOrLateReason: null,
-            DiscrepancyReason: null
-        );
-        validator.TestValidate(valid).ShouldNotHaveAnyValidationErrors();
-
-        var invalidSum = new ConfirmCloseShiftRequest(
-            ActualCashCounted: 1000000m,
-            RetainedFloatAmount: 200000m,
-            DroppedToSafeAmount: 700000m, // 200k + 700k != 1000k
-            ReceiverUserId: null,
-            Notes: new string('N', 501)
-        );
-        var res = validator.TestValidate(invalidSum);
-        res.ShouldHaveValidationErrorFor(x => x);
-        res.ShouldHaveValidationErrorFor(x => x.Notes);
     }
 
     [Fact]
@@ -145,27 +88,6 @@ public class PosAndPromotionValidatorsTests
             DisputeReason: ""
         );
         validator.TestValidate(invalidDisputed).ShouldHaveValidationErrorFor(x => x.DisputeReason);
-    }
-
-    [Fact]
-    public void MinorShiftValidators_ShouldValidate()
-    {
-        var startValidator = new StartClosingShiftRequestValidator();
-        startValidator.TestValidate(new StartClosingShiftRequest("Note")).ShouldNotHaveAnyValidationErrors();
-        startValidator.TestValidate(new StartClosingShiftRequest(new string('N', 501)))
-            .ShouldHaveValidationErrorFor(x => x.Notes);
-
-        var cancelValidator = new CancelClosingShiftRequestValidator();
-        cancelValidator.TestValidate(new CancelClosingShiftRequest("Reason")).ShouldNotHaveAnyValidationErrors();
-        cancelValidator.TestValidate(new CancelClosingShiftRequest(new string('R', 501)))
-            .ShouldHaveValidationErrorFor(x => x.Reason);
-
-        var updateCountedValidator = new UpdateCountedCashRequestValidator();
-        updateCountedValidator.TestValidate(new UpdateCountedCashRequest(1000m, "OK"))
-            .ShouldNotHaveAnyValidationErrors();
-        var updateInvalid = updateCountedValidator.TestValidate(new UpdateCountedCashRequest(-1m, new string('N', 501)));
-        updateInvalid.ShouldHaveValidationErrorFor(x => x.CountedCash);
-        updateInvalid.ShouldHaveValidationErrorFor(x => x.Notes);
     }
 
     [Fact]

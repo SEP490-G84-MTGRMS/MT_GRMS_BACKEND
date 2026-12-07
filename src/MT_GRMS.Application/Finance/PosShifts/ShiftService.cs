@@ -45,85 +45,6 @@ public class ShiftService : IShiftService
         _notificationOutbox = notificationOutbox;
     }
 
-    public async Task<ShiftDetailResponse> OpenShiftAsync(
-        OpenShiftRequest request,
-        Guid cashierUserId,
-        CancellationToken cancellationToken = default)
-    {
-        if (request.OpeningFloat < 0)
-        {
-            throw new BusinessException("INVALID_OPENING_FLOAT", "Số tiền mặt ban đầu không được âm.");
-        }
-
-        // 0. Kiểm tra điều kiện trực ca của thu ngân nếu là vai trò EMPLOYEE (theo lịch HR + OT đã duyệt)
-        var eligibility = await CheckCashierShiftEligibilityAsync(request.BranchId, cashierUserId, _tenantContext.CurrentRole, cancellationToken);
-        bool canOpen = eligibility.CanOpenShift ?? eligibility.IsAllowed;
-        if (!canOpen)
-        {
-            throw new BusinessException(
-                eligibility.ReasonCode ?? "EMPLOYEE_NOT_SCHEDULED",
-                eligibility.Reason ?? "Bạn không có lịch làm việc trong ca hiện tại của chi nhánh.");
-        }
-
-        // Một chi nhánh chỉ có một ca/két quầy hoạt động tại một thời điểm.
-        var activeShift = await _shiftRepository.GetActiveShiftAsync(request.BranchId, cancellationToken: cancellationToken);
-        if (activeShift != null)
-        {
-            throw new BusinessException(
-                "SHIFT_ALREADY_OPEN",
-                $"Chi nhánh đang có ca làm việc '{activeShift.ShiftName}' ({activeShift.ShiftCode}) đang mở. Vui lòng chốt ca trước khi mở ca mới.");
-        }
-
-        // 2. Tìm ca đã đóng liền trước đó trên cùng quầy/chi nhánh để lấy số tiền bàn giao dự kiến
-        var prevShift = await _shiftRepository.GetLatestClosedShiftAsync(request.BranchId, request.TillId, cancellationToken);
-        decimal openingFloatExpected = prevShift?.RetainedFloatAmount ?? request.OpeningFloat;
-        decimal openingDiscrepancy = request.OpeningFloat - openingFloatExpected;
-
-        var openedAtUtc = DateTime.UtcNow;
-
-        // 3. Sinh mã ca tự động
-        var shiftCode = await _shiftRepository.GenerateNextShiftCodeAsync(request.BranchId, cancellationToken);
-
-        var shift = new ShiftZReport
-        {
-            TenantId = _tenantContext.CurrentTenantId,
-            BranchId = request.BranchId,
-            TillId = request.TillId,
-            ShiftCode = shiftCode,
-            ShiftName = string.IsNullOrWhiteSpace(request.ShiftName) ? $"Ca {DateTime.UtcNow:dd/MM/yyyy HH:mm}" : request.ShiftName.Trim(),
-            CashierUserId = cashierUserId,
-            OpenedScheduleId = eligibility.ActiveSchedule?.ScheduleId,
-            PrevShiftId = prevShift?.Id,
-            OpenedAtUtc = openedAtUtc,
-            OpeningFloatExpected = openingFloatExpected,
-            OpeningFloat = request.OpeningFloat,
-            OpeningDiscrepancy = openingDiscrepancy,
-            TotalCashIn = 0.00m,
-            TotalCashOut = 0.00m,
-            TotalBankRevenue = 0.00m,
-            TotalOrdersCount = 0,
-            ExpectedCash = request.OpeningFloat,
-            RetainedFloatAmount = 0.00m,
-            DroppedToSafeAmount = 0.00m,
-            HandoverStatus = HandoverStatus.PENDING,
-            Status = ShiftState.Open,
-            Notes = request.Notes
-        };
-
-        await _shiftRepository.AddShiftAsync(shift, cancellationToken);
-
-        // Ghi nhận nhân viên mở ca vào danh sách người tham gia ca
-        var openedAt = DateTime.UtcNow;
-        shift.ParticipantsJson = JsonSerializer.Serialize(new[] { new ShiftParticipantDto(
-            Guid.NewGuid(), shift.Id, cashierUserId,
-            !string.IsNullOrWhiteSpace(eligibility.EmployeeName) ? eligibility.EmployeeName : "Thu ngân mở ca",
-            eligibility.EmployeeName, openedAt, openedAt) });
-
-        await _unitOfWork.SaveChangesAsync(cancellationToken);
-
-        return MapToDetailResponse(shift);
-    }
-
     public async Task<ShiftDetailResponse?> GetCurrentShiftAsync(
         Guid branchId,
         Guid? tillId = null,
@@ -136,7 +57,7 @@ public class ShiftService : IShiftService
         shift.TotalCashSales = cashSales;
         shift.TotalBankRevenue = bankRevenue;
         shift.TotalOrdersCount = ordersCount;
-        shift.ExpectedCash = shift.OpeningFloat + cashSales + shift.TotalCashIn - shift.TotalCashOut;
+        shift.ExpectedCash = shift.OpeningFloat + cashSales + shift.TotalCashIn - shift.TotalCashOut - shift.TotalCashRefunds;
 
         return MapToDetailResponse(shift);
     }
@@ -154,7 +75,7 @@ public class ShiftService : IShiftService
             shift.TotalCashSales = cashSales;
             shift.TotalBankRevenue = bankRevenue;
             shift.TotalOrdersCount = ordersCount;
-            shift.ExpectedCash = shift.OpeningFloat + cashSales + shift.TotalCashIn - shift.TotalCashOut;
+            shift.ExpectedCash = shift.OpeningFloat + cashSales + shift.TotalCashIn - shift.TotalCashOut - shift.TotalCashRefunds;
         }
 
         return MapToDetailResponse(shift);
@@ -223,7 +144,7 @@ public class ShiftService : IShiftService
 
         // Truy vấn doanh số bán hàng tiền mặt hiện tại để tính tiền mặt thực có trong két
         var (cashSales, _, _) = await _shiftRepository.GetShiftSalesMetricsAsync(shiftId, cancellationToken);
-        decimal currentDrawerCash = shift.OpeningFloat + cashSales + shift.TotalCashIn - shift.TotalCashOut;
+        decimal currentDrawerCash = shift.OpeningFloat + cashSales + shift.TotalCashIn - shift.TotalCashOut - shift.TotalCashRefunds;
 
         if (movementType == CashMovementType.OUT && request.Amount > currentDrawerCash)
         {
@@ -243,6 +164,7 @@ public class ShiftService : IShiftService
         {
             initialStatus = CashMovementStatus.Recorded;
             shift.TotalCashIn += request.Amount;
+            shift.CashInCount += 1;
         }
         else // OUT
         {
@@ -251,6 +173,7 @@ public class ShiftService : IShiftService
                 // Rút két nộp chủ: trừ tiền ngay, nhưng cần chủ xác nhận đã nhận
                 initialStatus = CashMovementStatus.Recorded;
                 shift.TotalCashOut += request.Amount;
+                shift.CashOutCount += 1;
             }
             else // EXPENSE
             {
@@ -271,6 +194,7 @@ public class ShiftService : IShiftService
                 {
                     initialStatus = CashMovementStatus.Recorded;
                     shift.TotalCashOut += request.Amount;
+                    shift.CashOutCount += 1;
                 }
             }
         }
@@ -290,7 +214,7 @@ public class ShiftService : IShiftService
         };
 
         // Cập nhật lại ExpectedCash tạm tính
-        shift.ExpectedCash = shift.OpeningFloat + cashSales + shift.TotalCashIn - shift.TotalCashOut;
+        shift.ExpectedCash = shift.OpeningFloat + cashSales + shift.TotalCashIn - shift.TotalCashOut - shift.TotalCashRefunds;
 
         await _shiftRepository.AddCashMovementAsync(movement, cancellationToken);
         await _unitOfWork.SaveChangesAsync(cancellationToken);
@@ -302,8 +226,8 @@ public class ShiftService : IShiftService
                 await _notificationService.NotifyTenantOwnersAsync(
                     _tenantContext.CurrentTenantId,
                     "CASH_APPROVAL_REQUEST",
-                    $"🟠 Yêu cầu duyệt chi két POS ({request.Amount:N0}đ)",
-                    $"Thu ngân {request.CreatedByName ?? "POS"} yêu cầu chi {request.Amount:N0} đ từ ca {shift.ShiftName} ({shift.ShiftCode}). Lý do: {request.Reason}. Vượt hạn mức, cần duyệt.",
+                    $"Duyệt chi két {request.Amount:N0}đ",
+                    $"{request.CreatedByName ?? "Thu ngân"} xin chi {request.Amount:N0}đ ({shift.ShiftCode}) - {request.Reason}",
                     $"/store-owner/cash-control?tab=pending",
                     cancellationToken);
             }
@@ -314,123 +238,6 @@ public class ShiftService : IShiftService
         }
 
         return MapToMovementDto(movement);
-    }
-
-    public async Task<ShiftDetailResponse> CloseShiftAsync(
-        Guid shiftId,
-        CloseShiftRequest request,
-        CancellationToken cancellationToken = default)
-    {
-        return await CloseShiftCoreAsync(shiftId, request, null, cancellationToken);
-    }
-
-    public async Task<ShiftDetailResponse> CloseShiftAsync(
-        Guid shiftId,
-        CloseShiftRequest request,
-        Guid actorUserId,
-        CancellationToken cancellationToken = default)
-    {
-        return await CloseShiftCoreAsync(shiftId, request, actorUserId, cancellationToken);
-    }
-
-    private async Task<ShiftDetailResponse> CloseShiftCoreAsync(
-        Guid shiftId,
-        CloseShiftRequest request,
-        Guid? actorUserId,
-        CancellationToken cancellationToken)
-    {
-        if (request.ActualCashCounted < 0)
-        {
-            throw new BusinessException("INVALID_ACTUAL_CASH", "Tiền kiểm đếm thực tế không được âm.");
-        }
-
-        // Bắt buộc Invariant: RetainedFloat + DroppedToSafe == ActualCashCounted
-        decimal allocatedSum = request.RetainedFloatAmount + request.DroppedToSafeAmount;
-        if (Math.Abs(allocatedSum - request.ActualCashCounted) > 0.01m)
-        {
-            throw new BusinessException(
-                "INVALID_CASH_ALLOCATION",
-                $"Tổng tiền để lại két ({request.RetainedFloatAmount:N0}đ) và tiền nộp két an toàn ({request.DroppedToSafeAmount:N0}đ) " +
-                $"không khớp với tiền mặt thực đếm ({request.ActualCashCounted:N0}đ). Chênh lệch: {Math.Abs(allocatedSum - request.ActualCashCounted):N0}đ.");
-        }
-
-        var shift = await _shiftRepository.GetByIdAsync(shiftId, cancellationToken);
-        if (shift == null)
-        {
-            throw new BusinessException("SHIFT_NOT_FOUND", "Không tìm thấy ca làm việc.");
-        }
-
-        if (actorUserId.HasValue)
-        {
-            await EnsureActorCanCloseShiftAsync(shift, actorUserId.Value, "SHIFT_ACTOR_DENIED", requireBranchMatch: true, cancellationToken);
-        }
-
-        if (shift.Status != ShiftState.Open && shift.Status != ShiftState.Closing)
-        {
-            throw new BusinessException("SHIFT_ALREADY_CLOSED", "Ca làm việc này đã được chốt trước đó.");
-        }
-
-        // Bắt buộc: Chặn chốt ca nếu còn phiếu chi PendingApproval
-        var hasPending = shift.CashMovements.Any(m => m.Status == CashMovementStatus.PendingApproval);
-        if (hasPending)
-        {
-            throw new BusinessException(
-                "PENDING_CASH_MOVEMENTS",
-                "Ca làm việc vẫn còn phiếu chi đang chờ Chủ cửa hàng phê duyệt. Vui lòng phê duyệt hoặc hủy các phiếu này trước khi chốt ca.");
-        }
-
-        // Truy vấn số liệu bán hàng gắn với ShiftId từ Orders
-        var (cashSales, bankRevenue, ordersCount) = await _shiftRepository.GetShiftSalesMetricsAsync(shiftId, cancellationToken);
-
-        // Công thức tính tiền lý thuyết G: OpeningFloat + CashSales + TotalCashIn - TotalCashOut
-        decimal expectedCash = shift.OpeningFloat + cashSales + shift.TotalCashIn - shift.TotalCashOut;
-        decimal discrepancy = request.ActualCashCounted - expectedCash;
-
-        if (Math.Abs(discrepancy) >= DiscrepancyReasonThreshold && string.IsNullOrWhiteSpace(request.DiscrepancyReason))
-        {
-            throw new BusinessException(
-                "DISCREPANCY_REASON_REQUIRED",
-                "Vui lòng nhập lý do chênh lệch tiền trong két (từ 1.000đ trở lên).");
-        }
-
-        Guid closingUserId = actorUserId ?? _tenantContext.CurrentUserId;
-        shift.ClosedAtUtc = DateTime.UtcNow;
-        shift.ClosedByUserId = closingUserId;
-
-        CashierShiftEligibilityDto closingEligibility = await CheckCashierShiftEligibilityAsync(
-            shift.BranchId, closingUserId, _tenantContext.CurrentRole, cancellationToken);
-        shift.ClosedScheduleId = closingEligibility.ActiveSchedule?.ScheduleId ?? shift.OpenedScheduleId;
-
-        shift.ActualCashCounted = request.ActualCashCounted;
-        shift.ExpectedCash = expectedCash;
-        shift.Discrepancy = discrepancy;
-        shift.RetainedFloatAmount = request.RetainedFloatAmount;
-        shift.DroppedToSafeAmount = request.DroppedToSafeAmount;
-        shift.TotalBankRevenue = bankRevenue;
-        shift.TotalCashSales = cashSales;
-        shift.TotalOrdersCount = ordersCount;
-        shift.ReceiverUserId = request.ReceiverUserId;
-        if (!string.IsNullOrWhiteSpace(request.DiscrepancyReason))
-        {
-            shift.DiscrepancyReason = request.DiscrepancyReason.Trim();
-        }
-        shift.Status = ShiftState.Closed;
-        shift.HandoverStatus = HandoverStatus.PENDING;
-        shift.SnapshotLocked = true;
-        shift.CashbookPostingStatus = CashbookPostingStatus.NotPosted;
-
-        if (!string.IsNullOrWhiteSpace(request.EarlyOrLateReason))
-        {
-            var reasonTag = $"[GIẢI TRÌNH GIỜ CHỐT CA: {request.EarlyOrLateReason.Trim()}]";
-            AppendUniqueNote(shift, reasonTag);
-        }
-
-        AppendUniqueNote(shift, request.Notes);
-
-        await SyncShiftParticipantsOnCloseAsync(shift, closingUserId, closingEligibility.EmployeeName, cancellationToken);
-        await QueueShiftDiscrepancyAsync(shift, cancellationToken);
-        await _unitOfWork.SaveChangesAsync(cancellationToken);
-        return MapToDetailResponse(shift);
     }
 
     public Task<ShiftDetailResponse> ConfirmHandoverAsync(
@@ -469,7 +276,6 @@ public class ShiftService : IShiftService
             throw new BusinessException("DISPUTE_REASON_TOO_LONG", "Lý do tranh chấp tối đa 500 ký tự.");
 
         shift.HandoverStatus = request.Status;
-        shift.ReceiverUserId = receiverUserId;
 
         if (request.Status == HandoverStatus.CONFIRMED
             && shift.CashbookPostingStatus != CashbookPostingStatus.Posted
@@ -493,52 +299,6 @@ public class ShiftService : IShiftService
         return MapToDetailResponse(shift);
     }
 
-    public async Task<ZReportResponse> GetZReportAsync(
-        Guid shiftId,
-        CancellationToken cancellationToken = default)
-    {
-        var shift = await _shiftRepository.GetByIdAsync(shiftId, cancellationToken);
-        if (shift == null)
-        {
-            throw new BusinessException("SHIFT_NOT_FOUND", "Không tìm thấy ca làm việc.");
-        }
-
-        var (cashSales, bankRevenue, ordersCount) = await _shiftRepository.GetShiftSalesMetricsAsync(shiftId, cancellationToken);
-
-        var movements = shift.CashMovements
-            .OrderBy(m => m.OccurredAtUtc)
-            .Select(MapToMovementDto)
-            .ToList();
-
-        return new ZReportResponse(
-            shift.Id,
-            shift.ShiftCode,
-            shift.ShiftName,
-            shift.BranchId,
-            shift.Branch?.Name,
-            shift.TillId,
-            shift.OpenedAtUtc,
-            shift.ClosedAtUtc,
-            shift.OpeningFloat,
-            cashSales,
-            shift.TotalCashIn,
-            shift.TotalCashOut,
-            bankRevenue,
-            ordersCount,
-            shift.ExpectedCash,
-            shift.ActualCashCounted,
-            shift.Discrepancy,
-            shift.RetainedFloatAmount,
-            shift.DroppedToSafeAmount,
-            shift.HandoverStatus,
-            shift.ReceiverUserId,
-            shift.Notes,
-            movements,
-            movements.Where(m => m.Category == CashMovementCategory.RETURN_REFUND && m.Status == CashMovementStatus.Recorded).Sum(m => m.Amount),
-            cashSales - movements.Where(m => m.Category == CashMovementCategory.RETURN_REFUND && m.Status == CashMovementStatus.Recorded).Sum(m => m.Amount)
-        );
-    }
-
     public async Task<IReadOnlyList<ShiftDetailResponse>> GetShiftHistoryAsync(
         Guid branchId,
         DateTime? fromUtc = null,
@@ -554,7 +314,7 @@ public class ShiftService : IShiftService
                 shift.TotalCashSales = cashSales;
                 shift.TotalBankRevenue = bankRevenue;
                 shift.TotalOrdersCount = ordersCount;
-                shift.ExpectedCash = shift.OpeningFloat + cashSales + shift.TotalCashIn - shift.TotalCashOut;
+                shift.ExpectedCash = shift.OpeningFloat + cashSales + shift.TotalCashIn - shift.TotalCashOut - shift.TotalCashRefunds;
             }
         }
         return list.Select(MapToDetailResponse).ToList();
@@ -590,7 +350,7 @@ public class ShiftService : IShiftService
         }
 
         var (cashSales, _, _) = await _shiftRepository.GetShiftSalesMetricsAsync(movement.ShiftId, cancellationToken);
-        var availableCash = shift.OpeningFloat + cashSales + shift.TotalCashIn - shift.TotalCashOut;
+        var availableCash = shift.OpeningFloat + cashSales + shift.TotalCashIn - shift.TotalCashOut - shift.TotalCashRefunds;
         if (movement.Amount > availableCash)
             throw new BusinessException("EXCEED_DRAWER_CASH",
                 $"Két quầy còn {Math.Max(0, availableCash):N0} đ, không đủ để duyệt phiếu chi {movement.Amount:N0} đ.");
@@ -600,6 +360,7 @@ public class ShiftService : IShiftService
         movement.ApprovedAtUtc = DateTime.UtcNow;
 
         shift.TotalCashOut += movement.Amount;
+        shift.CashOutCount += 1;
         shift.ExpectedCash = availableCash - movement.Amount;
 
         await _unitOfWork.SaveChangesAsync(cancellationToken);
@@ -774,213 +535,6 @@ public class ShiftService : IShiftService
         return new CashMovementSettingsDto(config.CashOutApprovalThreshold, config.CashOutShiftTotalLimit);
     }
 
-    public async Task<ShiftDetailResponse> StartClosingShiftAsync(
-        Guid shiftId,
-        Guid userId,
-        StartClosingShiftRequest request,
-        CancellationToken cancellationToken = default)
-    {
-        var shift = await _shiftRepository.GetByIdAsync(shiftId, cancellationToken);
-        if (shift == null)
-        {
-            throw new BusinessException("SHIFT_NOT_FOUND", "Không tìm thấy ca làm việc.");
-        }
-
-        if (shift.Status != ShiftState.Open)
-        {
-            throw new BusinessException("INVALID_SHIFT_STATE", "Chỉ có thể bắt đầu chốt ca khi ca đang mở (Open).");
-        }
-
-        await EnsureClosingParticipantAsync(shift, userId, cancellationToken);
-
-        var (cashSales, bankRevenue, ordersCount) = await _shiftRepository.GetShiftSalesMetricsAsync(shiftId, cancellationToken);
-        shift.TotalCashSales = cashSales;
-        shift.TotalBankRevenue = bankRevenue;
-        shift.TotalOrdersCount = ordersCount;
-        shift.ExpectedCash = shift.OpeningFloat + cashSales + shift.TotalCashIn - shift.TotalCashOut;
-
-        shift.Status = ShiftState.Closing;
-        shift.ClosingStartedByUserId = userId;
-        shift.ClosingStartedAtUtc = DateTime.UtcNow;
-
-        AppendUniqueNote(shift, request.Notes);
-
-        await QueueShiftDiscrepancyAsync(shift, cancellationToken);
-        await _unitOfWork.SaveChangesAsync(cancellationToken);
-        return MapToDetailResponse(shift);
-    }
-
-    public async Task<ShiftDetailResponse> CancelClosingShiftAsync(
-        Guid shiftId,
-        Guid userId,
-        CancelClosingShiftRequest request,
-        CancellationToken cancellationToken = default)
-    {
-        var shift = await _shiftRepository.GetByIdAsync(shiftId, cancellationToken);
-        if (shift == null)
-        {
-            throw new BusinessException("SHIFT_NOT_FOUND", "Không tìm thấy ca làm việc.");
-        }
-
-        if (shift.Status != ShiftState.Closing)
-        {
-            throw new BusinessException("INVALID_SHIFT_STATE", "Chỉ có thể hủy chốt ca khi ca đang ở trạng thái kiểm đếm (Closing).");
-        }
-
-        await EnsureClosingParticipantAsync(shift, userId, cancellationToken);
-
-        shift.Status = ShiftState.Open;
-        shift.ClosingStartedByUserId = null;
-        shift.ClosingStartedAtUtc = null;
-        shift.ActualCashCounted = null;
-        shift.Discrepancy = null;
-
-
-        if (!string.IsNullOrWhiteSpace(request.Reason))
-        {
-            var cancelNote = $"[Hủy chốt ca lúc {DateTime.UtcNow:HH:mm dd/MM}: {request.Reason}]";
-            shift.Notes = string.IsNullOrWhiteSpace(shift.Notes) ? cancelNote : $"{shift.Notes} | {cancelNote}";
-        }
-
-        await _unitOfWork.SaveChangesAsync(cancellationToken);
-        return MapToDetailResponse(shift);
-    }
-
-    public async Task<ShiftDetailResponse> UpdateCountedCashAsync(
-        Guid shiftId,
-        Guid userId,
-        UpdateCountedCashRequest request,
-        CancellationToken cancellationToken = default)
-    {
-        var shift = await _shiftRepository.GetByIdAsync(shiftId, cancellationToken);
-        if (shift == null)
-        {
-            throw new BusinessException("SHIFT_NOT_FOUND", "Không tìm thấy ca làm việc.");
-        }
-
-        if (shift.Status != ShiftState.Closing)
-        {
-            throw new BusinessException("INVALID_SHIFT_STATE", "Chỉ có thể cập nhật số tiền đếm khi ca đang ở trạng thái kiểm đếm (Closing).");
-        }
-
-        await EnsureClosingParticipantAsync(shift, userId, cancellationToken);
-
-        if (request.CountedCash < 0)
-        {
-            throw new BusinessException("INVALID_ACTUAL_CASH", "Tiền kiểm đếm thực tế không được âm.");
-        }
-
-        var (cashSales, bankRevenue, ordersCount) = await _shiftRepository.GetShiftSalesMetricsAsync(shiftId, cancellationToken);
-        shift.TotalCashSales = cashSales;
-        shift.TotalBankRevenue = bankRevenue;
-        shift.TotalOrdersCount = ordersCount;
-        shift.ExpectedCash = shift.OpeningFloat + cashSales + shift.TotalCashIn - shift.TotalCashOut;
-
-        shift.ActualCashCounted = request.CountedCash;
-        shift.Discrepancy = shift.ActualCashCounted - shift.ExpectedCash;
-
-        AppendUniqueNote(shift, request.Notes);
-
-        await _unitOfWork.SaveChangesAsync(cancellationToken);
-        return MapToDetailResponse(shift);
-    }
-
-    public async Task<ShiftDetailResponse> ConfirmCloseShiftAsync(
-        Guid shiftId,
-        Guid userId,
-        string userName,
-        ConfirmCloseShiftRequest request,
-        CancellationToken cancellationToken = default)
-    {
-        var shift = await _shiftRepository.GetByIdAsync(shiftId, cancellationToken);
-        if (shift == null)
-        {
-            throw new BusinessException("SHIFT_NOT_FOUND", "Không tìm thấy ca làm việc.");
-        }
-
-        if (shift.Status != ShiftState.Closing)
-        {
-            throw new BusinessException("INVALID_SHIFT_STATE", "Ca làm việc này đã được chốt trước đó.");
-        }
-
-        await EnsureClosingParticipantAsync(shift, userId, cancellationToken);
-
-        if (request.ActualCashCounted < 0)
-        {
-            throw new BusinessException("INVALID_ACTUAL_CASH", "Tiền kiểm đếm thực tế không được âm.");
-        }
-
-        if (request.RetainedFloatAmount < 0 || request.DroppedToSafeAmount < 0)
-            throw new BusinessException("INVALID_CASH_ALLOCATION", "Tiền để lại két và tiền nộp két không được âm.");
-        if (request.ReceiverUserId?.Length > 100)
-            throw new BusinessException("RECEIVER_TOO_LONG", "Người nhận ca tối đa 100 ký tự.");
-        if (request.Notes?.Length > 500 || request.EarlyOrLateReason?.Length > 500 || request.DiscrepancyReason?.Length > 500)
-            throw new BusinessException("NOTE_TOO_LONG", "Ghi chú và lý do tối đa 500 ký tự.");
-
-        decimal allocatedSum = request.RetainedFloatAmount + request.DroppedToSafeAmount;
-        if (Math.Abs(allocatedSum - request.ActualCashCounted) > 0.01m)
-        {
-            throw new BusinessException(
-                "INVALID_CASH_ALLOCATION",
-                $"Tổng tiền để lại két ({request.RetainedFloatAmount:N0}đ) và tiền nộp két an toàn ({request.DroppedToSafeAmount:N0}đ) " +
-                $"không khớp với tiền mặt thực đếm ({request.ActualCashCounted:N0}đ). Chênh lệch: {Math.Abs(allocatedSum - request.ActualCashCounted):N0}đ.");
-        }
-
-        var hasPending = shift.CashMovements.Any(m => m.Status == CashMovementStatus.PendingApproval);
-        if (hasPending)
-        {
-            throw new BusinessException(
-                "PENDING_CASH_MOVEMENTS",
-                "Không thể chốt ca do còn phiếu chi tiền đang chờ Chủ cửa hàng phê duyệt. Vui lòng duyệt hoặc từ chối phiếu chi trước khi đóng ca.");
-        }
-
-        var (cashSales, bankRevenue, ordersCount) = await _shiftRepository.GetShiftSalesMetricsAsync(shiftId, cancellationToken);
-        shift.TotalBankRevenue = bankRevenue;
-        shift.TotalCashSales = cashSales;
-        shift.TotalOrdersCount = ordersCount;
-        shift.ExpectedCash = shift.OpeningFloat + cashSales + shift.TotalCashIn - shift.TotalCashOut;
-
-        shift.ActualCashCounted = request.ActualCashCounted;
-        shift.Discrepancy = shift.ActualCashCounted - shift.ExpectedCash;
-        if (Math.Abs(shift.Discrepancy.Value) >= DiscrepancyReasonThreshold && string.IsNullOrWhiteSpace(request.DiscrepancyReason))
-            throw new BusinessException("DISCREPANCY_REASON_REQUIRED", "Vui lòng nhập lý do chênh lệch tiền trong két (từ 1.000đ trở lên).");
-        shift.DiscrepancyReason = request.DiscrepancyReason?.Trim();
-
-        shift.RetainedFloatAmount = request.RetainedFloatAmount;
-        shift.DroppedToSafeAmount = request.DroppedToSafeAmount;
-        shift.ReceiverUserId = request.ReceiverUserId;
-        shift.ClosedAtUtc = DateTime.UtcNow;
-        shift.ClosedByUserId = userId;
-        var closingEligibility = await CheckCashierShiftEligibilityAsync(
-            shift.BranchId, userId, _tenantContext.CurrentRole, cancellationToken);
-        shift.ClosedScheduleId = closingEligibility.ActiveSchedule?.ScheduleId ?? shift.OpenedScheduleId;
-        shift.Status = ShiftState.Closed;
-        shift.HandoverStatus = HandoverStatus.PENDING;
-        shift.SnapshotLocked = true;
-        shift.CashbookPostingStatus = CashbookPostingStatus.NotPosted;
-
-        if (!string.IsNullOrWhiteSpace(request.EarlyOrLateReason))
-        {
-            var reasonTag = $"[GIẢI TRÌNH GIỜ CHỐT CA: {request.EarlyOrLateReason.Trim()}]";
-            AppendUniqueNote(shift, reasonTag);
-        }
-
-        AppendUniqueNote(shift, request.Notes);
-
-        string? closerName;
-        if (!string.IsNullOrWhiteSpace(userName))
-        {
-            closerName = userName;
-        }
-        else
-        {
-            closerName = closingEligibility.EmployeeName;
-        }
-        await SyncShiftParticipantsOnCloseAsync(shift, userId, closerName, cancellationToken);
-        await _unitOfWork.SaveChangesAsync(cancellationToken);
-        return MapToDetailResponse(shift);
-    }
-
     public Task<ShiftDetailResponse> ForceCloseShiftAsync(
         Guid shiftId, Guid ownerUserId, ForceCloseShiftRequest request, CancellationToken cancellationToken = default)
         => _unitOfWork.ExecuteInTransactionAsync(
@@ -1032,7 +586,7 @@ public class ShiftService : IShiftService
         shift.TotalBankRevenue = bankRevenue;
         shift.TotalCashSales = cashSales;
         shift.TotalOrdersCount = ordersCount;
-        shift.ExpectedCash = shift.OpeningFloat + cashSales + shift.TotalCashIn - shift.TotalCashOut;
+        shift.ExpectedCash = shift.OpeningFloat + cashSales + shift.TotalCashIn - shift.TotalCashOut - shift.TotalCashRefunds;
 
         shift.ActualCashCounted = request.ActualCashCounted;
         shift.Discrepancy = shift.ActualCashCounted - shift.ExpectedCash;
@@ -1043,7 +597,6 @@ public class ShiftService : IShiftService
         shift.ForceCloseReason = request.Reason.Trim();
         shift.Status = ShiftState.ForceClosed;
         shift.HandoverStatus = HandoverStatus.CONFIRMED;
-        shift.SnapshotLocked = true;
         if (_cashbookService != null)
         {
             await ShiftCashbookPoster.PostShiftToCashbookAsync(
@@ -1198,6 +751,8 @@ public class ShiftService : IShiftService
 
         var participants = ReadParticipants(shift).OrderBy(p => p.JoinedAtUtc).ToList();
         var confirmations = Array.Empty<ShiftCloseConfirmationDto>();
+        decimal openingFloatExpected = shift.PrevShift?.RetainedFloatAmount ?? shift.OpeningFloat;
+        decimal openingDiscrepancy = shift.OpeningFloat - openingFloatExpected;
 
         return new ShiftDetailResponse(
             shift.Id,
@@ -1208,13 +763,13 @@ public class ShiftService : IShiftService
             shift.ShiftCode,
             shift.ShiftName,
             shift.CashierUserId,
-            shift.ReceiverUserId,
+            null,
             shift.PrevShiftId,
             ToUtcKind(shift.OpenedAtUtc),
             ToUtcKind(shift.ClosedAtUtc),
-            shift.OpeningFloatExpected,
+            openingFloatExpected,
             shift.OpeningFloat,
-            shift.OpeningDiscrepancy,
+            openingDiscrepancy,
             shift.TotalCashIn,
             shift.TotalCashOut,
             shift.TotalBankRevenue,
@@ -1228,13 +783,13 @@ public class ShiftService : IShiftService
             shift.Status,
             shift.Notes,
             movements,
-            shift.ClosingStartedByUserId,
-            ToUtcKind(shift.ClosingStartedAtUtc),
+            null,
+            null,
             shift.ClosedByUserId,
             shift.ForceCloseReason,
             participants,
             confirmations,
-            shift.DiscrepancyReason,
+            null,
             shift.OpenedScheduleId,
             shift.ClosedScheduleId,
             shift.TotalCashSales
@@ -1571,79 +1126,6 @@ public class ShiftService : IShiftService
 
         return TenantContext.ResolveDeterministicGuid(rawUserId);
     }
-
-    /// <summary>
-    /// Kiểm tra quyền chốt/đóng ca theo mô hình trách nhiệm chung của ca:
-    /// - Chủ cửa hàng / Admin / Manager: luôn được đóng ca.
-    /// - Người mở ca hoặc người đã tham gia ca: được đóng ca.
-    /// - Bất kỳ nhân viên nào cùng chi nhánh đã Check-in vào ca trực (CanCloseShift == true): được đại diện đóng ca.
-    /// </summary>
-    private async Task EnsureActorCanCloseShiftAsync(
-        ShiftZReport shift,
-        Guid actorUserId,
-        string errorCode,
-        bool requireBranchMatch,
-        CancellationToken cancellationToken)
-    {
-        // 1. Kiểm tra ngữ cảnh đăng nhập và chặn thao tác chéo Tenant
-        bool hasTenantMismatch = !string.IsNullOrWhiteSpace(shift.TenantId)
-            && !string.Equals(shift.TenantId, _tenantContext.CurrentTenantId, StringComparison.Ordinal);
-        bool missingRequiredShiftTenant = requireBranchMatch && string.IsNullOrWhiteSpace(shift.TenantId);
-
-        if (actorUserId == Guid.Empty ||
-            string.IsNullOrWhiteSpace(_tenantContext.CurrentTenantId) ||
-            hasTenantMismatch ||
-            missingRequiredShiftTenant)
-        {
-            throw new BusinessException(errorCode, "Không xác thực được quyền thao tác ca làm việc.");
-        }
-
-        // 2. Chủ cửa hàng / Quản lý luôn có quyền đóng ca
-        if (IsOwnerOrAdmin())
-        {
-            return;
-        }
-
-        bool isEmployeeRole =
-            _tenantContext.CurrentRole.Equals("STAFF", StringComparison.OrdinalIgnoreCase) ||
-            _tenantContext.CurrentRole.Equals("EMPLOYEE", StringComparison.OrdinalIgnoreCase);
-
-        bool branchMatches = !_tenantContext.CurrentBranchId.HasValue
-            || _tenantContext.CurrentBranchId.Value == Guid.Empty
-            || _tenantContext.CurrentBranchId.Value == shift.BranchId;
-
-        if (requireBranchMatch && (!isEmployeeRole || !branchMatches))
-        {
-            throw new BusinessException(errorCode, "Chỉ nhân viên trực ca tại chi nhánh (đã chấm công vào ca) hoặc Chủ cửa hàng mới được đóng ca này.");
-        }
-
-        // 3. Người mở ca hoặc đã được ghi nhận tham gia ca thì cho phép đóng luôn
-        if (shift.CashierUserId == actorUserId || ReadParticipants(shift).Any(p => p.UserId == actorUserId))
-        {
-            return;
-        }
-
-        // 4. Trách nhiệm chung theo ca: nhân viên cùng chi nhánh đã Check-in trực ca vẫn được đại diện đóng ca
-        if (isEmployeeRole && branchMatches)
-        {
-            var eligibility = await CheckCashierShiftEligibilityAsync(
-                shift.BranchId, actorUserId, _tenantContext.CurrentRole, cancellationToken);
-            bool canClose = eligibility.CanCloseShift ?? eligibility.IsAllowed;
-            if (canClose)
-            {
-                return;
-            }
-        }
-
-        throw new BusinessException(errorCode, "Chỉ nhân viên trực ca tại chi nhánh (đã chấm công vào ca) hoặc Chủ cửa hàng mới được đóng ca này.");
-    }
-
-    /// <summary>Kiểm tra quyền thực hiện các bước chốt ca (StartClosing / UpdateCountedCash / ConfirmClose).</summary>
-    private Task EnsureClosingParticipantAsync(
-        ShiftZReport shift,
-        Guid userId,
-        CancellationToken cancellationToken)
-        => EnsureActorCanCloseShiftAsync(shift, userId, "SHIFT_CLOSE_FORBIDDEN", requireBranchMatch: false, cancellationToken);
 
     /// <summary>
     /// Đồng bộ đầy đủ danh sách người tham gia ca khi chốt ca:

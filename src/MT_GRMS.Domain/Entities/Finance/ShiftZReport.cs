@@ -22,7 +22,7 @@ public class ShiftZReport : ITenantEntity
     /// <summary>Khóa ngoại tới chi nhánh mở ca.</summary>
     public Guid BranchId { get; set; }
 
-    /// <summary>ID két tiền mặt tại quầy POS (Till) gắn với ca.</summary>
+    /// <summary>Khóa ngoại tới két tiền mặt tại quầy POS (FinanceAccounts.Id, loại Till).</summary>
     public Guid TillId { get; set; }
 
     /// <summary>Mã ca làm việc duy nhất trong ngày (VD: CA-20261205-01).</summary>
@@ -42,10 +42,6 @@ public class ShiftZReport : ITenantEntity
     /// <summary>ID lịch làm việc lúc đóng ca.</summary>
     public Guid? ClosedScheduleId { get; set; }
 
-    /// <summary>ID người nhận bàn giao két tiền khi chốt ca (ca sau hoặc Chủ cửa hàng).</summary>
-    [MaxLength(50)]
-    public string? ReceiverUserId { get; set; }
-
     /// <summary>Khóa ngoại tới ca liền trước để đối chiếu tiền đầu ca bàn giao.</summary>
     public Guid? PrevShiftId { get; set; }
 
@@ -55,20 +51,26 @@ public class ShiftZReport : ITenantEntity
     /// <summary>Thời điểm chốt ca hoàn tất (UTC).</summary>
     public DateTime? ClosedAtUtc { get; set; }
 
-    /// <summary>Số tiền đầu ca kỳ vọng nhận từ ca trước (PrevShift.RetainedFloatAmount).</summary>
-    public decimal OpeningFloatExpected { get; set; } = 0.00m;
-
     /// <summary>Số tiền mặt lẻ thu ngân thực đếm khi mở ca (Float Cash).</summary>
     public decimal OpeningFloat { get; set; } = 0.00m;
-
-    /// <summary>Chênh lệch đầu ca (= OpeningFloat - OpeningFloatExpected).</summary>
-    public decimal OpeningDiscrepancy { get; set; } = 0.00m;
 
     /// <summary>Tổng tiền mặt thu thêm vào két trong ca (nạp tiền lẻ, thu nợ...).</summary>
     public decimal TotalCashIn { get; set; } = 0.00m;
 
-    /// <summary>Tổng tiền mặt chi ra khỏi két trong ca (chi vặt, rút két, hoàn tiền thừa/trả hàng).</summary>
+    /// <summary>Tổng số phiếu thu tiền mặt đã ghi nhận trong ca.</summary>
+    public int CashInCount { get; set; } = 0;
+
+    /// <summary>Tổng tiền mặt chi ra khỏi két trong ca (chi vặt, rút két — không bao gồm hoàn trả hàng).</summary>
     public decimal TotalCashOut { get; set; } = 0.00m;
+
+    /// <summary>Tổng số phiếu chi tiền mặt đã ghi nhận trong ca (không bao gồm hoàn trả hàng).</summary>
+    public int CashOutCount { get; set; } = 0;
+
+    /// <summary>Tổng tiền mặt hoàn trả hàng cho khách trong ca (Category = RETURN_REFUND).</summary>
+    public decimal TotalCashRefunds { get; set; } = 0.00m;
+
+    /// <summary>Tổng số phiếu trả hàng hoàn tiền mặt trong ca.</summary>
+    public int ReturnOrdersCount { get; set; } = 0;
 
     /// <summary>Tổng doanh thu chuyển khoản / VietQR phát sinh trong ca (không tính vào tiền mặt két).</summary>
     public decimal TotalBankRevenue { get; set; } = 0.00m;
@@ -76,7 +78,7 @@ public class ShiftZReport : ITenantEntity
     /// <summary>Tổng số hóa đơn hợp lệ phát sinh trong ca.</summary>
     public int TotalOrdersCount { get; set; } = 0;
 
-    /// <summary>Tiền mặt lý thuyết cuối ca (= OpeningFloat + TotalCashSales + TotalCashIn - TotalCashOut).</summary>
+    /// <summary>Tiền mặt lý thuyết cuối ca (= OpeningFloat + TotalCashSales + TotalCashIn - TotalCashOut - TotalCashRefunds).</summary>
     public decimal ExpectedCash { get; set; } = 0.00m;
 
     /// <summary>Tiền mặt thực tế thu ngân kiểm đếm cuối ca (null khi ca đang mở).</summary>
@@ -84,13 +86,6 @@ public class ShiftZReport : ITenantEntity
 
     /// <summary>Chênh lệch thừa/thiếu cuối ca (= ActualCashCounted - ExpectedCash).</summary>
     public decimal? Discrepancy { get; set; }
-
-    /// <summary>Lý do giải trình chênh lệch thừa/thiếu tiền cuối ca.</summary>
-    [MaxLength(500)]
-    public string? DiscrepancyReason { get; set; }
-
-    /// <summary>Phiên bản chốt ca phục vụ kiểm soát đồng thời.</summary>
-    public long ClosingVersion { get; set; } = 1;
 
     /// <summary>Khóa ngoại tới quỹ đích nhận tiền rút nộp cuối ca (thường là Két sắt chi nhánh).</summary>
     public Guid? DestinationFundId { get; set; }
@@ -110,15 +105,9 @@ public class ShiftZReport : ITenantEntity
     /// <summary>Trạng thái vòng đời ca (Open, Closing = đang kiểm đếm khóa POS, Closed).</summary>
     public ShiftState Status { get; set; } = ShiftState.Open;
 
-    /// <summary>Ghi chú bổ sung khi mở/kết ca.</summary>
+    /// <summary>Ghi chú mở/kết ca và giải trình chênh lệch tiền cuối ca (nếu có).</summary>
     [MaxLength(1000)]
     public string? Notes { get; set; }
-
-    /// <summary>ID người bấm bắt đầu kiểm đếm chốt ca (chuyển sang Closing).</summary>
-    public Guid? ClosingStartedByUserId { get; set; }
-
-    /// <summary>Thời điểm bắt đầu kiểm đếm chốt ca (UTC).</summary>
-    public DateTime? ClosingStartedAtUtc { get; set; }
 
     /// <summary>ID người hoàn tất chốt ca.</summary>
     public Guid? ClosedByUserId { get; set; }
@@ -131,12 +120,8 @@ public class ShiftZReport : ITenantEntity
     [MaxLength(500)]
     public string? ForceCloseReason { get; set; }
 
-    /// <summary>Cờ khóa ảnh chụp số liệu Z-Report sau khi chốt ca.</summary>
-    public bool SnapshotLocked { get; set; }
-
     /// <summary>Trạng thái hạch toán tiền ca vào Sổ quỹ Két sắt (NotPosted, Posted).</summary>
     public CashbookPostingStatus CashbookPostingStatus { get; set; } = CashbookPostingStatus.NotPosted;
-
 
     /// <summary>ID người dùng tạo bản ghi.</summary>
     public Guid? CreatedBy { get; set; }
@@ -153,6 +138,10 @@ public class ShiftZReport : ITenantEntity
     /// <summary>Chi nhánh mở ca làm việc.</summary>
     [ForeignKey(nameof(BranchId))]
     public Branch? Branch { get; set; }
+
+    /// <summary>Két tiền mặt tại quầy POS (FinanceAccounts loại Till) gắn với ca.</summary>
+    [ForeignKey(nameof(TillId))]
+    public FinanceAccount? TillAccount { get; set; }
 
     /// <summary>Tài khoản quỹ đích nhận tiền nộp cuối ca.</summary>
     [ForeignKey(nameof(DestinationFundId))]
