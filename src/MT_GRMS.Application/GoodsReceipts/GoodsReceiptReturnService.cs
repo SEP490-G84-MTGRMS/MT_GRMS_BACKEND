@@ -93,6 +93,18 @@ public class GoodsReceiptReturnService : IGoodsReceiptReturnService
         return MapToDto(entity, ResolveCreatedByName(entity.CreatedBy, userNames));
     }
 
+    public async Task<IReadOnlyList<SupplierReturnableStockDto>> GetReturnableStocksAsync(
+        Guid branchId,
+        Guid supplierId,
+        CancellationToken ct = default)
+    {
+        var effectiveBranchId = BranchScopeGuard.ResolveRequiredBranchId(_tenantContext, branchId);
+        if (supplierId == Guid.Empty)
+            return Array.Empty<SupplierReturnableStockDto>();
+
+        return await _returnRepo.GetSupplierReturnableStocksAsync(effectiveBranchId, supplierId, ct);
+    }
+
     public async Task<GoodsReceiptReturnDto> CreateAsync(
         CreateGoodsReceiptReturnRequest request,
         CancellationToken ct = default)
@@ -165,6 +177,7 @@ public class GoodsReceiptReturnService : IGoodsReceiptReturnService
             {
                 var stock = stocksById[stockId];
                 stock.QuantityOnHand = Math.Max(0m, stock.QuantityOnHand - qtyToDeduct);
+                stock.RowVersion++;
                 stock.UpdatedAt = nowUtc;
             }
 
@@ -560,6 +573,17 @@ public class GoodsReceiptReturnService : IGoodsReceiptReturnService
         var requiredBaseByStockId = new Dictionary<Guid, decimal>();
         var stagedLines = new List<StagedReturnLine>(request.Lines.Count);
 
+        // Bước 1: Xác thực sản phẩm, đơn vị tính và ánh xạ lớp tồn kho BranchStock cho từng dòng
+        var resolvedLines = new List<(
+            CreateGoodsReceiptReturnLineRequest ReqLine,
+            Domain.Entities.Catalog.Product Product,
+            BranchStock Stock,
+            Guid? ReturnUnitId,
+            string ReturnUnitName,
+            decimal ReturnRate,
+            decimal ReturnBaseQty,
+            string BatchLabel)>(request.Lines.Count);
+
         foreach (var reqLine in request.Lines)
         {
             if (!reqLine.ProductId.HasValue || reqLine.ProductId.Value == Guid.Empty)
@@ -632,45 +656,102 @@ public class GoodsReceiptReturnService : IGoodsReceiptReturnService
                     $"Lô hàng được chọn không khớp với sản phẩm {product.ProductCode}.");
             }
 
-            var returnBaseQty = reqLine.ReturnQty * returnRate;
-            var availableBaseQty = Math.Max(0m, stock.QuantityOnHand);
-            var cumulativeRequiredBase = requiredBaseByStockId.GetValueOrDefault(stock.Id) + returnBaseQty;
+            var batchLabel = product.HasBatches && !string.IsNullOrWhiteSpace(stock.BatchCode)
+                ? $" (lô {stock.BatchCode})"
+                : string.Empty;
 
-            if (cumulativeRequiredBase > availableBaseQty + QtyTolerance)
+            resolvedLines.Add((
+                reqLine,
+                product,
+                stock,
+                returnUnitId,
+                returnUnitName,
+                returnRate,
+                reqLine.ReturnQty * returnRate,
+                batchLabel));
+        }
+
+        // Bước 2: Đối chiếu nguồn gốc nhập hàng theo NCC (phải từng nhập COMPLETED từ đúng NCC & không vượt SL đã nhập còn lại của NCC đó)
+        var resolvedStockIds = resolvedLines.Select(x => x.Stock.Id).Distinct().ToList();
+        var supplierAllowances = await _returnRepo.GetSupplierStockAllowancesAsync(
+            effectiveBranchId,
+            supplierId,
+            resolvedStockIds,
+            token) ?? new Dictionary<Guid, SupplierStockAllowance>();
+
+        var shortageMessages = new List<string>();
+        string? firstShortageCode = null;
+
+        foreach (var item in resolvedLines)
+        {
+            if (!supplierAllowances.TryGetValue(item.Stock.Id, out var allowance) || allowance.ImportedBaseQty <= 0m)
             {
-                var availableInUnit = Math.Round(availableBaseQty / returnRate, 3, MidpointRounding.AwayFromZero);
-                var batchLabel = product.HasBatches && !string.IsNullOrWhiteSpace(stock.BatchCode)
-                    ? $" (lô {stock.BatchCode})"
-                    : string.Empty;
                 throw new BusinessException(
-                    "INSUFFICIENT_STOCK_FOR_RETURN",
-                    $"Tồn kho khả dụng của {product.ProductCode}{batchLabel} không đủ để trả (Khả dụng: {availableInUnit:0.###} {returnUnitName}, Yêu cầu: {reqLine.ReturnQty:0.###} {returnUnitName}).");
+                    "STOCK_NOT_FROM_SUPPLIER",
+                    $"Sản phẩm {item.Product.ProductCode} ({item.Product.Name}){item.BatchLabel} chưa từng được nhập từ nhà cung cấp đang chọn.");
             }
 
-            requiredBaseByStockId[stock.Id] = cumulativeRequiredBase;
+            var cumulativeRequiredBase = requiredBaseByStockId.GetValueOrDefault(item.Stock.Id) + item.ReturnBaseQty;
+            requiredBaseByStockId[item.Stock.Id] = cumulativeRequiredBase;
 
-            var unitCost = product.CostPrice is > 0m ? product.CostPrice.Value : 0m;
-            var defaultReturnUnitPrice = Math.Round(unitCost * returnRate, 4, MidpointRounding.AwayFromZero);
-            var returnUnitPrice = reqLine.ReturnUnitPrice ?? defaultReturnUnitPrice;
+            // Trần 1: Hạn mức đã nhập còn lại từ đúng Nhà cung cấp đang chọn (chống trả vượt phần NCC này giao khi nhiều NCC gộp chung lô HSD)
+            var remainingSupplierBase = Math.Max(0m, allowance.ImportedBaseQty - allowance.ReturnedBaseQty);
+            // Trần 2: Tồn kho thực tế khả dụng trên BranchStock (có thể vừa bị POS bán giảm ngay lúc đang lập phiếu)
+            var availableBaseQty = Math.Max(0m, item.Stock.QuantityOnHand);
+
+                if (cumulativeRequiredBase > availableBaseQty + QtyTolerance
+                    || cumulativeRequiredBase > remainingSupplierBase + QtyTolerance)
+                {
+                    var isLiveStockBottleneck = availableBaseQty <= remainingSupplierBase;
+                    if (isLiveStockBottleneck)
+                    {
+                        firstShortageCode ??= "INSUFFICIENT_STOCK_FOR_RETURN";
+                        var availableInUnit = Math.Round(availableBaseQty / item.ReturnRate, 3, MidpointRounding.AwayFromZero);
+                        shortageMessages.Add(
+                            $"{item.Product.ProductCode}{item.BatchLabel}: tồn khả dụng còn {availableInUnit:0.###} {item.ReturnUnitName}, yêu cầu {item.ReqLine.ReturnQty:0.###} {item.ReturnUnitName}");
+                    }
+                    else
+                    {
+                        firstShortageCode ??= "RETURN_QTY_EXCEEDS_SUPPLIER_IMPORT";
+                        var remainingSupplierInUnit = Math.Round(remainingSupplierBase / item.ReturnRate, 3, MidpointRounding.AwayFromZero);
+                        shortageMessages.Add(
+                            $"{item.Product.ProductCode}{item.BatchLabel}: vượt SL đã nhập còn lại từ NCC này (tối đa {remainingSupplierInUnit:0.###} {item.ReturnUnitName})");
+                    }
+                    continue;
+                }
+
+            var unitCost = item.Product.CostPrice is > 0m ? item.Product.CostPrice.Value : allowance.LatestPurchaseUnitCost;
+            var referenceBasePrice = allowance.LatestPurchaseUnitCost > 0m ? allowance.LatestPurchaseUnitCost : unitCost;
+            var defaultReturnUnitPrice = Math.Round(referenceBasePrice * item.ReturnRate, 4, MidpointRounding.AwayFromZero);
+            var returnUnitPrice = item.ReqLine.ReturnUnitPrice ?? defaultReturnUnitPrice;
             if (returnUnitPrice < 0m)
                 throw new BusinessException("VALIDATION_ERROR", "Giá trả hàng (số tiền NCC đồng ý bù) không được âm.");
 
-            var lineAmount = Math.Round(reqLine.ReturnQty * returnUnitPrice, 2, MidpointRounding.AwayFromZero);
+            var lineAmount = Math.Round(item.ReqLine.ReturnQty * returnUnitPrice, 2, MidpointRounding.AwayFromZero);
 
             stagedLines.Add(new StagedReturnLine(
                 null,
-                product.Id,
-                stock,
-                product.HasBatches ? stock.BatchCode : null,
-                product.HasBatches ? stock.ExpiryDate : null,
-                returnUnitId,
-                returnUnitName,
-                reqLine.ReturnQty,
-                returnRate,
-                returnBaseQty,
+                item.Product.Id,
+                item.Stock,
+                item.Product.HasBatches ? item.Stock.BatchCode : null,
+                item.Product.HasBatches ? item.Stock.ExpiryDate : null,
+                item.ReturnUnitId,
+                item.ReturnUnitName,
+                item.ReqLine.ReturnQty,
+                item.ReturnRate,
+                item.ReturnBaseQty,
                 unitCost,
                 returnUnitPrice,
                 lineAmount));
+        }
+
+        if (shortageMessages.Count > 0)
+        {
+            var code = firstShortageCode ?? "INSUFFICIENT_STOCK_FOR_RETURN";
+            var summary = shortageMessages.Count == 1
+                ? $"Tồn kho khả dụng không đủ để trả ({shortageMessages[0]})."
+                : $"Tồn kho vừa biến động, {shortageMessages.Count} dòng không đủ để trả: {string.Join("; ", shortageMessages)}.";
+            throw new BusinessException(code, summary);
         }
 
         return (effectiveBranchId, supplierId, stocksById, requiredBaseByStockId, stagedLines);
@@ -732,6 +813,11 @@ public class GoodsReceiptReturnService : IGoodsReceiptReturnService
     {
         for (var current = ex; current != null; current = current.InnerException)
         {
+            if (current.GetType().Name.Contains("Concurrency", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
             var sqlStateProp = current.GetType().GetProperty("SqlState");
             if (sqlStateProp?.GetValue(current) is string sqlState
                 && (sqlState == "40001" || sqlState == "23505"))
