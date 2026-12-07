@@ -22,7 +22,6 @@ using MT_GRMS.Application.PosOrders.Dtos;
 using MT_GRMS.Application.PosOrders.Validators;
 using MT_GRMS.Domain.Entities.Identity;
 using MT_GRMS.Domain.Entities.SaaS;
-using MT_GRMS.Infrastructure.Services.Printer;
 using Xunit;
 
 namespace MT_GRMS.UnitTests;
@@ -290,7 +289,6 @@ public class P0ContainmentSliceAuthorizationTests
         var orderService = new OrderService(
             mockOrderRepo.Object,
             Mock.Of<IUnitOfWork>(),
-            Mock.Of<IThermalPrintService>(),
             cashbookService: null,
             validator: new OrderCreateRequestValidator(),
             shiftRepository: null,
@@ -330,7 +328,6 @@ public class P0ContainmentSliceAuthorizationTests
         var orderService = new OrderService(
             Mock.Of<IOrderRepository>(),
             Mock.Of<IUnitOfWork>(),
-            Mock.Of<IThermalPrintService>(),
             cashbookService: null,
             validator: new OrderCreateRequestValidator(),
             shiftRepository: null,
@@ -382,17 +379,14 @@ public class P0ContainmentSliceAuthorizationTests
         Assert.NotNull(stocktakeAuth);
         Assert.Equal("TenantOwnerOrAssignedBranchStaff", stocktakeAuth.Policy);
 
-        var submitAction = stocktakeType.GetMethod("Submit");
-        Assert.NotNull(submitAction);
-        var submitAuth = submitAction.GetCustomAttribute<AuthorizeAttribute>();
-        Assert.NotNull(submitAuth);
-        Assert.Equal("TenantOwnerOrAssignedBranchStaff", submitAuth.Policy);
+        var completeAction = stocktakeType.GetMethod("Complete");
+        Assert.NotNull(completeAction);
+        var completeAuth = completeAction.GetCustomAttribute<AuthorizeAttribute>();
+        Assert.NotNull(completeAuth);
+        Assert.Equal("TenantOwnerOrAssignedBranchStaff", completeAuth.Policy);
 
-        var reviewAction = stocktakeType.GetMethod("Review");
-        Assert.NotNull(reviewAction);
-        var reviewAuth = reviewAction.GetCustomAttribute<AuthorizeAttribute>();
-        Assert.NotNull(reviewAuth);
-        Assert.Equal("StoreOwnerOnly", reviewAuth.Policy);
+        Assert.Null(stocktakeType.GetMethod("Submit"));
+        Assert.Null(stocktakeType.GetMethod("Review"));
 
         // Verify LoyaltyConfigController has specific authorization policies
         var loyaltyType = typeof(LoyaltyConfigController);

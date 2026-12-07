@@ -37,7 +37,7 @@ public class UserAuthenticationTests
         var repo = new FakeUserRepository();
         await repo.AddAsync(new User { Id = "admin-id", Username = "admin", Password = "DifferentPassword", IsAdmin = true });
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
-            CreateAuthService(repo).LoginAsync(new LoginRequest("admin", "password123", null)));
+            CreateAuthService(repo).SendLoginOtpAsync(new LoginRequest("admin", "password123", null)));
     }
 
     [Fact]
@@ -48,7 +48,7 @@ public class UserAuthenticationTests
         user.TenantUsers.Add(new TenantUser { TenantId = "tenant-a", UserId = user.Id, Role = "BRANCH_MANAGER" });
         await repo.AddAsync(user);
         var service = CreateAuthService(repo);
-        var login = await service.LoginAsync(new LoginRequest("staff", "StrongPassword", "tenant-a"));
+        var login = (await service.SendLoginOtpAsync(new LoginRequest("staff", "StrongPassword", "tenant-a"))).Session!;
         var refresh = await service.RefreshTokenAsync(new RefreshTokenRequest(login.RefreshToken));
         foreach (var session in new[] { login, refresh })
         {
@@ -68,7 +68,7 @@ public class UserAuthenticationTests
         user.TenantUsers.Add(new TenantUser { TenantId = "tenant-a", UserId = user.Id, Role = "STORE_OWNER" });
         await repo.AddAsync(user);
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
-            CreateAuthService(repo).LoginAsync(new LoginRequest("owner", "StrongPassword", "tenant-b")));
+            CreateAuthService(repo).SendLoginOtpAsync(new LoginRequest("owner", "StrongPassword", "tenant-b")));
     }
 
     [Fact]
@@ -79,7 +79,7 @@ public class UserAuthenticationTests
         user.TenantUsers.Add(new TenantUser { TenantId = "tenant-a", UserId = user.Id, Role = "STORE_OWNER" });
         await repo.AddAsync(user);
         var service = CreateAuthService(repo);
-        var login = await service.LoginAsync(new LoginRequest(user.Username, "StrongPassword123!", "tenant-a"));
+        var login = (await service.SendLoginOtpAsync(new LoginRequest(user.Username, "StrongPassword123!", "tenant-a"))).Session!;
         var stamp = user.SecurityStamp;
         var storedLoginToken = user.RefreshToken;
         Assert.StartsWith("sha256:", storedLoginToken);
@@ -227,11 +227,11 @@ public class UserAuthenticationTests
         var authService = CreateAuthService(repo);
 
         // WHEN
-        var response = await authService.LoginAsync(new LoginRequest(
+        var response = (await authService.SendLoginOtpAsync(new LoginRequest(
             UsernameOrEmail: "testuser",
             Password: "Password@123",
             TenantCode: "TENANT-01"
-        ));
+        ))).Session!;
 
         // THEN
         Assert.NotNull(response);
@@ -264,7 +264,7 @@ public class UserAuthenticationTests
         var authService = CreateAuthService(repo);
 
         // WHEN
-        var response = await authService.LoginAsync(new LoginRequest("shopowner", "Password@123", "TENANT-01"));
+        var response = (await authService.SendLoginOtpAsync(new LoginRequest("shopowner", "Password@123", "TENANT-01"))).Session!;
 
         // THEN
         Assert.Equal("STORE_OWNER", response.User.Role);
@@ -287,7 +287,7 @@ public class UserAuthenticationTests
 
         // WHEN & THEN
         var ex = await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
-            authService.LoginAsync(new LoginRequest("admin", "WrongPassword@999", null))
+            authService.SendLoginOtpAsync(new LoginRequest("admin", "WrongPassword@999", null))
         );
 
         Assert.Equal("Tài khoản hoặc mật khẩu không chính xác.", ex.Message);
@@ -309,7 +309,7 @@ public class UserAuthenticationTests
         var authService = CreateAuthService(repo);
 
         // WHEN
-        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => authService.LoginAsync(new LoginRequest("admin", "Password@123", TenantCode: null)));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => authService.SendLoginOtpAsync(new LoginRequest("admin", "Password@123", TenantCode: null)));
     }
 
     [Fact]
@@ -321,7 +321,7 @@ public class UserAuthenticationTests
 
         // WHEN & THEN (Không có user trong DB -> Phải ném UnauthorizedAccessException)
         var ex = await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
-            authService.LoginAsync(new LoginRequest("non_existing_user", "AnyPassword@123", "TENANT-HN-01"))
+            authService.SendLoginOtpAsync(new LoginRequest("non_existing_user", "AnyPassword@123", "TENANT-HN-01"))
         );
 
         Assert.Equal("Tài khoản hoặc mật khẩu không chính xác.", ex.Message);
@@ -336,11 +336,11 @@ public class UserAuthenticationTests
 
         // WHEN & THEN
         await Assert.ThrowsAsync<ArgumentException>(() =>
-            authService.LoginAsync(new LoginRequest("", "Pass123", null))
+            authService.SendLoginOtpAsync(new LoginRequest("", "Pass123", null))
         );
 
         await Assert.ThrowsAsync<ArgumentException>(() =>
-            authService.LoginAsync(new LoginRequest("admin", "", null))
+            authService.SendLoginOtpAsync(new LoginRequest("admin", "", null))
         );
     }
 
@@ -359,7 +359,7 @@ public class UserAuthenticationTests
 
         // WHEN
         var before = DateTime.UtcNow;
-        var response = await authService.LoginAsync(new LoginRequest("user01", "123", null));
+        var response = (await authService.SendLoginOtpAsync(new LoginRequest("user01", "123", null))).Session!;
         var after = DateTime.UtcNow;
 
         // THEN
@@ -447,7 +447,7 @@ public class UserAuthenticationTests
         await repo.AddAsync(user);
 
         var authService = CreateAuthService(repo);
-        var res = await authService.LoginAsync(new LoginRequest("user_hash", "Secret@999", null));
+        var res = (await authService.SendLoginOtpAsync(new LoginRequest("user_hash", "Secret@999", null))).Session!;
 
         Assert.NotNull(res);
         Assert.Equal("user_hash", res.User.Username);
@@ -597,7 +597,7 @@ public class UserAuthenticationTests
         var authService = new AuthService(repo);
 
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
-            authService.LoginAsync(new LoginRequest("locked_staff", "Staff@123456", null)));
+            authService.SendLoginOtpAsync(new LoginRequest("locked_staff", "Staff@123456", null)));
     }
 
     [Fact]
@@ -815,10 +815,6 @@ public class UserAuthenticationTests
         Assert.NotNull(sendResp.ChallengeId);
         Assert.NotNull(sendResp.DevOtpCode);
 
-        // Verify registration OTP
-        var verifyRes = await authService.VerifyRegistrationOtpAsync(new VerifyRegistrationOtpRequest("nguyenvana@gmail.com", sendResp.DevOtpCode));
-        Assert.True(verifyRes);
-
         // Register Tenant
         var regReq = new RegisterTenantRequest(
             FullName: "Nguyen Van A",
@@ -901,7 +897,7 @@ public class UserAuthenticationTests
         var authService = new AuthService(repo, employeeRepository: mockEmpRepo.Object);
 
         var ex = await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
-            authService.LoginAsync(new LoginRequest("emp_inactive", "Pass@123", "tenant-01")));
+            authService.SendLoginOtpAsync(new LoginRequest("emp_inactive", "Pass@123", "tenant-01")));
 
         Assert.Contains("nhân viên đã ngừng làm việc", ex.Message);
     }
@@ -1043,7 +1039,7 @@ public class UserAuthenticationTests
         var authService = new AuthService(repo);
 
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
-            authService.LoginAsync(new LoginRequest("user_wrong_pw", "WrongPassword!", null)));
+            authService.SendLoginOtpAsync(new LoginRequest("user_wrong_pw", "WrongPassword!", null)));
     }
 
     [Fact]
@@ -1257,7 +1253,7 @@ public class UserAuthenticationTests
     }
 
     [Fact]
-    public async Task AuthService_VerifyRegistrationOtpAsync_WrongOtpAndAttemptsExceeded()
+    public async Task AuthService_RegisterTenantAsync_WrongOtpAndAttemptsExceeded()
     {
         var repo = new FakeUserRepository();
         var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
@@ -1269,17 +1265,28 @@ public class UserAuthenticationTests
         var sendReq = new SendRegistrationOtpRequest("0907777777", "Test Store", "Owner", "attempts@test.com", true);
         var sendResp = await authService.SendRegistrationOtpAsync(sendReq);
 
+        var wrongOtpReq = new RegisterTenantRequest(
+            FullName: "Owner",
+            StoreName: "Test Store",
+            Phone: "0907777777",
+            Email: "attempts@test.com",
+            Password: "Password@123",
+            AgreeTerms: true,
+            OtpCode: "000000",
+            StartTrial: true,
+            ChallengeId: sendResp.ChallengeId);
+
         // Wrong OTP code 1 to 4 -> OTP_INVALID
         for (int i = 0; i < 4; i++)
         {
             var exInvalid = await Assert.ThrowsAsync<ArgumentException>(() =>
-                authService.VerifyRegistrationOtpAsync(new VerifyRegistrationOtpRequest("attempts@test.com", "000000")));
+                authService.RegisterTenantAsync(wrongOtpReq));
             Assert.Contains("OTP_INVALID", exInvalid.Message);
         }
 
         // 5th wrong attempt -> OTP_ATTEMPTS_EXCEEDED
         var exExceeded = await Assert.ThrowsAsync<ArgumentException>(() =>
-            authService.VerifyRegistrationOtpAsync(new VerifyRegistrationOtpRequest("attempts@test.com", "000000")));
+            authService.RegisterTenantAsync(wrongOtpReq));
         Assert.Contains("OTP_ATTEMPTS_EXCEEDED", exExceeded.Message);
     }
 
@@ -1300,7 +1307,7 @@ public class UserAuthenticationTests
         await repo.AddAsync(user);
 
         var service = CreateAuthService(repo);
-        var initialSession = await service.LoginAsync(new LoginRequest(user.Username, "OldPassword@123", "tenant-01"));
+        var initialSession = (await service.SendLoginOtpAsync(new LoginRequest(user.Username, "OldPassword@123", "tenant-01"))).Session!;
         var initialStamp = user.SecurityStamp;
 
         var newSession = await service.ChangePasswordAsync(
@@ -1319,8 +1326,8 @@ public class UserAuthenticationTests
 
         // Old password rejected, new password succeeds
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
-            service.LoginAsync(new LoginRequest(user.Username, "OldPassword@123", "tenant-01")));
-        var relogin = await service.LoginAsync(new LoginRequest(user.Username, "NewPassword@456", "tenant-01"));
+            service.SendLoginOtpAsync(new LoginRequest(user.Username, "OldPassword@123", "tenant-01")));
+        var relogin = (await service.SendLoginOtpAsync(new LoginRequest(user.Username, "NewPassword@456", "tenant-01"))).Session!;
         Assert.Equal(user.Id, relogin.User.Id);
     }
 
@@ -1339,7 +1346,7 @@ public class UserAuthenticationTests
         await repo.AddAsync(user);
 
         var service = CreateAuthService(repo);
-        await service.LoginAsync(new LoginRequest(user.Username, "OldPassword@123", "tenant-01"));
+        await service.SendLoginOtpAsync(new LoginRequest(user.Username, "OldPassword@123", "tenant-01"));
         var originalStamp = user.SecurityStamp;
 
         var wrongCurrent = await Assert.ThrowsAsync<ArgumentException>(() =>

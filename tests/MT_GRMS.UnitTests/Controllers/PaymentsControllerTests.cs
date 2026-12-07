@@ -18,8 +18,9 @@ using Moq;
 using MT_GRMS.Api.Controllers;
 using MT_GRMS.Api.Hubs;
 using MT_GRMS.Application.Common;
-using MT_GRMS.Application.Common.Services;
 using MT_GRMS.Application.Notifications;
+using MT_GRMS.Domain.Common;
+using MT_GRMS.Domain.Constants;
 using MT_GRMS.Domain.Entities.Finance;
 using MT_GRMS.Domain.Entities.SaaS;
 using MT_GRMS.Domain.Entities.Sales;
@@ -106,7 +107,7 @@ public class PaymentsControllerTests
         // 3. Config exists with SePay enabled -> Success (SEPAY_AUTO)
         var tenant = PaymentTestSupport.AddTenant(context, TenantId, enabled: true);
         var bank = PaymentTestSupport.AddBank(context, TenantId, "0987654321");
-        bank.SepayConnectionStatus = "Connected";
+        bank.SepayConnectionStatus = MT_GRMS.Domain.Enums.SepayConnectionStatus.Connected;
         await context.SaveChangesAsync();
 
         var resSuccess = Assert.IsType<OkObjectResult>(await controller.GetPublicQrConfig(TenantId, bank.BranchId, null, CancellationToken.None));
@@ -115,7 +116,7 @@ public class PaymentsControllerTests
 
         // 4. Tenant disabled SePay / Bank in manual mode -> Still returns 200 with MANUAL mode
         tenant.IsSepayEnabled = false;
-        bank.SepayConnectionStatus = "NotConfigured";
+        bank.SepayConnectionStatus = MT_GRMS.Domain.Enums.SepayConnectionStatus.NotConfigured;
         await context.SaveChangesAsync();
 
         var resManual = Assert.IsType<OkObjectResult>(await controller.GetPublicQrConfig(TenantId, bank.BranchId, null, CancellationToken.None));
@@ -1156,16 +1157,18 @@ public class PaymentsControllerTests
         Assert.True(inJson.GetProperty("queuedToTriage").GetBoolean());
         Assert.Equal("IN", inJson.GetProperty("direction").GetString());
 
-        var triageVouchers = await context.ExpenseVouchers.IgnoreQueryFilters()
-            .Where(v => v.TenantId == TenantId && v.Status == ExpenseVoucherStatus.Unresolved && v.Nature == FinancialNature.Suspense)
-            .OrderBy(v => v.VoucherCode)
+        var triageEntries = await context.CashbookEntries.IgnoreQueryFilters()
+            .Where(e => e.TenantId == TenantId && e.SourceType == CashbookSourceTypes.SepayWebhook && !e.IsTaxApplicable)
+            .OrderBy(e => e.EntryCode)
             .ToListAsync();
-        Assert.Equal(2, triageVouchers.Count);
-        Assert.Equal("SEPAY-IN-77002", triageVouchers[0].ReferenceCode);
-        Assert.Equal(1_200_000m, triageVouchers[0].Amount);
-        Assert.Equal(bank.Id, triageVouchers[0].PaymentSourceAccountId);
-        Assert.Equal("SEPAY-OUT-77001", triageVouchers[1].ReferenceCode);
-        Assert.Equal(6_000_000m, triageVouchers[1].Amount);
+        Assert.Equal(2, triageEntries.Count);
+        Assert.Equal("SEPAY-IN-77002", triageEntries[0].ReferenceCode);
+        Assert.Equal(CashbookEntryType.Receipt, triageEntries[0].EntryType);
+        Assert.Equal(1_200_000m, triageEntries[0].Amount);
+        Assert.Equal(bank.Id, triageEntries[0].AccountId);
+        Assert.Equal("SEPAY-OUT-77001", triageEntries[1].ReferenceCode);
+        Assert.Equal(CashbookEntryType.Payment, triageEntries[1].EntryType);
+        Assert.Equal(6_000_000m, triageEntries[1].Amount);
     }
 
     [Fact]
@@ -1218,12 +1221,36 @@ public class PaymentsControllerTests
         Assert.Equal("CANCELLED", reloadedOrder.PaymentStatus);
         Assert.Equal(0m, reloadedOrder.DepositAmount);
 
-        var triageVoucher = await context.ExpenseVouchers.IgnoreQueryFilters()
-            .SingleAsync(v => v.TenantId == TenantId && v.ReferenceCode == "SEPAY-IN-77099");
-        Assert.Equal(ExpenseVoucherStatus.Unresolved, triageVoucher.Status);
-        Assert.Equal(FinancialNature.Suspense, triageVoucher.Nature);
-        Assert.Equal(100_000m, triageVoucher.Amount);
-        Assert.Contains("HD998877", triageVoucher.Note);
+        var triageEntry = await context.CashbookEntries.IgnoreQueryFilters()
+            .SingleAsync(e => e.TenantId == TenantId && e.ReferenceCode == "SEPAY-IN-77099");
+        Assert.Equal(CashbookSourceTypes.SepayWebhook, triageEntry.SourceType);
+        Assert.Equal(CashbookEntryType.Receipt, triageEntry.EntryType);
+        Assert.False(triageEntry.IsTaxApplicable);
+        Assert.Equal(100_000m, triageEntry.Amount);
+        Assert.Contains("HD998877", triageEntry.Description);
+    }
+
+    [Fact]
+    public void NotificationHub_BuildOrderGroup_ScopesByTenantId()
+    {
+        var groupA = NotificationHub.BuildOrderGroup("tenant-a", "hd1005");
+        var groupB = NotificationHub.BuildOrderGroup("tenant-b", "HD1005");
+
+        Assert.NotEqual(groupA, groupB);
+        Assert.Equal("tenant:tenant-a:order:HD1005", groupA);
+        Assert.Equal("tenant:tenant-b:order:HD1005", groupB);
+    }
+
+    [Fact]
+    public void ExtractTenantPrefixAndOrderCode_DoesNotMisclassifyVietnameseWordsAsTenantPrefix()
+    {
+        var method = typeof(PaymentsController).GetMethod("ExtractTenantPrefixAndOrderCode", BindingFlags.NonPublic | BindingFlags.Static);
+        Assert.NotNull(method);
+        (string, string) Extract(string content) => (((string, string))method.Invoke(null, new object[] { content })!);
+
+        Assert.Equal(("", "HD1234"), Extract("CHUYEN TIEN HD1234"));
+        Assert.Equal(("8A2F", "HD1234"), Extract("8A2FHD1234"));
+        Assert.Equal(("AN02", "HD261207001"), Extract("AN02HD261207001"));
     }
 
     private class MockHttpMessageHandler : System.Net.Http.HttpMessageHandler
@@ -1265,9 +1292,10 @@ internal static class PaymentTestSupport
         var hub = new Mock<IHubContext<NotificationHub>>();
         var hubClients = new Mock<IHubClients>();
         hubClients.Setup(clients => clients.Group(It.IsAny<string>())).Returns(Mock.Of<IClientProxy>());
+        hubClients.Setup(clients => clients.Groups(It.IsAny<IReadOnlyList<string>>())).Returns(Mock.Of<IClientProxy>());
         hub.SetupGet(value => value.Clients).Returns(hubClients.Object);
         return new PaymentsController(context, clients, configuration, logger, tenant, new EphemeralDataProtectionProvider(),
-            environment.Object, new AuditHashService(configuration), Mock.Of<INotificationService>(), hub.Object);
+            environment.Object, Mock.Of<INotificationService>(), hub.Object);
     }
 
     public static Tenant AddTenant(AppDbContext context, string id, bool enabled = false, string apiKey = "", string secret = "")

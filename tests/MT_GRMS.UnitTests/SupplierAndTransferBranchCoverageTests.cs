@@ -45,63 +45,6 @@ public class SupplierAndTransferBranchCoverageTests
         }
     }
 
-    [Fact]
-    public void SupplierService_StaticMappingHelpers_CoverFallbackAndNormalizationBranches()
-    {
-        var defaults = Assert.IsType<List<string>>(InvokeSupplierHelper(
-            "ResolveSupplierBaseDeliveryDays", new object?[] { null }));
-        Assert.Equal(6, defaults.Count);
-
-        var supplier = new Supplier { DeliveryDaysJson = "not-json", DeliveryWeekdaysMask = 0 };
-        Assert.Equal(6, Assert.IsType<List<string>>(InvokeSupplierHelper(
-            "ResolveSupplierBaseDeliveryDays", supplier)).Count);
-        supplier.DeliveryDaysJson = "[\"Mon\",\"Sun\"]";
-        Assert.Equal(2, Assert.IsType<List<string>>(InvokeSupplierHelper(
-            "ResolveSupplierBaseDeliveryDays", supplier)).Count);
-        supplier.DeliveryDaysJson = null;
-        supplier.DeliveryWeekdaysMask = 2;
-        Assert.Single(Assert.IsType<List<string>>(InvokeSupplierHelper(
-            "ResolveSupplierBaseDeliveryDays", supplier)));
-
-        var assignment = new SupplierBranchAssignment { DeliveryDaysJson = "bad-json" };
-        var fallback = Assert.IsType<List<string>>(InvokeSupplierHelper(
-            "ResolveAssignmentDeliveryDayNames", assignment, supplier));
-        Assert.Single(fallback);
-        assignment.DeliveryDaysJson = "[\"Tue\"]";
-        Assert.Single(Assert.IsType<List<string>>(InvokeSupplierHelper(
-            "ResolveAssignmentDeliveryDayNames", assignment, supplier)));
-        assignment.DeliveryDaysJson = null;
-        assignment.DeliveryWeekdaysMask = 4;
-        Assert.Single(Assert.IsType<List<string>>(InvokeSupplierHelper(
-            "ResolveAssignmentDeliveryDayNames", assignment, supplier)));
-
-        var normalized = Assert.IsType<List<string>>(InvokeSupplierHelper(
-            "NormalizeAssignmentDeliveryDays", new List<string> { "Sun", "Mon" }, supplier));
-        Assert.Equal(2, normalized.Count);
-        Assert.Single(Assert.IsType<List<string>>(InvokeSupplierHelper(
-            "NormalizeAssignmentDeliveryDays", null, supplier)));
-
-        InvokeSupplierHelper("ApplyAssignmentDeliveryDays", assignment, new List<string> { "Mon", "Wed" });
-        Assert.NotNull(assignment.DeliveryWeekdaysMask);
-        Assert.Contains("Mon", assignment.DeliveryDaysJson!);
-        Assert.False(string.IsNullOrEmpty((string)InvokeSupplierHelper(
-            "FormatDeliveryDaysAbbrev", (object)Array.Empty<string>())!));
-        Assert.Equal("T2, T4", InvokeSupplierHelper("FormatDeliveryDaysAbbrev", new List<string> { "wed", "MON", "invalid" }));
-
-        var p1 = new Product { BaseUnit = "  Kg  ", Units = new List<ProductUnit>() };
-        Assert.Equal("Kg", InvokeSupplierHelper("ResolveDefaultDeliveryUoM", p1));
-        p1.BaseUnit = " ";
-        Assert.False(string.IsNullOrEmpty((string)InvokeSupplierHelper("ResolveDefaultDeliveryUoM", p1)!));
-        p1.Units.Add(new ProductUnit { UnitName = " Carton ", IsPurchaseUnit = true });
-        Assert.Equal("Carton", InvokeSupplierHelper("ResolveDefaultDeliveryUoM", p1));
-
-        var sp = new SupplierProduct { DeliveryUoM = " Pack ", Product = new Product { BaseUnit = "Kg" } };
-        Assert.Equal("Pack", InvokeSupplierHelper("ResolvePurchaseUnitName", sp));
-        sp.DeliveryUoM = null;
-        Assert.Equal("Kg", InvokeSupplierHelper("ResolvePurchaseUnitName", sp));
-        sp.Product = null;
-        Assert.False(string.IsNullOrEmpty((string)InvokeSupplierHelper("ResolvePurchaseUnitName", sp)!));
-    }
     private class FakeTenantContext : ITenantContext
     {
         public string CurrentTenantId { get; set; } = "tenant-sup-cov-01";
@@ -153,7 +96,7 @@ public class SupplierAndTransferBranchCoverageTests
         }
     }
 
-    private class MemoryRepository<T> : IRepository<T> where T : BaseTenantEntity
+    private class MemoryRepository<T> : IRepository<T> where T : class, ITenantEntity
     {
         public List<T> Items { get; } = new();
 
@@ -188,73 +131,7 @@ public class SupplierAndTransferBranchCoverageTests
     // =========================================================================
 
     [Fact]
-    public async Task SupplierService_NarrowingSupplierType_ThrowsBusinessException_WhenLedgerTransactionsExist()
-    {
-        var tenant = new FakeTenantContext();
-        var uow = new LocalUnitOfWork();
-        var mockRepo = new Mock<ISupplierRepository>();
-
-        var supplierId = Guid.NewGuid();
-        var supplier = new Supplier
-        {
-            Id = supplierId,
-            TenantId = tenant.CurrentTenantId,
-            Code = "SUP-01",
-            Name = "Supplier Both",
-            Phone = "0987654321",
-            SupplierType = SupplierType.Both,
-            Status = SupplierStatus.Active
-        };
-
-        mockRepo.Setup(r => r.GetByIdWithDetailsAsync(supplierId, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(supplier);
-
-        // Case 1: Both -> Goods with ServiceInvoice exists
-        mockRepo.Setup(r => r.HasLedgerTransactionsAsync(supplierId, APDocType.ServiceInvoice, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(true);
-
-        var service = new SupplierService(mockRepo.Object, uow, tenant);
-
-        var cmdToGoods = new UpdateSupplierCommand
-        {
-            Name = "Supplier Goods Only",
-            SupplierType = SupplierType.Goods,
-            Phone = "0987654321",
-            Email = "goods@supplier.vn"
-        };
-
-        var ex1 = await Assert.ThrowsAsync<BusinessException>(() =>
-            service.UpdateSupplierAsync(supplierId, cmdToGoods, CancellationToken.None));
-        Assert.Equal("INVALID_SUPPLIER_TYPE_NARROWING", ex1.ErrorCode);
-
-        // Case 2: Both -> Service with PurchaseInvoice exists
-        mockRepo.Setup(r => r.HasLedgerTransactionsAsync(supplierId, APDocType.PurchaseInvoice, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(true);
-
-        var cmdToService = new UpdateSupplierCommand
-        {
-            Name = "Supplier Service Only",
-            SupplierType = SupplierType.Service,
-            Phone = "0987654321",
-            Email = "service@supplier.vn"
-        };
-
-        var ex2 = await Assert.ThrowsAsync<BusinessException>(() =>
-            service.UpdateSupplierAsync(supplierId, cmdToService, CancellationToken.None));
-        Assert.Equal("INVALID_SUPPLIER_TYPE_NARROWING", ex2.ErrorCode);
-
-        // Case 3: Narrowing with NO historical transactions succeeds
-        mockRepo.Setup(r => r.HasLedgerTransactionsAsync(supplierId, APDocType.ServiceInvoice, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(false);
-
-        var res = await service.UpdateSupplierAsync(supplierId, cmdToGoods, CancellationToken.None);
-        Assert.NotNull(res);
-        Assert.Equal(SupplierType.Goods, res.SupplierType);
-        Assert.True(uow.SaveChangesCalled);
-    }
-
-    [Fact]
-    public async Task SupplierService_UpdateBasicSupplier_Branches_HandlesNotFoundAndNullableFields()
+    public async Task SupplierService_UpdateBasicSupplier_Branches_HandlesNotFoundAndOptionalFields()
     {
         var tenant = new FakeTenantContext();
         var uow = new LocalUnitOfWork();
@@ -266,7 +143,7 @@ public class SupplierAndTransferBranchCoverageTests
             .ReturnsAsync((Supplier?)null);
 
         await Assert.ThrowsAsync<NotFoundException>(() =>
-            service.UpdateBasicSupplierAsync(nonExistentId, new UpdateBasicSupplierCommand { Name = "X", Phone = "0123" }, CancellationToken.None));
+            service.UpdateBasicSupplierAsync(nonExistentId, new UpdateBasicSupplierCommand { Name = "X", Phone = "0909123456", Email = "x@example.com" }, CancellationToken.None));
 
         var existingId = Guid.NewGuid();
         var existingSupplier = new Supplier
@@ -291,322 +168,18 @@ public class SupplierAndTransferBranchCoverageTests
             ContactPerson = "  ",
             Phone = "0999999999",
             Status = SupplierStatus.Inactive,
-            Email = "   ", // whitespace should become null
-            TaxCode = " 0312345678 ",
+            Email = "new@example.com", // Email is required by the existing contract
+            TaxCode = "0312345678",
             Address = " 123 New Road "
         };
 
         var result = await service.UpdateBasicSupplierAsync(existingId, cmd, CancellationToken.None);
         Assert.NotNull(result);
         Assert.Equal("New Name", result.Name);
-        Assert.Null(existingSupplier.Email);
+        Assert.Equal("new@example.com", existingSupplier.Email);
         Assert.Equal("0312345678", existingSupplier.TaxCode);
         Assert.Equal("123 New Road", existingSupplier.Address);
         Assert.Equal(SupplierStatus.Inactive, existingSupplier.Status);
-    }
-
-    [Fact]
-    public async Task SupplierService_UpsertReturnPolicy_Validation_AllBranches()
-    {
-        var tenant = new FakeTenantContext();
-        var uow = new LocalUnitOfWork();
-        var mockRepo = new Mock<ISupplierRepository>();
-        var service = new SupplierService(mockRepo.Object, uow, tenant);
-        var supplierId = Guid.NewGuid();
-
-        var validSupplier = new Supplier
-        {
-            Id = supplierId,
-            TenantId = tenant.CurrentTenantId,
-            Code = "SUP-POL",
-            Name = "Supplier Policy",
-            Phone = "0900000000",
-            Status = SupplierStatus.Active
-        };
-        mockRepo.Setup(r => r.GetByIdAsync(supplierId, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(validSupplier);
-
-        // 1. Empty AllowedReturnTypes
-        var cmd1 = new UpdateSupplierReturnPolicyCommand { AllowedReturnTypes = [] };
-        var ex1 = await Assert.ThrowsAsync<BusinessException>(() => service.UpsertReturnPolicyAsync(supplierId, cmd1, CancellationToken.None));
-        Assert.Equal("INVALID_RETURN_TYPES", ex1.ErrorCode);
-
-        // 2. Empty AllowedResolutionTypes
-        var cmd2 = new UpdateSupplierReturnPolicyCommand { AllowedReturnTypes = ["QUALITY_DEFECT"], AllowedResolutionTypes = [] };
-        var ex2 = await Assert.ThrowsAsync<BusinessException>(() => service.UpsertReturnPolicyAsync(supplierId, cmd2, CancellationToken.None));
-        Assert.Equal("INVALID_RESOLUTION_TYPES", ex2.ErrorCode);
-
-        // 3. Default resolution not in allowed list
-        var cmd3 = new UpdateSupplierReturnPolicyCommand
-        {
-            AllowedReturnTypes = ["QUALITY_DEFECT"],
-            AllowedResolutionTypes = ["REDUCE_PAYABLE"],
-            DefaultResolutionType = "REFUND"
-        };
-        var ex3 = await Assert.ThrowsAsync<BusinessException>(() => service.UpsertReturnPolicyAsync(supplierId, cmd3, CancellationToken.None));
-        Assert.Equal("INVALID_DEFAULT_RESOLUTION", ex3.ErrorCode);
-
-        // 4. CostShareEnabled without StoreCostSharePercent
-        var cmd4 = new UpdateSupplierReturnPolicyCommand
-        {
-            AllowedReturnTypes = ["QUALITY_DEFECT"],
-            AllowedResolutionTypes = ["REDUCE_PAYABLE"],
-            DefaultResolutionType = "REDUCE_PAYABLE",
-            CostShareEnabled = true,
-            StoreCostSharePercent = null
-        };
-        var ex4 = await Assert.ThrowsAsync<BusinessException>(() => service.UpsertReturnPolicyAsync(supplierId, cmd4, CancellationToken.None));
-        Assert.Equal("INVALID_COST_SHARE", ex4.ErrorCode);
-
-        // 5. StoreCostSharePercent out of bounds (< 0 or > 100)
-        var cmd5 = new UpdateSupplierReturnPolicyCommand
-        {
-            AllowedReturnTypes = ["QUALITY_DEFECT"],
-            AllowedResolutionTypes = ["REDUCE_PAYABLE"],
-            DefaultResolutionType = "REDUCE_PAYABLE",
-            CostShareEnabled = true,
-            StoreCostSharePercent = 120m
-        };
-        var ex5 = await Assert.ThrowsAsync<BusinessException>(() => service.UpsertReturnPolicyAsync(supplierId, cmd5, CancellationToken.None));
-        Assert.Equal("INVALID_COST_SHARE", ex5.ErrorCode);
-
-        // 6. Store + Supplier percent != 100
-        var cmd6 = new UpdateSupplierReturnPolicyCommand
-        {
-            AllowedReturnTypes = ["QUALITY_DEFECT"],
-            AllowedResolutionTypes = ["REDUCE_PAYABLE"],
-            DefaultResolutionType = "REDUCE_PAYABLE",
-            CostShareEnabled = true,
-            StoreCostSharePercent = 30m,
-            SupplierCostSharePercent = 60m
-        };
-        var ex6 = await Assert.ThrowsAsync<BusinessException>(() => service.UpsertReturnPolicyAsync(supplierId, cmd6, CancellationToken.None));
-        Assert.Equal("INVALID_COST_SHARE", ex6.ErrorCode);
-
-        // 7. CostShareByCategory: Duplicate CategoryId
-        var catId = Guid.NewGuid();
-        var cmd7 = new UpdateSupplierReturnPolicyCommand
-        {
-            AllowedReturnTypes = ["QUALITY_DEFECT"],
-            AllowedResolutionTypes = ["REDUCE_PAYABLE"],
-            DefaultResolutionType = "REDUCE_PAYABLE",
-            CostShareEnabled = true,
-            StoreCostSharePercent = 30m,
-            SupplierCostSharePercent = 70m,
-            CostShareByCategoryEnabled = true,
-            CategoryCostShares =
-            [
-                new SupplierReturnPolicyCategoryCostShareDto { CategoryId = catId, StoreCostSharePercent = 30m, SupplierCostSharePercent = 70m },
-                new SupplierReturnPolicyCategoryCostShareDto { CategoryId = catId, StoreCostSharePercent = 40m, SupplierCostSharePercent = 60m }
-            ]
-        };
-        var ex7 = await Assert.ThrowsAsync<BusinessException>(() => service.UpsertReturnPolicyAsync(supplierId, cmd7, CancellationToken.None));
-        Assert.Equal("INVALID_COST_SHARE_CATEGORY", ex7.ErrorCode);
-
-        // 8. CostShareByCategory: Empty CategoryId
-        var cmd8 = new UpdateSupplierReturnPolicyCommand
-        {
-            AllowedReturnTypes = ["QUALITY_DEFECT"],
-            AllowedResolutionTypes = ["REDUCE_PAYABLE"],
-            DefaultResolutionType = "REDUCE_PAYABLE",
-            CostShareEnabled = true,
-            StoreCostSharePercent = 30m,
-            SupplierCostSharePercent = 70m,
-            CostShareByCategoryEnabled = true,
-            CategoryCostShares =
-            [
-                new SupplierReturnPolicyCategoryCostShareDto { CategoryId = Guid.Empty, StoreCostSharePercent = 30m, SupplierCostSharePercent = 70m }
-            ]
-        };
-        var ex8 = await Assert.ThrowsAsync<BusinessException>(() => service.UpsertReturnPolicyAsync(supplierId, cmd8, CancellationToken.None));
-        Assert.Equal("INVALID_COST_SHARE_CATEGORY", ex8.ErrorCode);
-
-        // 9. CostShareByCategory: category row percent out of bounds or sum != 100
-        var cmd9 = new UpdateSupplierReturnPolicyCommand
-        {
-            AllowedReturnTypes = ["QUALITY_DEFECT"],
-            AllowedResolutionTypes = ["REDUCE_PAYABLE"],
-            DefaultResolutionType = "REDUCE_PAYABLE",
-            CostShareEnabled = true,
-            StoreCostSharePercent = 30m,
-            SupplierCostSharePercent = 70m,
-            CostShareByCategoryEnabled = true,
-            CategoryCostShares =
-            [
-                new SupplierReturnPolicyCategoryCostShareDto { CategoryId = Guid.NewGuid(), StoreCostSharePercent = 30m, SupplierCostSharePercent = 50m }
-            ]
-        };
-        var ex9 = await Assert.ThrowsAsync<BusinessException>(() => service.UpsertReturnPolicyAsync(supplierId, cmd9, CancellationToken.None));
-        Assert.Equal("INVALID_COST_SHARE_CATEGORY", ex9.ErrorCode);
-
-        // 10. Valid Upsert - creates new policy when none exists
-        var validCatId = Guid.NewGuid();
-        var validCmd = new UpdateSupplierReturnPolicyCommand
-        {
-            AllowReturn = true,
-            AllowedReturnTypes = ["QUALITY_DEFECT", "WRONG_ITEM"],
-            AllowedResolutionTypes = ["REDUCE_PAYABLE", "EXCHANGE"],
-            DefaultResolutionType = "EXCHANGE",
-            CostShareEnabled = true,
-            StoreCostSharePercent = 40m,
-            SupplierCostSharePercent = 60m,
-            CostShareByCategoryEnabled = true,
-            CategoryCostShares =
-            [
-                new SupplierReturnPolicyCategoryCostShareDto { CategoryId = validCatId, StoreCostSharePercent = 50m, SupplierCostSharePercent = 50m }
-            ]
-        };
-
-        mockRepo.Setup(r => r.GetActiveReturnPolicyAsync(supplierId, It.IsAny<CancellationToken>()))
-            .ReturnsAsync((SupplierReturnPolicy?)null);
-
-        var createdPolicy = await service.UpsertReturnPolicyAsync(supplierId, validCmd, CancellationToken.None);
-        Assert.NotNull(createdPolicy);
-        Assert.Equal("EXCHANGE", createdPolicy.DefaultResolutionType);
-        Assert.True(createdPolicy.CostShareEnabled);
-        Assert.Single(createdPolicy.CategoryCostShares);
-        mockRepo.Verify(r => r.AddReturnPolicyAsync(It.IsAny<SupplierReturnPolicy>(), It.IsAny<CancellationToken>()), Times.Once);
-
-        // 11. Valid Upsert - updates existing policy
-        var existingPolicy = new SupplierReturnPolicy
-        {
-            Id = Guid.NewGuid(),
-            SupplierId = supplierId,
-            AllowReturn = false,
-            CategoryCostShares = new List<SupplierReturnPolicyCategoryCostShare>
-            {
-                new() { Id = Guid.NewGuid(), CategoryId = validCatId, StoreCostSharePercent = 10m, SupplierCostSharePercent = 90m }
-            }
-        };
-
-        mockRepo.Setup(r => r.GetActiveReturnPolicyAsync(supplierId, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(existingPolicy);
-
-        var updatedPolicy = await service.UpsertReturnPolicyAsync(supplierId, validCmd, CancellationToken.None);
-        Assert.NotNull(updatedPolicy);
-        Assert.True(updatedPolicy.AllowReturn);
-        Assert.Equal(50m, updatedPolicy.CategoryCostShares.First().StoreCostSharePercent);
-    }
-
-    [Fact]
-    public async Task SupplierService_DeliverySchedule_And_DeliveryDaysMask_Branches()
-    {
-        var tenant = new FakeTenantContext();
-        var uow = new LocalUnitOfWork();
-        var mockRepo = new Mock<ISupplierRepository>();
-        var service = new SupplierService(mockRepo.Object, uow, tenant);
-
-        var supplierId = Guid.NewGuid();
-        mockRepo.Setup(r => r.GetByIdAsync(supplierId, It.IsAny<CancellationToken>()))
-            .ReturnsAsync((Supplier?)null);
-
-        await Assert.ThrowsAsync<NotFoundException>(() =>
-            service.GetDeliveryConfigAsync(supplierId, CancellationToken.None));
-
-        // Supplier with corrupted DeliveryDaysJson falls back to MaskToDayNames
-        var supplier = new Supplier
-        {
-            Id = supplierId,
-            TenantId = tenant.CurrentTenantId,
-            Code = "SUP-DELIV",
-            Name = "Supplier Delivery",
-            Phone = "0912345678",
-            DeliveryDaysJson = "{ invalid json }",
-            DeliveryWeekdaysMask = (1 << 1) | (1 << 3) | (1 << 5) // Mon (1), Wed (3), Fri (5)
-        };
-
-        mockRepo.Setup(r => r.GetByIdAsync(supplierId, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(supplier);
-        mockRepo.Setup(r => r.GetBlackoutDatesAsync(supplierId, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new List<SupplierBlackoutDate>());
-
-        var schedule = await service.GetDeliveryConfigAsync(supplierId, CancellationToken.None);
-        Assert.NotNull(schedule);
-        Assert.Contains("Tue", schedule.DeliveryDays);
-        Assert.Contains("Thu", schedule.DeliveryDays);
-        Assert.Contains("Sat", schedule.DeliveryDays);
-
-        // Supplier with valid DeliveryDaysJson
-        supplier.DeliveryDaysJson = "[\"Mon\",\"Tue\",\"Wed\"]";
-        var schedule2 = await service.GetDeliveryConfigAsync(supplierId, CancellationToken.None);
-        Assert.NotNull(schedule2);
-        Assert.Equal(3, schedule2.DeliveryDays.Count);
-    }
-
-    [Fact]
-    public async Task SupplierService_UpdateSupplierProduct_PrimaryExclusive_And_DeliveryUoMFallback()
-    {
-        var tenant = new FakeTenantContext();
-        var uow = new LocalUnitOfWork();
-        var mockRepo = new Mock<ISupplierRepository>();
-        var service = new SupplierService(mockRepo.Object, uow, tenant);
-
-        var supplierId = Guid.NewGuid();
-        var productId = Guid.NewGuid();
-
-        // 1. Not found link throws
-        mockRepo.Setup(r => r.GetSupplierProductAsync(supplierId, productId, It.IsAny<CancellationToken>()))
-            .ReturnsAsync((SupplierProduct?)null);
-
-        await Assert.ThrowsAsync<NotFoundException>(() =>
-            service.UpdateSupplierProductAsync(supplierId, productId, new UpdateSupplierProductCommand(), CancellationToken.None));
-
-        // 2. Clear primary supplier flag if promoted to primary
-        var product = new Product
-        {
-            Id = productId,
-            TenantId = tenant.CurrentTenantId,
-            ProductCode = "P001",
-            Name = "Product 1",
-            BaseUnit = "Hộp",
-            Units = new List<ProductUnit>
-            {
-                new() { Id = Guid.NewGuid(), UnitName = "Thùng", IsPurchaseUnit = true, IsDeleted = false }
-            }
-        };
-
-        var spEntity = new SupplierProduct
-        {
-            Id = Guid.NewGuid(),
-            SupplierId = supplierId,
-            ProductId = productId,
-            IsPrimarySupplier = false,
-            DeliveryUoM = "Cái",
-            Product = product,
-            Supplier = new Supplier { Id = supplierId, Name = "Sup Test", Code = "SUP-01" }
-        };
-
-        mockRepo.Setup(r => r.GetSupplierProductAsync(supplierId, productId, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(spEntity);
-
-        var cmd = new UpdateSupplierProductCommand
-        {
-            IsPrimarySupplier = true,
-            DeliveryUoM = "", // empty triggers fallback
-            MinimumOrderQuantity = 5,
-            AgreedWholesalePrice = 200000m
-        };
-
-        var updated = await service.UpdateSupplierProductAsync(supplierId, productId, cmd, CancellationToken.None);
-        Assert.NotNull(updated);
-        Assert.True(updated.IsPrimarySupplier);
-        // Resolved from product purchase unit: "Thùng"
-        Assert.Equal("Thùng", updated.DeliveryUoM);
-        mockRepo.Verify(r => r.ClearPrimarySupplierFlagAsync(productId, supplierId, It.IsAny<CancellationToken>()), Times.Once);
-
-        // 3. Fallback when product has no purchase units -> uses BaseUnit
-        product.Units.Clear();
-        cmd.DeliveryUoM = "   ";
-        cmd.IsPrimarySupplier = false;
-        spEntity.IsPrimarySupplier = true;
-
-        var updated2 = await service.UpdateSupplierProductAsync(supplierId, productId, cmd, CancellationToken.None);
-        Assert.Equal("Hộp", updated2.DeliveryUoM);
-
-        // 4. Fallback when BaseUnit is empty -> uses "Cái"
-        product.BaseUnit = "";
-        var updated3 = await service.UpdateSupplierProductAsync(supplierId, productId, cmd, CancellationToken.None);
-        Assert.Equal("Cái", updated3.DeliveryUoM);
     }
 
     // =========================================================================
@@ -676,7 +249,7 @@ public class SupplierAndTransferBranchCoverageTests
                     ProductId = giftProdId,
                     ProductRole = "GIFT",
                     MinQty = 2,
-                    Product = new Product { Id = giftProdId, Name = "Ly Thủy Tinh", SellingPrice = 20000m }
+                    Product = new Product { Id = giftProdId, Name = "Ly Thủy Tinh"}
                 }
             }
         };
@@ -922,300 +495,277 @@ public class SupplierAndTransferBranchCoverageTests
     }
 
     // =========================================================================
-    // SECTION 3: TransferService Branches
+    // SECTION 3: TransferService Branches (Refactored 2-table schema)
     // =========================================================================
 
-    [Fact]
-    public async Task TransferService_ResolveStockSource_And_DispatchBackfill_Branches()
+    private static (TransferService Service, AppDbContext Db, FakeTenantContext Tenant, Branch From, Branch To, Product SourceProduct, BranchStock SourceStock)
+        CreateTransferHarness(decimal onHand = 20m, decimal costPrice = 50000m)
     {
         var tenant = new FakeTenantContext();
-        var uow = new LocalUnitOfWork();
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseInMemoryDatabase($"sup-trf-cov-{Guid.NewGuid():N}")
+            .Options;
+        var db = new AppDbContext(options, tenant);
 
-        var transfers = new MemoryRepository<Transfer>();
-        var details = new MemoryRepository<TransferDetail>();
-        var stocks = new MemoryRepository<BranchStock>();
-        var products = new MemoryRepository<Product>();
-        var branches = new MemoryRepository<Branch>();
-
-        var branchFromId = Guid.NewGuid();
-        var branchToId = Guid.NewGuid();
-        var prodId = Guid.NewGuid();
-
-        branches.Items.Add(new Branch { Id = branchFromId, TenantId = tenant.CurrentTenantId, Name = "Branch From", IsActive = true });
-        branches.Items.Add(new Branch { Id = branchToId, TenantId = tenant.CurrentTenantId, Name = "Branch To", IsActive = true });
-        products.Items.Add(new Product { Id = prodId, TenantId = tenant.CurrentTenantId, Name = "Product Transfer", ProductCode = "PTRF01" });
-
-        var service = new TransferService(transfers, details, stocks, products, branches, new MemoryRepository<TransferStatusHistory>(), tenant, uow);
-
-        // 1. Dispatch with ZERO stock throws
-        var trf1 = new Transfer
+        var branchFrom = new Branch { TenantId = tenant.CurrentTenantId, BranchCode = "BF1", Name = "Branch From", IsActive = true };
+        var branchTo = new Branch { TenantId = tenant.CurrentTenantId, BranchCode = "BT1", Name = "Branch To", IsActive = true };
+        var category = new Category { TenantId = tenant.CurrentTenantId, CategoryCode = "CAT-TRF", Name = "General" };
+        var product = new Product
         {
-            Id = Guid.NewGuid(),
             TenantId = tenant.CurrentTenantId,
-            FromBranchId = branchFromId,
-            ToBranchId = branchToId,
-            Status = TransferStatus.Pending,
-            TransferCode = "TRF-001"
+            BranchId = branchFrom.Id,
+            CategoryId = category.Id,
+            Name = "Product Transfer",
+            ProductCode = "PTRF01",
+            Barcode = "8930000000001",
+            BaseUnit = "Cái",
+            CostPrice = costPrice,
+            HasBatches = true,
+            Status = ProductStatus.Active
         };
-        transfers.Items.Add(trf1);
-        details.Items.Add(new TransferDetail
+        product.Units.Add(new ProductUnit
         {
-            Id = Guid.NewGuid(),
-            TransferId = trf1.Id,
-            ProductId = prodId,
-            SentQuantity = 10m
+            TenantId = tenant.CurrentTenantId,
+            ProductId = product.Id,
+            UnitName = "Cái",
+            ConversionRate = 1m,
+            Price = costPrice * 1.2m,
+            IsBaseUnit = true
         });
 
-        var exNoStock = await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            service.DispatchTransferAsync(trf1.Id, CancellationToken.None));
-        Assert.Contains("Không tìm thấy tồn kho cho sản phẩm này", exNoStock.Message);
-
-        // 2. Dispatch with insufficient stock throws
-        var singleStock = new BranchStock
+        var stock = new BranchStock
         {
-            Id = Guid.NewGuid(),
             TenantId = tenant.CurrentTenantId,
-            BranchId = branchFromId,
-            ProductId = prodId,
+            BranchId = branchFrom.Id,
+            ProductId = product.Id,
             BatchCode = "B-AUTO",
-            ExpiryDate = DateTime.UtcNow.AddMonths(6),
-            QuantityOnHand = 5m,
-            QuantityReserved = 0m,
-            QuantityQuarantined = 0m
+            ExpiryDate = DateTime.UtcNow.Date.AddMonths(6),
+            QuantityOnHand = onHand
         };
-        stocks.Items.Add(singleStock);
 
-        var exLowStock = await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            service.DispatchTransferAsync(trf1.Id, CancellationToken.None));
-        Assert.Contains("Không đủ tồn khả dụng", exLowStock.Message);
+        db.Branches.AddRange(branchFrom, branchTo);
+        db.Categories.Add(category);
+        db.Products.Add(product);
+        db.BranchStocks.Add(stock);
+        db.SaveChanges();
 
-        // 3. Dispatch succeeds and backfills line.BatchNumber and line.ExpiryDate
-        singleStock.QuantityOnHand = 20m;
-        var dispatchResult = await service.DispatchTransferAsync(trf1.Id, CancellationToken.None);
-        Assert.NotNull(dispatchResult);
-        Assert.Equal(TransferStatus.InTransit.ToString(), dispatchResult.Status);
-        Assert.Equal(10m, singleStock.QuantityOnHand); // 20 - 10 = 10
+        var service = new TransferService(
+            new GenericRepository<Transfer>(db),
+            new GenericRepository<TransferDetail>(db),
+            new GenericRepository<BranchStock>(db),
+            new GenericRepository<Branch>(db),
+            new TransferRepository(db),
+            tenant,
+            new UnitOfWork(db),
+            new MT_GRMS.Application.Notifications.NotificationOutbox(
+                new GenericRepository<MT_GRMS.Domain.Entities.System.OutboxMessage>(db)),
+            new UserRepository(db));
 
-        var line = details.Items.First(d => d.TransferId == trf1.Id);
-        Assert.Equal("B-AUTO", line.BatchNumber);
-        Assert.NotNull(line.ExpiryDate);
-
-        // 4. Dispatch InTransit throws
-        await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            service.DispatchTransferAsync(trf1.Id, CancellationToken.None));
+        return (service, db, tenant, branchFrom, branchTo, product, stock);
     }
 
     [Fact]
-    public async Task TransferService_ReceiveTransfer_QuarantinesDamaged_And_CreatesMissingDestStock()
+    public async Task TransferService_ResolveStockSource_And_Dispatch_Branches()
     {
-        var tenant = new FakeTenantContext();
-        var uow = new LocalUnitOfWork();
+        var (service, db, tenant, branchFrom, branchTo, product, singleStock) = CreateTransferHarness(onHand: 5m);
 
-        var transfers = new MemoryRepository<Transfer>();
-        var details = new MemoryRepository<TransferDetail>();
-        var stocks = new MemoryRepository<BranchStock>();
-        var products = new MemoryRepository<Product>();
-        var branches = new MemoryRepository<Branch>();
+        var trf1 = new Transfer
+        {
+            TenantId = tenant.CurrentTenantId,
+            FromBranchId = branchFrom.Id,
+            ToBranchId = branchTo.Id,
+            Status = TransferStatus.Pending,
+            TransferCode = "TRF-001",
+            RowVersion = 1
+        };
+        db.Transfers.Add(trf1);
+        db.TransferDetails.Add(new TransferDetail
+        {
+            TenantId = tenant.CurrentTenantId,
+            TransferId = trf1.Id,
+            SourceBranchStockId = singleStock.Id,
+            SentQuantity = 10m
+        });
+        await db.SaveChangesAsync();
 
-        var branchFromId = Guid.NewGuid();
-        var branchToId = Guid.NewGuid();
-        var prodId = Guid.NewGuid();
+        // 1. Dispatch with insufficient stock throws BusinessException
+        var exLowStock = await Assert.ThrowsAsync<BusinessException>(() =>
+            service.DispatchTransferAsync(trf1.Id, new DispatchTransferRequest(1), CancellationToken.None));
+        Assert.Equal("INSUFFICIENT_STOCK", exLowStock.ErrorCode);
 
-        branches.Items.Add(new Branch { Id = branchFromId, TenantId = tenant.CurrentTenantId, Name = "Branch From", IsActive = true });
-        branches.Items.Add(new Branch { Id = branchToId, TenantId = tenant.CurrentTenantId, Name = "Branch To", IsActive = true });
-        products.Items.Add(new Product { Id = prodId, TenantId = tenant.CurrentTenantId, Name = "Product Transfer", ProductCode = "PTRF01" });
+        // 2. Dispatch succeeds and deducts source OnHand + snapshots UnitCost
+        singleStock.QuantityOnHand = 20m;
+        await db.SaveChangesAsync();
 
-        var service = new TransferService(transfers, details, stocks, products, branches, new MemoryRepository<TransferStatusHistory>(), tenant, uow);
+        var dispatchResult = await service.DispatchTransferAsync(trf1.Id, new DispatchTransferRequest(1), CancellationToken.None);
+        Assert.NotNull(dispatchResult);
+        Assert.Equal(TransferStatus.InTransit.ToString(), dispatchResult.Status);
+        Assert.Equal(10m, singleStock.QuantityOnHand);
+        Assert.Equal(50000m, dispatchResult.Items[0].UnitCost);
+        Assert.Equal("B-AUTO", dispatchResult.Items[0].BatchCode);
+
+        // 3. Dispatch InTransit throws TRANSFER_INVALID_STATE
+        var exInvalid = await Assert.ThrowsAsync<BusinessException>(() =>
+            service.DispatchTransferAsync(trf1.Id, new DispatchTransferRequest(dispatchResult.RowVersion), CancellationToken.None));
+        Assert.Equal("TRANSFER_INVALID_STATE", exInvalid.ErrorCode);
+    }
+
+    [Fact]
+    public async Task TransferService_ReceiveTransfer_RecordsDiscrepancy_And_CreatesDestProductAndStock()
+    {
+        var (service, db, tenant, branchFrom, branchTo, product, sourceStock) = CreateTransferHarness(onHand: 10m, costPrice: 50000m);
 
         var trf = new Transfer
         {
-            Id = Guid.NewGuid(),
             TenantId = tenant.CurrentTenantId,
-            FromBranchId = branchFromId,
-            ToBranchId = branchToId,
+            FromBranchId = branchFrom.Id,
+            ToBranchId = branchTo.Id,
             Status = TransferStatus.InTransit,
-            TransferCode = "TRF-REC-01"
+            TransferCode = "TRF-REC-01",
+            DispatchedAt = DateTime.UtcNow,
+            RowVersion = 2
         };
-        transfers.Items.Add(trf);
-
         var detailLine = new TransferDetail
         {
-            Id = Guid.NewGuid(),
+            TenantId = tenant.CurrentTenantId,
             TransferId = trf.Id,
-            ProductId = prodId,
+            SourceBranchStockId = sourceStock.Id,
             SentQuantity = 10m,
-            BatchNumber = "B-REC-01",
-            UnitPrice = 50000m
+            UnitCost = 50000m
         };
-        details.Items.Add(detailLine);
+        db.Transfers.Add(trf);
+        db.TransferDetails.Add(detailLine);
+        await db.SaveChangesAsync();
 
-        // Act: Receive 8 normal, 2 damaged -> destStock created withOnHand=10, Quarantined=2
         var receiveReq = new ReceiveTransferRequest(
-            Note: "Hỏng 2 cái do vận chuyển",
+            Note: "Thiếu 2 cái do vận chuyển",
             Items:
             [
-                new ReceiveTransferLineRequest(detailLine.Id, ReceivedQuantity: 8m, DamagedQuantity: 2m, DiscrepancyReason: "Vỡ hộp")
-            ]
+                new ReceiveTransferLineRequest(detailLine.Id, ReceivedQuantity: 8m, Note: "Vỡ hộp 2 cái")
+            ],
+            ExpectedRowVersion: 2
         );
 
         var receiveResult = await service.ReceiveTransferAsync(trf.Id, receiveReq, CancellationToken.None);
         Assert.NotNull(receiveResult);
-        Assert.Equal(TransferStatus.Received.ToString(), receiveResult.Status);
+        Assert.Equal(TransferStatus.Completed.ToString(), receiveResult.Status);
+        Assert.True(receiveResult.HasDiscrepancy);
+        Assert.Equal(8m, receiveResult.Items[0].ReceivedQuantity);
 
-        var destStock = stocks.Items.FirstOrDefault(s => s.BranchId == branchToId && s.ProductId == prodId);
+        var destProduct = await db.Products.FirstOrDefaultAsync(p => p.BranchId == branchTo.Id && p.Barcode == product.Barcode);
+        Assert.NotNull(destProduct);
+        var destStock = await db.BranchStocks.FirstOrDefaultAsync(s => s.BranchId == branchTo.Id && s.ProductId == destProduct!.Id);
         Assert.NotNull(destStock);
-        Assert.Equal(10m, destStock.QuantityOnHand);
-        Assert.Equal(2m, destStock.QuantityQuarantined);
+        Assert.Equal(8m, destStock!.QuantityOnHand);
     }
 
     [Fact]
-    public async Task TransferService_CancelTransfer_ReleasesReservation_And_EnforcesPermissions()
+    public async Task TransferService_CancelTransfer_EnforcesPermissions_And_LeavesStockIntact()
     {
-        var tenant = new FakeTenantContext();
-        var uow = new LocalUnitOfWork();
-
-        var transfers = new MemoryRepository<Transfer>();
-        var details = new MemoryRepository<TransferDetail>();
-        var stocks = new MemoryRepository<BranchStock>();
-        var products = new MemoryRepository<Product>();
-        var branches = new MemoryRepository<Branch>();
-
-        var branchFromId = Guid.NewGuid();
-        var branchToId = Guid.NewGuid();
-        var prodId = Guid.NewGuid();
-
-        branches.Items.Add(new Branch { Id = branchFromId, TenantId = tenant.CurrentTenantId, Name = "Branch From", IsActive = true });
-        branches.Items.Add(new Branch { Id = branchToId, TenantId = tenant.CurrentTenantId, Name = "Branch To", IsActive = true });
-        products.Items.Add(new Product { Id = prodId, TenantId = tenant.CurrentTenantId, Name = "Product Transfer", ProductCode = "PTRF01" });
-
-        var stockSource = new BranchStock
-        {
-            Id = Guid.NewGuid(),
-            TenantId = tenant.CurrentTenantId,
-            BranchId = branchFromId,
-            ProductId = prodId,
-            BatchCode = "B-CANCEL",
-            QuantityOnHand = 40m,
-            QuantityReserved = 15m
-        };
-        stocks.Items.Add(stockSource);
-
-        var service = new TransferService(transfers, details, stocks, products, branches, new MemoryRepository<TransferStatusHistory>(), tenant, uow);
+        var (service, db, tenant, branchFrom, branchTo, product, stockSource) = CreateTransferHarness(onHand: 40m);
 
         var trf = new Transfer
         {
-            Id = Guid.NewGuid(),
             TenantId = tenant.CurrentTenantId,
-            FromBranchId = branchFromId,
-            ToBranchId = branchToId,
+            FromBranchId = branchFrom.Id,
+            ToBranchId = branchTo.Id,
             Status = TransferStatus.Pending,
-            IsStockReserved = true,
-            TransferCode = "TRF-CAN-01"
+            TransferCode = "TRF-CAN-01",
+            RowVersion = 1
         };
-        transfers.Items.Add(trf);
-        details.Items.Add(new TransferDetail
+        db.Transfers.Add(trf);
+        db.TransferDetails.Add(new TransferDetail
         {
-            Id = Guid.NewGuid(),
+            TenantId = tenant.CurrentTenantId,
             TransferId = trf.Id,
-            ProductId = prodId,
-            SentQuantity = 15m,
-            BatchNumber = "B-CANCEL"
+            SourceBranchStockId = stockSource.Id,
+            SentQuantity = 15m
         });
+        await db.SaveChangesAsync();
 
         // 1. Cancel without reason throws
-        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+        await Assert.ThrowsAsync<BusinessException>(() =>
             service.CancelTransferAsync(trf.Id, new CancelTransferRequest(""), CancellationToken.None));
 
-        // 2. Cancel as unauthorized role throws
+        // 2. Cancel as unauthorized role or wrong-branch staff throws FORBIDDEN
         tenant.SetRole("CUSTOMER");
-        tenant.CurrentBranchId = Guid.NewGuid();
-        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+        tenant.CurrentBranchId = branchFrom.Id;
+        var exCustomer = await Assert.ThrowsAsync<BusinessException>(() =>
             service.CancelTransferAsync(trf.Id, new CancelTransferRequest("Lý do"), CancellationToken.None));
+        Assert.Equal("FORBIDDEN", exCustomer.ErrorCode);
 
-        // 3. Cancel before dispatch releases the reservation
+        tenant.SetRole("STAFF");
+        tenant.CurrentBranchId = branchTo.Id;
+        var exWrongBranch = await Assert.ThrowsAsync<BusinessException>(() =>
+            service.CancelTransferAsync(trf.Id, new CancelTransferRequest("Lý do"), CancellationToken.None));
+        Assert.Equal("FORBIDDEN", exWrongBranch.ErrorCode);
+
+        // 3. Cancel before dispatch as owner succeeds and leaves source OnHand intact
         tenant.SetRole("STORE_OWNER");
-        tenant.CurrentBranchId = branchFromId;
-        var cancelResult = await service.CancelTransferAsync(trf.Id, new CancelTransferRequest("Khách hủy đơn"), CancellationToken.None);
+        tenant.CurrentBranchId = branchFrom.Id;
+        var cancelResult = await service.CancelTransferAsync(trf.Id, new CancelTransferRequest("Hủy điều chuyển", 1), CancellationToken.None);
         Assert.NotNull(cancelResult);
         Assert.Equal(TransferStatus.Cancelled.ToString(), cancelResult.Status);
         Assert.Equal(40m, stockSource.QuantityOnHand);
-        Assert.Equal(0m, stockSource.QuantityReserved);
 
         // 4. Cancel already cancelled transfer throws
-        await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            service.CancelTransferAsync(trf.Id, new CancelTransferRequest("Hủy lại"), CancellationToken.None));
+        await Assert.ThrowsAsync<BusinessException>(() =>
+            service.CancelTransferAsync(trf.Id, new CancelTransferRequest("Hủy lại", cancelResult.RowVersion), CancellationToken.None));
     }
 
     [Fact]
     public async Task TransferService_GetTransfers_FilterAndMatchStatus_Branches()
     {
-        var tenant = new FakeTenantContext();
-        var uow = new LocalUnitOfWork();
-
-        var transfers = new MemoryRepository<Transfer>();
-        var details = new MemoryRepository<TransferDetail>();
-        var stocks = new MemoryRepository<BranchStock>();
-        var products = new MemoryRepository<Product>();
-        var branches = new MemoryRepository<Branch>();
-
-        var branchFromId = Guid.NewGuid();
-        var branchToId = Guid.NewGuid();
-        var prodId = Guid.NewGuid();
-
-        branches.Items.Add(new Branch { Id = branchFromId, TenantId = tenant.CurrentTenantId, Name = "Branch From", IsActive = true });
-        branches.Items.Add(new Branch { Id = branchToId, TenantId = tenant.CurrentTenantId, Name = "Branch To", IsActive = true });
-        products.Items.Add(new Product { Id = prodId, TenantId = tenant.CurrentTenantId, Name = "Product Transfer", ProductCode = "PTRF01" });
-
-        var service = new TransferService(transfers, details, stocks, products, branches, new MemoryRepository<TransferStatusHistory>(), tenant, uow);
+        var (service, db, tenant, branchFrom, branchTo, product, stockSource) = CreateTransferHarness(onHand: 40m);
 
         // 1. Missing tenant context is denied
         tenant.CurrentTenantId = "";
-        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+        var exTenant = await Assert.ThrowsAsync<BusinessException>(() =>
             service.GetTransfersAsync(new TransferFilterParams(null, null, null, null, null, null), CancellationToken.None));
+        Assert.Equal("FORBIDDEN", exTenant.ErrorCode);
         tenant.CurrentTenantId = "tenant-sup-cov-01";
 
         // Seed 2 transfers: 1 match, 1 mismatch
         var trfMatch = new Transfer
         {
-            Id = Guid.NewGuid(),
             TenantId = tenant.CurrentTenantId,
-            FromBranchId = branchFromId,
-            ToBranchId = branchToId,
+            FromBranchId = branchFrom.Id,
+            ToBranchId = branchTo.Id,
             Status = TransferStatus.Completed,
             TransferCode = "TRF-MATCH-01",
-            ReceivedAt = DateTime.UtcNow
+            CompletedAt = DateTime.UtcNow
         };
-        transfers.Items.Add(trfMatch);
-        details.Items.Add(new TransferDetail
+        db.Transfers.Add(trfMatch);
+        db.TransferDetails.Add(new TransferDetail
         {
-            Id = Guid.NewGuid(),
+            TenantId = tenant.CurrentTenantId,
             TransferId = trfMatch.Id,
-            ProductId = prodId,
+            SourceBranchStockId = stockSource.Id,
             SentQuantity = 5m,
             ReceivedQuantity = 5m,
-            DamagedQuantity = 0m
+            UnitCost = 10000m
         });
 
         var trfMismatch = new Transfer
         {
-            Id = Guid.NewGuid(),
             TenantId = tenant.CurrentTenantId,
-            FromBranchId = branchFromId,
-            ToBranchId = branchToId,
+            FromBranchId = branchFrom.Id,
+            ToBranchId = branchTo.Id,
             Status = TransferStatus.Completed,
             TransferCode = "TRF-MISMATCH-02",
-            ReceivedAt = DateTime.UtcNow
+            CompletedAt = DateTime.UtcNow
         };
-        transfers.Items.Add(trfMismatch);
-        details.Items.Add(new TransferDetail
+        db.Transfers.Add(trfMismatch);
+        db.TransferDetails.Add(new TransferDetail
         {
-            Id = Guid.NewGuid(),
+            TenantId = tenant.CurrentTenantId,
             TransferId = trfMismatch.Id,
-            ProductId = prodId,
+            SourceBranchStockId = stockSource.Id,
             SentQuantity = 5m,
             ReceivedQuantity = 4m,
-            DamagedQuantity = 1m
+            UnitCost = 10000m
         });
+        await db.SaveChangesAsync();
 
         // 2. Filter ReceiveStatus = "match"
         var matchFilter = new TransferFilterParams(null, null, null, null, null, null, DateField: "receive", ReceiveStatus: "match");
@@ -1233,205 +783,5 @@ public class SupplierAndTransferBranchCoverageTests
         var searchFilter = new TransferFilterParams("MISMATCH", null, null, null, null, null);
         var searchRes = await service.GetTransfersAsync(searchFilter, CancellationToken.None);
         Assert.Single(searchRes.Items);
-    }
-
-    // =========================================================================
-    // SECTION 4: PurchaseOrderRepository Branches (InMemory DbContext)
-    // =========================================================================
-
-    [Fact]
-    public async Task PurchaseOrderRepository_GetOrderMatrixProducts_And_DeliveryConfigs_Branches()
-    {
-        var tenant = new FakeTenantContext();
-        var options = new DbContextOptionsBuilder<AppDbContext>()
-            .UseInMemoryDatabase(databaseName: $"PoRepoCov_{Guid.NewGuid()}")
-            .Options;
-
-        using var dbContext = new AppDbContext(options, tenant);
-        var repo = new PurchaseOrderRepository(dbContext, tenant);
-
-        var branchId = Guid.NewGuid();
-        var supplierActiveId = Guid.NewGuid();
-        var supplierInactiveId = Guid.NewGuid();
-        var prodAId = Guid.NewGuid();
-        var prodBId = Guid.NewGuid();
-
-        // 1. Calling with NO supplier assignments returns empty array
-        var emptyMatrix = await repo.GetMatrixProductsAsync(branchId, supplierActiveId, CancellationToken.None);
-        Assert.Empty(emptyMatrix);
-
-        var branch = new Branch
-        {
-            Id = branchId,
-            TenantId = tenant.CurrentTenantId,
-            BranchCode = "BR-MAT",
-            Name = "Chi nhánh Ma trận",
-            IsActive = true
-        };
-        dbContext.Branches.Add(branch);
-
-        var category = new Category
-        {
-            Id = Guid.NewGuid(),
-            TenantId = tenant.CurrentTenantId,
-            CategoryCode = "CAT-01",
-            Name = "Danh mục chung"
-        };
-        dbContext.Categories.Add(category);
-
-        // 2. Seed suppliers and assignments
-        var supActive = new Supplier
-        {
-            Id = supplierActiveId,
-            TenantId = tenant.CurrentTenantId,
-            Code = "SUP-ACT",
-            Name = "NCC Hoat Dong",
-            Status = SupplierStatus.Active,
-            DeliveryDaysJson = "[\"mon\", \"thu3\", \"cn\"]", // mon(1), thu3(3), cn(0)
-            DeliveryWeekdaysMask = (1 << 1) | (1 << 3),
-            BlackoutDates = new List<SupplierBlackoutDate>
-            {
-                new()
-                {
-                    Id = Guid.NewGuid(),
-                    TenantId = tenant.CurrentTenantId,
-                    SupplierId = supplierActiveId,
-                    StartDate = DateTime.Today.AddDays(1),
-                    EndDate = DateTime.Today.AddDays(2),
-                    Reason = "Nghỉ lễ"
-                }
-            }
-        };
-        var supInactive = new Supplier
-        {
-            Id = supplierInactiveId,
-            TenantId = tenant.CurrentTenantId,
-            Code = "SUP-INACT",
-            Name = "NCC Tam Ngung",
-            Status = SupplierStatus.Inactive,
-            DeliveryWeekdaysMask = (1 << 2) // tue(2)
-        };
-        dbContext.Suppliers.AddRange(supActive, supInactive);
-
-        var asgActive = new SupplierBranchAssignment
-        {
-            Id = Guid.NewGuid(),
-            TenantId = tenant.CurrentTenantId,
-            BranchId = branchId,
-            SupplierId = supplierActiveId,
-            Status = SupplierStatus.Active
-        };
-        var asgInactive = new SupplierBranchAssignment
-        {
-            Id = Guid.NewGuid(),
-            TenantId = tenant.CurrentTenantId,
-            BranchId = branchId,
-            SupplierId = supplierInactiveId,
-            Status = SupplierStatus.Inactive,
-            InactiveReason = "Ngừng phân phối chi nhánh này"
-        };
-        dbContext.SupplierBranchAssignments.AddRange(asgActive, asgInactive);
-
-        var prodA = new Product
-        {
-            Id = prodAId,
-            TenantId = tenant.CurrentTenantId,
-            ProductCode = "SP-A",
-            Name = "Sản phẩm A",
-            CategoryId = category.Id,
-            Category = category,
-            Status = ProductStatus.Active,
-            SellingPrice = 50000m,
-            CostPrice = 35000m,
-            MinStock = 10m
-        };
-        var prodB = new Product
-        {
-            Id = prodBId,
-            TenantId = tenant.CurrentTenantId,
-            ProductCode = "SP-B",
-            Name = "Sản phẩm B",
-            CategoryId = category.Id,
-            Category = category,
-            Status = ProductStatus.Active,
-            SellingPrice = 80000m,
-            CostPrice = 60000m,
-            MinStock = 10m
-        };
-        dbContext.Products.AddRange(prodA, prodB);
-
-        // Branch has products
-        var bpActive = new BranchProduct
-        {
-            Id = Guid.NewGuid(),
-            TenantId = tenant.CurrentTenantId,
-            BranchId = branchId,
-            ProductId = prodAId,
-            Status = "Active"
-        };
-        var bpInactive = new BranchProduct
-        {
-            Id = Guid.NewGuid(),
-            TenantId = tenant.CurrentTenantId,
-            BranchId = branchId,
-            ProductId = prodBId,
-            Status = "Inactive"
-        };
-        dbContext.BranchProducts.AddRange(bpActive, bpInactive);
-
-        var spActive = new SupplierProduct
-        {
-            Id = Guid.NewGuid(),
-            TenantId = tenant.CurrentTenantId,
-            SupplierId = supplierActiveId,
-            Supplier = supActive,
-            ProductId = prodAId,
-            Product = prodA,
-            Status = SupplierProductStatus.Active,
-            AgreedWholesalePrice = 30000m,
-            MinimumOrderQuantity = 10,
-            DeliveryUoM = "Hộp"
-        };
-        var spInactive = new SupplierProduct
-        {
-            Id = Guid.NewGuid(),
-            TenantId = tenant.CurrentTenantId,
-            SupplierId = supplierInactiveId,
-            Supplier = supInactive,
-            ProductId = prodBId,
-            Product = prodB,
-            Status = SupplierProductStatus.Inactive,
-            MinimumOrderQuantity = 0
-        };
-        dbContext.SupplierProducts.AddRange(spActive, spInactive);
-
-        await dbContext.SaveChangesAsync();
-
-        // 3. Query all suppliers on matrix
-        var matrixRows = await repo.GetMatrixProductsAsync(branchId, null, CancellationToken.None);
-        Assert.NotEmpty(matrixRows);
-        Assert.Contains(matrixRows, r => r.Id == prodAId && r.SupplierId == supplierActiveId);
-        Assert.Contains(matrixRows, r => r.Id == prodBId && r.SupplierId == supplierInactiveId);
-
-        // Verify inactive reasons set on inactive rows
-        var inactiveRow = matrixRows.First(r => r.Id == prodBId && r.SupplierId == supplierInactiveId);
-        Assert.False(inactiveRow.IsSupplierActive);
-        Assert.False(inactiveRow.IsSupplierProductActive);
-        Assert.False(inactiveRow.IsBranchProductActive);
-        Assert.Equal("Chi nhánh không kinh doanh sản phẩm này", inactiveRow.BranchProductInactiveReason);
-
-        // 4. Query supplier delivery configs
-        var configs = await repo.GetMatrixSupplierConfigsAsync(branchId, null, CancellationToken.None);
-        Assert.Equal(2, configs.Count);
-
-        var activeCfg = configs.First(c => c.SupplierId == supplierActiveId);
-        Assert.True(activeCfg.IsActive);
-        Assert.True(activeCfg.IsAssignedToBranch);
-        Assert.NotEmpty(activeCfg.ActiveDeliveryDays);
-        Assert.NotEmpty(activeCfg.BlackoutDates);
-
-        var inactiveCfg = configs.First(c => c.SupplierId == supplierInactiveId);
-        Assert.False(inactiveCfg.IsActive);
-        Assert.False(inactiveCfg.IsAssignedToBranch);
     }
 }

@@ -2,7 +2,6 @@ using System.Linq.Expressions;
 using MT_GRMS.Application.Cashbook;
 using MT_GRMS.Application.Cashbook.Dtos;
 using MT_GRMS.Application.Common;
-using MT_GRMS.Application.Common.Services;
 using MT_GRMS.Domain.Entities.Finance;
 using MT_GRMS.Domain.Enums;
 using MT_GRMS.Domain.Exceptions;
@@ -37,7 +36,7 @@ public class CashbookServiceTests
         }
     }
 
-    private class FakeGenericRepository<T> : IRepository<T> where T : MT_GRMS.Domain.Common.BaseTenantEntity
+    private class FakeGenericRepository<T> : IRepository<T> where T : class, MT_GRMS.Domain.Common.ITenantEntity
     {
         public List<T> Items { get; } = new();
 
@@ -68,32 +67,11 @@ public class CashbookServiceTests
 
         public Task<FinanceAccount?> GetAccountWithLockAsync(Guid accountId, CancellationToken ct = default) =>
             Task.FromResult(Accounts.FirstOrDefault(a => a.Id == accountId));
-
-        public Task<string> GetLastAuditHashAsync(Guid accountId, CancellationToken ct = default)
-        {
-            var last = Items.Where(e => e.AccountId == accountId).OrderByDescending(e => e.OccurredAtUtc).FirstOrDefault();
-            return Task.FromResult(last?.AuditHash ?? "GENESIS_HASH");
-        }
-
-        public Task<ShiftZReport?> GetActiveShiftByTillIdAsync(Guid tillId, CancellationToken ct = default) =>
-            Task.FromResult(Shifts.FirstOrDefault(s => s.TillId == tillId && s.Status == ShiftState.Open));
-
-        public Task<ShiftZReport?> GetLastClosedShiftByTillIdAsync(Guid tillId, CancellationToken ct = default) =>
-            Task.FromResult(Shifts.Where(s => s.TillId == tillId && s.Status == ShiftState.Closed).OrderByDescending(s => s.ClosedAtUtc).FirstOrDefault());
-    }
-
-    private class FakeAuditHashService : IAuditHashService
-    {
-        public string ComputeEntryHash(string prevHash, CashbookEntry entry) =>
-            $"HASH-{prevHash[..Math.Min(8, prevHash.Length)]}-{entry.Amount}-{entry.BalanceAfter}";
-
-        public bool VerifyEntryHash(string prevHash, CashbookEntry entry) => true;
     }
 
     private readonly FakeCashbookRepository _cashbookRepo = new();
     private readonly FakeGenericRepository<FinanceAccount> _accountRepo = new();
     private readonly FakeGenericRepository<ShiftZReport> _shiftRepo = new();
-    private readonly FakeAuditHashService _auditHashService = new();
     private readonly FakeTenantContext _tenantContext = new();
     private readonly FakeUnitOfWork _unitOfWork = new();
     private readonly CashbookService _service;
@@ -103,8 +81,6 @@ public class CashbookServiceTests
         _service = new CashbookService(
             _cashbookRepo,
             _accountRepo,
-            _shiftRepo,
-            _auditHashService,
             _tenantContext,
             _unitOfWork
         );
@@ -148,169 +124,6 @@ public class CashbookServiceTests
     }
 
     [Fact]
-    public async Task OpenShiftAsync_WhenNoActiveShift_ShouldSucceedAndSetOpeningFloat()
-    {
-        var branchId = Guid.NewGuid();
-        var till = new FinanceAccount { Id = Guid.NewGuid(), BranchId = branchId, AccountType = FinanceAccountType.Till, AccountName = "Quầy 01", CurrentBalance = 500_000m };
-        _cashbookRepo.Accounts.Add(till);
-        _accountRepo.Items.Add(till);
-
-        var request = new OpenShiftRequest(till.Id, 500_000m, "Mở ca đầu ngày");
-        var response = await _service.OpenShiftAsync(request);
-
-        Assert.NotNull(response);
-        Assert.Equal(ShiftState.Open.ToString(), response.Status);
-        Assert.Equal(500_000m, response.OpeningFloat);
-        Assert.Equal(till.Id, response.TillId);
-        Assert.Equal(_shiftRepo.Items.First().Id, till.ActiveShiftId);
-    }
-
-    [Fact]
-    public async Task OpenShiftAsync_WhenActiveShiftExists_ShouldThrowBusinessException()
-    {
-        var till = new FinanceAccount { Id = Guid.NewGuid(), BranchId = Guid.NewGuid(), AccountType = FinanceAccountType.Till, AccountName = "Quầy 01", CurrentBalance = 500_000m };
-        var activeShift = new ShiftZReport { Id = Guid.NewGuid(), TillId = till.Id, BranchId = till.BranchId!.Value, Status = ShiftState.Open };
-        _cashbookRepo.Accounts.Add(till);
-        _shiftRepo.Items.Add(activeShift);
-
-        var request = new OpenShiftRequest(till.Id, 500_000m, null);
-        var ex = await Assert.ThrowsAsync<BusinessException>(() => _service.OpenShiftAsync(request));
-        Assert.Equal("ACTIVE_SHIFT_EXISTS", ex.ErrorCode);
-    }
-
-    [Fact]
-    public async Task OpenShiftAsync_InheritsRetainedFloatFromLastClosedShift()
-    {
-        var till = new FinanceAccount { Id = Guid.NewGuid(), BranchId = Guid.NewGuid(), AccountType = FinanceAccountType.Till, AccountName = "Quầy 01", CurrentBalance = 0 };
-        var lastClosed = new ShiftZReport { Id = Guid.NewGuid(), TillId = till.Id, Status = ShiftState.Closed, RetainedFloatAmount = 300_000m, ClosedAtUtc = DateTime.UtcNow.AddHours(-1) };
-        _cashbookRepo.Accounts.Add(till);
-        _cashbookRepo.Shifts.Add(lastClosed);
-        _accountRepo.Items.Add(till);
-
-        var request = new OpenShiftRequest(till.Id, 300_000m, "Kế thừa ca trước");
-        var response = await _service.OpenShiftAsync(request);
-
-        Assert.Equal(300_000m, response.OpeningFloat);
-        Assert.Equal(0, response.Discrepancy);
-    }
-
-    [Fact]
-    public async Task CloseShiftZReportAsync_WithExactCash_ShouldCloseSuccessfully()
-    {
-        var till = new FinanceAccount { Id = Guid.NewGuid(), BranchId = Guid.NewGuid(), AccountType = FinanceAccountType.Till, AccountName = "Quầy test", CurrentBalance = 1_500_000m };
-        var shift = new ShiftZReport
-        {
-            Id = Guid.NewGuid(),
-            TillId = till.Id,
-            OpeningFloat = 500_000m,
-            TotalCashIn = 1_000_000m,
-            TotalCashOut = 0,
-            Status = ShiftState.Open
-        };
-        _shiftRepo.Items.Add(shift);
-        _cashbookRepo.Accounts.Add(till);
-
-        var request = new CloseShiftRequest(shift.Id, 1_500_000m, 300_000m, "Khớp tiền ca");
-        var response = await _service.CloseShiftZReportAsync(request);
-
-        Assert.Equal(ShiftState.Closed.ToString(), response.Status);
-        Assert.Equal(0, response.Discrepancy);
-        Assert.Equal(300_000m, till.CurrentBalance); // Tiền để lại ca sau
-        Assert.Null(till.ActiveShiftId);
-    }
-
-    [Fact]
-    public async Task CloseShiftZReportAsync_WithSurplusCash_ShouldRecordSuspenseEntry()
-    {
-        var till = new FinanceAccount { Id = Guid.NewGuid(), BranchId = Guid.NewGuid(), AccountType = FinanceAccountType.Till, AccountName = "Quầy test", CurrentBalance = 1_500_000m };
-        var shift = new ShiftZReport
-        {
-            Id = Guid.NewGuid(),
-            TillId = till.Id,
-            OpeningFloat = 500_000m,
-            TotalCashIn = 1_000_000m,
-            TotalCashOut = 0,
-            Status = ShiftState.Open
-        };
-        _shiftRepo.Items.Add(shift);
-        _cashbookRepo.Accounts.Add(till);
-
-        // Đếm thực tế 1.550.000đ (thừa 50.000đ > dung sai 2.000đ)
-        var request = new CloseShiftRequest(shift.Id, 1_550_000m, 300_000m, "Thừa tiền");
-        var response = await _service.CloseShiftZReportAsync(request);
-
-        Assert.Equal(50_000m, response.Discrepancy);
-        var entry = _cashbookRepo.Items.FirstOrDefault(e => e.SourceType == "CASH_OVER_SUSPENSE");
-        Assert.NotNull(entry);
-        Assert.Equal(50_000m, entry.Amount);
-        Assert.Equal(CashbookEntryType.Receipt, entry.EntryType);
-    }
-
-    [Fact]
-    public async Task CloseShiftZReportAsync_WithShortageCash_ShouldRecordShortageEntry()
-    {
-        var till = new FinanceAccount { Id = Guid.NewGuid(), BranchId = Guid.NewGuid(), AccountType = FinanceAccountType.Till, AccountName = "Quầy test", CurrentBalance = 1_500_000m };
-        var shift = new ShiftZReport
-        {
-            Id = Guid.NewGuid(),
-            TillId = till.Id,
-            OpeningFloat = 500_000m,
-            TotalCashIn = 1_000_000m,
-            TotalCashOut = 0,
-            Status = ShiftState.Open
-        };
-        _shiftRepo.Items.Add(shift);
-        _cashbookRepo.Accounts.Add(till);
-
-        // Đếm thực tế 1.480.000đ (thiếu 20.000đ > dung sai 2.000đ)
-        var request = new CloseShiftRequest(shift.Id, 1_480_000m, 300_000m, "Thiếu tiền");
-        var response = await _service.CloseShiftZReportAsync(request);
-
-        Assert.Equal(-20_000m, response.Discrepancy);
-        var entry = _cashbookRepo.Items.FirstOrDefault(e => e.SourceType == "CASH_SHORTAGE_PENDING");
-        Assert.NotNull(entry);
-        Assert.Equal(20_000m, entry.Amount);
-        Assert.Equal(CashbookEntryType.Payment, entry.EntryType);
-    }
-
-    [Fact]
-    public async Task ProcessCashDropAsync_WhenTillHasSufficientBalance_ShouldTransferMoneyToSafe()
-    {
-        var branchId = Guid.NewGuid();
-        var till = new FinanceAccount { Id = Guid.NewGuid(), BranchId = branchId, AccountType = FinanceAccountType.Till, AccountName = "Quầy test", CurrentBalance = 2_000_000m };
-        var safe = new FinanceAccount { Id = Guid.NewGuid(), BranchId = branchId, AccountType = FinanceAccountType.Safe, AccountName = "Két Sắt Chi Nhánh", CurrentBalance = 5_000_000m };
-        var shift = new ShiftZReport { Id = Guid.NewGuid(), TillId = till.Id, Status = ShiftState.Open, DroppedToSafeAmount = 0 };
-
-        _cashbookRepo.Accounts.Add(till);
-        _cashbookRepo.Accounts.Add(safe);
-        _shiftRepo.Items.Add(shift);
-        _accountRepo.Items.Add(safe);
-
-        var request = new CashDropRequest(shift.Id, 1_000_000m, Guid.NewGuid(), "Cash drop giữa ca");
-        var result = await _service.ProcessCashDropAsync(request);
-
-        Assert.True(result);
-        Assert.Equal(1_000_000m, till.CurrentBalance);
-        Assert.Equal(6_000_000m, safe.CurrentBalance);
-        Assert.Equal(1_000_000m, shift.DroppedToSafeAmount);
-        Assert.Equal(2, _cashbookRepo.Items.Count); // 1 chi quầy + 1 thu két sắt
-    }
-
-    [Fact]
-    public async Task ProcessCashDropAsync_WhenTillHasInsufficientBalance_ShouldThrowInsufficientStockException()
-    {
-        var branchId = Guid.NewGuid();
-        var till = new FinanceAccount { Id = Guid.NewGuid(), BranchId = branchId, AccountType = FinanceAccountType.Till, AccountName = "Quầy test", CurrentBalance = 200_000m };
-        var shift = new ShiftZReport { Id = Guid.NewGuid(), TillId = till.Id, Status = ShiftState.Open };
-
-        _cashbookRepo.Accounts.Add(till);
-        _shiftRepo.Items.Add(shift);
-
-        var request = new CashDropRequest(shift.Id, 500_000m, Guid.NewGuid(), "Drop quá tay");
-        await Assert.ThrowsAsync<InsufficientStockException>(() => _service.ProcessCashDropAsync(request));
-    }
-
-    [Fact]
     public async Task DisburseCashAsync_WhenTillHasInsufficientBalance_ShouldThrowInsufficientStockException()
     {
         var till = new FinanceAccount { Id = Guid.NewGuid(), BranchId = Guid.NewGuid(), AccountType = FinanceAccountType.Till, AccountName = "Quầy test", CurrentBalance = 100_000m };
@@ -322,7 +135,7 @@ public class CashbookServiceTests
     }
 
     [Fact]
-    public async Task DisburseCashAsync_WhenSufficientBalance_ShouldDecreaseBalanceAndComputeAuditHash()
+    public async Task DisburseCashAsync_WhenSufficientBalance_ShouldDecreaseBalanceAndRecordEntry()
     {
         var till = new FinanceAccount { Id = Guid.NewGuid(), BranchId = Guid.NewGuid(), AccountType = FinanceAccountType.Till, AccountName = "Quầy test", CurrentBalance = 500_000m };
         _cashbookRepo.Accounts.Add(till);
@@ -333,12 +146,11 @@ public class CashbookServiceTests
         Assert.NotNull(response);
         Assert.Equal(300_000m, till.CurrentBalance);
         Assert.Equal(300_000m, response.BalanceAfter);
-        Assert.StartsWith("HASH-", response.AuditHash);
         Assert.Single(_cashbookRepo.Items);
     }
 
     [Fact]
-    public async Task ReceiveCashAsync_ShouldIncreaseBalanceAndComputeAuditHash()
+    public async Task ReceiveCashAsync_ShouldIncreaseBalanceAndRecordEntry()
     {
         var safe = new FinanceAccount { Id = Guid.NewGuid(), BranchId = Guid.NewGuid(), AccountType = FinanceAccountType.Safe, AccountName = "Két test", CurrentBalance = 1_000_000m };
         _cashbookRepo.Accounts.Add(safe);
@@ -349,7 +161,6 @@ public class CashbookServiceTests
         Assert.NotNull(response);
         Assert.Equal(1_500_000m, safe.CurrentBalance);
         Assert.Equal(1_500_000m, response.BalanceAfter);
-        Assert.StartsWith("HASH-", response.AuditHash);
         Assert.Single(_cashbookRepo.Items);
     }
 
@@ -358,8 +169,8 @@ public class CashbookServiceTests
     {
         var accountId = Guid.NewGuid();
         var branchId = Guid.NewGuid();
-        _cashbookRepo.Items.Add(new CashbookEntry { Id = Guid.NewGuid(), AccountId = accountId, BranchId = branchId, OccurredAtUtc = DateTime.UtcNow.AddMinutes(-10), AuditHash = "H1", EntryCode = "C1", Description = "D1" });
-        _cashbookRepo.Items.Add(new CashbookEntry { Id = Guid.NewGuid(), AccountId = accountId, BranchId = branchId, OccurredAtUtc = DateTime.UtcNow.AddMinutes(-5), AuditHash = "H2", EntryCode = "C2", Description = "D2" });
+        _cashbookRepo.Items.Add(new CashbookEntry { Id = Guid.NewGuid(), AccountId = accountId, BranchId = branchId, OccurredAtUtc = DateTime.UtcNow.AddMinutes(-10), EntryCode = "C1", Description = "D1" });
+        _cashbookRepo.Items.Add(new CashbookEntry { Id = Guid.NewGuid(), AccountId = accountId, BranchId = branchId, OccurredAtUtc = DateTime.UtcNow.AddMinutes(-5), EntryCode = "C2", Description = "D2" });
 
         var entries = await _service.GetEntriesAsync(accountId, branchId, null, null, 1, 10);
         Assert.Equal(2, entries.Count);
@@ -405,22 +216,22 @@ public class CashbookServiceTests
     [Fact]
     public async Task TransferFundsAsync_StandardTransfer_ShouldTransferBalancesCorrectly()
     {
-        var till = new FinanceAccount { Id = Guid.NewGuid(), AccountType = FinanceAccountType.Till, AccountName = "Quầy test", CurrentBalance = 5_000_000m };
-        var safe = new FinanceAccount { Id = Guid.NewGuid(), AccountType = FinanceAccountType.Safe, AccountName = "Két test", CurrentBalance = 10_000_000m };
+        var safe = new FinanceAccount { Id = Guid.NewGuid(), AccountType = FinanceAccountType.Safe, AccountName = "Két test", CurrentBalance = 5_000_000m };
+        var bank = new FinanceAccount { Id = Guid.NewGuid(), AccountType = FinanceAccountType.Bank, AccountName = "Ngân hàng test", CurrentBalance = 10_000_000m };
 
-        _cashbookRepo.Accounts.Add(till);
         _cashbookRepo.Accounts.Add(safe);
-        _accountRepo.Items.Add(till);
+        _cashbookRepo.Accounts.Add(bank);
         _accountRepo.Items.Add(safe);
+        _accountRepo.Items.Add(bank);
 
-        // Chuyển 2.000.000đ từ Két quầy sang Két sắt
-        var request = new TransferFundRequest(till.Id, safe.Id, 2_000_000m, "Chuyển tiền dư ca về két sắt");
+        // Chuyển 2.000.000đ từ Két sắt vào Ngân hàng (Safe <-> Bank)
+        var request = new TransferFundRequest(safe.Id, bank.Id, 2_000_000m, "Nộp tiền két sắt vào ngân hàng");
         var response = await _service.TransferFundsAsync(request);
 
         Assert.NotNull(response.Payment);
         Assert.NotNull(response.Receipt);
-        Assert.Equal(3_000_000m, till.CurrentBalance);
-        Assert.Equal(12_000_000m, safe.CurrentBalance);
+        Assert.Equal(3_000_000m, safe.CurrentBalance);
+        Assert.Equal(12_000_000m, bank.CurrentBalance);
     }
 
     [Fact]
@@ -455,14 +266,6 @@ public class CashbookServiceTests
     }
 
     [Fact]
-    public async Task VerifyChainIntegrityAsync_WhenEmptyOrValid_ShouldReturnTrue()
-    {
-        var accountId = Guid.NewGuid();
-        var isValid = await _service.VerifyChainIntegrityAsync(accountId);
-        Assert.True(isValid);
-    }
-
-    [Fact]
     public async Task GetAccounts_WhenOnlyTillConfigured_DoesNotInventBankOrRequireBranch()
     {
         var branchId = Guid.NewGuid();
@@ -480,36 +283,35 @@ public class CashbookServiceTests
     {
         var account = new FinanceAccount
         {
-            Id = Guid.NewGuid(), BranchId = Guid.NewGuid(), AccountType = FinanceAccountType.Till,
-            AccountName = "Két test", CurrentBalance = 1_000_000m
+            Id = Guid.NewGuid(), BranchId = Guid.NewGuid(), AccountType = FinanceAccountType.Safe,
+            AccountName = "Két sắt test", CurrentBalance = 1_000_000m
         };
         _accountRepo.Items.Add(account);
         _cashbookRepo.Accounts.Add(account);
 
         var response = await _service.CreateReceiptAsync(new CreateReceiptRequest(
             account.Id, 250_000m, "Thu bán hàng ngoài POS", "Bán lẻ ngoài POS", null,
-            "OFF_POS_SALE", CashbookTaxTreatment.TaxableRevenue));
+            "OFF_POS_SALE", true));
 
         Assert.Equal("OFF_POS_SALE", response.CategoryCode);
-        Assert.Equal(CashbookTaxTreatment.TaxableRevenue, response.TaxTreatment);
-        Assert.Equal(FinancialNature.OtherIncome, response.FinancialNature);
+        Assert.True(response.IsTaxApplicable);
     }
 
     [Fact]
-    public async Task CreateReceiptAsync_OtherIncomeWithoutTaxChoice_IsRejected()
+    public async Task CreatePaymentAsync_TaxPaymentMarkedAsTaxApplicable_IsRejected()
     {
         var account = new FinanceAccount
         {
-            Id = Guid.NewGuid(), AccountType = FinanceAccountType.Till,
-            AccountName = "Két test", CurrentBalance = 1_000_000m
+            Id = Guid.NewGuid(), AccountType = FinanceAccountType.Safe,
+            AccountName = "Két sắt test", CurrentBalance = 1_000_000m
         };
         _accountRepo.Items.Add(account);
         _cashbookRepo.Accounts.Add(account);
 
-        var ex = await Assert.ThrowsAsync<BusinessException>(() => _service.CreateReceiptAsync(
-            new CreateReceiptRequest(account.Id, 100_000m, "Thu nhập khác", "Khoản thu khác", null, "OTHER_INCOME")));
+        var ex = await Assert.ThrowsAsync<BusinessException>(() => _service.CreatePaymentAsync(
+            new CreatePaymentRequest(account.Id, 100_000m, "Nộp thuế", "Nộp thuế Q1", "GNT-01", "TAX_PAYMENT", true)));
 
-        Assert.Equal("TAX_TREATMENT_REQUIRED", ex.ErrorCode);
+        Assert.Equal("INVALID_TAX_FLAG", ex.ErrorCode);
     }
 
     [Fact]
@@ -525,7 +327,7 @@ public class CashbookServiceTests
 
         var ex = await Assert.ThrowsAsync<BusinessException>(() => _service.CreatePaymentAsync(
             new CreatePaymentRequest(account.Id, 100_000m, "Chi khác", "Văn phòng phẩm", null,
-                "OTHER_PAYMENT", CashbookTaxTreatment.DeductibleExpense)));
+                "OTHER_PAYMENT", true)));
 
         Assert.Equal("EVIDENCE_REQUIRED", ex.ErrorCode);
     }
@@ -561,18 +363,17 @@ public class CashbookServiceTests
         _cashbookRepo.Accounts.Add(till);
 
         var expenseEntry = await _service.DisburseCashAsync(till.Id, FinanceAccountType.Till, 100_000m, "EXPENSE", Guid.NewGuid(), "EXP-01", "Chi điện");
-        Assert.Equal(FinancialNature.OperatingExpense, expenseEntry.FinancialNature);
-        Assert.Equal(CashbookTaxTreatment.DeductibleExpense, expenseEntry.TaxTreatment);
+        Assert.True(expenseEntry.IsTaxApplicable);
 
         var debtEntry = new CashbookEntry
         {
             Id = Guid.NewGuid(), AccountId = till.Id, SourceType = "DEBT", EntryType = CashbookEntryType.Receipt,
-            Amount = 50_000m, OccurredAtUtc = DateTime.UtcNow, AuditHash = "H1"
+            Amount = 50_000m, OccurredAtUtc = DateTime.UtcNow
         };
         var refundEntry = new CashbookEntry
         {
             Id = Guid.NewGuid(), AccountId = till.Id, SourceType = "RETURN_REFUND", EntryType = CashbookEntryType.Payment,
-            Amount = 50_000m, OccurredAtUtc = DateTime.UtcNow, AuditHash = "H2"
+            Amount = 50_000m, OccurredAtUtc = DateTime.UtcNow
         };
         _cashbookRepo.Items.Add(debtEntry);
         _cashbookRepo.Items.Add(refundEntry);
@@ -593,7 +394,7 @@ public class CashbookServiceTests
         {
             Id = Guid.NewGuid(), AccountId = accountId, BranchId = branchId,
             OccurredAtUtc = new DateTime(2026, 11, 24, 15, 0, 0, DateTimeKind.Utc),
-            AuditHash = "H1", EntryCode = "C1", Description = "Late evening VN"
+            EntryCode = "C1", Description = "Late evening VN"
         });
 
         var dateOnly = new DateTime(2026, 11, 24, 0, 0, 0, DateTimeKind.Unspecified);
@@ -603,101 +404,76 @@ public class CashbookServiceTests
 
     private sealed class AlwaysLockedTaxGuard : MT_GRMS.Application.Tax.ITaxPeriodLockGuard
     {
-        public Task<bool> IsPeriodFinalizedAsync(DateTime dateUtc, Guid? branchId = null, CancellationToken cancellationToken = default) =>
-            Task.FromResult(true);
-
-        public Task ValidateTaxPeriodUnlockedAsync(DateTime dateUtc, string actionDescription, Guid? branchId = null, CancellationToken cancellationToken = default) =>
-            throw new BusinessException("TAX_PERIOD_FINALIZED", $"Kỳ thuế đã khóa sổ, không thể {actionDescription}.");
+        public Task ValidateTaxPeriodUnlockedAsync(DateTime dateUtc, string actionDescription, CancellationToken cancellationToken = default) =>
+            throw new BusinessException("TAX_PERIOD_LOCKED", $"Kỳ tính thuế đã nộp nên không thể {actionDescription}.");
     }
 
     [Fact]
-    public async Task FinalizedTaxPeriod_DoesNotBlockReceiptPaymentTransferOrVoid()
+    public async Task FinalizedTaxPeriod_BlocksTaxApplicableEntries_WhileAllowingNonTaxTransfersAndOwnerCapital()
     {
         var branchId = Guid.NewGuid();
         var acc1 = new FinanceAccount
         {
-            Id = Guid.NewGuid(), BranchId = branchId, AccountType = FinanceAccountType.Till,
-            AccountName = "Két 1", CurrentBalance = 1_000_000m, IsActive = true
+            Id = Guid.NewGuid(), BranchId = branchId, AccountType = FinanceAccountType.Safe,
+            AccountName = "Két sắt", CurrentBalance = 1_000_000m, IsActive = true
         };
         var acc2 = new FinanceAccount
         {
-            Id = Guid.NewGuid(), BranchId = branchId, AccountType = FinanceAccountType.Safe,
-            AccountName = "Két sắt", CurrentBalance = 500_000m, IsActive = true
+            Id = Guid.NewGuid(), BranchId = branchId, AccountType = FinanceAccountType.Bank,
+            AccountName = "Ngân hàng", CurrentBalance = 500_000m, IsActive = true
         };
-        var manualEntry = new CashbookEntry
+        var taxManualEntry = new CashbookEntry
         {
             Id = Guid.NewGuid(), AccountId = acc1.Id, BranchId = branchId, SourceType = "MANUAL",
-            EntryType = CashbookEntryType.Receipt, Amount = 100_000m, OccurredAtUtc = DateTime.UtcNow, AuditHash = "H1"
+            EntryType = CashbookEntryType.Receipt, CategoryCode = "OFF_POS_SALE", IsTaxApplicable = true,
+            Amount = 100_000m, OccurredAtUtc = DateTime.UtcNow
+        };
+        var nonTaxManualEntry = new CashbookEntry
+        {
+            Id = Guid.NewGuid(), AccountId = acc1.Id, BranchId = branchId, SourceType = "MANUAL",
+            EntryType = CashbookEntryType.Receipt, CategoryCode = "OWNER_DEPOSIT", IsTaxApplicable = false,
+            Amount = 100_000m, OccurredAtUtc = DateTime.UtcNow
         };
         _accountRepo.Items.AddRange(new[] { acc1, acc2 });
         _cashbookRepo.Accounts.AddRange(new[] { acc1, acc2 });
-        _cashbookRepo.Items.Add(manualEntry);
+        _cashbookRepo.Items.AddRange(new[] { taxManualEntry, nonTaxManualEntry });
 
         var service = new CashbookService(
             _cashbookRepo,
             _accountRepo,
-            _shiftRepo,
-            _auditHashService,
             _tenantContext,
             _unitOfWork,
             taxPeriodLockGuard: new AlwaysLockedTaxGuard());
 
-        var receipt = await service.CreateReceiptAsync(new CreateReceiptRequest(acc1.Id, 50_000m, "Nạp vốn", "Nạp vốn đầu kỳ", "PT-1", "OWNER_DEPOSIT", CashbookTaxTreatment.NonTaxableReceipt));
-        var payment = await service.CreatePaymentAsync(new CreatePaymentRequest(acc1.Id, 50_000m, "Rút vốn", "Rút vốn chủ", "PC-1", "OWNER_DRAW", CashbookTaxTreatment.NonDeductibleExpense));
+        // Bút toán phi doanh thu / không tính thuế vẫn hoạt động bình thường
+        var receipt = await service.CreateReceiptAsync(new CreateReceiptRequest(acc1.Id, 50_000m, "Nạp vốn", "Nạp vốn đầu kỳ", "PT-1", "OWNER_DEPOSIT", false));
+        var payment = await service.CreatePaymentAsync(new CreatePaymentRequest(acc1.Id, 50_000m, "Rút vốn", "Rút vốn chủ", "PC-1", "OWNER_DRAW", false));
         var transfer = await service.TransferFundsAsync(new TransferFundRequest(acc1.Id, acc2.Id, 50_000m, "Chuyển quỹ"));
-        var voidEntry = await service.VoidTransactionAsync(manualEntry.Id, new VoidEntryRequest("Hủy sai"));
+        var voidNonTax = await service.VoidTransactionAsync(nonTaxManualEntry.Id, new VoidEntryRequest("Hủy sai"));
 
         Assert.Equal(50_000m, receipt.Amount);
         Assert.Equal(50_000m, payment.Amount);
         Assert.Equal(50_000m, transfer.Payment.Amount);
-        Assert.Equal("COMPENSATING", voidEntry.SourceType);
-    }
+        Assert.Equal("COMPENSATING", voidNonTax.SourceType);
 
-    [Fact]
-    public async Task DisburseExpense_WhenVoucherIsNonDeductible_ClassifiesAsNonDeductibleExpense()
-    {
-        var expenseRepo = new FakeGenericRepository<ExpenseVoucher>();
-        var voucher = new ExpenseVoucher
-        {
-            Id = Guid.NewGuid(),
-            BranchId = Guid.NewGuid(),
-            VoucherCode = "EXP-ND-01",
-            Category = "Phạt hành chính",
-            BeneficiaryName = "Cơ quan chức năng",
-            Amount = 200_000m,
-            Nature = FinancialNature.OperatingExpense,
-            IsTaxDeductible = false
-        };
-        expenseRepo.Items.Add(voucher);
+        // T1: Lập hoặc đảo bút toán có tính thuế vào kỳ đã nộp phải bị chặn TAX_PERIOD_LOCKED
+        var lockReceiptEx = await Assert.ThrowsAsync<BusinessException>(() =>
+            service.CreateReceiptAsync(new CreateReceiptRequest(acc1.Id, 200_000m, "Thu ngoài POS", "Bán sỉ", "PT-2", "OFF_POS_SALE", true)));
+        Assert.Equal("TAX_PERIOD_LOCKED", lockReceiptEx.ErrorCode);
 
-        var till = new FinanceAccount
-        {
-            Id = Guid.NewGuid(), BranchId = voucher.BranchId, AccountType = FinanceAccountType.Till,
-            AccountName = "Két quầy", CurrentBalance = 1_000_000m, IsActive = true
-        };
-        _accountRepo.Items.Add(till);
-        _cashbookRepo.Accounts.Add(till);
+        var lockVoidEx = await Assert.ThrowsAsync<BusinessException>(() =>
+            service.VoidTransactionAsync(taxManualEntry.Id, new VoidEntryRequest("Thử đảo kỳ cũ")));
+        Assert.Equal("TAX_PERIOD_LOCKED", lockVoidEx.ErrorCode);
 
-        var serviceWithExpenses = new CashbookService(
-            _cashbookRepo,
-            _accountRepo,
-            _shiftRepo,
-            _auditHashService,
-            _tenantContext,
-            _unitOfWork,
-            expenseVoucherRepo: expenseRepo);
-
-        var entry = await serviceWithExpenses.DisburseCashAsync(
-            till.Id, FinanceAccountType.Till, voucher.Amount, "EXPENSE", voucher.Id, voucher.VoucherCode, "Chi phạt");
-
-        Assert.Equal(FinancialNature.OperatingExpense, entry.FinancialNature);
-        Assert.Equal(CashbookTaxTreatment.NonDeductibleExpense, entry.TaxTreatment);
+        // T3: Chặn bypass cờ tính thuế cho OWNER_DRAW
+        var bypassEx = await Assert.ThrowsAsync<BusinessException>(() =>
+            service.CreatePaymentAsync(new CreatePaymentRequest(acc1.Id, 50_000m, "Rút vốn", "Bypass thuế", "PC-2", "OWNER_DRAW", true)));
+        Assert.Equal("INVALID_TAX_FLAG", bypassEx.ErrorCode);
     }
 
     [Fact]
     public async Task GetEntriesPageAsync_WhenExpenseReversedFromExpenseModule_MarksOriginalVoidedAndBlocksDirectCashbookVoid()
     {
-        var expenseRepo = new FakeGenericRepository<ExpenseVoucher>();
         var branchId = Guid.NewGuid();
         var till = new FinanceAccount
         {
@@ -711,60 +487,44 @@ public class CashbookServiceTests
         _accountRepo.Items.Add(till);
         _cashbookRepo.Accounts.Add(till);
 
-        var voucher = new ExpenseVoucher
-        {
-            Id = Guid.NewGuid(),
-            BranchId = branchId,
-            VoucherCode = "EXP-2026-99",
-            Category = "Tiền điện",
-            BeneficiaryName = "EVN",
-            Amount = 300_000m,
-            ExpenseDate = DateTime.UtcNow,
-            Nature = FinancialNature.OperatingExpense,
-            IsTaxDeductible = true,
-            Status = ExpenseVoucherStatus.Paid,
-            PaymentSourceAccountId = till.Id,
-            PaymentSourceType = FinanceAccountType.Till
-        };
-        expenseRepo.Items.Add(voucher);
+        var sourceId = Guid.NewGuid();
+        var refCode = "EXP-2026-99";
+        var amount = 300_000m;
 
-        var serviceWithExpenses = new CashbookService(
+        var service = new CashbookService(
             _cashbookRepo,
             _accountRepo,
-            _shiftRepo,
-            _auditHashService,
             _tenantContext,
-            _unitOfWork,
-            expenseVoucherRepo: expenseRepo);
+            _unitOfWork);
 
-        var expenseEntry = await serviceWithExpenses.DisburseCashAsync(
-            till.Id, FinanceAccountType.Till, voucher.Amount, "EXPENSE", voucher.Id, voucher.VoucherCode, "Chi điện");
+        var expenseEntry = await service.DisburseCashAsync(
+            till.Id, FinanceAccountType.Till, amount, "EXPENSE", sourceId, refCode, "Chi điện");
         Assert.Equal(700_000m, till.CurrentBalance);
 
-        // Direct void from Cashbook must be blocked; reversal must originate from Service Expenses module
+        // Direct void from Cashbook must be blocked; reversal must originate from the source module
         var ex = await Assert.ThrowsAsync<BusinessException>(() =>
-            serviceWithExpenses.VoidTransactionAsync(expenseEntry.Id, new VoidEntryRequest("Thử đảo trực tiếp từ sổ quỹ")));
+            service.VoidTransactionAsync(expenseEntry.Id, new VoidEntryRequest("Thử đảo trực tiếp từ sổ quỹ")));
         Assert.Equal("CANNOT_VOID_SYSTEM_ENTRY", ex.ErrorCode);
 
-        // When Service Expenses reverses the voucher and posts EXPENSE_REVERSAL to Cashbook:
-        await serviceWithExpenses.ReceiveCashAsync(
-            till.Id, FinanceAccountType.Till, voucher.Amount, "EXPENSE_REVERSAL", voucher.Id, "REV-" + voucher.VoucherCode, "Hoàn tiền từ FE-07");
+        // When source module reverses and posts EXPENSE_REVERSAL to Cashbook:
+        await service.ReceiveCashAsync(
+            till.Id, FinanceAccountType.Till, amount, "EXPENSE_REVERSAL", sourceId, "REV-" + refCode, "Hoàn tiền từ phân hệ gốc");
         Assert.Equal(1_000_000m, till.CurrentBalance);
 
         // Cashbook reflects original EXPENSE as IsVoided and EXPENSE_REVERSAL as COMPENSATING
-        var voidedPage = await serviceWithExpenses.GetEntriesPageAsync(
-            till.Id, branchId, null, null, 1, 20, status: "VOIDED");
+        var voidedPage = await service.GetEntriesPageAsync(
+            new CashbookEntryQuery(AccountId: till.Id, BranchId: branchId, Page: 1, PageSize: 20, Status: "VOIDED"));
         var voidedItem = Assert.Single(voidedPage.Items);
         Assert.Equal(expenseEntry.Id, voidedItem.Id);
         Assert.True(voidedItem.IsVoided);
 
-        var compPage = await serviceWithExpenses.GetEntriesPageAsync(
-            till.Id, branchId, null, null, 1, 20, status: "COMPENSATING");
+        var compPage = await service.GetEntriesPageAsync(
+            new CashbookEntryQuery(AccountId: till.Id, BranchId: branchId, Page: 1, PageSize: 20, Status: "COMPENSATING"));
         var compItem = Assert.Single(compPage.Items);
         Assert.Equal("EXPENSE_REVERSAL", compItem.SourceType);
 
-        var activePage = await serviceWithExpenses.GetEntriesPageAsync(
-            till.Id, branchId, null, null, 1, 20, status: "ACTIVE");
+        var activePage = await service.GetEntriesPageAsync(
+            new CashbookEntryQuery(AccountId: till.Id, BranchId: branchId, Page: 1, PageSize: 20, Status: "ACTIVE"));
         Assert.Empty(activePage.Items);
     }
 
@@ -772,8 +532,9 @@ public class CashbookServiceTests
     [InlineData("EXPENSE")]
     [InlineData("SALARY")]
     [InlineData("SALARY_ADVANCE")]
-    [InlineData("PREORDER_DEPOSIT")]
-    [InlineData("BUSINESS_DAY_CLOSE")]
+    [InlineData("EXCHANGE_EXTRA")]
+    [InlineData("RETURN_REFUND")]
+    [InlineData("OVERPAYMENT_REFUND")]
     [InlineData("POS_SALE")]
     [InlineData("TAX_PAYMENT")]
     public async Task VoidTransactionAsync_NonManualSystemSources_ThrowsCannotVoidSystemEntry(string sourceType)
@@ -798,8 +559,7 @@ public class CashbookServiceTests
             SourceType = sourceType,
             EntryType = CashbookEntryType.Payment,
             Amount = 100_000m,
-            OccurredAtUtc = DateTime.UtcNow,
-            AuditHash = "H-SYS"
+            OccurredAtUtc = DateTime.UtcNow
         };
         _cashbookRepo.Items.Add(sysEntry);
 
@@ -809,7 +569,7 @@ public class CashbookServiceTests
     }
 
     [Fact]
-    public async Task AutomaticClassification_MapsSalaryPreorderEodAndRefundCleanly_WithoutReviewRequired()
+    public async Task AutomaticClassification_MapsSalaryPosSaleExchangeAndRefundCleanly()
     {
         var till = new FinanceAccount
         {
@@ -829,24 +589,20 @@ public class CashbookServiceTests
             till.Id, FinanceAccountType.Till, 200_000m, "SALARY_ADVANCE", Guid.NewGuid(), "ADV-01", "Tạm ứng");
         var refundEntry = await _service.DisburseCashAsync(
             till.Id, FinanceAccountType.Till, 150_000m, "RETURN_REFUND", Guid.NewGuid(), "RET-01", "Hoàn tiền trả hàng");
-        var preorderEntry = await _service.ReceiveCashAsync(
-            till.Id, FinanceAccountType.Till, 300_000m, "PREORDER_DEPOSIT", Guid.NewGuid(), "PO-DEP-01", "Thu cọc");
-        var eodEntry = await _service.ReceiveCashAsync(
-            till.Id, FinanceAccountType.Till, 1_000_000m, "BUSINESS_DAY_CLOSE", Guid.NewGuid(), "EOD-01", "Chốt doanh thu ngày");
+        var posEntry = await _service.ReceiveCashAsync(
+            till.Id, FinanceAccountType.Till, 300_000m, "POS_SALE", Guid.NewGuid(), "HD-01", "Thu bán hàng POS");
+        var exchangeEntry = await _service.ReceiveCashAsync(
+            till.Id, FinanceAccountType.Till, 1_000_000m, "EXCHANGE_EXTRA", Guid.NewGuid(), "EXC-01", "Thu chênh lệch đổi hàng");
+        var overpaymentEntry = await _service.DisburseCashAsync(
+            till.Id, FinanceAccountType.Till, 50_000m, "OVERPAYMENT_REFUND", Guid.NewGuid(), "OVP-01", "Thối tiền thừa VietQR");
 
-        Assert.Equal(FinancialNature.OperatingExpense, salaryEntry.FinancialNature);
-        Assert.Equal(CashbookTaxTreatment.DeductibleExpense, salaryEntry.TaxTreatment);
-
-        Assert.Equal(FinancialNature.OperatingExpense, advanceEntry.FinancialNature);
-        Assert.Equal(CashbookTaxTreatment.DeductibleExpense, advanceEntry.TaxTreatment);
-
-        Assert.Equal(FinancialNature.OtherIncome, refundEntry.FinancialNature);
-        Assert.Equal(CashbookTaxTreatment.NonTaxableReceipt, refundEntry.TaxTreatment);
-
-        Assert.Equal(FinancialNature.OtherIncome, preorderEntry.FinancialNature);
-        Assert.Equal(CashbookTaxTreatment.TaxableRevenue, preorderEntry.TaxTreatment);
-
-        Assert.Equal(FinancialNature.OtherIncome, eodEntry.FinancialNature);
-        Assert.Equal(CashbookTaxTreatment.TaxableRevenue, eodEntry.TaxTreatment);
+        Assert.True(salaryEntry.IsTaxApplicable);
+        Assert.True(advanceEntry.IsTaxApplicable);
+        Assert.False(refundEntry.IsTaxApplicable);
+        Assert.True(posEntry.IsTaxApplicable);
+        Assert.True(exchangeEntry.IsTaxApplicable);
+        Assert.False(overpaymentEntry.IsTaxApplicable);
+        Assert.Equal("OVERPAYMENT_REFUND", overpaymentEntry.CategoryCode);
+        Assert.Equal("Hoàn tiền thối thừa VietQR", overpaymentEntry.Category);
     }
 }

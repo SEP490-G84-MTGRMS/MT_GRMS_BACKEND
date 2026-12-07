@@ -21,12 +21,15 @@ public class OrderConfiguration : IEntityTypeConfiguration<Order>
         builder.Property(x => x.FinalAmount).HasColumnType("decimal(18,2)").HasDefaultValue(0.00m);
         builder.Property(x => x.DepositAmount).HasColumnType("decimal(18,2)").HasDefaultValue(0.00m);
         builder.Property(x => x.PaymentMethod).HasMaxLength(50).HasDefaultValue("CASH");
+        builder.Property(x => x.PaymentSplitsJson).HasMaxLength(1000);
+        builder.Property(x => x.OverpaidAmount).HasColumnType("decimal(18,2)").HasDefaultValue(0.00m);
+        builder.Property(x => x.OverpaidRefunded).HasDefaultValue(false);
         builder.Property(x => x.PaymentStatus).HasMaxLength(30).HasDefaultValue("PAID");
         builder.Property(x => x.ShiftId).HasColumnName("ShiftID");
-        builder.Property(x => x.BusinessDate).IsRequired();
         builder.Property(x => x.Status).HasMaxLength(30).HasDefaultValue("Completed").IsConcurrencyToken();
         builder.Property(x => x.ExpectedPickupDate);
         builder.Property(x => x.Note).HasMaxLength(1000);
+        builder.Property(x => x.TaxExcludeReason).HasMaxLength(300);
         builder.Property(x => x.AppliedPromotionId);
         builder.Property(x => x.AppliedPromotionSummary).HasMaxLength(300);
         builder.Property(x => x.PromotionDiscountAmount).HasColumnType("decimal(18,2)").HasDefaultValue(0.00m);
@@ -37,7 +40,6 @@ public class OrderConfiguration : IEntityTypeConfiguration<Order>
 
         builder.HasIndex(x => new { x.TenantId, x.OrderCode }).IsUnique();
         builder.HasIndex(x => x.ShiftId);
-        builder.HasIndex(x => new { x.TenantId, x.BranchId, x.BusinessDate });
         builder.HasIndex(x => x.AppliedPromotionId);
         builder.HasIndex(x => x.AppliedVoucherCode);
         builder.HasIndex(x => x.FinanceAccountId);

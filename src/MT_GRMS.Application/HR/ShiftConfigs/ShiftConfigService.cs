@@ -1,7 +1,10 @@
+using System.Globalization;
+using System.Text;
 using System.Text.Json;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Application.HR.Employees.Validators;
 using MT_GRMS.Application.HR.ShiftConfigs.Dtos;
+using MT_GRMS.Domain.Common;
 using MT_GRMS.Domain.Entities.HR;
 using MT_GRMS.Domain.Exceptions;
 
@@ -9,7 +12,7 @@ namespace MT_GRMS.Application.HR.ShiftConfigs;
 
 public class ShiftConfigService : IShiftConfigService
 {
-    private static DateTime VnNow => DateTime.UtcNow.AddHours(7);
+    private static DateTime VnNow => VietnamTime.Now;
     private readonly IShiftConfigRepository _repository;
     private readonly IUnitOfWork _unitOfWork;
     private readonly ITenantContext _tenantContext;
@@ -24,18 +27,26 @@ public class ShiftConfigService : IShiftConfigService
         _tenantContext = tenantContext;
     }
 
+    // ─── 1. Truy vấn danh sách & chi tiết cấu hình ca ───
+
     public async Task<PagedResult<ShiftConfigResponse>> GetShiftConfigsPagedAsync(
         ShiftConfigQueryFilter filter,
         CancellationToken cancellationToken = default)
     {
-        var (items, totalCount) = await _repository.GetPagedListAsync(filter, cancellationToken);
+        var pagedResult = await _repository.GetPagedListAsync(filter, cancellationToken);
+        List<ShiftConfigResponse> responseItems = pagedResult.Item1
+            .Select(MapToResponse)
+            .ToList();
+
+        int page = filter.Page > 0 ? filter.Page : 1;
+        int pageSize = filter.PageSize > 0 ? filter.PageSize : 20;
 
         return new PagedResult<ShiftConfigResponse>
         {
-            Items = items.Select(MapToResponse).ToList(),
-            Page = filter.Page > 0 ? filter.Page : 1,
-            PageSize = filter.PageSize > 0 ? filter.PageSize : 20,
-            TotalItems = totalCount
+            Items = responseItems,
+            Page = page,
+            PageSize = pageSize,
+            TotalItems = pagedResult.Item2
         };
     }
 
@@ -44,15 +55,19 @@ public class ShiftConfigService : IShiftConfigService
         bool? isActive = null,
         CancellationToken cancellationToken = default)
     {
-        var shifts = await _repository.GetByBranchIdAsync(branchId, isActive, cancellationToken);
-        return shifts.Select(MapToResponse).ToList();
+        IEnumerable<ShiftConfig> shifts = await _repository.GetByBranchIdAsync(branchId, isActive, cancellationToken);
+        List<ShiftConfigResponse> responses = shifts
+            .Select(MapToResponse)
+            .ToList();
+
+        return responses;
     }
 
     public async Task<ShiftConfigResponse> GetShiftConfigByIdAsync(
         Guid id,
         CancellationToken cancellationToken = default)
     {
-        var shift = await _repository.GetByIdAsync(id, cancellationToken);
+        ShiftConfig? shift = await _repository.GetByIdAsync(id, cancellationToken);
         if (shift == null)
         {
             throw new NotFoundException("ShiftConfig", id);
@@ -61,32 +76,43 @@ public class ShiftConfigService : IShiftConfigService
         return MapToResponse(shift);
     }
 
+    // ─── 2. Tạo mới, cập nhật, bật/tắt & xóa mềm ca làm việc ───
+
     public async Task<ShiftConfigResponse> CreateShiftConfigAsync(
         CreateShiftConfigRequest request,
         CancellationToken cancellationToken = default)
     {
-        // 1. Phân giải danh sách Chi nhánh áp dụng
-        var branchIds = request.BranchIds?.Where(g => g != Guid.Empty).Distinct().ToList() ?? new List<Guid>();
+        // 1. Phân giải danh sách chi nhánh áp dụng
+        var branchIds = new List<Guid>();
+        if (request.BranchIds != null)
+        {
+            branchIds = request.BranchIds
+                .Where(branchId => branchId != Guid.Empty)
+                .Distinct()
+                .ToList();
+        }
+
         if (branchIds.Count == 0 && request.BranchId.HasValue && request.BranchId.Value != Guid.Empty)
         {
             branchIds.Add(request.BranchId.Value);
         }
-        var primaryBranchId = branchIds.FirstOrDefault();
 
-        // 2. Tự sinh hoặc chuẩn hóa ShiftCode
+        Guid primaryBranchId = branchIds.FirstOrDefault();
+
+        // 2. Chuẩn hóa hoặc tự sinh mã ca (CA-...)
         string normalizedCode;
         if (!string.IsNullOrWhiteSpace(request.ShiftCode))
         {
             normalizedCode = request.ShiftCode.Trim().ToUpper();
-            var existing = await _repository.GetByCodeAsync(primaryBranchId, normalizedCode, cancellationToken);
-            if (existing != null)
+            ShiftConfig? existingShift = await _repository.GetByCodeAsync(primaryBranchId, normalizedCode, cancellationToken);
+            if (existingShift != null)
             {
                 throw new BusinessException("DUPLICATE_SHIFT_CODE", $"Mã ca '{normalizedCode}' đã tồn tại trong chi nhánh này.");
             }
         }
         else
         {
-            var baseCode = GenerateShiftCode(request.ShiftName);
+            string baseCode = GenerateShiftCode(request.ShiftName);
             normalizedCode = baseCode;
             int counter = 1;
             while (await _repository.ExistsAsync(s => s.BranchId == primaryBranchId && s.ShiftCode == normalizedCode && !s.IsDeleted, cancellationToken))
@@ -96,38 +122,29 @@ public class ShiftConfigService : IShiftConfigService
             }
         }
 
-        // 2.5. Kiểm tra trùng tên ca làm việc (không phân biệt chữ hoa/thường và tiếng Việt có dấu/không dấu) trong cùng chi nhánh
-        var normalizedShiftName = VietnameseTextNormalizer.NormalizeForComparison(request.ShiftName);
-        if (!string.IsNullOrEmpty(normalizedShiftName))
-        {
-            var existingBranchShifts = await _repository.GetByBranchIdAsync(primaryBranchId, null, cancellationToken);
-            var duplicateNameShift = existingBranchShifts.FirstOrDefault(s =>
-                !s.IsDeleted &&
-                VietnameseTextNormalizer.NormalizeForComparison(s.ShiftName) == normalizedShiftName);
-            if (duplicateNameShift != null)
-            {
-                throw new BusinessException("DUPLICATE_SHIFT_NAME", $"Tên ca làm việc '{request.ShiftName.Trim()}' bị trùng với ca '{duplicateNameShift.ShiftName}' đã tồn tại trong chi nhánh (so sánh không phân biệt dấu và hoa/thường).");
-            }
-        }
-
-        // 2.6. Chặn StartTime == EndTime và chặn trùng lặp 100% khung giờ (cùng StartTime & EndTime) với ca đang hoạt động trong cùng chi nhánh
+        // 3. Kiểm tra trùng tên ca không dấu, trùng 100% khung giờ và thời lượng hợp lệ
+        await EnsureNoDuplicateShiftNameAsync(primaryBranchId, request.ShiftName, excludeShiftId: null, cancellationToken);
         await EnsureNoDuplicateTimeRangeAsync(branchIds, request.StartTime, request.EndTime, excludeShiftId: null, cancellationToken);
 
-        // 3. Tính toán DurationHours nếu không truyền
-        var durationHours = request.DurationHours ?? CalculateDuration(request.StartTime, request.EndTime);
-        if (durationHours <= 0 || durationHours > 24)
-        {
-            throw new BusinessException("INVALID_SHIFT_DURATION", "Thời lượng ca làm việc phải lớn hơn 0 và không được vượt quá 24 giờ.");
-        }
+        decimal durationHours = ResolveAndValidateDuration(request.StartTime, request.EndTime, request.DurationHours);
+        bool isCheckInNextDay = request.IsCheckInNextDay.HasValue
+            ? request.IsCheckInNextDay.Value
+            : request.EndTime < request.StartTime;
 
-        // 4. Tính toán thời lượng ca & check-in hôm sau
-        var isCheckInNextDay = request.IsCheckInNextDay ?? (request.EndTime < request.StartTime);
+        string? serializedBranchIds = null;
+        if (branchIds.Count > 0)
+        {
+            List<string> branchIdStrings = branchIds
+                .Select(branchId => branchId.ToString())
+                .ToList();
+            serializedBranchIds = JsonSerializer.Serialize(branchIdStrings);
+        }
 
         var shiftConfig = new ShiftConfig
         {
             TenantId = _tenantContext.CurrentTenantId,
             BranchId = primaryBranchId,
-            BranchIds = branchIds.Count > 0 ? JsonSerializer.Serialize(branchIds.Select(g => g.ToString())) : null,
+            BranchIds = serializedBranchIds,
             ShiftCode = normalizedCode,
             ShiftName = request.ShiftName.Trim(),
             StartTime = request.StartTime,
@@ -150,23 +167,29 @@ public class ShiftConfigService : IShiftConfigService
         UpdateShiftConfigRequest request,
         CancellationToken cancellationToken = default)
     {
-        var shift = await _repository.GetByIdAsync(id, cancellationToken);
+        ShiftConfig? shift = await _repository.GetByIdAsync(id, cancellationToken);
         if (shift == null)
         {
             throw new NotFoundException("ShiftConfig", id);
         }
 
-        var durationHours = request.DurationHours ?? CalculateDuration(request.StartTime, request.EndTime);
-        if (durationHours <= 0 || durationHours > 24)
-        {
-            throw new BusinessException("INVALID_SHIFT_DURATION", "Thời lượng ca làm việc phải lớn hơn 0 và không được vượt quá 24 giờ.");
-        }
-        var isCheckInNextDay = request.IsCheckInNextDay ?? (request.EndTime < request.StartTime);
+        decimal durationHours = ResolveAndValidateDuration(request.StartTime, request.EndTime, request.DurationHours);
+        bool isCheckInNextDay = request.IsCheckInNextDay.HasValue
+            ? request.IsCheckInNextDay.Value
+            : request.EndTime < request.StartTime;
 
+        // Cập nhật phạm vi chi nhánh nếu request có truyền
         if (request.BranchIds != null && request.BranchIds.Count > 0)
         {
-            var branchIds = request.BranchIds.Where(g => g != Guid.Empty).Distinct().ToList();
-            shift.BranchIds = JsonSerializer.Serialize(branchIds.Select(g => g.ToString()));
+            List<Guid> branchIds = request.BranchIds
+                .Where(branchId => branchId != Guid.Empty)
+                .Distinct()
+                .ToList();
+            List<string> branchIdStrings = branchIds
+                .Select(branchId => branchId.ToString())
+                .ToList();
+
+            shift.BranchIds = JsonSerializer.Serialize(branchIdStrings);
             if (branchIds.Count > 0)
             {
                 shift.BranchId = branchIds[0];
@@ -178,37 +201,25 @@ public class ShiftConfigService : IShiftConfigService
             shift.BranchIds = JsonSerializer.Serialize(new[] { request.BranchId.Value.ToString() });
         }
 
+        // Kiểm tra trùng mã ca nếu có thay đổi
         if (!string.IsNullOrWhiteSpace(request.ShiftCode))
         {
-            var normalizedCode = request.ShiftCode.Trim().ToUpperInvariant();
+            string normalizedCode = request.ShiftCode.Trim().ToUpperInvariant();
             if (!string.Equals(shift.ShiftCode, normalizedCode, StringComparison.OrdinalIgnoreCase))
             {
-                var existing = await _repository.GetByCodeAsync(shift.BranchId, normalizedCode, cancellationToken);
+                ShiftConfig? existing = await _repository.GetByCodeAsync(shift.BranchId, normalizedCode, cancellationToken);
                 if (existing != null && existing.Id != id)
                 {
                     throw new BusinessException("DUPLICATE_SHIFT_CODE", $"Mã ca '{normalizedCode}' đã tồn tại trong chi nhánh này.");
                 }
             }
+
             shift.ShiftCode = normalizedCode;
         }
 
-        // Kiểm tra trùng tên ca làm việc khi cập nhật (không phân biệt chữ hoa/thường và tiếng Việt có dấu/không dấu)
-        var normalizedUpdateName = VietnameseTextNormalizer.NormalizeForComparison(request.ShiftName);
-        if (!string.IsNullOrEmpty(normalizedUpdateName))
-        {
-            var existingBranchShifts = await _repository.GetByBranchIdAsync(shift.BranchId, null, cancellationToken);
-            var duplicateNameShift = existingBranchShifts.FirstOrDefault(s =>
-                s.Id != id &&
-                !s.IsDeleted &&
-                VietnameseTextNormalizer.NormalizeForComparison(s.ShiftName) == normalizedUpdateName);
-            if (duplicateNameShift != null)
-            {
-                throw new BusinessException("DUPLICATE_SHIFT_NAME", $"Tên ca làm việc '{request.ShiftName.Trim()}' bị trùng với ca '{duplicateNameShift.ShiftName}' đã tồn tại trong chi nhánh (so sánh không phân biệt dấu và hoa/thường).");
-            }
-        }
-
-        // Kiểm tra StartTime == EndTime và chặn trùng lặp 100% khung giờ (loại trừ chính ca đang sửa)
-        var effectiveBranchIds = ParseBranchIds(shift.BranchIds, shift.BranchId);
+        // Kiểm tra trùng tên ca không dấu & trùng 100% khung giờ (loại trừ chính ca đang sửa)
+        await EnsureNoDuplicateShiftNameAsync(shift.BranchId, request.ShiftName, excludeShiftId: id, cancellationToken);
+        List<Guid> effectiveBranchIds = ParseBranchIds(shift.BranchIds, shift.BranchId);
         await EnsureNoDuplicateTimeRangeAsync(effectiveBranchIds, request.StartTime, request.EndTime, excludeShiftId: id, cancellationToken);
 
         shift.ShiftName = request.ShiftName.Trim();
@@ -231,7 +242,7 @@ public class ShiftConfigService : IShiftConfigService
         UpdateShiftConfigStatusRequest request,
         CancellationToken cancellationToken = default)
     {
-        var shift = await _repository.GetByIdAsync(id, cancellationToken);
+        ShiftConfig? shift = await _repository.GetByIdAsync(id, cancellationToken);
         if (shift == null)
         {
             throw new NotFoundException("ShiftConfig", id);
@@ -250,16 +261,70 @@ public class ShiftConfigService : IShiftConfigService
         Guid id,
         CancellationToken cancellationToken = default)
     {
-        var shift = await _repository.GetByIdAsync(id, cancellationToken);
+        ShiftConfig? shift = await _repository.GetByIdAsync(id, cancellationToken);
         if (shift == null)
         {
             throw new NotFoundException("ShiftConfig", id);
+        }
+
+        bool hasReferencedSchedules = await _repository.HasReferencedSchedulesAsync(id, cancellationToken);
+        if (hasReferencedSchedules)
+        {
+            throw new BusinessException(
+                "SHIFT_CONFIG_IN_USE",
+                "Không thể xóa ca làm việc đang được sử dụng trong lịch làm việc. Vui lòng tắt trạng thái hoạt động (Ngừng hoạt động) thay vì xóa.");
         }
 
         _repository.Delete(shift);
         await _unitOfWork.SaveChangesAsync(cancellationToken);
     }
 
+    // ─── 3. Private Helpers: Kiểm tra trùng lặp, tính thời lượng, sinh mã & ánh xạ DTO ───
+
+    /// <summary>Chặn trùng tên ca làm việc trong cùng chi nhánh (so sánh không phân biệt dấu tiếng Việt và hoa/thường).</summary>
+    private async Task EnsureNoDuplicateShiftNameAsync(
+        Guid branchId,
+        string shiftName,
+        Guid? excludeShiftId,
+        CancellationToken cancellationToken)
+    {
+        string normalizedName = VietnameseTextNormalizer.NormalizeForComparison(shiftName);
+        if (string.IsNullOrEmpty(normalizedName))
+        {
+            return;
+        }
+
+        IEnumerable<ShiftConfig> existingBranchShifts = await _repository.GetByBranchIdAsync(branchId, null, cancellationToken);
+        ShiftConfig? duplicate = null;
+        foreach (ShiftConfig existingShift in existingBranchShifts)
+        {
+            if (excludeShiftId.HasValue && existingShift.Id == excludeShiftId.Value)
+            {
+                continue;
+            }
+
+            if (existingShift.IsDeleted)
+            {
+                continue;
+            }
+
+            string existingNormalizedName = VietnameseTextNormalizer.NormalizeForComparison(existingShift.ShiftName);
+            if (existingNormalizedName == normalizedName)
+            {
+                duplicate = existingShift;
+                break;
+            }
+        }
+
+        if (duplicate != null)
+        {
+            throw new BusinessException(
+                "DUPLICATE_SHIFT_NAME",
+                $"Tên ca làm việc '{shiftName.Trim()}' bị trùng với ca '{duplicate.ShiftName}' đã tồn tại trong chi nhánh (so sánh không phân biệt dấu và hoa/thường).");
+        }
+    }
+
+    /// <summary>Chặn StartTime == EndTime và chặn trùng lặp 100% khung giờ với ca đang hoạt động cùng chi nhánh.</summary>
     private async Task EnsureNoDuplicateTimeRangeAsync(
         IReadOnlyCollection<Guid> targetBranchIds,
         TimeSpan startTime,
@@ -274,103 +339,75 @@ public class ShiftConfigService : IShiftConfigService
                 "Giờ bắt đầu và giờ kết thúc ca không được trùng nhau (ca làm việc phải lớn hơn 0 phút).");
         }
 
-        var branchesToCheck = targetBranchIds.Where(g => g != Guid.Empty).Distinct().ToList();
+        List<Guid> branchesToCheck = targetBranchIds
+            .Where(branchId => branchId != Guid.Empty)
+            .Distinct()
+            .ToList();
+
+        var branchScopes = new List<Guid?>();
         if (branchesToCheck.Count == 0)
         {
-            var tenantActiveShifts = await _repository.GetByBranchIdAsync(null, isActive: true, cancellationToken);
-            var duplicate = tenantActiveShifts.FirstOrDefault(s =>
-                !s.IsDeleted &&
-                s.IsActive &&
-                (!excludeShiftId.HasValue || s.Id != excludeShiftId.Value) &&
-                s.StartTime == startTime &&
-                s.EndTime == endTime);
-            if (duplicate != null)
+            branchScopes.Add(null);
+        }
+        else
+        {
+            foreach (Guid branchId in branchesToCheck)
             {
-                throw new BusinessException(
-                    "DUPLICATE_SHIFT_TIME",
-                    $"Khung giờ {startTime:hh\\:mm} - {endTime:hh\\:mm} bị trùng hoàn toàn với ca '{duplicate.ShiftName}' ({duplicate.ShiftCode}) đang hoạt động.");
+                branchScopes.Add(branchId);
             }
-            return;
         }
 
-        foreach (var branchId in branchesToCheck)
+        foreach (Guid? branchScope in branchScopes)
         {
-            var branchActiveShifts = await _repository.GetByBranchIdAsync(branchId, isActive: true, cancellationToken);
-            var duplicate = branchActiveShifts.FirstOrDefault(s =>
-                !s.IsDeleted &&
-                s.IsActive &&
-                (!excludeShiftId.HasValue || s.Id != excludeShiftId.Value) &&
-                s.StartTime == startTime &&
-                s.EndTime == endTime);
+            IEnumerable<ShiftConfig>? fetchedShifts = await _repository.GetByBranchIdAsync(branchScope, isActive: true, cancellationToken);
+            IEnumerable<ShiftConfig> activeShifts = fetchedShifts ?? Array.Empty<ShiftConfig>();
+
+            ShiftConfig? duplicate = null;
+            foreach (ShiftConfig shift in activeShifts)
+            {
+                if (shift.IsDeleted || !shift.IsActive)
+                {
+                    continue;
+                }
+
+                if (excludeShiftId.HasValue && shift.Id == excludeShiftId.Value)
+                {
+                    continue;
+                }
+
+                if (shift.StartTime == startTime && shift.EndTime == endTime)
+                {
+                    duplicate = shift;
+                    break;
+                }
+            }
+
             if (duplicate != null)
             {
+                string scopeSuffix = branchScope.HasValue ? " trong chi nhánh." : ".";
                 throw new BusinessException(
                     "DUPLICATE_SHIFT_TIME",
-                    $"Khung giờ {startTime:hh\\:mm} - {endTime:hh\\:mm} bị trùng hoàn toàn với ca '{duplicate.ShiftName}' ({duplicate.ShiftCode}) đang hoạt động trong chi nhánh.");
+                    $"Khung giờ {startTime:hh\\:mm} - {endTime:hh\\:mm} bị trùng hoàn toàn với ca '{duplicate.ShiftName}' ({duplicate.ShiftCode}) đang hoạt động{scopeSuffix}");
             }
         }
     }
 
-    private static List<Guid> ParseBranchIds(string? branchIdsJson, Guid primaryBranchId)
+    /// <summary>Tính thời lượng ca (hỗ trợ ca vắt đêm qua 24h) và kiểm tra điều kiện 0 &lt; durationHours &lt;= 12.</summary>
+    private static decimal ResolveAndValidateDuration(TimeSpan startTime, TimeSpan endTime, decimal? requestedDuration)
     {
-        var result = new List<Guid>();
-        if (!string.IsNullOrWhiteSpace(branchIdsJson))
-        {
-            try
-            {
-                var parsed = JsonSerializer.Deserialize<List<string>>(branchIdsJson);
-                if (parsed != null)
-                {
-                    result.AddRange(parsed.Select(str => Guid.TryParse(str, out var g) ? g : Guid.Empty).Where(g => g != Guid.Empty));
-                }
-            }
-            catch
-            {
-                result.AddRange(branchIdsJson.Split(',', StringSplitOptions.RemoveEmptyEntries)
-                    .Select(str => Guid.TryParse(str.Trim(), out var g) ? g : Guid.Empty)
-                    .Where(g => g != Guid.Empty));
-            }
-        }
-        if (result.Count == 0 && primaryBranchId != Guid.Empty)
-        {
-            result.Add(primaryBranchId);
-        }
-        return result.Distinct().ToList();
-    }
+        decimal calculatedDuration = CalculateDuration(startTime, endTime);
+        decimal durationHours = requestedDuration.HasValue
+            ? requestedDuration.Value
+            : calculatedDuration;
 
-    private static string GenerateShiftCode(string shiftName)
-    {
-        if (string.IsNullOrWhiteSpace(shiftName))
+        if (durationHours <= 0 || durationHours > 12 || calculatedDuration <= 0 || calculatedDuration > 12)
         {
-            return "CA-" + Guid.NewGuid().ToString("N")[..6].ToUpper();
+            throw new BusinessException(
+                "INVALID_SHIFT_DURATION",
+                "Thời lượng ca làm việc phải lớn hơn 0 và không được vượt quá 12 giờ/ngày.");
         }
 
-        var normalized = shiftName.Normalize(System.Text.NormalizationForm.FormD);
-        var sb = new System.Text.StringBuilder();
-        foreach (var c in normalized)
-        {
-            var uc = System.Globalization.CharUnicodeInfo.GetUnicodeCategory(c);
-            if (uc != System.Globalization.UnicodeCategory.NonSpacingMark)
-            {
-                if (char.IsLetterOrDigit(c))
-                {
-                    sb.Append(char.ToUpperInvariant(c));
-                }
-                else if (c == ' ' || c == '-' || c == '_')
-                {
-                    if (sb.Length > 0 && sb[^1] != '-')
-                    {
-                        sb.Append('-');
-                    }
-                }
-            }
-        }
-        var code = sb.ToString().Trim('-');
-        if (string.IsNullOrWhiteSpace(code))
-        {
-            return "CA-" + Guid.NewGuid().ToString("N")[..6].ToUpper();
-        }
-        return code.StartsWith("CA-") ? code : $"CA-{code}";
+        return durationHours;
     }
 
     private static decimal CalculateDuration(TimeSpan startTime, TimeSpan endTime)
@@ -382,60 +419,116 @@ public class ShiftConfigService : IShiftConfigService
         }
         else
         {
-            // Ca vắt đêm: qua ngày hôm sau
+            // Ca vắt đêm qua ngày hôm sau
             diff = endTime + TimeSpan.FromHours(24) - startTime;
         }
 
         return Math.Round((decimal)diff.TotalHours, 2);
     }
 
-    private static TimeSpan NormalizeTime(TimeSpan time)
+    /// <summary>Tự sinh mã ca theo định dạng `CA-{TEN_KHONG_DAU}`.</summary>
+    private static string GenerateShiftCode(string shiftName)
     {
-        var totalHours = time.TotalHours % 24;
-        if (totalHours < 0) totalHours += 24;
-        return TimeSpan.FromHours(totalHours);
+        if (string.IsNullOrWhiteSpace(shiftName))
+        {
+            string randomSuffix = Guid.NewGuid().ToString("N")[..6].ToUpper();
+            return "CA-" + randomSuffix;
+        }
+
+        var codeBuilder = new StringBuilder();
+        string decomposedName = shiftName.Normalize(NormalizationForm.FormD);
+        foreach (char character in decomposedName)
+        {
+            if (CharUnicodeInfo.GetUnicodeCategory(character) == UnicodeCategory.NonSpacingMark)
+            {
+                continue;
+            }
+
+            if (char.IsLetterOrDigit(character))
+            {
+                codeBuilder.Append(char.ToUpperInvariant(character));
+            }
+            else if ((character == ' ' || character == '-' || character == '_') && codeBuilder.Length > 0 && codeBuilder[^1] != '-')
+            {
+                codeBuilder.Append('-');
+            }
+        }
+
+        string code = codeBuilder.ToString().Trim('-');
+        if (string.IsNullOrWhiteSpace(code))
+        {
+            string randomSuffix = Guid.NewGuid().ToString("N")[..6].ToUpper();
+            return "CA-" + randomSuffix;
+        }
+
+        if (code.StartsWith("CA-"))
+        {
+            return code;
+        }
+
+        return $"CA-{code}";
     }
 
-    private static ShiftConfigResponse MapToResponse(ShiftConfig s)
+    /// <summary>Parse cột JSON `BranchIds` (có fallback tách dấu phẩy cho dữ liệu cũ) về danh sách Guid hợp lệ.</summary>
+    private static List<Guid> ParseBranchIds(string? branchIdsJson, Guid primaryBranchId)
     {
-        var branchIdsList = new List<Guid>();
-        if (!string.IsNullOrWhiteSpace(s.BranchIds))
+        var result = new List<Guid>();
+        if (!string.IsNullOrWhiteSpace(branchIdsJson))
         {
             try
             {
-                var parsed = JsonSerializer.Deserialize<List<string>>(s.BranchIds);
-                if (parsed != null)
+                List<string>? parsedStrings = JsonSerializer.Deserialize<List<string>>(branchIdsJson);
+                if (parsedStrings != null)
                 {
-                    branchIdsList.AddRange(parsed.Select(str => Guid.TryParse(str, out var g) ? g : Guid.Empty).Where(g => g != Guid.Empty));
+                    foreach (string rawId in parsedStrings)
+                    {
+                        if (Guid.TryParse(rawId, out Guid parsedGuid) && parsedGuid != Guid.Empty)
+                        {
+                            result.Add(parsedGuid);
+                        }
+                    }
                 }
             }
             catch
             {
-                branchIdsList.AddRange(s.BranchIds.Split(',', StringSplitOptions.RemoveEmptyEntries)
-                    .Select(str => Guid.TryParse(str.Trim(), out var g) ? g : Guid.Empty)
-                    .Where(g => g != Guid.Empty));
+                string[] rawSegments = branchIdsJson.Split(',', StringSplitOptions.RemoveEmptyEntries);
+                foreach (string segment in rawSegments)
+                {
+                    if (Guid.TryParse(segment.Trim(), out Guid parsedGuid) && parsedGuid != Guid.Empty)
+                    {
+                        result.Add(parsedGuid);
+                    }
+                }
             }
         }
-        if (branchIdsList.Count == 0 && s.BranchId != Guid.Empty)
+
+        if (result.Count == 0 && primaryBranchId != Guid.Empty)
         {
-            branchIdsList.Add(s.BranchId);
+            result.Add(primaryBranchId);
         }
 
+        return result.Distinct().ToList();
+    }
+
+    private static ShiftConfigResponse MapToResponse(ShiftConfig shift)
+    {
+        List<Guid> branchIds = ParseBranchIds(shift.BranchIds, shift.BranchId);
+
         return new ShiftConfigResponse(
-            s.Id,
-            s.BranchId,
-            branchIdsList,
-            s.ShiftCode,
-            s.ShiftName,
-            s.StartTime,
-            s.EndTime,
-            s.DurationHours,
-            s.IsCheckInNextDay,
-            s.Description,
-            s.IsActive,
-            s.CreatedAt,
-            s.UpdatedAt,
-            s.Branch?.Name,
+            shift.Id,
+            shift.BranchId,
+            branchIds,
+            shift.ShiftCode,
+            shift.ShiftName,
+            shift.StartTime,
+            shift.EndTime,
+            shift.DurationHours,
+            shift.IsCheckInNextDay,
+            shift.Description,
+            shift.IsActive,
+            shift.CreatedAt,
+            shift.UpdatedAt,
+            shift.Branch?.Name,
             null
         );
     }

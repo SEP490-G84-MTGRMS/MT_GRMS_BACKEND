@@ -3,9 +3,9 @@ using System.Collections.Generic;
 using System.Security.Claims;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.AspNetCore.Authorization;
 using Moq;
 using MT_GRMS.Api.Controllers;
 using MT_GRMS.Application.Common;
@@ -43,6 +43,23 @@ public class OrdersControllerTests
                 }
             }
         };
+    }
+
+    [Fact]
+    public void RemovedPreOrderEndpoints_AreNotExposed()
+    {
+        Assert.Null(typeof(OrdersController).GetMethod("CreatePreOrder"));
+        Assert.Null(typeof(OrdersController).GetMethod("FulfillPreOrder"));
+        Assert.Null(typeof(IOrderService).GetMethod("CreatePreOrderAsync"));
+        Assert.Null(typeof(IOrderService).GetMethod("FulfillPreOrderAsync"));
+    }
+
+    [Fact]
+    public void DailySettlementEndpoints_AreRemoved()
+    {
+        Assert.Null(typeof(OrdersController).GetMethod("GetOwnerUnsettledSummary"));
+        Assert.Null(typeof(OrdersController).GetMethod("SettleOwnerDailyOrders"));
+        Assert.Null(typeof(IOrderService).GetMethod("SettleOwnerDailyOrdersAsync"));
     }
 
     private static OrderResponse CreateTestOrder(Guid id, string orderCode = "ORD-001")
@@ -123,59 +140,7 @@ public class OrdersControllerTests
     }
 
     [Fact]
-    public async Task CreatePreOrder_ShouldHandleSuccess_AndExceptions()
-    {
-        var request = new PreOrderCreateRequest(Guid.NewGuid(), Guid.NewGuid(), new List<OrderItemCreateDto>(), 50_000m, DateTime.UtcNow.AddDays(1), "Cash");
-        var order = CreateTestOrder(Guid.NewGuid(), "PRE-001");
-
-        _mockOrderService
-            .Setup(s => s.CreatePreOrderAsync(request, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(order);
-
-        var res = await _controller.CreatePreOrder(request, CancellationToken.None);
-        Assert.IsType<CreatedAtActionResult>(res);
-
-        // ValidationException
-        _mockOrderService
-            .Setup(s => s.CreatePreOrderAsync(request, It.IsAny<CancellationToken>()))
-            .ThrowsAsync(new FluentValidation.ValidationException("Validation error"));
-        var resVal = await _controller.CreatePreOrder(request, CancellationToken.None);
-        Assert.IsType<BadRequestObjectResult>(resVal);
-
-        // BusinessException
-        _mockOrderService
-            .Setup(s => s.CreatePreOrderAsync(request, It.IsAny<CancellationToken>()))
-            .ThrowsAsync(new BusinessException("ERR", "Business error"));
-        var resBiz = await _controller.CreatePreOrder(request, CancellationToken.None);
-        Assert.IsType<UnprocessableEntityObjectResult>(resBiz);
-    }
-
-    [Fact]
-    public async Task FulfillPreOrder_ShouldHandleSuccess_AndExceptions()
-    {
-        var id = Guid.NewGuid();
-        _mockOrderService.Setup(service => service.GetOrderByIdAsync(id, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(CreateTestOrder(id));
-        var request = new PreOrderFulfillRequest("Cash", 50_000m);
-        var order = CreateTestOrder(id);
-
-        _mockOrderService
-            .Setup(s => s.FulfillPreOrderAsync(id, request, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(order);
-
-        var res = await _controller.FulfillPreOrder(id, request, CancellationToken.None);
-        Assert.IsType<OkObjectResult>(res);
-
-        // BusinessException
-        _mockOrderService
-            .Setup(s => s.FulfillPreOrderAsync(id, request, It.IsAny<CancellationToken>()))
-            .ThrowsAsync(new BusinessException("ERR", "Business error"));
-        var resBiz = await _controller.FulfillPreOrder(id, request, CancellationToken.None);
-        Assert.IsType<UnprocessableEntityObjectResult>(resBiz);
-    }
-
-    [Fact]
-    public async Task CancelOrder_ShouldHandleSuccess_AndExceptions()
+    public async Task CancelOrder_ShouldReturnOk_AndPropagateBusinessExceptionToMiddleware()
     {
         var id = Guid.NewGuid();
         _mockOrderService.Setup(service => service.GetOrderByIdAsync(id, It.IsAny<CancellationToken>()))
@@ -190,16 +155,15 @@ public class OrdersControllerTests
         var res = await _controller.CancelOrder(id, request, CancellationToken.None);
         Assert.IsType<OkObjectResult>(res);
 
-        // BusinessException
+        // BusinessException được chuyển ra ExceptionHandlingMiddleware xử lý tập trung
         _mockOrderService
             .Setup(s => s.CancelOrderAsync(id, It.IsAny<CancelOrderRequest>(), It.IsAny<CancellationToken>()))
             .ThrowsAsync(new BusinessException("ERR", "Cannot cancel"));
-        var resBiz = await _controller.CancelOrder(id, request, CancellationToken.None);
-        Assert.IsType<UnprocessableEntityObjectResult>(resBiz);
+        await Assert.ThrowsAsync<BusinessException>(() => _controller.CancelOrder(id, request, CancellationToken.None));
     }
 
     [Fact]
-    public async Task ReturnExchange_ShouldHandleSuccess_AndExceptions()
+    public async Task ReturnExchange_ShouldReturnOk_AndPropagateBusinessExceptionToMiddleware()
     {
         var id = Guid.NewGuid();
         _mockOrderService.Setup(service => service.GetOrderByIdAsync(id, It.IsAny<CancellationToken>()))
@@ -214,16 +178,15 @@ public class OrdersControllerTests
         var res = await _controller.ReturnExchange(id, request, CancellationToken.None);
         Assert.IsType<OkObjectResult>(res);
 
-        // BusinessException
+        // BusinessException được chuyển ra ExceptionHandlingMiddleware xử lý tập trung
         _mockOrderService
             .Setup(s => s.ProcessReturnExchangeAsync(id, request, It.IsAny<CancellationToken>()))
             .ThrowsAsync(new BusinessException("ERR", "Return error"));
-        var resBiz = await _controller.ReturnExchange(id, request, CancellationToken.None);
-        Assert.IsType<UnprocessableEntityObjectResult>(resBiz);
+        await Assert.ThrowsAsync<BusinessException>(() => _controller.ReturnExchange(id, request, CancellationToken.None));
     }
 
     [Fact]
-    public async Task GetSummary_ShouldReturnOk_AndHandleException()
+    public async Task GetSummary_ShouldReturnOk_AndPropagateExceptionToMiddleware()
     {
         var summary = new OrderSummaryResponse(10, 1_000_000m, 600_000m, 400_000m, 1, 9, 0);
         _mockOrderService
@@ -234,68 +197,15 @@ public class OrdersControllerTests
         var ok = Assert.IsType<OkObjectResult>(res);
         Assert.Equal(summary, ok.Value);
 
-        // Exception
+        // Exception không bị nuốt tại Controller để ExceptionHandlingMiddleware ẩn chi tiết nội bộ
         _mockOrderService
             .Setup(s => s.GetOrderSummaryAsync(It.IsAny<Guid?>(), It.IsAny<DateTime?>(), It.IsAny<DateTime?>(), It.IsAny<CancellationToken>()))
             .ThrowsAsync(new Exception("Database error"));
-        var resErr = await _controller.GetSummary(null, null, null, CancellationToken.None);
-        var objRes = Assert.IsType<ObjectResult>(resErr);
-        Assert.Equal(500, objRes.StatusCode);
+        await Assert.ThrowsAsync<Exception>(() => _controller.GetSummary(null, null, null, CancellationToken.None));
     }
 
     [Fact]
-    public async Task PrintOrder_ShouldHandleSuccess_NotPrinted_AndExceptions()
-    {
-        var id = Guid.NewGuid();
-        _mockOrderService.Setup(service => service.GetOrderByIdAsync(id, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(CreateTestOrder(id));
-        var printReq = new PrintOrderRequest("POS-58");
-
-        // Success
-        _mockOrderService
-            .Setup(s => s.PrintOrderInvoiceAsync(id, printReq, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(true);
-        var resOk = await _controller.PrintOrder(id, printReq, CancellationToken.None);
-        Assert.IsType<OkObjectResult>(resOk);
-
-        // Not printed (printer offline)
-        _mockOrderService
-            .Setup(s => s.PrintOrderInvoiceAsync(id, printReq, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(false);
-        var resOffline = await _controller.PrintOrder(id, printReq, CancellationToken.None);
-        Assert.IsType<OkObjectResult>(resOffline);
-
-        // UnauthorizedAccessException
-        _mockOrderService
-            .Setup(s => s.PrintOrderInvoiceAsync(id, printReq, It.IsAny<CancellationToken>()))
-            .ThrowsAsync(new UnauthorizedAccessException("No access"));
-        var resUnauth = await _controller.PrintOrder(id, printReq, CancellationToken.None);
-        Assert.Equal(403, (resUnauth as ObjectResult)?.StatusCode);
-
-        // BusinessException
-        _mockOrderService
-            .Setup(s => s.PrintOrderInvoiceAsync(id, printReq, It.IsAny<CancellationToken>()))
-            .ThrowsAsync(new BusinessException("ERR", "Business error"));
-        var resBiz = await _controller.PrintOrder(id, printReq, CancellationToken.None);
-        Assert.IsType<UnprocessableEntityObjectResult>(resBiz);
-
-        // InvalidOperationException
-        _mockOrderService
-            .Setup(s => s.PrintOrderInvoiceAsync(id, printReq, It.IsAny<CancellationToken>()))
-            .ThrowsAsync(new InvalidOperationException("Invalid operation"));
-        var resInvalid = await _controller.PrintOrder(id, printReq, CancellationToken.None);
-        Assert.IsType<BadRequestObjectResult>(resInvalid);
-
-        // Generic Exception
-        _mockOrderService
-            .Setup(s => s.PrintOrderInvoiceAsync(id, printReq, It.IsAny<CancellationToken>()))
-            .ThrowsAsync(new Exception("System crash"));
-        var resErr = await _controller.PrintOrder(id, printReq, CancellationToken.None);
-        Assert.Equal(500, (resErr as ObjectResult)?.StatusCode);
-    }
-
-    [Fact]
-    public async Task ConfirmOrderPayment_ShouldHandleSuccess_InvalidOperation_AndException()
+    public async Task ConfirmOrderPayment_ShouldReturnOk_AndPropagateExceptions()
     {
         var id = Guid.NewGuid();
         var order = CreateTestOrder(id);
@@ -305,126 +215,14 @@ public class OrdersControllerTests
             .ReturnsAsync(order);
 
         _mockOrderService
-            .Setup(s => s.ConfirmOrderPaymentAsync(id, It.IsAny<CancellationToken>()))
+            .Setup(s => s.ConfirmOrderPaymentAsync(id, It.IsAny<ConfirmOrderPaymentRequest?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(order);
         var resOk = await _controller.ConfirmOrderPayment(id, CancellationToken.None);
         Assert.IsType<OkObjectResult>(resOk);
 
-        // InvalidOperationException
         _mockOrderService
-            .Setup(s => s.ConfirmOrderPaymentAsync(id, It.IsAny<CancellationToken>()))
+            .Setup(s => s.ConfirmOrderPaymentAsync(id, It.IsAny<ConfirmOrderPaymentRequest?>(), It.IsAny<CancellationToken>()))
             .ThrowsAsync(new InvalidOperationException("Already paid"));
-        var resInvalid = await _controller.ConfirmOrderPayment(id, CancellationToken.None);
-        Assert.IsType<BadRequestObjectResult>(resInvalid);
-
-        // Exception
-        _mockOrderService
-            .Setup(s => s.ConfirmOrderPaymentAsync(id, It.IsAny<CancellationToken>()))
-            .ThrowsAsync(new Exception("Error"));
-        var resErr = await _controller.ConfirmOrderPayment(id, CancellationToken.None);
-        Assert.Equal(500, (resErr as ObjectResult)?.StatusCode);
-    }
-
-    [Fact]
-    public async Task GetOwnerUnsettledSummary_ShouldReturnOk_AndHandleException()
-    {
-        var summary = new OwnerUnsettledSummaryResponse(5, 500_000m, 200_000m, 700_000m, DateTime.UtcNow, DateTime.UtcNow);
-        _mockOrderService
-            .Setup(s => s.GetOwnerUnsettledSummaryAsync(It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(summary);
-
-        var res = await _controller.GetOwnerUnsettledSummary(null, CancellationToken.None);
-        Assert.IsType<OkObjectResult>(res);
-
-        // Exception
-        _mockOrderService
-            .Setup(s => s.GetOwnerUnsettledSummaryAsync(It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
-            .ThrowsAsync(new Exception("Fail"));
-        var resErr = await _controller.GetOwnerUnsettledSummary(null, CancellationToken.None);
-        Assert.Equal(500, (resErr as ObjectResult)?.StatusCode);
-    }
-
-    [Fact]
-    public async Task SettleOwnerDailyOrders_ShouldHandleSuccess_AndExceptions()
-    {
-        var req = new SettleOwnerDailyRequest(null, "Settle daily");
-        var resObj = new OwnerDailySettlementResponse(5, 500_000m, 200_000m, 700_000m, "STL-01", DateTime.UtcNow);
-
-        _mockOrderService
-            .Setup(s => s.SettleOwnerDailyOrdersAsync(req, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(resObj);
-        var resOk = await _controller.SettleOwnerDailyOrders(req, CancellationToken.None);
-        Assert.IsType<OkObjectResult>(resOk);
-
-        // UnauthorizedAccessException
-        _mockOrderService
-            .Setup(s => s.SettleOwnerDailyOrdersAsync(req, It.IsAny<CancellationToken>()))
-            .ThrowsAsync(new UnauthorizedAccessException("Forbidden"));
-        var resForbid = await _controller.SettleOwnerDailyOrders(req, CancellationToken.None);
-        Assert.Equal(403, (resForbid as ObjectResult)?.StatusCode);
-
-        // BusinessException
-        _mockOrderService
-            .Setup(s => s.SettleOwnerDailyOrdersAsync(req, It.IsAny<CancellationToken>()))
-            .ThrowsAsync(new BusinessException("ERR", "Business error"));
-        var resBiz = await _controller.SettleOwnerDailyOrders(req, CancellationToken.None);
-        Assert.IsType<UnprocessableEntityObjectResult>(resBiz);
-
-        // InvalidOperationException
-        _mockOrderService
-            .Setup(s => s.SettleOwnerDailyOrdersAsync(req, It.IsAny<CancellationToken>()))
-            .ThrowsAsync(new InvalidOperationException("Invalid"));
-        var resInvalid = await _controller.SettleOwnerDailyOrders(req, CancellationToken.None);
-        Assert.IsType<BadRequestObjectResult>(resInvalid);
-
-        // Exception
-        _mockOrderService
-            .Setup(s => s.SettleOwnerDailyOrdersAsync(req, It.IsAny<CancellationToken>()))
-            .ThrowsAsync(new Exception("Crash"));
-        var resErr = await _controller.SettleOwnerDailyOrders(req, CancellationToken.None);
-        Assert.Equal(500, (resErr as ObjectResult)?.StatusCode);
-    }
-
-    [Fact]
-    public async Task GetReceiptBytes_ShouldHandleSuccess_AndExceptions()
-    {
-        var id = Guid.NewGuid();
-        _mockOrderService.Setup(service => service.GetOrderByIdAsync(id, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(CreateTestOrder(id));
-        var bytes = new byte[] { 0x1B, 0x40, 0x0A };
-
-        _mockOrderService
-            .Setup(s => s.GetOrderReceiptEscPosBytesAsync(id, null, null, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(bytes);
-        var resOk = await _controller.GetReceiptBytes(id, null, null, CancellationToken.None);
-        Assert.IsType<FileContentResult>(resOk);
-
-        // UnauthorizedAccessException
-        _mockOrderService
-            .Setup(s => s.GetOrderReceiptEscPosBytesAsync(id, null, null, It.IsAny<CancellationToken>()))
-            .ThrowsAsync(new UnauthorizedAccessException("No access"));
-        var resUnauth = await _controller.GetReceiptBytes(id, null, null, CancellationToken.None);
-        Assert.Equal(403, (resUnauth as ObjectResult)?.StatusCode);
-
-        // BusinessException
-        _mockOrderService
-            .Setup(s => s.GetOrderReceiptEscPosBytesAsync(id, null, null, It.IsAny<CancellationToken>()))
-            .ThrowsAsync(new BusinessException("ERR", "Biz error"));
-        var resBiz = await _controller.GetReceiptBytes(id, null, null, CancellationToken.None);
-        Assert.IsType<UnprocessableEntityObjectResult>(resBiz);
-
-        // InvalidOperationException
-        _mockOrderService
-            .Setup(s => s.GetOrderReceiptEscPosBytesAsync(id, null, null, It.IsAny<CancellationToken>()))
-            .ThrowsAsync(new InvalidOperationException("Not found"));
-        var resInvalid = await _controller.GetReceiptBytes(id, null, null, CancellationToken.None);
-        Assert.IsType<BadRequestObjectResult>(resInvalid);
-
-        // Exception
-        _mockOrderService
-            .Setup(s => s.GetOrderReceiptEscPosBytesAsync(id, null, null, It.IsAny<CancellationToken>()))
-            .ThrowsAsync(new Exception("Server error"));
-        var resErr = await _controller.GetReceiptBytes(id, null, null, CancellationToken.None);
-        Assert.Equal(500, (resErr as ObjectResult)?.StatusCode);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => _controller.ConfirmOrderPayment(id, CancellationToken.None));
     }
 }

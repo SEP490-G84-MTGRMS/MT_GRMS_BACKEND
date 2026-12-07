@@ -242,7 +242,6 @@ public class SaasAndPromotionRepositoriesIntegrationTests
                 TenantId = TenantId,
                 ProductCode = "SP-COND",
                 Name = "Cond Product",
-                SellingPrice = 100_000m,
                 CreatedAt = DateTime.UtcNow
             };
             await context.Products.AddAsync(testProduct);
@@ -325,7 +324,6 @@ public class SaasAndPromotionRepositoriesIntegrationTests
                 TenantId = TenantId,
                 ProductCode = "SP-PR-1",
                 Name = "SanPham1",
-                SellingPrice = 120_000m,
                 CreatedAt = DateTime.UtcNow
             };
             await context.Products.AddAsync(prod1);
@@ -334,147 +332,38 @@ public class SaasAndPromotionRepositoriesIntegrationTests
             Assert.True(prices.ContainsKey(prod1.Id));
             Assert.Equal(120_000m, prices[prod1.Id]);
 
-            // 10. LoyaltySetting
-            var loyalty = new LoyaltySetting
+            // 10. LoyaltySetting (đã gộp vào bảng Tenants)
+            if (!await context.Tenants.AnyAsync(t => t.Id == TenantId))
             {
-                Id = Guid.NewGuid(),
-                TenantId = TenantId,
-                IsEnabled = true,
-                EarningRateAmount = 100_000m,
-                EarningPoints = 1,
-                RedemptionRatePoints = 1,
-                RedemptionRateAmount = 1000m,
-                CreatedAt = DateTime.UtcNow
-            };
-            await repo.SaveLoyaltySettingAsync(loyalty);
-            await context.SaveChangesAsync();
+                await context.Tenants.AddAsync(new Tenant
+                {
+                    Id = TenantId,
+                    Name = "Tenant Promo Test",
+                    Subdomain = $"promo-{Guid.NewGuid():N}".Substring(0, 20),
+                    Code = $"PR{Guid.NewGuid():N}".Substring(0, 10)
+                });
+                await context.SaveChangesAsync();
+            }
+
+            var loyalty = new LoyaltyConfigDto(
+                IsEnabled: true,
+                EarningRateAmount: 100_000m,
+                EarningPoints: 1,
+                RedemptionRatePoints: 1,
+                RedemptionRateAmount: 1000m,
+                MinRedemptionPoints: 20,
+                AllowPointsWithPromotions: true
+            );
+            await repo.SaveLoyaltySettingAsync(TenantId, loyalty);
             var fetchedLoyalty = await repo.GetLoyaltySettingAsync(TenantId);
             Assert.NotNull(fetchedLoyalty);
             Assert.True(fetchedLoyalty!.IsEnabled);
+            Assert.Equal(100_000m, fetchedLoyalty.EarningRateAmount);
 
-            loyalty.EarningPoints = 2;
-            await repo.SaveLoyaltySettingAsync(loyalty);
-            await context.SaveChangesAsync();
-        }
-    }
-
-    [Fact]
-    public async Task BusinessDayClosingRepository_AllMethods_ShouldWork()
-    {
-        var (context, _) = CreateDbContext();
-        using (context)
-        {
-            var repo = new BusinessDayClosingRepository(context);
-
-            var branch = new Branch
-            {
-                Id = Guid.NewGuid(),
-                TenantId = TenantId,
-                BranchCode = "BR-BDAY",
-                Name = "Chi nhánh BDay",
-                BusinessDayStartTime = new TimeSpan(6, 0, 0),
-                CreatedAt = DateTime.UtcNow
-            };
-            var today = DateOnly.FromDateTime(DateTime.UtcNow);
-            var closing = new BusinessDayClosing
-            {
-                Id = Guid.NewGuid(),
-                TenantId = TenantId,
-                BranchId = branch.Id,
-                BusinessDate = today,
-                Version = 1,
-                IsActive = true,
-                ClosedAtUtc = DateTime.UtcNow,
-                CreatedAt = DateTime.UtcNow
-            };
-            await context.Branches.AddAsync(branch);
-            await context.BusinessDayClosings.AddAsync(closing);
-            await context.SaveChangesAsync();
-
-            // 1. IsBranchAccessibleAsync
-            Assert.True(await repo.IsBranchAccessibleAsync(TenantId, branch.Id));
-            Assert.False(await repo.IsBranchAccessibleAsync(TenantId, Guid.NewGuid()));
-
-            // 2. GetBusinessDayStartTimeAsync
-            var time = await repo.GetBusinessDayStartTimeAsync(TenantId, branch.Id);
-            Assert.Equal(new TimeSpan(6, 0, 0), time);
-
-            // 3. GetAsync & GetLatestAsync & GetByIdAsync
-            Assert.NotNull(await repo.GetAsync(TenantId, branch.Id, today));
-            Assert.NotNull(await repo.GetLatestAsync(TenantId, branch.Id, today));
-            Assert.NotNull(await repo.GetByIdAsync(TenantId, closing.Id));
-
-            // 4. GetHistoryAsync
-            var history = await repo.GetHistoryAsync(TenantId, branch.Id, today);
-            Assert.Single(history);
-
-            // 5. GetShiftsAsync, GetShiftlessOrdersAsync, HasPendingPaymentOrdersAsync, GetFundsAsync
-            var shifts = await repo.GetShiftsAsync(TenantId, branch.Id, today);
-            Assert.NotNull(shifts);
-
-            var orders = await repo.GetShiftlessOrdersAsync(TenantId, branch.Id, today);
-            Assert.NotNull(orders);
-
-            var hasPending = await repo.HasPendingPaymentOrdersAsync(TenantId, branch.Id, today);
-            Assert.False(hasPending);
-
-            var funds = await repo.GetFundsAsync(TenantId, branch.Id);
-            Assert.NotNull(funds);
-
-            // 6. AddAsync
-            var newClosing = new BusinessDayClosing
-            {
-                Id = Guid.NewGuid(),
-                TenantId = TenantId,
-                BranchId = branch.Id,
-                BusinessDate = today.AddDays(1),
-                Version = 1,
-                IsActive = true,
-                CreatedAt = DateTime.UtcNow
-            };
-            await repo.AddAsync(newClosing);
-            await context.SaveChangesAsync();
-        }
-    }
-
-    [Fact]
-    public async Task ExpenseRepository_AllMethods_ShouldWork()
-    {
-        var (context, _) = CreateDbContext();
-        using (context)
-        {
-            var repo = new ExpenseRepository(context);
-
-            var branchId = Guid.NewGuid();
-            var voucher = new ExpenseVoucher
-            {
-                Id = Guid.NewGuid(),
-                TenantId = TenantId,
-                BranchId = branchId,
-                Amount = 150_000m,
-                BeneficiaryName = "NCC Điện Nước",
-                Category = "Tiện ích",
-                Status = ExpenseVoucherStatus.Approved,
-                CreatedAt = DateTime.UtcNow
-            };
-            await repo.AddAsync(voucher);
-            await context.SaveChangesAsync();
-
-            // 1. GetShiftExpenseSumAsync
-            var shiftSum = await repo.GetShiftExpenseSumAsync(branchId, DateTime.UtcNow.AddHours(-1));
-            Assert.Equal(150_000m, shiftSum);
-
-            // 2. GetDailyExpenseSumAsync
-            var dailySum = await repo.GetDailyExpenseSumAsync(branchId, DateTime.UtcNow);
-            Assert.Equal(150_000m, dailySum);
-
-            // 3. GetSameVendorDailySumAsync
-            var vendorSum = await repo.GetSameVendorDailySumAsync(branchId, "NCC Điện Nước", "Tiện ích", DateTime.UtcNow);
-            Assert.Equal(150_000m, vendorSum);
-
-            // 4. GetRecentVouchersCountAsync
-            var recentCount = await repo.GetRecentVouchersCountAsync(branchId, Guid.NewGuid(), DateTime.UtcNow.AddMinutes(-5), 50_000m);
-            Assert.True(recentCount >= 0);
+            var updatedLoyalty = loyalty with { EarningPoints = 2 };
+            await repo.SaveLoyaltySettingAsync(TenantId, updatedLoyalty);
+            var refetchedLoyalty = await repo.GetLoyaltySettingAsync(TenantId);
+            Assert.Equal(2, refetchedLoyalty!.EarningPoints);
         }
     }
 }

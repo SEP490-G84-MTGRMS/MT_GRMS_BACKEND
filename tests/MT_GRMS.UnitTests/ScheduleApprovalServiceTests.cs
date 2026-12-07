@@ -534,9 +534,9 @@ public class ScheduleApprovalServiceTests
         };
         _scheduleRepo.Schedules.Add(schedule);
 
-        var date = DateTime.UtcNow.Date;
-        var checkIn = date.AddHours(8).AddMinutes(5);
-        var checkOut = date.AddHours(17);
+        DateTime date = DateTime.SpecifyKind(DateTime.UtcNow.Date, DateTimeKind.Unspecified);
+        DateTime checkIn = date.AddHours(8).AddMinutes(5);
+        DateTime checkOut = date.AddHours(17);
 
         var request = new ScheduleApprovalRequest
         {
@@ -1161,6 +1161,67 @@ public class ScheduleApprovalServiceTests
     }
 
     [Fact]
+    public async Task CreateRequestAsync_CheckOutIncident_WhenPosShiftStillOpen_ThrowsPosShiftStillOpen()
+    {
+        var userId = Guid.NewGuid();
+        var branchId = _tenantContext.CurrentBranchId ?? Guid.NewGuid();
+        var emp = new Employee
+        {
+            Id = Guid.NewGuid(),
+            UserId = userId.ToString(),
+            FullName = "NV Cashier Open POS",
+            TenantId = _tenantContext.CurrentTenantId
+        };
+        _employees.Add(emp);
+
+        var schedule = new EmployeeSchedule
+        {
+            Id = Guid.NewGuid(),
+            TenantId = _tenantContext.CurrentTenantId,
+            EmployeeId = emp.Id,
+            Employee = emp,
+            BranchId = branchId,
+            WorkDate = DateTime.UtcNow.Date,
+            PlannedStartTime = TimeSpan.FromHours(8),
+            PlannedEndTime = TimeSpan.FromHours(17),
+            CheckInTime = DateTime.UtcNow.Date.AddHours(8),
+            Status = ScheduleStatus.InProgress
+        };
+        _scheduleRepo.Schedules.Add(schedule);
+
+        var shiftRepoMock = new Moq.Mock<MT_GRMS.Application.PosShifts.IShiftRepository>();
+        shiftRepoMock
+            .Setup(r => r.GetActiveShiftAsync(branchId, null, Moq.It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new MT_GRMS.Domain.Entities.Finance.ShiftZReport
+            {
+                Id = Guid.NewGuid(),
+                BranchId = branchId,
+                ShiftCode = "CA-POS-009",
+                Status = ShiftState.Open,
+                OpenedScheduleId = schedule.Id,
+                CashierUserId = userId
+            });
+
+        var service = new ScheduleApprovalService(
+            _requestRepo,
+            _scheduleRepo,
+            _employeeRepoMock.Object,
+            _uow,
+            _tenantContext,
+            shiftRepository: shiftRepoMock.Object);
+
+        var dto = new CreateScheduleApprovalRequestDto(
+            ScheduleRequestType.CheckOutIncident,
+            "Xin ra ca",
+            RequestedCheckOutTime: DateTime.UtcNow.Date.AddHours(17)
+        );
+
+        var ex = await Assert.ThrowsAsync<MT_GRMS.Domain.Exceptions.BusinessException>(() =>
+            service.CreateRequestAsync(schedule.Id, userId.ToString(), dto));
+        Assert.Equal("POS_SHIFT_STILL_OPEN", ex.ErrorCode);
+    }
+
+    [Fact]
     public async Task ReviewRequestAsync_CheckOutIncident_ApprovesAndCompletesSchedule()
     {
         var service = CreateService();
@@ -1409,6 +1470,179 @@ public class ScheduleApprovalServiceTests
         Assert.Equal(ScheduleApprovalStatus.Pending, result.Status);
         // Giữ nguyên CheckOutTime gốc trong lúc chờ duyệt
         Assert.Equal(existingCheckOut, schedule.CheckOutTime);
+    }
+
+    [Fact]
+    public async Task ReviewRequestAsync_RejectCheckInIncident_RollsBackPendingCheckInAndBlocksResubmission()
+    {
+        var service = CreateService();
+        var emp = new Employee { Id = Guid.NewGuid(), FullName = "NV Reject In", TenantId = _tenantContext.CurrentTenantId, UserId = "user_reject_in" };
+        _employees.Add(emp);
+
+        var schedule = new EmployeeSchedule
+        {
+            Id = Guid.NewGuid(),
+            TenantId = _tenantContext.CurrentTenantId,
+            EmployeeId = emp.Id,
+            Employee = emp,
+            BranchId = _tenantContext.CurrentBranchId ?? Guid.NewGuid(),
+            WorkDate = new DateTime(2026, 12, 6),
+            PlannedStartTime = new TimeSpan(8, 0, 0),
+            PlannedEndTime = new TimeSpan(12, 0, 0),
+            Status = ScheduleStatus.InProgress,
+            CheckInTime = new DateTime(2026, 12, 6, 8, 15, 0),
+            CheckInMethod = "INCIDENT_PENDING",
+            LateMinutes = 15
+        };
+        _scheduleRepo.Schedules.Add(schedule);
+
+        var req = new ScheduleApprovalRequest
+        {
+            Id = Guid.NewGuid(),
+            TenantId = _tenantContext.CurrentTenantId,
+            ScheduleId = schedule.Id,
+            Schedule = schedule,
+            EmployeeId = emp.Id,
+            Employee = emp,
+            RequestType = ScheduleRequestType.CheckInIncident,
+            Status = ScheduleApprovalStatus.Pending,
+            Reason = "Xin ghi nhan vao ca"
+        };
+        _requestRepo.Requests.Add(req);
+
+        bool reviewed = await service.ReviewRequestAsync(
+            req.Id,
+            "owner_1",
+            new ReviewScheduleApprovalRequestDto(IsApproved: false, ReviewNote: "Nhan vien khong co mat tai cua hang"));
+
+        Assert.True(reviewed);
+        Assert.Equal(ScheduleApprovalStatus.Rejected, req.Status);
+        Assert.Null(schedule.CheckInTime);
+        Assert.Null(schedule.CheckInMethod);
+        Assert.Equal(0, schedule.LateMinutes);
+        Assert.Equal(ScheduleStatus.Published, schedule.Status);
+        Assert.Equal(ScheduleApprovalStatus.Rejected, schedule.ApprovalStatus);
+
+        // Phương án 1: chặn nhân viên tự gửi lại đơn CheckInIncident sau khi đã bị từ chối
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            service.CreateRequestAsync(
+                schedule.Id,
+                emp.UserId,
+                new CreateScheduleApprovalRequestDto(
+                    RequestType: ScheduleRequestType.CheckInIncident,
+                    Reason: "Gui lai don vao ca",
+                    RequestedCheckInTime: new DateTime(2026, 12, 6, 8, 20, 0))));
+    }
+
+    [Fact]
+    public async Task ReviewRequestAsync_RejectCheckOutIncident_RollsBackPendingCheckOutAndBlocksResubmission()
+    {
+        var service = CreateService();
+        var emp = new Employee { Id = Guid.NewGuid(), FullName = "NV Reject Out", TenantId = _tenantContext.CurrentTenantId, UserId = "user_reject_out" };
+        _employees.Add(emp);
+
+        var schedule = new EmployeeSchedule
+        {
+            Id = Guid.NewGuid(),
+            TenantId = _tenantContext.CurrentTenantId,
+            EmployeeId = emp.Id,
+            Employee = emp,
+            BranchId = _tenantContext.CurrentBranchId ?? Guid.NewGuid(),
+            WorkDate = new DateTime(2026, 12, 6),
+            PlannedStartTime = new TimeSpan(8, 0, 0),
+            PlannedEndTime = new TimeSpan(12, 0, 0),
+            Status = ScheduleStatus.InProgress,
+            CheckInTime = new DateTime(2026, 12, 6, 8, 0, 0),
+            CheckInMethod = "INCIDENT_EXPLAINED",
+            CheckOutTime = new DateTime(2026, 12, 6, 12, 0, 0),
+            CheckOutMethod = "INCIDENT_PENDING"
+        };
+        _scheduleRepo.Schedules.Add(schedule);
+
+        var req = new ScheduleApprovalRequest
+        {
+            Id = Guid.NewGuid(),
+            TenantId = _tenantContext.CurrentTenantId,
+            ScheduleId = schedule.Id,
+            Schedule = schedule,
+            EmployeeId = emp.Id,
+            Employee = emp,
+            RequestType = ScheduleRequestType.CheckOutIncident,
+            Status = ScheduleApprovalStatus.Pending,
+            Reason = "Xin ghi nhan ra ca"
+        };
+        _requestRepo.Requests.Add(req);
+
+        bool reviewed = await service.ReviewRequestAsync(
+            req.Id,
+            "owner_1",
+            new ReviewScheduleApprovalRequestDto(IsApproved: false, ReviewNote: "Bo ve som khong bao"));
+
+        Assert.True(reviewed);
+        Assert.Equal(ScheduleApprovalStatus.Rejected, req.Status);
+        Assert.Null(schedule.CheckOutTime);
+        Assert.Null(schedule.CheckOutMethod);
+        Assert.Equal(0m, schedule.ActualWorkHours);
+        Assert.Equal(ScheduleStatus.InProgress, schedule.Status);
+
+        // Phương án 1: chặn nhân viên tự gửi lại đơn CheckOutIncident sau khi đã bị từ chối
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            service.CreateRequestAsync(
+                schedule.Id,
+                emp.UserId,
+                new CreateScheduleApprovalRequestDto(
+                    RequestType: ScheduleRequestType.CheckOutIncident,
+                    Reason: "Gui lai don ra ca",
+                    RequestedCheckOutTime: new DateTime(2026, 12, 6, 11, 30, 0))));
+    }
+
+    [Fact]
+    public async Task ReviewRequestAsync_ApproveCheckOutIncidentEarly_CalculatesEarlyLeaveMinutes()
+    {
+        var service = CreateService();
+        var emp = new Employee { Id = Guid.NewGuid(), FullName = "NV Early Out", TenantId = _tenantContext.CurrentTenantId, UserId = "user_early_out" };
+        _employees.Add(emp);
+
+        var schedule = new EmployeeSchedule
+        {
+            Id = Guid.NewGuid(),
+            TenantId = _tenantContext.CurrentTenantId,
+            EmployeeId = emp.Id,
+            Employee = emp,
+            BranchId = _tenantContext.CurrentBranchId ?? Guid.NewGuid(),
+            WorkDate = new DateTime(2026, 12, 6),
+            PlannedStartTime = new TimeSpan(8, 0, 0),
+            PlannedEndTime = new TimeSpan(12, 0, 0),
+            Status = ScheduleStatus.InProgress,
+            CheckInTime = new DateTime(2026, 12, 6, 8, 0, 0),
+            CheckInMethod = "INCIDENT_EXPLAINED"
+        };
+        _scheduleRepo.Schedules.Add(schedule);
+
+        var req = new ScheduleApprovalRequest
+        {
+            Id = Guid.NewGuid(),
+            TenantId = _tenantContext.CurrentTenantId,
+            ScheduleId = schedule.Id,
+            Schedule = schedule,
+            EmployeeId = emp.Id,
+            Employee = emp,
+            RequestType = ScheduleRequestType.CheckOutIncident,
+            Status = ScheduleApprovalStatus.Pending,
+            Reason = "Xin ve som 30 phut",
+            RequestedCheckOutTime = new DateTime(2026, 12, 6, 11, 30, 0)
+        };
+        _requestRepo.Requests.Add(req);
+
+        bool reviewed = await service.ReviewRequestAsync(
+            req.Id,
+            "owner_1",
+            new ReviewScheduleApprovalRequestDto(IsApproved: true, ReviewNote: "Dong y"));
+
+        Assert.True(reviewed);
+        Assert.Equal(ScheduleStatus.Completed, schedule.Status);
+        Assert.Equal(30, schedule.EarlyLeaveMinutes);
+        Assert.Equal(3.5m, schedule.ActualWorkHours);
     }
 
     [Fact]

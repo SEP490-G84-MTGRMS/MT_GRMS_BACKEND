@@ -48,10 +48,12 @@ public class PayslipConfiguration : IEntityTypeConfiguration<Payslip>
         builder.Property(x => x.BaseSalaryEarned).HasColumnType("decimal(18,2)").HasDefaultValue(0.00m);
         builder.Property(x => x.OvertimePay).HasColumnType("decimal(18,2)").HasDefaultValue(0.00m);
         builder.Property(x => x.TotalAllowance).HasColumnType("decimal(18,2)").HasDefaultValue(0.00m);
+        builder.Property(x => x.TotalBonus).HasColumnType("decimal(18,2)").HasDefaultValue(0.00m);
         builder.Property(x => x.AllowancesDetailJson).HasColumnType("text");
         builder.Property(x => x.TotalEarnings).HasColumnType("decimal(18,2)").HasDefaultValue(0.00m);
 
         // Giảm trừ
+        builder.Property(x => x.TotalPenalty).HasColumnType("decimal(18,2)").HasDefaultValue(0.00m);
         builder.Property(x => x.AdvanceDeduction).HasColumnType("decimal(18,2)").HasDefaultValue(0.00m);
         builder.Property(x => x.RemainingDebt).HasColumnType("decimal(18,2)").HasDefaultValue(0.00m);
         builder.Property(x => x.SocialInsurance).HasColumnType("decimal(18,2)").HasDefaultValue(0.00m);
@@ -68,15 +70,18 @@ public class PayslipConfiguration : IEntityTypeConfiguration<Payslip>
             .HasSentinel((PayslipStatus)0);
 
         // Thanh toán & sổ quỹ
-        builder.Property(x => x.PaymentMethod).HasMaxLength(30);
+        builder.Property(x => x.PaymentMethod)
+            .HasConversion(
+                v => v.HasValue ? v.Value.ToCodeString() : null,
+                v => string.IsNullOrWhiteSpace(v) ? (PayslipPaymentMethod?)null : PayslipPaymentMethodExtensions.ParseOrDefault(v))
+            .HasMaxLength(30);
         builder.Property(x => x.PaidBy).HasMaxLength(100);
         builder.Property(x => x.BankAccountNumber).HasMaxLength(50);
         builder.Property(x => x.BankName).HasMaxLength(100);
         builder.Property(x => x.BankAccountHolder).HasMaxLength(100);
         builder.Property(x => x.CashbookVoucherCode).HasMaxLength(50);
 
-        // Phê duyệt & ghi chú
-        builder.Property(x => x.ApprovedBy).HasMaxLength(100);
+        // Ghi chú
         builder.Property(x => x.Note).HasMaxLength(500);
 
         // Indexes

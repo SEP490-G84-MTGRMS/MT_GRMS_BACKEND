@@ -57,7 +57,6 @@ public class AuthRequestValidatorTests
     public void Otp_requires_six_ascii_digits(string otp)
     {
         Assert.False(new VerifyLoginOtpRequestValidator().Validate(new VerifyLoginOtpRequest("otp_login_token", otp)).IsValid);
-        Assert.False(new VerifyRegistrationOtpRequestValidator().Validate(new VerifyRegistrationOtpRequest("owner@example.com", otp)).IsValid);
     }
 
     private static RegisterTenantRequest ValidRegister() => new(

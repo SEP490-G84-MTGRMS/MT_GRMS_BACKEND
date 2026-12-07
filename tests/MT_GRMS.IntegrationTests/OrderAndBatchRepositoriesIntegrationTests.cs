@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.EntityFrameworkCore;
-using MT_GRMS.Application.Batches.Dtos;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Domain.Entities.Catalog;
 using MT_GRMS.Domain.Entities.Inventory;
@@ -73,20 +72,12 @@ public class OrderAndBatchRepositoriesIntegrationTests
             ProductCode = "SP-ORD",
             Name = "Bánh Mì Sanwich",
             BaseUnit = "Gói",
+            BranchId = branch.Id,
             CostPrice = 10000,
-            SellingPrice = 15000,
             Units = new List<ProductUnit>
             {
-                new() { Id = Guid.NewGuid(), UnitName = "Gói", ConversionRate = 1m, IsBaseUnit = true }
+                new() { Id = Guid.NewGuid(), UnitName = "Gói", ConversionRate = 1m, Price = 15000, IsBaseUnit = true }
             }
-        };
-        var branchProduct = new BranchProduct
-        {
-            Id = Guid.NewGuid(),
-            TenantId = TenantId,
-            BranchId = branch.Id,
-            ProductId = product.Id,
-            Status = "Active"
         };
 
         var stock1 = new BranchStock
@@ -97,7 +88,6 @@ public class OrderAndBatchRepositoriesIntegrationTests
             ProductId = product.Id,
             BatchCode = "LOT-01",
             QuantityOnHand = 50,
-            ManufactureDate = DateTime.UtcNow.AddDays(-10),
             ExpiryDate = DateTime.UtcNow.AddDays(20)
         };
         var stock2 = new BranchStock
@@ -108,7 +98,6 @@ public class OrderAndBatchRepositoriesIntegrationTests
             ProductId = product.Id,
             BatchCode = "LOT-02",
             QuantityOnHand = 30,
-            ManufactureDate = DateTime.UtcNow.AddDays(-5),
             ExpiryDate = DateTime.UtcNow.AddDays(40)
         };
 
@@ -139,7 +128,6 @@ public class OrderAndBatchRepositoriesIntegrationTests
         await context.Branches.AddAsync(branch);
         await context.Customers.AddAsync(customer);
         await context.Products.AddAsync(product);
-        await context.BranchProducts.AddAsync(branchProduct);
         await context.BranchStocks.AddRangeAsync(stock1, stock2);
         await repo.AddAsync(order);
         await context.SaveChangesAsync();
@@ -155,10 +143,6 @@ public class OrderAndBatchRepositoriesIntegrationTests
         // 3. GetProductsByIdsAsync
         var prods = await repo.GetProductsByIdsAsync(new[] { product.Id, Guid.NewGuid() });
         Assert.True(prods.ContainsKey(product.Id));
-
-        // 4. GetBranchProductsByProductIdsAsync
-        var bpDict = await repo.GetBranchProductsByProductIdsAsync(branch.Id, new[] { product.Id });
-        Assert.True(bpDict.ContainsKey(product.Id));
 
         // 5. GetBranchStocksForProductFefoAsync
         var fefoStocks = await repo.GetBranchStocksForProductFefoAsync(branch.Id, product.Id);
@@ -190,161 +174,5 @@ public class OrderAndBatchRepositoriesIntegrationTests
         // 10. GetAllOrdersForSummaryAsync
         var summaryOrders = await repo.GetAllOrdersForSummaryAsync(branch.Id, DateTime.UtcNow.AddDays(-1), DateTime.UtcNow.AddDays(1));
         Assert.Single(summaryOrders);
-    }
-
-    [Fact]
-    public async Task BatchRepository_AllMethods_ShouldWork()
-    {
-        using var context = CreateDbContext();
-        var repo = new BatchRepository(context);
-
-        var branch = new Branch
-        {
-            Id = Guid.NewGuid(),
-            TenantId = TenantId,
-            BranchCode = "BR-BAT",
-            Name = "Chi nhánh Lô hàng"
-        };
-        var category = new Category
-        {
-            Id = Guid.NewGuid(),
-            TenantId = TenantId,
-            CategoryCode = "CAT-BAT",
-            Name = "Thực phẩm tươi sống"
-        };
-        var supplier = new Supplier
-        {
-            Id = Guid.NewGuid(),
-            TenantId = TenantId,
-            Code = "SUP-BAT",
-            Name = "NCC Sữa Ba Vì"
-        };
-        var batchProd = new Product
-        {
-            Id = Guid.NewGuid(),
-            TenantId = TenantId,
-            CategoryId = category.Id,
-            ProductCode = "SP-HAS-BATCH",
-            Name = "Sữa Tươi Thanh Trùng Ba Vì",
-            BaseUnit = "Chai",
-            CostPrice = 25000,
-            HasBatches = true
-        };
-        var nonBatchProd = new Product
-        {
-            Id = Guid.NewGuid(),
-            TenantId = TenantId,
-            CategoryId = category.Id,
-            ProductCode = "SP-NO-BATCH",
-            Name = "Bút Bi Thiên Long",
-            BaseUnit = "Cây",
-            CostPrice = 3000,
-            HasBatches = false
-        };
-
-        var supProd = new SupplierProduct
-        {
-            Id = Guid.NewGuid(),
-            TenantId = TenantId,
-            SupplierId = supplier.Id,
-            ProductId = batchProd.Id,
-            DeliveryUoM = "Thùng"
-        };
-
-        var stockBatch = new BranchStock
-        {
-            Id = Guid.NewGuid(),
-            TenantId = TenantId,
-            BranchId = branch.Id,
-            ProductId = batchProd.Id,
-            SupplierId = supplier.Id,
-            BatchCode = "L-202611-01",
-            QuantityOnHand = 40,
-            QuantityReserved = 5,
-            QuantityQuarantined = 0,
-            LandedCostPerUnit = 25000,
-            ManufactureDate = DateTime.UtcNow.AddDays(-2),
-            ExpiryDate = DateTime.UtcNow.AddDays(5) // Warning / Critical range
-        };
-
-        var stockNonBatch = new BranchStock
-        {
-            Id = Guid.NewGuid(),
-            TenantId = TenantId,
-            BranchId = branch.Id,
-            ProductId = nonBatchProd.Id,
-            SupplierId = supplier.Id,
-            QuantityOnHand = 100,
-            LandedCostPerUnit = 3000
-        };
-
-        await context.Branches.AddAsync(branch);
-        await context.Categories.AddAsync(category);
-        await context.Suppliers.AddAsync(supplier);
-        await context.Products.AddRangeAsync(batchProd, nonBatchProd);
-        await context.SupplierProducts.AddAsync(supProd);
-        await context.BranchStocks.AddRangeAsync(stockBatch, stockNonBatch);
-        await context.SaveChangesAsync();
-
-        // 1. GetBranchStockForUpdateAsync
-        var forUpdate = await repo.GetBranchStockForUpdateAsync(TenantId, stockBatch.Id);
-        Assert.NotNull(forUpdate);
-
-        // 2. GetPagedBatchesAsync (all batches)
-        var pagedAll = await repo.GetPagedBatchesAsync(TenantId, new BatchFilterQuery
-        {
-            BranchId = branch.Id,
-            PageIndex = 1,
-            PageSize = 10
-        });
-        Assert.Equal(2, pagedAll.TotalCount);
-
-        // Filter by keyword
-        var pagedKeyword = await repo.GetPagedBatchesAsync(TenantId, new BatchFilterQuery
-        {
-            BranchId = branch.Id,
-            Keyword = "Thanh Trùng"
-        });
-        Assert.Single(pagedKeyword.Items);
-
-        // Filter by status
-        var pagedStatus = await repo.GetPagedBatchesAsync(TenantId, new BatchFilterQuery
-        {
-            BranchId = branch.Id,
-            Status = "Normal"
-        });
-        Assert.Single(pagedStatus.Items);
-
-        // 3. GetBatchByIdAsync (BranchStock batch managed & non-batch managed)
-        var itemBatch = await repo.GetBatchByIdAsync(TenantId, stockBatch.Id);
-        Assert.NotNull(itemBatch);
-        Assert.Equal("L-202611-01", itemBatch!.BatchCode);
-
-        var itemNonBatch = await repo.GetBatchByIdAsync(TenantId, stockNonBatch.Id);
-        Assert.NotNull(itemNonBatch);
-        Assert.Equal("Normal", itemNonBatch!.Status);
-
-        // 4. AddBatchAsync legacy đã tắt; GetBatchById chỉ đọc BranchStocks
-        await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            repo.AddBatchAsync(new Batch
-            {
-                Id = Guid.NewGuid(),
-                TenantId = TenantId,
-                BranchId = branch.Id,
-                ProductId = batchProd.Id,
-                BatchCode = "LEGACY-01",
-                InitialQuantity = 20,
-                LandedCostPerUnit = 25000,
-                ManufactureDate = DateTime.UtcNow.AddDays(-10),
-                ExpiryDate = DateTime.UtcNow.AddDays(20)
-            }));
-
-        var missingLegacy = await repo.GetBatchByIdAsync(TenantId, Guid.NewGuid());
-        Assert.Null(missingLegacy);
-
-        // 5. GetNearExpiryBatchesAsync
-        var nearExpiry = await repo.GetNearExpiryBatchesAsync(TenantId, 10, branch.Id);
-        Assert.Single(nearExpiry);
-        Assert.Equal("L-202611-01", nearExpiry[0].BatchCode);
     }
 }

@@ -1,35 +1,43 @@
+using System.ComponentModel.DataAnnotations;
 using System.ComponentModel.DataAnnotations.Schema;
 using MT_GRMS.Domain.Common;
-using MT_GRMS.Domain.Entities.Catalog;
-using MT_GRMS.Domain.Enums;
 
 namespace MT_GRMS.Domain.Entities.Inventory;
 
 /// <summary>
-/// Bảng TransferDetails (Chi tiết mặt hàng điều chuyển kho)
+/// Minimal 3NF line item for inter-branch stock transfer.
+/// Product, batch code, expiry date, and base unit are derived directly from SourceBranchStock / DestinationBranchStock.
 /// </summary>
-public class TransferDetail : BaseTenantEntity
+public class TransferDetail : ITenantEntity
 {
+    [Key]
+    public Guid Id { get; set; } = Uuid7.NewGuid();
+
+    [Required, MaxLength(50)]
+    public string TenantId { get; set; } = string.Empty;
+
     public Guid TransferId { get; set; }
-    public Guid ProductId { get; set; }
-    public decimal SentQuantity { get; set; } = 0.00m;
-    public decimal ReceivedQuantity { get; set; } = 0.00m;
-    public decimal DamagedQuantity { get; set; } = 0.00m;
-    public string PackagingUnit { get; set; } = string.Empty;
-    public string? BatchNumber { get; set; }
-    public Guid? BranchStockId { get; set; }
-    public DateTime? ExpiryDate { get; set; }
-    public decimal UnitPrice { get; set; } = 0.00m;
-    public decimal Amount { get; set; } = 0.00m;
-    public TransferLineStatus LineStatus { get; set; } = TransferLineStatus.Pending;
-    public string? DiscrepancyReason { get; set; }
+    public Guid SourceBranchStockId { get; set; }
+    public Guid? DestinationBranchStockId { get; set; }
+
+    public decimal SentQuantity { get; set; } = 0.000m;
+    public decimal ReceivedQuantity { get; set; } = 0.000m;
+    public decimal UnitCost { get; set; } = 0.0000m;
+
+    [MaxLength(500)]
     public string? Note { get; set; }
 
-    // Backward compatibility aliases & computed status
-    [NotMapped]
-    public TransferLineStatus Status { get => LineStatus; set => LineStatus = value; }
+    public Guid? CreatedBy { get; set; }
+    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+    public DateTime? UpdatedAt { get; set; }
+    public bool IsDeleted { get; set; } = false;
 
-    // Navigations
+    [ForeignKey(nameof(TransferId))]
     public Transfer? Transfer { get; set; }
-    public Product? Product { get; set; }
+
+    [ForeignKey(nameof(SourceBranchStockId))]
+    public BranchStock? SourceBranchStock { get; set; }
+
+    [ForeignKey(nameof(DestinationBranchStockId))]
+    public BranchStock? DestinationBranchStock { get; set; }
 }

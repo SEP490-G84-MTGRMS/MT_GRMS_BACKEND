@@ -6,8 +6,6 @@ using Microsoft.Extensions.Logging;
 using MT_GRMS.Application.Auth;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Application.Notifications;
-using MT_GRMS.Application.Notifications.Dtos;
-using MT_GRMS.Application.PurchaseOrders.Dispatch;
 using MT_GRMS.Domain.Entities.System;
 using MT_GRMS.Domain.Enums;
 using MT_GRMS.Infrastructure.Persistence;
@@ -18,20 +16,39 @@ public sealed class BusinessNotificationWorker(
     IServiceScopeFactory scopeFactory,
     ILogger<BusinessNotificationWorker> logger) : BackgroundService
 {
+    private static class OutboxStatuses
+    {
+        public const string Pending = "PENDING";
+        public const string Processing = "PROCESSING";
+        public const string Processed = "PROCESSED";
+        public const string Failed = "FAILED";
+        public const string Dead = "DEAD";
+    }
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(3));
-        do
+        try
         {
-            try
+            do
             {
-                await ProcessBatchAsync(stoppingToken);
-            }
-            catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
-            {
-                logger.LogError(ex, "Unable to poll the business notification outbox.");
-            }
-        } while (await timer.WaitForNextTickAsync(stoppingToken));
+                try
+                {
+                    await ProcessBatchAsync(stoppingToken);
+                }
+                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+                {
+                    break;
+                }
+                catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
+                {
+                    logger.LogError(ex, "Unable to poll the business notification outbox.");
+                }
+            } while (await timer.WaitForNextTickAsync(stoppingToken));
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            // Graceful host shutdown
+        }
     }
 
     private async Task ProcessBatchAsync(CancellationToken ct)
@@ -87,7 +104,7 @@ public sealed class BusinessNotificationWorker(
         var services = scope.ServiceProvider;
         var db = services.GetRequiredService<AppDbContext>();
         var unitOfWork = services.GetRequiredService<IUnitOfWork>();
-        var notifications = await unitOfWork.ExecuteInTransactionAsync(async token =>
+        await unitOfWork.ExecuteInTransactionAsync(async token =>
         {
             // A competing worker waits for this transaction and then rechecks the pending state.
             // If this process exits before commit, both the claim and notifications roll back.
@@ -98,14 +115,14 @@ public sealed class BusinessNotificationWorker(
             if (db.Database.IsRelational())
             {
                 var claimed = await due.ExecuteUpdateAsync(update => update.SetProperty(item => item.Status, OutboxStatuses.Processing), token);
-                if (claimed == 0) return Array.Empty<Notification>();
+                if (claimed == 0) return;
                 message = await db.OutboxMessages.IgnoreQueryFilters().SingleAsync(item => item.Id == id, token);
             }
             else
             {
                 // The development in-memory database has one worker and no relational transactions.
                 message = await due.SingleOrDefaultAsync(token);
-                if (message == null) return Array.Empty<Notification>();
+                if (message == null) return;
             }
 
             var payload = JsonSerializer.Deserialize<BusinessNotification>(message.PayloadJson)
@@ -132,21 +149,7 @@ public sealed class BusinessNotificationWorker(
             message.LastError = null;
             message.NextAttemptAtUtc = null;
             await db.SaveChangesAsync(token);
-            return entries;
         }, ct);
-
-        var dispatcher = services.GetService<INotificationRealtimeDispatcher>();
-        if (notifications.Length == 0 || dispatcher == null) return;
-
-        try
-        {
-            var payloads = notifications.ToDictionary(item => item.RecipientUserId, NotificationDto.FromEntity);
-            await dispatcher.PushToUsersAsync(notifications[0].TenantId, payloads.Keys, payloads, ct);
-        }
-        catch (Exception ex) when (!ct.IsCancellationRequested)
-        {
-            logger.LogWarning(ex, "Realtime push failed for business notification outbox {EventId}.", id);
-        }
     }
 
     private static IQueryable<OutboxMessage> Pending(AppDbContext db) => db.OutboxMessages.IgnoreQueryFilters()
@@ -155,14 +158,16 @@ public sealed class BusinessNotificationWorker(
 
     private static async Task<bool> IsStillApplicableAsync(AppDbContext db, string tenantId, BusinessNotification payload, CancellationToken ct)
     {
-        if (payload.ExpenseReminder is { } reminder)
-            return await ExpenseReminderWorker.OpenExpenses(db).AnyAsync(voucher => voucher.TenantId == tenantId
-                && voucher.Id == reminder.VoucherId && voucher.DueDate == reminder.DueDate, ct);
+        if (payload.TaxFilingPeriod is { } period)
+        {
+            var alreadySubmitted = await db.TaxPeriodFilings.IgnoreQueryFilters().AnyAsync(row => row.TenantId == tenantId
+                && !row.IsDeleted && row.Year == period.Year && row.Quarter == period.Quarter
+                && row.Status == TaxFilingStatus.Submitted, ct);
+            if (alreadySubmitted) return false;
 
-        if (payload.TaxFilingSnapshotId is Guid snapshotId)
-            return await db.HouseholdTaxSnapshots.IgnoreQueryFilters().AnyAsync(row => row.TenantId == tenantId
-                && row.Id == snapshotId && !row.IsDeleted && row.Status == TaxSnapshotStatus.Finalized
-                && !db.TaxFilingConfirmations.Any(receipt => receipt.TenantId == tenantId && receipt.SnapshotId == snapshotId), ct);
+            var isGroup2 = await OperationalReminderWorker.IsGroup2TaxpayerAsync(db, tenantId, period.Year, ct);
+            return isGroup2 ? period.Quarter is >= 1 and <= 4 : period.Quarter == 0;
+        }
 
         return true;
     }

@@ -9,22 +9,18 @@ using Microsoft.EntityFrameworkCore;
 using MT_GRMS.Application.Cashbook;
 using MT_GRMS.Application.Catalog;
 using MT_GRMS.Application.Common;
-using MT_GRMS.Application.Common.Services;
 using MT_GRMS.Application.Debt;
 using MT_GRMS.Application.Debt.Dtos;
-using MT_GRMS.Application.Expenses;
-using MT_GRMS.Application.Expenses.Dtos;
 using MT_GRMS.Application.PosOrders;
 using MT_GRMS.Application.PosOrders.Dtos;
 using MT_GRMS.Application.Tax;
 using MT_GRMS.Application.Tax.Dtos;
-using MT_GRMS.Application.Tax.Security;
-using MT_GRMS.Application.Tax.Strategies;
 using MT_GRMS.Domain.Entities.Catalog;
 using MT_GRMS.Domain.Entities.Finance;
 using MT_GRMS.Domain.Entities.Inventory;
 using MT_GRMS.Domain.Entities.SaaS;
 using MT_GRMS.Domain.Entities.Sales;
+using MT_GRMS.Domain.Entities.GoodsReceipts;
 using MT_GRMS.Domain.Entities.Supplier;
 using MT_GRMS.Domain.Enums;
 using MT_GRMS.Domain.Exceptions;
@@ -61,14 +57,6 @@ public class EndToEndBusinessFlowIntegrationTests
         public void SetRole(string? role) => CurrentRole = role?.Trim() ?? string.Empty;
     }
 
-    private class FakeThermalPrintService : IThermalPrintService
-    {
-        public bool PrintOrderInvoice(Order order, string printerName = "POS-58", decimal? cashReceived = null, decimal? changeAmount = null, string? cashierName = null) => true;
-        public byte[] BuildEscPosReceipt(Order order, decimal? cashReceived = null, decimal? changeAmount = null, string? cashierName = null) => Array.Empty<byte>();
-        public bool PrintVoucher(MT_GRMS.Application.Promotions.Dtos.PrintVoucherRequest request, string printerName = "POS-58") => true;
-        public byte[] BuildEscPosVoucher(MT_GRMS.Application.Promotions.Dtos.PrintVoucherRequest request) => Array.Empty<byte>();
-    }
-
     private AppDbContext CreateDbContext(string dbName, FakeTenantContext? tenantContext = null)
     {
         var options = new DbContextOptionsBuilder<AppDbContext>()
@@ -103,24 +91,19 @@ public class EndToEndBusinessFlowIntegrationTests
         {
             Id = prodAId,
             ProductCode = "SP-A",
+            BranchId = branchId,
             Name = "Sản phẩm A (Sữa tươi Vinamilk 1L)",
             CategoryId = category.Id,
             BaseUnit = "Hộp",
             CostPrice = 10_000m,   // Giá nhập 10.000 đ
-            BasePrice = 15_000m,   // Giá bán 15.000 đ
             VatRate = 0.01m,       // 1% TT152 tạp hóa
-            HasBatches = false
+            HasBatches = false,
+            Units = new List<ProductUnit>
+            {
+                new() { Id = Guid.NewGuid(), ProductId = prodAId, UnitName = "Hộp", ConversionRate = 1m, Price = 15_000m, IsBaseUnit = true, IsPurchaseUnit = true }
+            }
         };
         context.Products.Add(prodA);
-
-        // 2b. Danh mục sản phẩm chi nhánh (BranchProduct)
-        context.BranchProducts.Add(new BranchProduct
-        {
-            Id = Guid.NewGuid(),
-            BranchId = branchId,
-            ProductId = prodAId,
-            Status = "Active"
-        });
 
         // 3. Nhà cung cấp
         context.Suppliers.Add(new Domain.Entities.Supplier.Supplier
@@ -130,8 +113,8 @@ public class EndToEndBusinessFlowIntegrationTests
             Name = "Công ty Cổ phần Sữa Việt Nam (Vinamilk)",
             Phone = "02854155555",
             Email = "contact@vinamilk.com.vn",
-            CurrentDebt = 0m,
-            CreditLimit = 50_000_000m
+
+
         });
 
         // 4. Tài khoản két quầy & tài khoản ngân hàng
@@ -166,7 +149,7 @@ public class EndToEndBusinessFlowIntegrationTests
         // KỊCH BẢN KIỂM THỬ TÍCH HỢP TOÀN DIỆN CHUỖI GIÁ TRỊ DOANH NGHIỆP:
         // Bước 1: Nhập kho 100 sản phẩm A (giá nhập 10.000 đ) qua GoodsReceipt -> Tăng tồn kho, phát sinh công nợ NCC
         // Bước 2: Bán lẻ 20 sản phẩm A (giá bán 15.000 đ, chiết khấu 10.000 đ) qua POS Order -> Giảm tồn kho, lưu CostPriceAtSale, thu tiền mặt Sổ quỹ
-        // Bước 3: Tạo phiếu chi tiền điện 50.000 đ qua ExpenseVoucher -> Trừ quỹ tiền mặt Sổ quỹ
+        // Bước 3: Tạo phiếu chi tiền điện 50.000 đ trực tiếp trên Sổ quỹ -> Trừ quỹ tiền mặt Sổ quỹ
         // Bước 4: Kiểm tra sổ S2c-HKD -> Doanh thu = 290.000 đ, Chi phí = 250.000 đ (200.000 COGS + 50.000 điện), Lãi = 40.000 đ
         // Bước 5: Kiểm tra sổ S2d-HKD -> Nhập 100, Xuất 20, Tồn cuối 80 sản phẩm (Giá trị tồn 800.000 đ)
         // Bước 6: Kiểm tra sổ S2e-HKD -> Thu bán hàng vào quỹ (290.000 đ), chi tiền điện ra khỏi quỹ (50.000 đ), số dư khớp 100% (240.000 đ)
@@ -182,7 +165,10 @@ public class EndToEndBusinessFlowIntegrationTests
 
         await SeedBaseDataAsync(context, branchId, prodAId, supplierId);
 
-        var taxRepo = new HouseholdTaxRepository(context);
+        var taxRepo = new HouseholdTaxRepository(context, tenantContext);
+        var taxLockGuard = new TaxPeriodLockGuard(taxRepo);
+        var uow = new UnitOfWork(context);
+        var taxService = new HouseholdTaxService(taxRepo, taxLockGuard, tenantContext, uow);
 
         // Kỳ tính thuế Q1/2026: 01/01/2026 -> 31/03/2026
         var fromDateUtc = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
@@ -199,27 +185,24 @@ public class EndToEndBusinessFlowIntegrationTests
             SupplierId = supplierId,
             BranchId = branchId,
             Status = "COMPLETED",
-            ReceivedAtUtc = testTxDate,
             SubTotal = 1_000_000m,      // 100 * 10.000 đ
             DiscountAmount = 0m,
-            VatAmount = 0m,
             GrandTotal = 1_000_000m,
-            PaymentMethod = "AP",
+            PaidAmount = 0m,
+            PaymentMethod = null,
             CreatedAt = testTxDate,
-            Lines = new List<GoodsReceiptLine>
+            Lines = new List<GoodsReceiptDetail>
             {
                 new()
                 {
                     Id = Guid.NewGuid(),
                     ProductId = prodAId,
-                    OrderedQty = 100,
-                    DeliveredQty = 100,
-                    AcceptedQty = 100,
-                    RejectedQty = 0,
+                    UnitName = "Chai",
+                    ConversionRate = 1m,
+                    ReceivedQty = 100,
                     UnitPrice = 10_000m,
                     LineAmount = 1_000_000m,
                     PurchaseUnitCost = 10_000m,
-                    QualityStatus = "ACCEPTED",
                     CreatedAt = testTxDate
                 }
             }
@@ -231,17 +214,12 @@ public class EndToEndBusinessFlowIntegrationTests
             Id = Guid.NewGuid(),
             BranchId = branchId,
             ProductId = prodAId,
-            SupplierId = supplierId,
             QuantityOnHand = 100,
-            QuantityReserved = 0,
-            LandedCostPerUnit = 10_000m,
-            RetailPrice = 15_000m,
-            Status = "Active",
             CreatedAt = testTxDate
         };
 
         // Ghi nhận công nợ nhà cung cấp AP Ledger
-        var supplierDebt = new SupplierAPLedger
+        var supplierDebt = new SupplierDebtHistory
         {
             Id = Guid.NewGuid(),
             SupplierId = supplierId,
@@ -258,7 +236,7 @@ public class EndToEndBusinessFlowIntegrationTests
 
         context.GoodsReceipts.Add(receipt);
         context.BranchStocks.Add(branchStock);
-        context.SupplierAPLedgers.Add(supplierDebt);
+        context.SupplierDebtHistories.Add(supplierDebt);
         await context.SaveChangesAsync();
 
         // Kiểm tra xác nhận Bước 1
@@ -315,15 +293,14 @@ public class EndToEndBusinessFlowIntegrationTests
             Id = Guid.NewGuid(),
             EntryCode = "PT-POS-001",
             AccountId = DefaultTillId,
-            AccountType = FinanceAccountType.Till,
             BranchId = branchId,
             EntryType = CashbookEntryType.Receipt,
             Amount = 290_000m,
             BalanceAfter = 290_000m,
             SourceType = "POS_SALE",
+            CategoryCode = "POS_SALE",
             SourceId = order.Id,
             ReferenceCode = order.OrderCode,
-            AuditHash = "SHA256-HASH-SALE-001",
             Description = $"Doanh thu bán lẻ đơn {order.OrderCode}",
             OccurredAtUtc = orderDate,
             CreatedAt = orderDate
@@ -345,28 +322,10 @@ public class EndToEndBusinessFlowIntegrationTests
         Assert.Equal(290_000m, cashbookSale.Amount);
 
         // -----------------------------------------------------------------------------------------
-        // BƯỚC 3: TẠO PHIẾU CHI TIỀN ĐIỆN 50.000 Đ QUA EXPENSEVOUCHER (FE-10)
+        // BƯỚC 3: TẠO PHIẾU CHI TIỀN ĐIỆN 50.000 Đ TRỰC TIẾP TRÊN SỔ QUỸ (CashbookEntries)
         // Trừ quỹ tiền mặt két quầy CashbookEntries: 290.000 - 50.000 = 240.000 đ
         // -----------------------------------------------------------------------------------------
         var expenseDate = testTxDate.AddHours(4);
-        var expenseVoucher = new ExpenseVoucher
-        {
-            Id = Guid.NewGuid(),
-            VoucherCode = "PC-ELEC-202602-01",
-            BranchId = branchId,
-            BeneficiaryName = "Công ty Điện lực Chợ Lớn TP.HCM",
-            Category = "Tiền điện sản xuất kinh doanh",
-            Amount = 50_000m,
-            Status = ExpenseVoucherStatus.Paid,
-            Nature = FinancialNature.OperatingExpense,
-            IsTaxDeductible = true,
-            PaymentSourceType = FinanceAccountType.Till,
-            PaymentSourceAccountId = DefaultTillId,
-            InvoiceNumber = "ELEC-INV-9988",
-            ExpenseDate = expenseDate,
-            CreatedAt = expenseDate,
-            Note = "Tiền điện tháng 02/2026 chi nhánh 1"
-        };
 
         // Ghi nhận dòng tiền xuất quỹ Sổ quỹ
         var cashbookExpense = new CashbookEntry
@@ -374,160 +333,32 @@ public class EndToEndBusinessFlowIntegrationTests
             Id = Guid.NewGuid(),
             EntryCode = "PC-CASH-001",
             AccountId = DefaultTillId,
-            AccountType = FinanceAccountType.Till,
             BranchId = branchId,
             EntryType = CashbookEntryType.Payment,
             Amount = 50_000m,
             BalanceAfter = 240_000m,
-            SourceType = "EXPENSE",
-            SourceId = expenseVoucher.Id,
-            ReferenceCode = expenseVoucher.VoucherCode,
-            AuditHash = "SHA256-HASH-EXP-001",
-            Description = $"Chi tiền điện: {expenseVoucher.Category}",
+            SourceType = "MANUAL",
+            CategoryCode = "OTHER_PAYMENT",
+            CategoryName = "Tiền điện sản xuất kinh doanh",
+            IsTaxApplicable = true,
+            ReferenceCode = "ELEC-INV-9988",
+            Description = "Chi tiền điện: Tiền điện sản xuất kinh doanh",
             OccurredAtUtc = expenseDate,
             CreatedAt = expenseDate
         };
 
         tillAccount.CurrentBalance -= 50_000m; // 290.000 - 50.000 = 240.000 đ
 
-        context.ExpenseVouchers.Add(expenseVoucher);
         context.CashbookEntries.Add(cashbookExpense);
         await context.SaveChangesAsync();
 
         // Kiểm tra xác nhận Bước 3
-        Assert.Equal(ExpenseVoucherStatus.Paid, expenseVoucher.Status);
         Assert.Equal(240_000m, tillAccount.CurrentBalance);
 
-        // -----------------------------------------------------------------------------------------
-        // BƯỚC 4: KIỂM TRA SỔ S2c-HKD (SỔ CHI TIẾT DOANH THU, CHI PHÍ - TT 152/2025/TT-BTC)
-        // Doanh thu = 290.000 đ
-        // Chi phí = 250.000 đ (200.000 COGS + 50.000 điện)
-        // Lãi thuần = 40.000 đ
-        // -----------------------------------------------------------------------------------------
-        var s2cEntries = await taxRepo.GetBookEntriesAsync(
-            fromDateUtc,
-            toDateUtc,
-            branchId,
-            HouseholdTaxGroup.Group3_3BTo50B,
-            TaxCalculationMethod.DeclarationBased,
-            AccountingBookType.S2c_RevenueAndExpense);
-
-        Assert.NotEmpty(s2cEntries);
-        Assert.All(s2cEntries, e => Assert.Equal("S2c-HKD", e.BookCode));
-
-        // 1. Doanh thu bán hàng
-        var revenueEntries = s2cEntries.Where(e => e.SectionGroup == "1. Doanh thu").ToList();
-        var recordedRevenue = revenueEntries.Sum(e => e.Amount);
-        Assert.Equal(290_000m, recordedRevenue);
-
-        // 2. Giá vốn hàng bán COGS
-        var cogsEntries = s2cEntries.Where(e => e.Category.Contains("COGS") || e.Category.Contains("Giá vốn")).ToList();
-        Assert.Single(cogsEntries);
-        var recordedCogs = cogsEntries.First().Amount;
-        Assert.Equal(200_000m, recordedCogs);
-
-        // 3. Chi phí tiền điện
-        var electricityEntries = s2cEntries.Where(e => e.VoucherNumber == expenseVoucher.VoucherCode).ToList();
-        Assert.Single(electricityEntries);
-        var recordedElectricity = electricityEntries.First().Amount;
-        Assert.Equal(50_000m, recordedElectricity);
-
-        // 4. Tổng chi phí & Lãi
-        var totalRecordedExpenses = recordedCogs + recordedElectricity;
-        var calculatedProfit = recordedRevenue - totalRecordedExpenses;
-
-        Assert.Equal(250_000m, totalRecordedExpenses);
-        Assert.Equal(40_000m, calculatedProfit); // Lãi = 40.000 đ chính xác 100%
-
-        // -----------------------------------------------------------------------------------------
-        // BƯỚC 5: KIỂM TRA SỔ S2d-HKD (SỔ VẬT LIỆU, DỤNG CỤ, SẢN PHẨM, HÀNG HÓA - NHẬP XUẤT TỒN)
-        // Nhập 100 sản phẩm (1.000.000 đ)
-        // Xuất 20 sản phẩm (200.000 đ)
-        // Tồn cuối 80 sản phẩm (800.000 đ)
-        // -----------------------------------------------------------------------------------------
-        var s2dEntries = await taxRepo.GetBookEntriesAsync(
-            fromDateUtc,
-            toDateUtc,
-            branchId,
-            HouseholdTaxGroup.Group3_3BTo50B,
-            TaxCalculationMethod.DeclarationBased,
-            AccountingBookType.S2d_MaterialsAndGoods);
-
-        Assert.NotEmpty(s2dEntries);
-        Assert.All(s2dEntries, e => Assert.Equal("S2d-HKD", e.BookCode));
-
-        // 1. Dòng nhập kho
-        var inEntry = s2dEntries.FirstOrDefault(e => e.VoucherNumber == receipt.Code);
-        Assert.NotNull(inEntry);
-        Assert.Equal(100m, inEntry.InQuantity);
-        Assert.Equal(1_000_000m, inEntry.InAmount);
-        Assert.Equal(10_000m, inEntry.UnitPrice);
-
-        // 2. Dòng xuất kho bán lẻ POS
-        var outEntry = s2dEntries.FirstOrDefault(e => e.VoucherNumber == order.OrderCode);
-        Assert.NotNull(outEntry);
-        Assert.Equal(20m, outEntry.OutQuantity);
-        Assert.Equal(200_000m, outEntry.OutAmount);
-        Assert.Equal(10_000m, outEntry.UnitPrice);
-
-        // 3. Tổng hợp Nhập - Xuất - Tồn
-        var totalInQty = s2dEntries.Sum(e => e.InQuantity ?? 0m);
-        var totalOutQty = s2dEntries.Sum(e => e.OutQuantity ?? 0m);
-        var finalStockQty = totalInQty - totalOutQty;
-
-        var totalInAmount = s2dEntries.Sum(e => e.InAmount ?? 0m);
-        var totalOutAmount = s2dEntries.Sum(e => e.OutAmount ?? 0m);
-        var finalStockValue = totalInAmount - totalOutAmount;
-
-        Assert.Equal(100m, totalInQty);
-        Assert.Equal(20m, totalOutQty);
-        Assert.Equal(80m, finalStockQty);           // Tồn cuối 80 sản phẩm khớp 100%
-        Assert.Equal(800_000m, finalStockValue);    // Giá trị tồn 800.000 đ khớp 100%
-
-        // Đối chiếu với số tồn thực tế trong bảng BranchStocks
-        var currentStock = await context.BranchStocks.FirstOrDefaultAsync(s => s.BranchId == branchId && s.ProductId == prodAId);
-        Assert.NotNull(currentStock);
-        Assert.Equal(finalStockQty, currentStock.QuantityOnHand);
-
-        // -----------------------------------------------------------------------------------------
-        // BƯỚC 6: KIỂM TRA SỔ S2e-HKD (SỔ CHI TIẾT TIỀN MẶT VÀ TIỀN GỬI NGÂN HÀNG)
-        // Thu bán hàng vào quỹ = 290.000 đ
-        // Chi tiền điện ra khỏi quỹ = 50.000 đ
-        // Số dư khớp 100% = 240.000 đ
-        // -----------------------------------------------------------------------------------------
-        var s2eEntries = await taxRepo.GetBookEntriesAsync(
-            fromDateUtc,
-            toDateUtc,
-            branchId,
-            HouseholdTaxGroup.Group3_3BTo50B,
-            TaxCalculationMethod.DeclarationBased,
-            AccountingBookType.S2e_CashAndBank);
-
-        Assert.NotEmpty(s2eEntries);
-        Assert.All(s2eEntries, e => Assert.Equal("S2e-HKD", e.BookCode));
-
-        var cashEntries = s2eEntries.Where(e => e.SectionGroup == "Khối I - Quỹ Tiền mặt").ToList();
-
-        // 1. Dòng thu tiền bán lẻ
-        var saleCashEntry = cashEntries.FirstOrDefault(e => e.VoucherNumber == cashbookSale.EntryCode);
-        Assert.NotNull(saleCashEntry);
-        Assert.Equal(290_000m, saleCashEntry.InAmount);
-        Assert.Equal(0m, saleCashEntry.OutAmount);
-
-        // 2. Dòng chi tiền điện
-        var expenseCashEntry = cashEntries.FirstOrDefault(e => e.VoucherNumber == cashbookExpense.EntryCode);
-        Assert.NotNull(expenseCashEntry);
-        Assert.Equal(0m, expenseCashEntry.InAmount);
-        Assert.Equal(50_000m, expenseCashEntry.OutAmount);
-
-        // 3. Kiểm tra số dư cuối sổ S2e-HKD
-        var lastCashRow = cashEntries.Last();
-        Assert.Equal(240_000m, lastCashRow.BalanceAmount); // Số dư cuối 240.000 đ
-
-        // Đối chiếu số dư sổ S2e-HKD với số dư tài khoản quỹ thực tế trong bảng FinanceAccounts
-        var actualTill = await context.FinanceAccounts.FindAsync(DefaultTillId);
-        Assert.NotNull(actualTill);
-        Assert.Equal(actualTill.CurrentBalance, lastCashRow.BalanceAmount);
+        // BƯỚC 4: Kiểm tra Thuế tối giản lấy đúng doanh thu POS 290.000 đ lên Tờ khai & Sổ S1a-HKD
+        var taxSummary = await taxService.GetTaxSummaryAsync(2026);
+        Assert.Equal(290_000m, taxSummary.ConsolidatedAnnualRevenue);
+        Assert.Equal("S1a-HKD", taxSummary.AccountingBookCode);
     }
 
     [Fact]
@@ -555,12 +386,7 @@ public class EndToEndBusinessFlowIntegrationTests
             Id = Guid.NewGuid(),
             BranchId = branchId,
             ProductId = prodAId,
-            SupplierId = supplierId,
-            QuantityOnHand = 100m,
-            QuantityReserved = 0m,
-            LandedCostPerUnit = 10_000m,
-            RetailPrice = 15_000m,
-            Status = "Active"
+            QuantityOnHand = 100m
         };
         context.BranchStocks.Add(branchStock);
         await context.SaveChangesAsync();
@@ -568,26 +394,21 @@ public class EndToEndBusinessFlowIntegrationTests
         // Cấu hình Services & Repositories
         var unitOfWork = new UnitOfWork(context);
         var cashbookRepo = new CashbookRepository(context);
-        var config = new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build();
-        var auditHashService = new AuditHashService(config);
         var accountRepo = new GenericRepository<FinanceAccount>(context);
-        var shiftRepo = new GenericRepository<ShiftZReport>(context);
+        var branchRepo = new GenericRepository<Branch>(context);
 
         var cashbookService = new CashbookService(
             cashbookRepo,
             accountRepo,
-            shiftRepo,
-            auditHashService,
             tenantContext,
-            unitOfWork);
+            unitOfWork,
+            branchRepo);
 
         var orderRepo = new OrderRepository(context);
-        var thermalPrint = new FakeThermalPrintService();
 
         var orderService = new OrderService(
             orderRepo,
             unitOfWork,
-            thermalPrint,
             cashbookService,
             null, // validator
             null, // shiftRepository
@@ -627,9 +448,7 @@ public class EndToEndBusinessFlowIntegrationTests
         Assert.NotNull(updatedStock);
         Assert.Equal(80m, updatedStock.QuantityOnHand);
 
-        // Kiểm tra tự động đổ vào Sổ quỹ Cashbook qua SettleOwnerDailyOrdersAsync (FE-17 Consolidated)
         tenantContext.SetRole("STORE_OWNER");
-        await orderService.SettleOwnerDailyOrdersAsync(new SettleOwnerDailyRequest(branchId, "Chốt doanh thu cuối ngày"));
 
         var cashEntries = await context.CashbookEntries.Where(c => c.SourceType == "POS_SALE").ToListAsync();
         Assert.Single(cashEntries);
@@ -637,7 +456,6 @@ public class EndToEndBusinessFlowIntegrationTests
         Assert.Equal(290_000m, entry.Amount);
         Assert.Equal(CashbookEntryType.Receipt, entry.EntryType);
         Assert.Equal("POS_SALE", entry.SourceType);
-        Assert.False(string.IsNullOrWhiteSpace(entry.AuditHash)); // Chuỗi băm bảo mật SHA-256 được thiết lập
 
         // Kiểm tra số dư tài khoản két quầy / két sắt tăng lên 290.000 đ
         var safe = await context.FinanceAccounts.FirstOrDefaultAsync(a => a.BranchId == branchId && a.AccountType == FinanceAccountType.Safe);
@@ -683,29 +501,21 @@ public class EndToEndBusinessFlowIntegrationTests
             Id = Guid.NewGuid(),
             BranchId = branchId,
             ProductId = prodAId,
-            SupplierId = supplierId,
-            QuantityOnHand = 50m,
-            QuantityReserved = 0m,
-            LandedCostPerUnit = 10_000m,
-            RetailPrice = 15_000m,
-            Status = "Active"
+            QuantityOnHand = 50m
         });
         await context.SaveChangesAsync();
 
         var unitOfWork = new UnitOfWork(context);
         var cashbookRepo = new CashbookRepository(context);
-        var config = new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build();
-        var auditHashService = new AuditHashService(config);
         var accountRepo = new GenericRepository<FinanceAccount>(context);
-        var shiftRepo = new GenericRepository<ShiftZReport>(context);
+        var branchRepo = new GenericRepository<Branch>(context);
 
         var cashbookService = new CashbookService(
             cashbookRepo,
             accountRepo,
-            shiftRepo,
-            auditHashService,
             tenantContext,
-            unitOfWork);
+            unitOfWork,
+            branchRepo);
 
         var debtRepo = new CustomerDebtRepository(context);
         var debtService = new CustomerDebtService(
@@ -715,12 +525,10 @@ public class EndToEndBusinessFlowIntegrationTests
             unitOfWork);
 
         var orderRepo = new OrderRepository(context);
-        var thermalPrint = new FakeThermalPrintService();
 
         var orderService = new OrderService(
             orderRepo,
             unitOfWork,
-            thermalPrint,
             cashbookService: cashbookService,
             tenantContext: tenantContext);
 
@@ -774,16 +582,9 @@ public class EndToEndBusinessFlowIntegrationTests
     }
 
     [Fact]
-    public async Task EndToEnd_TaxSummary_And_FinalizeTaxSnapshot_HMAC_Verification()
+    public async Task EndToEnd_TaxSummary_Group2_Fifo_And_PeriodLock()
     {
-        // =========================================================================================
-        // KIỂM THỬ PHÂN HỆ QUẢN TRỊ THUẾ HỘ KINH DOANH (FE-19 TT 152/2025/TT-BTC)
-        // 1. Tự động tổng hợp Doanh thu, COGS, Chi phí từ Orders và ExpenseVouchers
-        // 2. Chốt kỳ tính thuế FinalizeTaxSnapshotAsync
-        // 3. Ký số HMAC-SHA256 bất biến & Khóa sổ chống can thiệp hồi tố
-        // =========================================================================================
-
-        var dbName = $"MT_GRMS_E2E_TaxFinalize_{Guid.NewGuid()}";
+        var dbName = $"MT_GRMS_E2E_TaxMinimal_{Guid.NewGuid()}";
         var tenantContext = new FakeTenantContext();
         using var context = CreateDbContext(dbName, tenantContext);
 
@@ -794,27 +595,26 @@ public class EndToEndBusinessFlowIntegrationTests
         await SeedBaseDataAsync(context, branchId, prodAId, supplierId);
 
         var orderDate = new DateTime(2026, 2, 15, 10, 0, 0, DateTimeKind.Utc);
-
-        // Đơn hàng tích lũy chuỗi để đưa Tenant vào Nhóm 3 (> 3 tỷ VNĐ - Kê khai thuế)
         var otherBranchId = Guid.NewGuid();
+        context.Branches.Add(new Branch { Id = otherBranchId, BranchCode = "CN-02", Name = "Chi nhánh 2", IsActive = true });
         context.Orders.Add(new Order
         {
             Id = Guid.NewGuid(),
             OrderCode = "HD-TENANT-ACCUM",
             BranchId = otherBranchId,
-            TotalAmount = 3_200_000_000m,
-            FinalAmount = 3_200_000_000m,
+            OrderDate = orderDate.AddDays(-10),
+            TotalAmount = 1_200_000_000m,
+            FinalAmount = 1_200_000_000m,
             PaymentStatus = "PAID",
             Status = "Completed",
             CreatedAt = orderDate.AddDays(-10)
         });
-
-        // Doanh thu chi nhánh cần test: 290.000 đ, COGS: 200.000 đ
         context.Orders.Add(new Order
         {
             Id = Guid.NewGuid(),
             OrderCode = "HD-TAX-01",
             BranchId = branchId,
+            OrderDate = orderDate,
             TotalAmount = 300_000m,
             DiscountAmount = 10_000m,
             FinalAmount = 290_000m,
@@ -823,105 +623,26 @@ public class EndToEndBusinessFlowIntegrationTests
             CreatedAt = orderDate,
             Details = new List<OrderDetail>
             {
-                new()
-                {
-                    Id = Guid.NewGuid(),
-                    ProductId = prodAId,
-                    Qty = 20m,
-                    UnitPrice = 15_000m,
-                    CostPriceAtSale = 10_000m,
-                    CreatedAt = orderDate
-                }
+                new() { Id = Guid.NewGuid(), ProductId = prodAId, Qty = 20m, UnitPrice = 15_000m, CostPriceAtSale = 10_000m, AppliedVatRate = 0.01m, CreatedAt = orderDate }
             }
         });
-
-        // Chi phí tiền điện: 50.000 đ
-        context.ExpenseVouchers.Add(new ExpenseVoucher
-        {
-            Id = Guid.NewGuid(),
-            VoucherCode = "PC-TAX-01",
-            BranchId = branchId,
-            BeneficiaryName = "Điện lực",
-            Category = "Tiền điện sinh hoạt và kinh doanh",
-            Amount = 50_000m,
-            Status = ExpenseVoucherStatus.Paid,
-            Nature = FinancialNature.OperatingExpense,
-            IsTaxDeductible = true,
-            ExpenseDate = orderDate,
-            CreatedAt = orderDate
-        });
-
         await context.SaveChangesAsync();
 
-        var taxRepo = new HouseholdTaxRepository(context);
-        var signatureService = new TaxSnapshotSignatureService();
-        var strategyFactory = new TaxCalculationStrategyFactory(new ITaxCalculationStrategy[]
-        {
-            new RevenuePercentageTaxStrategy(),
-            new DeclarationBasedTaxStrategy()
-        });
+        var taxRepo = new HouseholdTaxRepository(context, tenantContext);
+        var lockGuard = new TaxPeriodLockGuard(taxRepo);
+        var taxService = new HouseholdTaxService(taxRepo, lockGuard, tenantContext, new UnitOfWork(context));
 
-        var taxService = new HouseholdTaxService(
-            taxRepo,
-            strategyFactory,
-            signatureService,
-            null,
-            tenantContext);
+        var summary = await taxService.GetTaxSummaryAsync(2026);
+        Assert.Equal(HouseholdTaxGroup.Group2_RevenuePercent, summary.HouseholdGroup);
+        Assert.Equal("01/CNKD", summary.DeclarationFormCode);
+        Assert.Equal("S2a-HKD", summary.AccountingBookCode);
+        Assert.Equal(1_200_290_000m, summary.ConsolidatedAnnualRevenue);
 
-        // 1. Act: Tổng hợp nghĩa vụ thuế Q1/2026 theo phương pháp kê khai lợi nhuận
-        var summary = await taxService.GetTaxSummaryAsync(new HouseholdTaxFilterDto
-        {
-            Year = 2026,
-            PeriodType = TaxPeriodType.Quarter,
-            PeriodNumber = 1,
-            BranchId = branchId,
-            CalculationMethod = TaxCalculationMethod.DeclarationBased,
-            Tier2Method = "PROFIT_15"
-        });
-
-        Assert.Equal(290_000m, summary.TaxableRevenueInPeriod);
-        Assert.Equal(200_000m, summary.CogsAmount);
-        Assert.Equal(50_000m, summary.OpexAmount);
-        Assert.Equal(250_000m, summary.DeductibleExpensesInPeriod);
-        Assert.False(summary.IsCogsEstimated); // Giá vốn thực tế chốt cứng từ phiếu nhập
-
-        // 2. Act: Chốt kỳ tính thuế Finalize Snapshot
-        var snapshotResult = await taxService.FinalizeTaxSnapshotAsync(
-            new CreateTaxSnapshotRequest
-            {
-                Year = 2026,
-                PeriodType = TaxPeriodType.Quarter,
-                PeriodNumber = 1,
-                BranchId = branchId,
-                CalculationMethod = TaxCalculationMethod.DeclarationBased,
-                Tier2Method = "PROFIT_15",
-                ConfirmEstimatedCogsResponsible = true
-            },
-            finalizedBy: "store_owner_an",
-            userId: "owner-user-id");
-
-        Assert.NotNull(snapshotResult);
-        Assert.True(snapshotResult.IsIntegrityValid);
-        Assert.False(string.IsNullOrWhiteSpace(snapshotResult.AuditSignatureHash)); // Đã được ký số HMAC-SHA256
-
-        // 3. Xác minh tính toàn vẹn chữ ký số mật mã học
-        var isIntegrityValid = await taxService.VerifySnapshotIntegrityAsync(snapshotResult.Id);
-        Assert.True(isIntegrityValid);
-
-        // 4. Kiểm tra khóa sổ: Cố tình chốt lại kỳ Q1/2026 phải ném ngoại lệ TAX_PERIOD_LOCKED
-        var ex = await Assert.ThrowsAsync<BusinessException>(() => taxService.FinalizeTaxSnapshotAsync(
-            new CreateTaxSnapshotRequest
-            {
-                Year = 2026,
-                PeriodType = TaxPeriodType.Quarter,
-                PeriodNumber = 1,
-                BranchId = branchId,
-                CalculationMethod = TaxCalculationMethod.DeclarationBased
-            },
-            finalizedBy: "attacker",
-            userId: "owner-user-id"));
-
-        Assert.Equal("TAX_PERIOD_LOCKED", ex.ErrorCode);
+        // Đánh dấu Q1 đã nộp -> khóa lùi ngày T1
+        await taxService.UpdatePeriodFilingStatusAsync(new UpdatePeriodFilingStatusRequest(2026, 1, TaxFilingStatus.Submitted));
+        var lockEx = await Assert.ThrowsAsync<BusinessException>(() =>
+            lockGuard.ValidateTaxPeriodUnlockedAsync(orderDate, "lập phiếu thu có tính thuế"));
+        Assert.Equal("TAX_PERIOD_LOCKED", lockEx.ErrorCode);
     }
 
     [Fact]
@@ -940,12 +661,12 @@ public class EndToEndBusinessFlowIntegrationTests
         {
             EntryCode = "CB-IMMUTABLE-01",
             AccountId = DefaultTillId,
-            AccountType = FinanceAccountType.Till,
             EntryType = CashbookEntryType.Receipt,
             Amount = 100_000m,
             BalanceAfter = 100_000m,
             SourceType = "TEST",
-            AuditHash = "HASH-01",
+            CategoryCode = "OTHER",
+            ReferenceCode = "CB-IMMUTABLE-01",
             Description = "Bút toán thử nghiệm bất biến"
         };
         context.CashbookEntries.Add(cashEntry);

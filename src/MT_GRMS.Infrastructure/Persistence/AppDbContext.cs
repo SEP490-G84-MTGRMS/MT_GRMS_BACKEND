@@ -9,6 +9,7 @@ using MT_GRMS.Domain.Entities.Identity;
 using MT_GRMS.Domain.Entities.Inventory;
 using MT_GRMS.Domain.Entities.SaaS;
 using MT_GRMS.Domain.Entities.Sales;
+using MT_GRMS.Domain.Entities.GoodsReceipts;
 using MT_GRMS.Domain.Entities.Supplier;
 using MT_GRMS.Domain.Entities.System;
 
@@ -19,7 +20,6 @@ namespace MT_GRMS.Infrastructure.Persistence;
 /// </summary>
 public partial class AppDbContext : DbContext
 {
-    public DbSet<TaxFilingConfirmation> TaxFilingConfirmations => Set<TaxFilingConfirmation>();
     private readonly ITenantContext? _tenantContext;
 
     public AppDbContext(DbContextOptions<AppDbContext> options)
@@ -36,7 +36,6 @@ public partial class AppDbContext : DbContext
     // 1. Phân hệ SaaS & Multi-Tenancy (6 bảng)
     public virtual DbSet<SubscriptionPlan> SubscriptionPlans { get; set; } = null!;
     public virtual DbSet<Tenant> Tenants { get; set; } = null!;
-    public virtual DbSet<TenantMedia> TenantMedia { get; set; } = null!;
     public virtual DbSet<User> Users { get; set; } = null!;
     public virtual DbSet<TenantUser> TenantUsers { get; set; } = null!;
     public virtual DbSet<AuditLog> AuditLogs { get; set; } = null!;
@@ -47,77 +46,54 @@ public partial class AppDbContext : DbContext
     public virtual DbSet<Category> Categories { get; set; } = null!;
     public virtual DbSet<Product> Products { get; set; } = null!;
     public virtual DbSet<ProductUnit> ProductUnits { get; set; } = null!;
-    public virtual DbSet<BranchProduct> BranchProducts { get; set; } = null!;
-    public virtual DbSet<BranchProductUnitPrice> BranchProductUnitPrices { get; set; } = null!;
-    public virtual DbSet<ProductPriceHistory> ProductPriceHistories { get; set; } = null!;
-    public virtual DbSet<MasterProduct> MasterProducts { get; set; } = null!;
-    public virtual DbSet<MasterProductUnit> MasterProductUnits { get; set; } = null!;
+    public virtual DbSet<ProductComponent> ProductComponents { get; set; } = null!;
 
     // 3. Phân hệ Chi nhánh, Kho & Điều chuyển (tồn theo lô)
     public virtual DbSet<Branch> Branches { get; set; } = null!;
     public virtual DbSet<BranchStock> BranchStocks { get; set; } = null!;
     public virtual DbSet<Transfer> Transfers { get; set; } = null!;
     public virtual DbSet<TransferDetail> TransferDetails { get; set; } = null!;
-    public virtual DbSet<TransferRequest> TransferRequests { get; set; } = null!;
-    public virtual DbSet<TransferRequestDetail> TransferRequestDetails { get; set; } = null!;
-    public virtual DbSet<TransferStatusHistory> TransferStatusHistories { get; set; } = null!;
-    public virtual DbSet<Batch> Batches { get; set; } = null!;
-    // StockOnHands đã drop — sổ live duy nhất là BranchStocks.
     public virtual DbSet<Stocktake> Stocktakes { get; set; } = null!;
-    public virtual DbSet<StocktakeLine> StocktakeLines { get; set; } = null!;
-    public virtual DbSet<RepackOrder> RepackOrders { get; set; } = null!;
-    public virtual DbSet<Package> Packages { get; set; } = null!;
+    public virtual DbSet<StocktakeDetail> StocktakeDetails { get; set; } = null!;
+    public virtual DbSet<ProductionOrder> ProductionOrders { get; set; } = null!;
+    public virtual DbSet<ProductionOrderDetail> ProductionOrderDetails { get; set; } = null!;
 
-    // 4. Phân hệ Nhà cung cấp, Mua hàng PO & Nhập kho GRN
+    // 4. Phân hệ Nhà cung cấp & Nhập kho trực tiếp (GRN)
     public virtual DbSet<Domain.Entities.Supplier.Supplier> Suppliers { get; set; } = null!;
-    public virtual DbSet<SupplierBlackoutDate> SupplierBlackoutDates { get; set; } = null!;
-    public virtual DbSet<SupplierAPLedger> SupplierAPLedgers { get; set; } = null!;
-    public virtual DbSet<SupplierProduct> SupplierProducts { get; set; } = null!;
-    public virtual DbSet<SupplierBranchAssignment> SupplierBranchAssignments { get; set; } = null!;
-    public virtual DbSet<PurchaseOrder> PurchaseOrders { get; set; } = null!;
-    public virtual DbSet<PurchaseOrderDetail> PurchaseOrderDetails { get; set; } = null!;
-    public virtual DbSet<PurchaseOrderRevision> PurchaseOrderRevisions { get; set; } = null!;
-    public virtual DbSet<SupplierDispatchPackage> SupplierDispatchPackages { get; set; } = null!;
-    public virtual DbSet<SupplierDispatchPackageItem> SupplierDispatchPackageItems { get; set; } = null!;
+    public virtual DbSet<SupplierDebtHistory> SupplierDebtHistories { get; set; } = null!;
     public virtual DbSet<GoodsReceipt> GoodsReceipts { get; set; } = null!;
-    public virtual DbSet<GoodsReceiptLine> GoodsReceiptLines { get; set; } = null!;
-    public virtual DbSet<SupplierReturn> SupplierReturns { get; set; } = null!;
-    public virtual DbSet<SupplierReturnLine> SupplierReturnLines { get; set; } = null!;
-    public virtual DbSet<SupplierReturnPolicy> SupplierReturnPolicies { get; set; } = null!;
-    public virtual DbSet<SupplierReturnPolicyCategoryCostShare> SupplierReturnPolicyCategoryCostShares { get; set; } = null!;
+    public virtual DbSet<GoodsReceiptDetail> GoodsReceiptDetails { get; set; } = null!;
+    public virtual DbSet<GoodsReceiptReturn> GoodsReceiptReturns { get; set; } = null!;
+    public virtual DbSet<GoodsReceiptReturnDetail> GoodsReceiptReturnDetails { get; set; } = null!;
     public virtual DbSet<OutboxMessage> OutboxMessages { get; set; } = null!;
     public virtual DbSet<Notification> Notifications { get; set; } = null!;
 
-    // 5. Phân hệ Khách hàng, Khuyến mãi & Bán lẻ POS (4 bảng)
+    // 5. Phân hệ Khách hàng, Khuyến mãi & Bán lẻ POS (6 bảng; cấu hình tích điểm đã gộp vào Tenants)
     public virtual DbSet<Customer> Customers { get; set; } = null!;
     public virtual DbSet<Promotion> Promotions { get; set; } = null!;
     public virtual DbSet<PromotionCondition> PromotionConditions { get; set; } = null!;
     public virtual DbSet<VoucherCode> VoucherCodes { get; set; } = null!;
     public virtual DbSet<Domain.Entities.Sales.Order> Orders { get; set; } = null!;
     public virtual DbSet<OrderDetail> OrderDetails { get; set; } = null!;
-    public virtual DbSet<LoyaltySetting> LoyaltySettings { get; set; } = null!;
-    public virtual DbSet<LoyaltyPointAdjustment> LoyaltyPointAdjustments { get; set; } = null!;
 
     // 6. Phân hệ Tài chính, Sổ quỹ & Chi phí (FE-07, FE-17) - Đã hợp nhất FinanceAccounts
     public virtual DbSet<CashbookEntry> CashbookEntries { get; set; } = null!;
     public virtual DbSet<FinanceAccount> FinanceAccounts { get; set; } = null!;
     public virtual DbSet<ShiftZReport> ShiftZReports { get; set; } = null!;
     public virtual DbSet<ShiftCashMovement> ShiftCashMovements { get; set; } = null!;
-    public virtual DbSet<BusinessDayClosing> BusinessDayClosings { get; set; } = null!;
-    public virtual DbSet<ExpenseVoucher> ExpenseVouchers { get; set; } = null!;
     public virtual DbSet<PaymentTransaction> PaymentTransactions { get; set; } = null!;
     public virtual DbSet<IdempotencyRecord> IdempotencyRecords { get; set; } = null!;
 
     // 7. Customer Debt Module (FE-08) - Đã hợp nhất công nợ vào Customers
-    // 8. Household Tax Module (FE-19 TT 152/2025/TT-BTC)
-    public virtual DbSet<HouseholdTaxSnapshot> HouseholdTaxSnapshots { get; set; } = null!;
+    // 8. Household Tax & E-Invoice Module (Tối giản 3NF theo NĐ 141/2026, NĐ 68/2026, TT 152/2025, NĐ 70/2025)
+    public virtual DbSet<EInvoice> EInvoices { get; set; } = null!;
+    public virtual DbSet<TaxPeriodFiling> TaxPeriodFilings { get; set; } = null!;
 
     // 9. Phân hệ Nhân sự, Ca kíp & Tiền lương (4 bảng)
     public virtual DbSet<Employee> Employees { get; set; } = null!;
     public virtual DbSet<Payslip> Payslips { get; set; } = null!;
     public virtual DbSet<EmployeeSchedule> EmployeeSchedules { get; set; } = null!;
     public virtual DbSet<ScheduleApprovalRequest> ScheduleApprovalRequests { get; set; } = null!;
-    public virtual DbSet<EmployeeAllowance> EmployeeAllowances { get; set; } = null!;
     public virtual DbSet<ShiftConfig> ShiftConfigs { get; set; } = null!;
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
@@ -131,20 +107,16 @@ public partial class AppDbContext : DbContext
         // Dự án áp dụng Soft Delete (IsDeleted) toàn diện nên an toàn 100%
         foreach (var foreignKey in modelBuilder.Model.GetEntityTypes().SelectMany(e => e.GetForeignKeys()))
         {
-            if (foreignKey.DeclaringEntityType.ClrType == typeof(EmployeeAllowance))
-            {
-                continue;
-            }
             if (foreignKey.DeleteBehavior == DeleteBehavior.Cascade)
             {
                 foreignKey.DeleteBehavior = DeleteBehavior.Restrict;
             }
         }
 
-        // Áp dụng Global Query Filter cho toàn bộ thực thể kế thừa BaseTenantEntity
+        // Áp dụng Global Query Filter cho toàn bộ thực thể triển khai ITenantEntity
         foreach (var entityType in modelBuilder.Model.GetEntityTypes())
         {
-            if (typeof(BaseTenantEntity).IsAssignableFrom(entityType.ClrType))
+            if (typeof(ITenantEntity).IsAssignableFrom(entityType.ClrType))
             {
                 var method = typeof(AppDbContext)
                     .GetMethod(nameof(ApplyTenantFilter), BindingFlags.NonPublic | BindingFlags.Instance)?
@@ -156,7 +128,7 @@ public partial class AppDbContext : DbContext
         OnModelCreatingPartial(modelBuilder);
     }
 
-    private void ApplyTenantFilter<T>(ModelBuilder modelBuilder) where T : BaseTenantEntity
+    private void ApplyTenantFilter<T>(ModelBuilder modelBuilder) where T : class, ITenantEntity
     {
         modelBuilder.Entity<T>().HasQueryFilter(e =>
             !e.IsDeleted &&
@@ -256,9 +228,9 @@ public partial class AppDbContext : DbContext
 
         var tenantId = _tenantContext?.CurrentTenantId;
 
-        foreach (var entry in ChangeTracker.Entries<BaseTenantEntity>())
+        foreach (var entry in ChangeTracker.Entries<ITenantEntity>())
         {
-            if (entry.Entity is CashbookEntry || entry.Entity is HouseholdTaxSnapshot)
+            if (entry.Entity is CashbookEntry)
             {
                 if (entry.State == EntityState.Deleted)
                 {
@@ -270,26 +242,33 @@ public partial class AppDbContext : DbContext
                 }
                 if (entry.State == EntityState.Modified)
                 {
-                    // Đối với HouseholdTaxSnapshot: Cho phép duy nhất thao tác chuyển trạng thái sang Superseded khi thực hiện điều chỉnh hồi tố.
-                    // Nghiêm cấm sửa đổi bất kỳ số liệu tài chính, doanh thu, thuế hoặc chữ ký số nào của bản ghi lịch sử.
-                    if (entry.Entity is HouseholdTaxSnapshot taxSnapshot && taxSnapshot.Status == MT_GRMS.Domain.Enums.TaxSnapshotStatus.Superseded)
-                    {
-                        var modifiedProps = entry.Properties
-                            .Where(p => p.IsModified && !Equals(p.OriginalValue, p.CurrentValue))
-                            .Select(p => p.Metadata.Name)
-                            .ToHashSet();
-                        modifiedProps.Remove(nameof(HouseholdTaxSnapshot.Status));
-                        modifiedProps.Remove(nameof(HouseholdTaxSnapshot.UpdatedAt));
-                        if (modifiedProps.Count > 0)
-                        {
-                            throw new InvalidOperationException($"Cấm chỉnh sửa số liệu tài chính của snapshot bất biến: {string.Join(", ", modifiedProps)}. Chỉ cho phép chuyển trạng thái sang Superseded.");
-                        }
-                    }
-                    else
-                    {
-                        throw new InvalidOperationException($"Cấm chỉnh sửa (Modified) thực thể sổ cái tài chính bất biến: {entry.Entity.GetType().Name}. Sổ cái chỉ hỗ trợ cơ chế append-only và điều chỉnh qua bút toán đảo.");
-                    }
+                    throw new InvalidOperationException($"Cấm chỉnh sửa (Modified) thực thể sổ cái tài chính bất biến: {entry.Entity.GetType().Name}. Sổ cái chỉ hỗ trợ cơ chế append-only và điều chỉnh qua bút toán đảo.");
                 }
+            }
+            else if (entry.Entity is EInvoice)
+            {
+                var origStatus = entry.Property(nameof(EInvoice.SubmissionStatus)).OriginalValue;
+                if (origStatus is MT_GRMS.Domain.Enums.EInvoiceSubmissionStatus submitted &&
+                    submitted == MT_GRMS.Domain.Enums.EInvoiceSubmissionStatus.Submitted &&
+                    (entry.State == EntityState.Deleted || entry.Entity.IsDeleted || entry.State == EntityState.Modified))
+                {
+                    throw new InvalidOperationException("Hóa đơn điện tử đã nộp không thể sửa hoặc xóa; mọi sai sót phải lập hóa đơn điều chỉnh.");
+                }
+            }
+
+            // Case T19: Cấm xóa vật lý hoặc soft-delete trực tiếp phiếu trả hàng nhập đã COMPLETED (và chi tiết của nó)
+            if (entry.Entity is GoodsReceiptReturn returnDoc &&
+                string.Equals(returnDoc.Status, "COMPLETED", StringComparison.OrdinalIgnoreCase))
+            {
+                if (entry.State == EntityState.Deleted || returnDoc.IsDeleted)
+                {
+                    throw new InvalidOperationException("Cấm xóa hoặc soft-delete trực tiếp phiếu trả hàng nhập đã hoàn tất (COMPLETED).");
+                }
+            }
+            else if (entry.Entity is GoodsReceiptReturnDetail returnDetail &&
+                     (entry.State == EntityState.Deleted || returnDetail.IsDeleted))
+            {
+                throw new InvalidOperationException("Cấm xóa hoặc soft-delete trực tiếp dòng chi tiết của phiếu trả hàng nhập đã hoàn tất.");
             }
 
             if (entry.State == EntityState.Added)
@@ -309,10 +288,6 @@ public partial class AppDbContext : DbContext
                     entry.Entity.TenantId = tenantId;
                 }
 
-                if (entry.Entity.CreatedAt == default)
-                {
-                    entry.Entity.CreatedAt = DateTime.UtcNow;
-                }
                 if (entry.Entity is Customer addedCustomer && (addedCustomer.RowVersion == null || addedCustomer.RowVersion.Length == 0))
                 {
                     addedCustomer.RowVersion = Guid.NewGuid().ToByteArray();
@@ -321,10 +296,17 @@ public partial class AppDbContext : DbContext
                 {
                     addedAccount.RowVersion = Guid.NewGuid().ToByteArray();
                 }
+                else if (entry.Entity is EInvoice addedEInvoice && (addedEInvoice.RowVersion == null || addedEInvoice.RowVersion.Length == 0))
+                {
+                    addedEInvoice.RowVersion = Guid.NewGuid().ToByteArray();
+                }
+                else if (entry.Entity is TaxPeriodFiling addedFiling && (addedFiling.RowVersion == null || addedFiling.RowVersion.Length == 0))
+                {
+                    addedFiling.RowVersion = Guid.NewGuid().ToByteArray();
+                }
             }
             else if (entry.State == EntityState.Modified)
             {
-                entry.Entity.UpdatedAt = DateTime.UtcNow;
                 if (entry.Entity is BranchStock branchStock)
                 {
                     // CONC-03: Optimistic Concurrency token increment for BranchStock
@@ -342,10 +324,18 @@ public partial class AppDbContext : DbContext
                 {
                     modifiedAccount.RowVersion = Guid.NewGuid().ToByteArray();
                 }
+                else if (entry.Entity is EInvoice modifiedEInvoice)
+                {
+                    modifiedEInvoice.RowVersion = Guid.NewGuid().ToByteArray();
+                }
+                else if (entry.Entity is TaxPeriodFiling modifiedFiling)
+                {
+                    modifiedFiling.RowVersion = Guid.NewGuid().ToByteArray();
+                }
             }
         }
 
-        foreach (var entry in ChangeTracker.Entries<BaseEntity>())
+        foreach (var entry in ChangeTracker.Entries<IAuditableEntity>())
         {
             if (entry.State == EntityState.Added)
             {

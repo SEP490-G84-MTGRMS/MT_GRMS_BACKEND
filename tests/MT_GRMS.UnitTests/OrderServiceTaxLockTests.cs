@@ -38,7 +38,6 @@ public class OrderServiceTaxLockTests
 
     private readonly FakeOrderRepository _orderRepo = new();
     private readonly FakeUnitOfWork _uow = new();
-    private readonly Mock<IThermalPrintService> _printServiceMock = new();
     private readonly FakeTenantContext _tenantContext = new();
     private readonly Mock<ITaxPeriodLockGuard> _taxLockGuardMock = new();
 
@@ -49,7 +48,6 @@ public class OrderServiceTaxLockTests
         _orderService = new OrderService(
             _orderRepo,
             _uow,
-            _printServiceMock.Object,
             cashbookService: null,
             validator: null,
             shiftRepository: null,
@@ -61,7 +59,7 @@ public class OrderServiceTaxLockTests
     }
 
     [Fact]
-    public async Task CancelOrderAsync_WhenPendingOrderInFinalizedTaxPeriod_CancelsWithoutTaxLockError()
+    public async Task CancelOrderAsync_WhenOrderInSubmittedTaxPeriod_ThrowsTaxPeriodLocked()
     {
         var orderDate = new DateTime(2026, 3, 15, 8, 30, 0, DateTimeKind.Utc);
         var orderId = Guid.NewGuid();
@@ -73,6 +71,7 @@ public class OrderServiceTaxLockTests
             TenantId = "tenant-01",
             BranchId = branchId,
             OrderCode = "HD-20260315-001",
+            OrderDate = orderDate,
             Status = "PendingPayment",
             PaymentStatus = "PENDING",
             FinalAmount = 250_000m,
@@ -82,18 +81,18 @@ public class OrderServiceTaxLockTests
         _orderRepo.Orders.Add(order);
 
         _taxLockGuardMock.Setup(g => g.ValidateTaxPeriodUnlockedAsync(
-                It.IsAny<DateTime>(), It.IsAny<string>(), It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
-            .ThrowsAsync(new BusinessException("TAX_PERIOD_FINALIZED", "Must not be invoked"));
+                orderDate, "hủy đơn hàng", It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new BusinessException("TAX_PERIOD_LOCKED", "Kỳ tính thuế Quý 1/2026 đã nộp."));
 
         var cancelRequest = new CancelOrderRequest("Khách hủy đơn chưa thanh toán", "STORE_OWNER");
 
-        await _orderService.CancelOrderAsync(orderId, cancelRequest);
-
-        Assert.Equal("Cancelled", order.Status);
+        var ex = await Assert.ThrowsAsync<BusinessException>(() => _orderService.CancelOrderAsync(orderId, cancelRequest));
+        Assert.Equal("TAX_PERIOD_LOCKED", ex.ErrorCode);
+        Assert.Equal("PendingPayment", order.Status);
     }
 
     [Fact]
-    public async Task CancelOrderAsync_WhenCompletedOrderInFinalizedTaxPeriod_AppliesNormalPosReturnRuleNotTaxLock()
+    public async Task CancelOrderAsync_WhenCompletedOrderInUnlockedPeriod_AppliesNormalPosReturnRule()
     {
         var orderDate = new DateTime(2026, 3, 20, 10, 0, 0, DateTimeKind.Utc);
         var orderId = Guid.NewGuid();
@@ -105,6 +104,7 @@ public class OrderServiceTaxLockTests
             TenantId = "tenant-01",
             BranchId = branchId,
             OrderCode = "HD-20260320-001",
+            OrderDate = orderDate,
             Status = "Completed",
             FinalAmount = 100_000m,
             CreatedAt = orderDate,
@@ -113,8 +113,8 @@ public class OrderServiceTaxLockTests
         _orderRepo.Orders.Add(order);
 
         _taxLockGuardMock.Setup(g => g.ValidateTaxPeriodUnlockedAsync(
-                It.IsAny<DateTime>(), It.IsAny<string>(), It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
-            .ThrowsAsync(new BusinessException("TAX_PERIOD_FINALIZED", "Must not be invoked"));
+                It.IsAny<DateTime>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
 
         var cancelRequest = new CancelOrderRequest("Khách nhập sai thông tin", "STORE_OWNER");
 
@@ -124,7 +124,7 @@ public class OrderServiceTaxLockTests
     }
 
     [Fact]
-    public async Task CancelOrderAsync_BranchScope_BothBranchesRemainUnblockedWhenTaxPeriodFinalized()
+    public async Task CancelOrderAsync_BranchScope_UnlockedTaxPeriodCancelsBothBranches()
     {
         var finalizedDate = new DateTime(2026, 3, 25, 11, 0, 0, DateTimeKind.Utc);
         var branchA = Guid.NewGuid();
@@ -136,6 +136,7 @@ public class OrderServiceTaxLockTests
             TenantId = "tenant-01",
             BranchId = branchA,
             OrderCode = "HD-BRANCH-A-001",
+            OrderDate = finalizedDate,
             Status = "PendingPayment",
             PaymentStatus = "PENDING",
             CreatedAt = finalizedDate,
@@ -147,6 +148,7 @@ public class OrderServiceTaxLockTests
             TenantId = "tenant-01",
             BranchId = branchB,
             OrderCode = "HD-BRANCH-B-001",
+            OrderDate = finalizedDate,
             Status = "PendingPayment",
             PaymentStatus = "PENDING",
             CreatedAt = finalizedDate,
@@ -156,8 +158,8 @@ public class OrderServiceTaxLockTests
         _orderRepo.Orders.Add(orderB);
 
         _taxLockGuardMock.Setup(g => g.ValidateTaxPeriodUnlockedAsync(
-                It.IsAny<DateTime>(), It.IsAny<string>(), It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
-            .ThrowsAsync(new BusinessException("TAX_PERIOD_FINALIZED", "Must not be invoked"));
+                It.IsAny<DateTime>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
 
         var cancelReq = new CancelOrderRequest("Yêu cầu hủy đơn chưa thanh toán", "STORE_OWNER");
 

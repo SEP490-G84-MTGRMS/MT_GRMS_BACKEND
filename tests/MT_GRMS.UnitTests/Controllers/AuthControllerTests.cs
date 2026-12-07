@@ -207,27 +207,6 @@ public class AuthControllerTests
     }
 
     [Fact]
-    public async Task VerifyRegistrationOtp_Branches_ShouldWork()
-    {
-        // Bad inputs
-        Assert.IsType<ObjectResult>(await _controller.VerifyRegistrationOtp(new VerifyRegistrationOtpRequest("", "123456"), CancellationToken.None));
-        Assert.IsType<ObjectResult>(await _controller.VerifyRegistrationOtp(new VerifyRegistrationOtpRequest("email@test.com", ""), CancellationToken.None));
-
-        var req = new VerifyRegistrationOtpRequest("email@test.com", "123456");
-        _mockAuth.Setup(a => a.VerifyRegistrationOtpAsync(req, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(true);
-
-        var ok = await _controller.VerifyRegistrationOtp(req, CancellationToken.None);
-        Assert.IsType<OkObjectResult>(ok);
-
-        // ArgumentException with parse coded message
-        _mockAuth.Setup(a => a.VerifyRegistrationOtpAsync(req, It.IsAny<CancellationToken>()))
-            .ThrowsAsync(new ArgumentException("INVALID_OTP: Code mismatch"));
-        var badRes = Assert.IsType<ObjectResult>(await _controller.VerifyRegistrationOtp(req, CancellationToken.None));
-        Assert.Equal(400, badRes.StatusCode);
-    }
-
-    [Fact]
     public async Task Register_Branches_ShouldWork()
     {
         // Bad inputs

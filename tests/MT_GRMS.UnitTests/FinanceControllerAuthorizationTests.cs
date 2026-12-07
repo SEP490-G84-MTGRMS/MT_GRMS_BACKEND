@@ -50,10 +50,8 @@ public class FinanceControllerAuthorizationTests
         foreach (var controller in new[]
         {
             typeof(CashbookController),
-            typeof(ExpensesController),
             typeof(CustomerDebtController),
-            typeof(FinanceOverviewController),
-            typeof(PnLReportController)
+            typeof(StoreOwnerDashboardController)
         })
         {
             var authorization = controller.GetCustomAttribute<AuthorizeAttribute>();
@@ -73,10 +71,15 @@ public class FinanceControllerAuthorizationTests
             nameof(FinanceAccountsController.GetSepayTransactions),
             nameof(FinanceAccountsController.GetSepayTransactionsByAccount),
             nameof(FinanceAccountsController.Create),
+            nameof(FinanceAccountsController.EnsureBranchFunds),
             nameof(FinanceAccountsController.Update),
+            nameof(FinanceAccountsController.Rename),
+            nameof(FinanceAccountsController.Delete),
             nameof(FinanceAccountsController.SetStatus),
             nameof(FinanceAccountsController.ConnectSepay),
-            nameof(FinanceAccountsController.DisconnectSepay)
+            nameof(FinanceAccountsController.DisconnectSepay),
+            nameof(FinanceAccountsController.ResumeSepay),
+            nameof(FinanceAccountsController.VerifySepay)
         })
         {
             var methodAuth = faType.GetMethod(ownerAction)?.GetCustomAttribute<AuthorizeAttribute>();
@@ -92,42 +95,38 @@ public class FinanceControllerAuthorizationTests
 
         foreach (var actionName in new[]
         {
-            nameof(CashbookController.GetOrCreateTill),
             nameof(CashbookController.CreateReceipt),
             nameof(CashbookController.CreatePayment),
-            nameof(CashbookController.RecordTaxPayment)
+            nameof(CashbookController.TransferFunds),
+            nameof(CashbookController.VoidTransaction)
         })
         {
             var action = controller.GetMethod(actionName);
             Assert.NotNull(action);
             Assert.Contains(action!.GetCustomAttributes<AuthorizeAttribute>(), attribute => attribute.Roles == SystemRoles.StoreOwner);
-        }
-
-        foreach (var actionName in new[]
-        {
-            nameof(CashbookController.CreateReceipt),
-            nameof(CashbookController.CreatePayment),
-            nameof(CashbookController.RecordTaxPayment)
-        })
-        {
-            Assert.NotNull(controller.GetMethod(actionName)!.GetCustomAttribute<MT_GRMS.Api.Filters.RequireIdempotencyAttribute>());
+            Assert.NotNull(action.GetCustomAttribute<MT_GRMS.Api.Filters.RequireIdempotencyAttribute>());
         }
     }
 
     [Fact]
-    public void HouseholdTaxController_RequiresCanonicalStoreOwner_AndRemovesPinEndpoints()
+    public void HouseholdTaxAndEInvoiceControllers_RequireCanonicalStoreOwner_AndIdempotencyOnMutations()
     {
-        var authAttr = typeof(HouseholdTaxController).GetCustomAttribute<AuthorizeAttribute>();
-        Assert.NotNull(authAttr);
-        Assert.Equal(SystemRoles.StoreOwner, authAttr!.Roles);
+        var taxAuthAttr = typeof(HouseholdTaxController).GetCustomAttribute<AuthorizeAttribute>();
+        Assert.NotNull(taxAuthAttr);
+        Assert.Equal(SystemRoles.StoreOwner, taxAuthAttr!.Roles);
 
-        var createSnapshotMethod = typeof(HouseholdTaxController).GetMethod(nameof(HouseholdTaxController.CreateSnapshot));
-        Assert.NotNull(createSnapshotMethod);
-        Assert.Null(createSnapshotMethod!.GetCustomAttribute<AllowAnonymousAttribute>());
-        Assert.NotNull(createSnapshotMethod.GetCustomAttribute<MT_GRMS.Api.Filters.RequireIdempotencyAttribute>());
+        var updateFilingMethod = typeof(HouseholdTaxController).GetMethod(nameof(HouseholdTaxController.UpdatePeriodFiling));
+        Assert.NotNull(updateFilingMethod);
+        Assert.Null(updateFilingMethod!.GetCustomAttribute<AllowAnonymousAttribute>());
+        Assert.NotNull(updateFilingMethod.GetCustomAttribute<MT_GRMS.Api.Filters.RequireIdempotencyAttribute>());
 
-        Assert.Null(typeof(HouseholdTaxController).GetMethod("ChangePin"));
-        Assert.Null(typeof(HouseholdTaxController).GetMethod("ResetPin"));
+        var eInvAuthAttr = typeof(EInvoiceController).GetCustomAttribute<AuthorizeAttribute>();
+        Assert.NotNull(eInvAuthAttr);
+        Assert.Equal(SystemRoles.StoreOwner, eInvAuthAttr!.Roles);
+
+        var markSubmittedMethod = typeof(EInvoiceController).GetMethod(nameof(EInvoiceController.MarkSubmitted));
+        Assert.NotNull(markSubmittedMethod);
+        Assert.NotNull(markSubmittedMethod!.GetCustomAttribute<MT_GRMS.Api.Filters.RequireIdempotencyAttribute>());
     }
 
     private static string GetControllerSourcePath()
@@ -141,6 +140,8 @@ public class FinanceControllerAuthorizationTests
         // Unit test execution may run from bin/Debug where the solution is not copied.
         var candidates = new[]
         {
+            Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "src", "MT_GRMS.Api", "Controllers", "Finance", "PaymentsController.cs"),
+            Path.Combine(Environment.CurrentDirectory, "src", "MT_GRMS.Api", "Controllers", "Finance", "PaymentsController.cs"),
             Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "src", "MT_GRMS.Api", "Controllers", "PaymentsController.cs"),
             Path.Combine(Environment.CurrentDirectory, "src", "MT_GRMS.Api", "Controllers", "PaymentsController.cs")
         };

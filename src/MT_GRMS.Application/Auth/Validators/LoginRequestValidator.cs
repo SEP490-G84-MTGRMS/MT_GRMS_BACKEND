@@ -63,17 +63,6 @@ public sealed class SendRegistrationOtpRequestValidator : AbstractValidator<Send
     }
 }
 
-public sealed class VerifyRegistrationOtpRequestValidator : AbstractValidator<VerifyRegistrationOtpRequest>
-{
-    public VerifyRegistrationOtpRequestValidator()
-    {
-        RuleFor(x => x.EmailOrPhone).NotEmpty().MaximumLength(100).EmailAddress();
-        RuleFor(x => x.OtpCode)
-            .NotEmpty().WithMessage("OTP_REQUIRED: Mã xác thực OTP không được để trống.")
-            .Matches("^[0-9]{6}$").WithMessage("OTP_REQUIRED: Mã xác thực OTP phải gồm 6 chữ số.");
-    }
-}
-
 public sealed class ChangePasswordRequestValidator : AbstractValidator<ChangePasswordRequest>
 {
     private const string StrongPasswordMessage =

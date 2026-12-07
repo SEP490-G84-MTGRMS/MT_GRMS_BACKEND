@@ -7,9 +7,7 @@ public enum FinanceAccountType
 {
     Till = 1,      // Két tiền mặt tại quầy
     Safe = 2,      // Két sắt chi nhánh
-    Bank = 3,      // Tài khoản ngân hàng
-    Transit = 4,   // Tiền đang chuyển (Cash in Transit)
-    Suspense = 5   // Tài khoản treo chờ xử lý
+    Bank = 3       // Tài khoản ngân hàng
 }
 
 /// <summary>
@@ -19,22 +17,6 @@ public enum CashbookEntryType
 {
     Receipt = 1, // Thu tiền (Cash In)
     Payment = 2  // Chi tiền (Cash Out)
-}
-
-/// <summary>
-/// 5-step lifecycle for operational expense vouchers.
-/// </summary>
-public enum ExpenseVoucherStatus
-{
-    Draft = 1,             // Bản nháp
-    PendingApproval = 2,   // Chờ duyệt
-    Approved = 3,          // Đã duyệt (chưa xuất quỹ)
-    Paid = 4,              // Đã xuất quỹ thành công
-    PaymentFailed = 5,     // Xuất quỹ thất bại (thiếu tiền mặt)
-    Cancelled = 6,         // Đã hủy trước khi duyệt
-    Expired = 7,           // Quá hạn duyệt
-    Reversed = 8,          // Đã bị đảo bút toán
-    Unresolved = 9         // Treo tạm chờ phân loại (Triage Inbox)
 }
 
 /// <summary>
@@ -51,21 +33,6 @@ public enum FinancialNature
     InternalTransfer = 7, // Chuyển quỹ nội bộ (0% P&L)
     TaxPayment = 8,       // Nộp thuế NSNN (Xóa nghĩa vụ thuế, 0% OPEX)
     Suspense = 9          // Treo tạm chờ phân loại (0% P&L, 0% Thuế)
-}
-
-/// <summary>
-/// Explicit tax treatment for a cashbook entry. Never infer this value from a
-/// localized category label or free-text description.
-/// </summary>
-public enum CashbookTaxTreatment
-{
-    ReviewRequired = 0,
-    TaxableRevenue = 1,
-    NonTaxableReceipt = 2,
-    DeductibleExpense = 3,
-    NonDeductibleExpense = 4,
-    TaxPayment = 5,
-    InternalTransfer = 6
 }
 
 /// <summary>
@@ -118,15 +85,6 @@ public enum CashbookPostingStatus
     Failed = 3
 }
 
-public enum BusinessDayClosingStatus
-{
-    Closing = 1,
-    Closed = 2,
-    Failed = 3,
-    Reopened = 4,
-    Superseded = 5
-}
-
 /// <summary>
 /// Trạng thái phê duyệt của phiếu thu/chi ca POS.
 /// </summary>
@@ -136,4 +94,29 @@ public enum CashMovementStatus
     PendingApproval = 2, // Đang chờ chủ duyệt (phiếu chi > hạn mức)
     Rejected = 3,        // Chủ từ chối duyệt
     Cancelled = 4        // Nhân viên tự hủy khi đang pending
+}
+
+/// <summary>
+/// Nhóm đối tượng nộp / nhận tiền trên bút toán Sổ quỹ (lưu dạng chuỗi trong DB qua HasConversion&lt;string&gt;).
+/// </summary>
+public enum CounterpartyType
+{
+    CUSTOMER = 1,      // Khách hàng
+    SUPPLIER = 2,      // Nhà cung cấp
+    EMPLOYEE = 3,      // Nhân viên
+    TAX_AUTHORITY = 4, // Cơ quan thuế / Kho bạc nhà nước
+    INTERNAL = 5,      // Nội bộ cửa hàng (chuyển két, chuyển quỹ, bàn giao ca)
+    OTHER = 6          // Đối tượng khác
+}
+
+/// <summary>
+/// Trạng thái kết nối tự động đối soát chuyển khoản SePay của tài khoản Ngân hàng
+/// (lưu dạng chuỗi trong DB qua HasConversion&lt;string&gt; để tương thích dữ liệu cũ).
+/// </summary>
+public enum SepayConnectionStatus
+{
+    NotConfigured = 0, // Chưa cấu hình (dùng VietQR xác nhận thủ công)
+    Connected = 1,     // Đã xác minh token, đối soát tự động qua webhook SePay
+    Paused = 2,        // Tạm ngưng đối soát tự động, vẫn giữ cấu hình để bật lại
+    Error = 3          // Lỗi xác minh token / kết nối SePay gián đoạn
 }

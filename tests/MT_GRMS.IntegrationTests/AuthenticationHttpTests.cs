@@ -58,7 +58,7 @@ public class AuthenticationHttpTests : IAsyncLifetime
         _app.UseAuthorization();
         _app.MapGet("/context", (ITenantContext context) => Results.Text(context.CurrentTenantId + "|" + context.CurrentRole)).RequireAuthorization();
         _app.MapGet("/owner", () => Results.Ok()).RequireAuthorization("TenantOwner");
-        _app.MapPost("/login", async (LoginRequest request, AuthService auth) => await auth.LoginAsync(request));
+        _app.MapPost("/login", async (LoginRequest request, AuthService auth) => (await auth.SendLoginOtpAsync(request)).Session!);
         _app.MapPost("/refresh", async (RefreshTokenRequest request, AuthService auth) => await auth.RefreshTokenAsync(request));
         _app.MapControllers();
         await using (var scope = _app.Services.CreateAsyncScope())

@@ -12,7 +12,6 @@ using MT_GRMS.Application.Auth;
 using MT_GRMS.Application.Auth.Dtos;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Application.Common.Interfaces;
-using MT_GRMS.Application.Common.Services;
 using MT_GRMS.Application.HR.Employees;
 using MT_GRMS.Application.HR.Employees.Dtos;
 using MT_GRMS.Application.HR.Schedules;
@@ -22,11 +21,8 @@ using MT_GRMS.Application.PosOrders;
 using MT_GRMS.Application.PosOrders.Dtos;
 using MT_GRMS.Application.PosShifts;
 using MT_GRMS.Application.PosShifts.Dtos;
-using MT_GRMS.Application.PurchaseOrders;
-using MT_GRMS.Application.PurchaseOrders.Dtos;
 using MT_GRMS.Application.Stocktakes;
 using MT_GRMS.Application.Stocktakes.Dtos;
-using MT_GRMS.Application.SupplierReturns;
 using MT_GRMS.Application.Suppliers;
 using MT_GRMS.Domain.Common;
 using MT_GRMS.Domain.Entities.Catalog;
@@ -87,16 +83,14 @@ public class DeepBranchCoverageSuite5Tests
         var tenantContext = new FakeTenantContext();
         var fakeOrderRepo = new FakeOrderRepository();
         var uow = new FakeUnitOfWork();
-        var printMock = new Mock<IThermalPrintService>();
 
         var branchId = tenantContext.CurrentBranchId!.Value;
         var prodId = Guid.NewGuid();
 
         fakeOrderRepo.Branches.Add(new Branch { Id = branchId, TenantId = tenantContext.CurrentTenantId, Name = "Branch 1", IsActive = true });
-        fakeOrderRepo.Products.Add(new Product { Id = prodId, Name = "SP Expired", SellingPrice = 40000m, IsActive = true, Units = new List<ProductUnit>() });
-        fakeOrderRepo.BranchProducts.Add(new BranchProduct { BranchId = branchId, ProductId = prodId, Status = "Active" });
+        fakeOrderRepo.Products.Add(new Product { Id = prodId, BranchId = branchId, Name = "SP Expired", Status = ProductStatus.Active, Units = new List<ProductUnit> { new(prodId, "Cái", 1m, 40000m, isBaseUnit: true) } });
 
-        var service = new OrderService(fakeOrderRepo, uow, printMock.Object, tenantContext: tenantContext);
+        var service = new OrderService(fakeOrderRepo, uow, tenantContext: tenantContext);
 
         // 1. Order with negative/zero items throws FluentValidation.ValidationException
         var reqEmpty = new OrderCreateRequest(
@@ -150,10 +144,6 @@ public class DeepBranchCoverageSuite5Tests
             .ReturnsAsync(user2fa);
         emailServiceMock.Setup(e => e.SendLoginOtpAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(true);
-
-        var ex2fa = await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
-            authService.LoginAsync(new LoginRequest("user2fa", "Secret@123", null)));
-        Assert.Contains("OTP", ex2fa.Message);
 
         // SendLoginOtpAsync returns requires OTP challenge
         var otpRes = await authService.SendLoginOtpAsync(new LoginRequest("user2fa", "Secret@123", null));
@@ -251,48 +241,6 @@ public class DeepBranchCoverageSuite5Tests
     }
 
     // =========================================================================
-    // SECTION 4: MatrixExcelImportService - Missing SKU Column & Out of Filter
-    // =========================================================================
-
-    [Fact]
-    public async Task MatrixExcelImportService_MissingColumns_And_OutOfFilter_Branches()
-    {
-        var tenant = new FakeTenantContext();
-        var mockPoService = new Mock<IPurchaseOrderService>();
-        var excelService = new MatrixExcelImportService(mockPoService.Object, tenant);
-
-        var branchId = Guid.NewGuid();
-        var supplierId = Guid.NewGuid();
-        var matrix = new OrderMatrixResponse
-        {
-            BranchId = branchId,
-            BranchName = "Branch A",
-            SupplierConfigs = new List<OrderMatrixSupplierDeliveryConfigDto>(),
-            Products = new List<OrderMatrixProductDto>()
-        };
-        mockPoService.Setup(p => p.GetOrderMatrixAsync(It.IsAny<OrderMatrixQuery>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(matrix);
-
-        // 1. Corrupt/Empty stream -> FORMAT_INVALID
-        using var emptyStream = new MemoryStream(new byte[] { 0x00, 0x01 });
-        var query = new MatrixExcelPreviewQuery
-        {
-            BranchId = branchId,
-            SupplierId = supplierId,
-            ViewFrom = DateTime.UtcNow,
-            DurationDays = 7,
-            FileName = "test.xlsx",
-            FileSize = 2
-        };
-        var emptyRes = await excelService.PreviewAsync(emptyStream, query);
-        Assert.False(emptyRes.Valid);
-        Assert.Contains(emptyRes.Errors, e => e.Code == "FORMAT_INVALID");
-
-        // 2. Query with specific supplierId sets ScopeStatus correctly
-        Assert.Equal(supplierId.ToString(), emptyRes.ScopeStatus.SupplierExpected);
-    }
-
-    // =========================================================================
     // SECTION 5: StocktakeService - Lookups & Not Found Handlers
     // =========================================================================
 
@@ -302,15 +250,9 @@ public class DeepBranchCoverageSuite5Tests
         var tenantContext = new FakeTenantContext();
         var uow = new FakeUnitOfWork();
         var stocktakeRepoMock = new Mock<IStocktakeRepository>();
-        var supplierReturnServiceMock = new Mock<ISupplierReturnService>();
-        var supplierReturnRepoMock = new Mock<ISupplierReturnRepository>();
-        var supplierRepoMock = new Mock<ISupplierRepository>();
 
         var service = new StocktakeService(
             stocktakeRepoMock.Object,
-            supplierReturnServiceMock.Object,
-            supplierReturnRepoMock.Object,
-            supplierRepoMock.Object,
             tenantContext,
             uow);
 
@@ -323,14 +265,11 @@ public class DeepBranchCoverageSuite5Tests
         // 1. GetByIdAsync: not found -> NotFoundException
         await Assert.ThrowsAsync<NotFoundException>(() => service.GetByIdAsync(missingId));
 
-        // 2. SubmitAsync: not found -> NotFoundException
-        await Assert.ThrowsAsync<NotFoundException>(() => service.SubmitAsync(missingId));
+        // 2. CompleteAsync: not found -> NotFoundException
+        await Assert.ThrowsAsync<NotFoundException>(() => service.CompleteAsync(missingId));
 
-        // 3. ReviewAsync: not found -> NotFoundException
-        await Assert.ThrowsAsync<NotFoundException>(() => service.ReviewAsync(missingId, new ReviewStocktakeCommand("APPROVE", "Approve")));
-
-        // 4. ReviewAsync Reject: not found -> NotFoundException
-        await Assert.ThrowsAsync<NotFoundException>(() => service.ReviewAsync(missingId, new ReviewStocktakeCommand("REJECT", "Reject")));
+        // 3. UpdateAsync: not found -> NotFoundException
+        await Assert.ThrowsAsync<NotFoundException>(() => service.UpdateAsync(missingId, new UpdateStocktakeCommand(null, null, new List<StocktakeLineInputDto>())));
 
         // 5. Employee role auto filters to user's assigned branch
         tenantContext.SetRole("STAFF");

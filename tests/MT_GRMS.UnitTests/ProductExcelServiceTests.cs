@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -11,6 +10,8 @@ using MT_GRMS.Application.Catalog;
 using MT_GRMS.Application.Catalog.Dtos;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Domain.Entities.Catalog;
+using MT_GRMS.Domain.Entities.Inventory;
+using MT_GRMS.Domain.Entities.SaaS;
 using MT_GRMS.Domain.Enums;
 using MT_GRMS.Infrastructure.Persistence;
 using MT_GRMS.Infrastructure.Services;
@@ -62,7 +63,6 @@ public class ProductExcelServiceTests
             Name = "Coca-Cola 320ml",
             CategoryId = drinkCat.Id,
             BaseUnit = "Lon",
-            SellingPrice = 10000m,
             CostPrice = 8000m,
             MinStock = 15m,
             MaxStock = 250m,
@@ -83,6 +83,7 @@ public class ProductExcelServiceTests
             .ReturnsAsync((ProductQueryFilter f, CancellationToken _) =>
             {
                 var all = db.Products.AsNoTracking()
+                    .Include(p => p.Units)
                     .Where(p => p.TenantId == TenantId && !p.IsDeleted)
                     .OrderBy(p => p.ProductCode)
                     .ToList();
@@ -90,11 +91,10 @@ public class ProductExcelServiceTests
                 var items = all.Select(p => new ProductResponse(
                     p.Id, p.ProductCode, p.Barcode, p.Name, p.CategoryId,
                     cats.GetValueOrDefault(p.CategoryId, ""), p.BaseUnit,
-                    p.SellingPrice, p.CostPrice, p.MinStock, p.MaxStock, p.VatRate,
-                    p.ProductType, p.Status.ToString(), p.ImageUrl, p.Description, p.InternalNote,
+                    p.GetBaseSellingPrice(), p.CostPrice, p.MinStock, p.MaxStock, p.VatRate,
+                    p.ProductType, p.Status.ToString(), p.ImageUrls.FirstOrDefault(), p.Description, p.InternalNote,
                     p.HasBatches, p.IsFavorite, p.CreatedAt, p.UpdatedAt,
-                    AllowRepack: p.AllowRepack, SellRawByWeight: p.SellRawByWeight,
-                    ProcessedSellingPricePerKg: p.ProcessedSellingPricePerKg,
+                    SellRawByWeight: p.SellRawByWeight,
                     NearExpiryThresholdDays: p.NearExpiryThresholdDays)).ToList();
                 return new PagedResult<ProductResponse>
                 {
@@ -111,7 +111,7 @@ public class ProductExcelServiceTests
     }
 
     [Fact]
-    public async Task ExportAsync_OmitsMinMaxStockAndIncludesUnitsAndNearExpiryThreshold()
+    public async Task ExportAsync_MatchesImport14ColumnSchemaWithConversionUnitRows()
     {
         var (_, service, _, _, _) = CreateFixture();
 
@@ -122,253 +122,323 @@ public class ProductExcelServiceTests
         using var ms = new MemoryStream(file.Content);
         using var wb = new XLWorkbook(ms);
 
+        Assert.Equal(2, wb.Worksheets.Count);
         Assert.True(wb.Worksheets.Contains(ProductExcelService.ProductSheetName));
         Assert.True(wb.Worksheets.Contains(ProductExcelService.CategorySheetName));
-        Assert.True(wb.Worksheets.Contains(ProductExcelService.GuideSheetName));
 
         var ws = wb.Worksheet(ProductExcelService.ProductSheetName);
-        var headers = Enumerable.Range(1, 16).Select(c => ws.Cell(1, c).GetString()).ToList();
+        Assert.False(ws.AutoFilter.IsEnabled);
 
-        Assert.DoesNotContain(headers, h => h.Contains("Tồn tối thiểu", StringComparison.OrdinalIgnoreCase));
-        Assert.DoesNotContain(headers, h => h.Contains("Tồn tối đa", StringComparison.OrdinalIgnoreCase));
-        Assert.Contains(headers, h => h.Contains("Cận hạn", StringComparison.OrdinalIgnoreCase));
-        Assert.Contains(headers, h => h.Contains("Đơn vị quy đổi", StringComparison.OrdinalIgnoreCase));
-
+        // Dòng 2: SP gốc (Lon)
         Assert.Equal("SP000001", ws.Cell(2, 1).GetString());
-        Assert.Equal("DM001", ws.Cell(2, 3).GetString());
-        Assert.Equal("Thùng:24:225000:8935049500568", ws.Cell(2, 7).GetString());
-        Assert.Equal("Thùng", ws.Cell(2, 8).GetString());
-        Assert.Equal("45", ws.Cell(2, 12).GetString());
-        Assert.Equal("Đang kinh doanh", ws.Cell(2, 15).GetString());
+        Assert.Equal("Nước giải khát", ws.Cell(2, 3).GetString());
+        Assert.Equal("Lon", ws.Cell(2, 5).GetString());
+        Assert.Equal("", ws.Cell(2, 6).GetString());
+        Assert.Equal("1", ws.Cell(2, 7).GetString());
+        Assert.Equal("10000", ws.Cell(2, 8).GetString());
+        Assert.Equal("8000", ws.Cell(2, 9).GetString());
+        Assert.Equal("1", ws.Cell(2, 11).GetString());
+        Assert.Equal("1", ws.Cell(2, 13).GetString());
+
+        // Dòng 3: ĐVT quy đổi (Thùng x 24 gắn vào SP000001)
+        Assert.Equal("Thùng", ws.Cell(3, 5).GetString());
+        Assert.Equal("SP000001", ws.Cell(3, 6).GetString());
+        Assert.Equal("24", ws.Cell(3, 7).GetString());
+        Assert.Equal("225000", ws.Cell(3, 8).GetString());
+        Assert.Equal("8935049500568", ws.Cell(3, 4).GetString());
     }
 
     [Fact]
-    public async Task ImportAsync_PreviewAndCommit_CreatesNewUpdatesExistingAndPreservesMinMaxStock()
+    public async Task GenerateInitialImportTemplateAsync_CreatesTwoSheetsWithTenColumnsAndNoAutoFilter()
+    {
+        var (_, service, _, _, _) = CreateFixture();
+
+        var file = await service.GenerateInitialImportTemplateAsync();
+        Assert.NotEmpty(file.Content);
+        Assert.EndsWith(".xlsx", file.FileName);
+
+        using var ms = new MemoryStream(file.Content);
+        using var wb = new XLWorkbook(ms);
+
+        Assert.Equal(2, wb.Worksheets.Count);
+        Assert.True(wb.Worksheets.Contains(ProductExcelService.ProductSheetName));
+        Assert.True(wb.Worksheets.Contains(ProductExcelService.CategorySheetName));
+
+        var ws = wb.Worksheet(ProductExcelService.ProductSheetName);
+        Assert.False(ws.AutoFilter.IsEnabled);
+        Assert.Equal("Mã ĐVT Cơ bản", ws.Cell(1, 6).GetString());
+        Assert.Equal("Quy đổi", ws.Cell(1, 7).GetString());
+        Assert.Equal("Tồn kho", ws.Cell(1, 10).GetString());
+        Assert.Equal("Quản lý lô-hạn sử dụng (1/0)", ws.Cell(1, 11).GetString());
+        Assert.Equal("Hạn sử dụng (yyyy-MM-dd)", ws.Cell(1, 12).GetString());
+        Assert.Equal("COCA320", ws.Cell(2, 1).GetString());
+        Assert.Equal("Nước giải khát", ws.Cell(2, 3).GetString());
+        Assert.Equal("COCA320", ws.Cell(3, 6).GetString());
+        Assert.Equal("6", ws.Cell(3, 7).GetString());
+        Assert.Equal("24", ws.Cell(4, 7).GetString());
+        Assert.Equal("1", ws.Cell(2, 11).GetString());
+        Assert.Equal("0", ws.Cell(5, 11).GetString());
+    }
+
+    [Fact]
+    public async Task ImportInitialInventoryAsync_CreatesNewAndOverwritesExisting_WithStocksAndAuditLog()
     {
         var (db, service, _, _, existingCola) = CreateFixture();
+        var branch = new Branch
+        {
+            Id = Guid.NewGuid(),
+            TenantId = TenantId,
+            BranchCode = "CN01",
+            Name = "Chi nhánh 1"
+        };
+        db.Branches.Add(branch);
+        existingCola.BranchId = branch.Id;
+        db.BranchStocks.Add(new BranchStock
+        {
+            Id = Guid.NewGuid(),
+            TenantId = TenantId,
+            BranchId = branch.Id,
+            ProductId = existingCola.Id,
+            BatchCode = "20261231",
+            ExpiryDate = new DateTime(2026, 12, 31, 0, 0, 0, DateTimeKind.Utc),
+            QuantityOnHand = 20m
+        });
+        await db.SaveChangesAsync();
 
         using var wb = new XLWorkbook();
         var ws = wb.Worksheets.Add(ProductExcelService.ProductSheetName);
-        ws.Cell(1, 1).Value = "Mã hàng";
-        ws.Cell(1, 2).Value = "Tên hàng (*)";
-        ws.Cell(1, 3).Value = "Mã nhóm hàng (*)";
-        ws.Cell(1, 4).Value = "Mã vạch";
-        ws.Cell(1, 5).Value = "ĐVT cơ bản (*)";
-        ws.Cell(1, 6).Value = "Đơn vị quy đổi (Tên:HệSố:GiáBán:MãVạch)";
-        ws.Cell(1, 7).Value = "Đơn vị nhập";
-        ws.Cell(1, 8).Value = "Giá bán (*)";
-        ws.Cell(1, 9).Value = "Giá vốn";
-        ws.Cell(1, 10).Value = "Quản lý lô & HSD";
-        ws.Cell(1, 11).Value = "Cận hạn (ngày)";
-        ws.Cell(1, 12).Value = "Cho chia khay";
-        ws.Cell(1, 13).Value = "Giá đóng khay (đ/kg)";
-        ws.Cell(1, 14).Value = "Trạng thái";
+        string[] headers =
+        [
+            "Mã hàng", "Tên hàng (*)", "Mã nhóm hàng (*)", "Mã vạch", "ĐVT cơ bản (*)",
+            "Giá bán (*)", "Giá vốn", "Quản lý lô & HSD", "Tồn kho ban đầu", "Hạn sử dụng (yyyy-MM-dd)"
+        ];
+        for (var i = 0; i < headers.Length; i++) ws.Cell(1, i + 1).Value = headers[i];
 
-        // Row 2: Update SP000001 (đổi giá bán + thêm ĐVT Lốc)
-        ws.Cell(2, 1).Value = "SP000001";
-        ws.Cell(2, 2).Value = "Coca-Cola 320ml Mới";
+        // Row 2: CREATE hàng thường (không lô) -> tồn 50, giá vốn 16000
+        ws.Cell(2, 2).Value = "Khăn giấy rút";
         ws.Cell(2, 3).Value = "DM001";
-        ws.Cell(2, 4).Value = "8935049500544";
-        ws.Cell(2, 5).Value = "Lon";
-        ws.Cell(2, 6).Value = "Lốc:6:60000; Thùng:24:230000:8935049500568";
-        ws.Cell(2, 7).Value = "Thùng";
-        ws.Cell(2, 8).Value = 11000;
-        ws.Cell(2, 9).Value = 8500;
-        ws.Cell(2, 10).Value = "Có";
-        ws.Cell(2, 11).Value = 60;
-        ws.Cell(2, 12).Value = "Không";
-        ws.Cell(2, 14).Value = "Đang kinh doanh";
+        ws.Cell(2, 5).Value = "Hộp";
+        ws.Cell(2, 6).Value = 22000;
+        ws.Cell(2, 7).Value = 16000;
+        ws.Cell(2, 8).Value = "Không";
+        ws.Cell(2, 9).Value = 50;
 
-        // Row 3: Create mới sản phẩm chia khay Kg (tự sinh mã SP000002)
-        ws.Cell(3, 1).Value = "";
-        ws.Cell(3, 2).Value = "Thịt ba rọi heo";
-        ws.Cell(3, 3).Value = "DM002";
-        ws.Cell(3, 4).Value = "";
-        ws.Cell(3, 5).Value = "Kg";
-        ws.Cell(3, 6).Value = "";
-        ws.Cell(3, 7).Value = "Kg";
-        ws.Cell(3, 8).Value = 150000;
-        ws.Cell(3, 9).Value = 120000;
-        ws.Cell(3, 10).Value = "Không"; // Tự bật HasBatches vì Cho chia khay = Có
-        ws.Cell(3, 11).Value = 5;
-        ws.Cell(3, 12).Value = "Có";
-        ws.Cell(3, 13).Value = 160000;
-        ws.Cell(3, 14).Value = "Đang kinh doanh";
+        // Row 3: CREATE hàng có lô -> tồn 30, HSD 2026-10-15
+        ws.Cell(3, 2).Value = "Sữa tươi 180ml";
+        ws.Cell(3, 3).Value = "DM001";
+        ws.Cell(3, 5).Value = "Hộp";
+        ws.Cell(3, 6).Value = 10000;
+        ws.Cell(3, 7).Value = 8000;
+        ws.Cell(3, 8).Value = "Có";
+        ws.Cell(3, 9).Value = 30;
+        ws.Cell(3, 10).Value = "2026-10-15";
+
+        // Row 4: UPDATE (ghi đè) SP000001 -> đổi tên & giá bán 12000, giữ nguyên tồn kho cũ (20) & giá vốn cũ (8000)
+        ws.Cell(4, 1).Value = "SP000001";
+        ws.Cell(4, 2).Value = "Coca-Cola 320ml (Đã cập nhật)";
+        ws.Cell(4, 3).Value = "DM001";
+        ws.Cell(4, 4).Value = "8935049500544";
+        ws.Cell(4, 5).Value = "Lon";
+        ws.Cell(4, 6).Value = 12000;
+        ws.Cell(4, 7).Value = 8500;
+        ws.Cell(4, 8).Value = "Có";
+        ws.Cell(4, 9).Value = 75;
+        ws.Cell(4, 10).Value = "31/12/2026";
 
         using var ms = new MemoryStream();
         wb.SaveAs(ms);
 
-        // 1. PreviewOnly = true -> KHÔNG ghi DB
+        var overwriteOpts = new InitialImportOptions(
+            ReplaceDuplicateName: true,
+            UpdateDescription: true);
+
+        // Preview: không ghi DB
         ms.Position = 0;
-        var preview = await service.ImportAsync(ms, "test.xlsx", previewOnly: true);
+        var preview = await service.ImportInitialInventoryAsync(ms, "init.xlsx", branch.Id, previewOnly: true, options: overwriteOpts);
         Assert.True(preview.IsPreview);
-        Assert.Equal(1, preview.Summary.CreateCount);
-        Assert.Equal(1, preview.Summary.UpdateCount);
-        Assert.Equal(0, preview.Summary.ErrorCount);
+        Assert.Equal(2, preview.CreateCount);
+        Assert.Equal(1, preview.UpdateCount);
+        Assert.Equal(0, preview.ErrorCount);
+        Assert.Equal(80m, preview.TotalInitialStockQty);
         Assert.Equal(1, await db.Products.CountAsync());
 
-        // 2. Commit (previewOnly = false)
+        // Commit
         ms.Position = 0;
-        var committed = await service.ImportAsync(ms, "test.xlsx", previewOnly: false);
+        var committed = await service.ImportInitialInventoryAsync(ms, "init.xlsx", branch.Id, previewOnly: false, options: overwriteOpts);
         Assert.False(committed.IsPreview);
-        Assert.Equal(1, committed.Summary.CreateCount);
-        Assert.Equal(1, committed.Summary.UpdateCount);
-        Assert.Equal(0, committed.Summary.ErrorCount);
+        Assert.Equal(2, committed.CreateCount);
+        Assert.Equal(1, committed.UpdateCount);
+        Assert.Equal(0, committed.ErrorCount);
+
+        var tissue = await db.Products.FirstAsync(p => p.Name == "Khăn giấy rút");
+        Assert.Equal(branch.Id, tissue.BranchId);
+        var tissueStock = await db.BranchStocks.SingleAsync(s => s.ProductId == tissue.Id);
+        Assert.Equal(50m, tissueStock.QuantityOnHand);
+        Assert.Null(tissueStock.ExpiryDate);
+
+        var milk = await db.Products.FirstAsync(p => p.Name == "Sữa tươi 180ml");
+        var milkStock = await db.BranchStocks.SingleAsync(s => s.ProductId == milk.Id);
+        Assert.Equal("20261015", milkStock.BatchCode);
+        Assert.Equal(30m, milkStock.QuantityOnHand);
 
         var updatedCola = await db.Products.Include(p => p.Units).FirstAsync(p => p.Id == existingCola.Id);
-        Assert.Equal("Coca-Cola 320ml Mới", updatedCola.Name);
-        Assert.Equal(11000m, updatedCola.SellingPrice);
-        Assert.Equal(60, updatedCola.NearExpiryThresholdDays);
-        // Bảo toàn MinStock / MaxStock hiện có dù Excel không có 2 cột này
-        Assert.Equal(15m, updatedCola.MinStock);
-        Assert.Equal(250m, updatedCola.MaxStock);
-        Assert.Contains(updatedCola.Units, u => u.UnitName == "Lốc" && u.ConversionRate == 6m);
+        Assert.Equal("Coca-Cola 320ml (Đã cập nhật)", updatedCola.Name);
+        Assert.Equal(12000m, updatedCola.GetBaseSellingPrice());
+        Assert.Equal(8000m, updatedCola.CostPrice);
+        var colaStock = await db.BranchStocks.SingleAsync(s => s.ProductId == existingCola.Id && s.BatchCode == "20261231");
+        Assert.Equal(20m, colaStock.QuantityOnHand);
 
-        var createdMeat = await db.Products.Include(p => p.Units).FirstAsync(p => p.ProductCode == "SP000002");
-        Assert.True(createdMeat.AllowRepack);
-        Assert.True(createdMeat.HasBatches);
-        Assert.Equal(5, createdMeat.NearExpiryThresholdDays);
-        Assert.Equal(160000m, createdMeat.ProcessedSellingPricePerKg);
+        Assert.Empty(await db.GoodsReceipts.ToListAsync());
+        Assert.Empty(await db.CashbookEntries.ToListAsync());
     }
 
     [Fact]
-    public async Task ImportAsync_DetectsValidationErrors_WithoutCrashingValidRows()
+    public async Task ImportInitialInventoryAsync_ValidatesErrorsAndCostPriceWarning()
     {
-        var (_, service, _, _, _) = CreateFixture();
+        var (db, service, _, _, existingCola) = CreateFixture();
+        var branch = new Branch
+        {
+            Id = Guid.NewGuid(),
+            TenantId = TenantId,
+            BranchCode = "CN01",
+            Name = "Chi nhánh 1"
+        };
+        db.Branches.Add(branch);
+        existingCola.BranchId = branch.Id;
+        await db.SaveChangesAsync();
 
         using var wb = new XLWorkbook();
         var ws = wb.Worksheets.Add(ProductExcelService.ProductSheetName);
-        ws.Cell(1, 1).Value = "Mã hàng";
-        ws.Cell(1, 2).Value = "Tên hàng (*)";
-        ws.Cell(1, 3).Value = "Mã nhóm hàng (*)";
-        ws.Cell(1, 4).Value = "Mã vạch";
-        ws.Cell(1, 5).Value = "ĐVT cơ bản (*)";
-        ws.Cell(1, 6).Value = "Giá bán (*)";
-        ws.Cell(1, 7).Value = "Cho chia khay";
+        string[] headers =
+        [
+            "Mã hàng", "Tên hàng (*)", "Mã nhóm hàng (*)", "Mã vạch", "ĐVT cơ bản (*)",
+            "Giá bán (*)", "Giá vốn", "Quản lý lô & HSD", "Tồn kho ban đầu", "Hạn sử dụng (yyyy-MM-dd)"
+        ];
+        for (var i = 0; i < headers.Length; i++) ws.Cell(1, i + 1).Value = headers[i];
 
-        // Row 2: Sai nhóm hàng + chia khay không phải Kg
-        ws.Cell(2, 2).Value = "SP lỗi nhóm & chia khay";
-        ws.Cell(2, 3).Value = "DM999";
-        ws.Cell(2, 5).Value = "Chai";
-        ws.Cell(2, 6).Value = 12000;
-        ws.Cell(2, 7).Value = "Có";
+        // Row 2: Có lô & tồn > 0 nhưng thiếu HSD -> ERROR
+        ws.Cell(2, 2).Value = "Sữa chua thiếu HSD";
+        ws.Cell(2, 3).Value = "DM001";
+        ws.Cell(2, 5).Value = "Hũ";
+        ws.Cell(2, 6).Value = 8000;
+        ws.Cell(2, 7).Value = 6000;
+        ws.Cell(2, 8).Value = "Có";
+        ws.Cell(2, 9).Value = 20;
 
-        // Row 3: Trùng mã vạch với SP000001
+        // Row 3: Trùng barcode với SP000001 -> ERROR
         ws.Cell(3, 2).Value = "SP trùng barcode";
         ws.Cell(3, 3).Value = "DM001";
         ws.Cell(3, 4).Value = "8935049500544";
         ws.Cell(3, 5).Value = "Chai";
         ws.Cell(3, 6).Value = 9000;
 
-        // Row 4: Barcode bị Excel biến thành khoa học E+
-        ws.Cell(4, 2).Value = "SP lỗi barcode E+";
+        // Row 4: Hợp lệ nhưng có tồn mà thiếu giá vốn -> CREATE + WarningMessage
+        ws.Cell(4, 2).Value = "Bút bi xanh";
         ws.Cell(4, 3).Value = "DM001";
-        ws.Cell(4, 4).Value = "8.93505E+12";
-        ws.Cell(4, 5).Value = "Chai";
-        ws.Cell(4, 6).Value = 9000;
+        ws.Cell(4, 5).Value = "Cái";
+        ws.Cell(4, 6).Value = 5000;
+        ws.Cell(4, 8).Value = "Không";
+        ws.Cell(4, 9).Value = 100;
 
         using var ms = new MemoryStream();
         wb.SaveAs(ms);
         ms.Position = 0;
 
-        var preview = await service.ImportAsync(ms, "errors.xlsx", previewOnly: true);
-        Assert.Equal(3, preview.Summary.ErrorCount);
-        Assert.Equal(0, preview.Summary.ApplicableCount);
-        Assert.Contains("không tồn tại", preview.Rows[0].Message);
-        Assert.Contains("KG", preview.Rows[0].Message);
+        var preview = await service.ImportInitialInventoryAsync(ms, "errors.xlsx", branch.Id, previewOnly: true);
+        Assert.Equal(2, preview.ErrorCount);
+        Assert.Equal(1, preview.CreateCount);
+        Assert.Contains("Hạn sử dụng", preview.Rows[0].Message);
         Assert.Contains("đã được dùng", preview.Rows[1].Message);
-        Assert.Contains("E+", preview.Rows[2].Message);
+        Assert.Equal("CREATE", preview.Rows[2].Action);
+        Assert.NotNull(preview.Rows[2].WarningMessage);
     }
 
     [Fact]
-    public async Task ImportAsync_NewProductWithMultipleConversionUnits_CreatesProductAndAllUnits()
+    public async Task ImportInitialInventoryAsync_KiotVietFormat_AutoCreatesCategoryParses10BoolsAndConversionUnit()
     {
-        var (db, service, _, _, _) = CreateFixture();
+        var (db, service, _, _, existingCola) = CreateFixture();
+        var branch = new Branch
+        {
+            Id = Guid.NewGuid(),
+            TenantId = TenantId,
+            BranchCode = "CN01",
+            Name = "Chi nhánh 1"
+        };
+        db.Branches.Add(branch);
+        existingCola.BranchId = branch.Id;
+        await db.SaveChangesAsync();
 
         using var wb = new XLWorkbook();
         var ws = wb.Worksheets.Add(ProductExcelService.ProductSheetName);
-        ws.Cell(1, 1).Value = "Mã hàng";
-        ws.Cell(1, 2).Value = "Tên hàng (*)";
-        ws.Cell(1, 3).Value = "Mã nhóm hàng (*)";
-        ws.Cell(1, 4).Value = "Mã vạch";
-        ws.Cell(1, 5).Value = "ĐVT cơ bản (*)";
-        ws.Cell(1, 6).Value = "Đơn vị quy đổi (Tên:HệSố:GiáBán:MãVạch)";
-        ws.Cell(1, 7).Value = "Đơn vị nhập";
-        ws.Cell(1, 8).Value = "Giá bán (*)";
-        ws.Cell(1, 9).Value = "Giá vốn";
-        ws.Cell(1, 10).Value = "Trạng thái";
+        string[] headers =
+        [
+            "Loại hàng", "Nhóm hàng", "Mã hàng", "Mã vạch", "Tên hàng",
+            "Giá bán", "Giá vốn", "Tồn kho", "ĐVT", "Mã ĐVT Cơ bản",
+            "Quy đổi", "Quản lý lô-hạn sử dụng", "Đang kinh doanh", "Mô tả"
+        ];
+        for (var i = 0; i < headers.Length; i++) ws.Cell(1, i + 1).Value = headers[i];
 
-        // Row 2: SP hoàn toàn mới (trống mã -> tự sinh SP000002), 3 ĐVT (Lon + Lốc + Thùng), ĐV nhập = Thùng
-        ws.Cell(2, 1).Value = "";
-        ws.Cell(2, 2).Value = "Pepsi lon 320ml";
-        ws.Cell(2, 3).Value = "DM001";
-        ws.Cell(2, 4).Value = "8934588012112";
-        ws.Cell(2, 5).Value = "Lon";
-        ws.Cell(2, 6).Value = "Lốc:6:57000:8934588012129; Thùng:24:220000:8934588012136";
-        ws.Cell(2, 7).Value = "Thùng";
-        ws.Cell(2, 8).Value = 10000;
-        ws.Cell(2, 9).Value = 8000;
-        ws.Cell(2, 10).Value = "Đang kinh doanh";
+        // Row 2: SP mới thuộc Nhóm hàng mới ("Bánh kẹo>>Bánh quy") -> tự tạo Category "Bánh quy", bool 0/1
+        ws.Cell(2, 1).Value = "Hàng hóa";
+        ws.Cell(2, 2).Value = "Bánh kẹo>>Bánh quy";
+        ws.Cell(2, 3).Value = "BQ001";
+        ws.Cell(2, 4).Value = "8930001112223";
+        ws.Cell(2, 5).Value = "Bánh quy bơ hộp";
+        ws.Cell(2, 6).Value = 45000;
+        ws.Cell(2, 7).Value = 35000;
+        ws.Cell(2, 8).Value = 40;
+        ws.Cell(2, 9).Value = "Hộp";
+        ws.Cell(2, 10).Value = "";
+        ws.Cell(2, 11).Value = 1;
+        ws.Cell(2, 12).Value = 0;
+        ws.Cell(2, 13).Value = 0; // Inactive
+        ws.Cell(2, 14).Value = "Hàng nhập khẩu";
 
-        // Row 3: SP hoàn toàn mới (mã tự nhập sp-new-01 -> chuẩn hóa SP-NEW-01), ngăn cách bằng Alt+Enter,
-        // bỏ trống giá để tự tính = SellingPrice * rate, ĐV nhập bỏ trống -> mặc định ĐVT cơ bản
-        ws.Cell(3, 1).Value = "sp-new-01";
-        ws.Cell(3, 2).Value = "Trà xanh Không Độ 455ml";
-        ws.Cell(3, 3).Value = "DM001";
-        ws.Cell(3, 4).Value = "";
-        ws.Cell(3, 5).Value = "Chai";
-        ws.Cell(3, 6).Value = "Lốc:6\nThùng:24::8934588999001";
-        ws.Cell(3, 7).Value = "";
-        ws.Cell(3, 8).Value = 9000;
-        ws.Cell(3, 9).Value = 7000;
-        ws.Cell(3, 10).Value = "Đang kinh doanh";
+        // Row 3: Dòng ĐVT quy đổi Thùng (x12) gắn vào BQ001
+        ws.Cell(3, 1).Value = "Hàng hóa";
+        ws.Cell(3, 2).Value = "Bánh kẹo>>Bánh quy";
+        ws.Cell(3, 3).Value = "BQ001-THUNG";
+        ws.Cell(3, 4).Value = "8930001112299";
+        ws.Cell(3, 5).Value = "Bánh quy bơ thùng";
+        ws.Cell(3, 6).Value = 520000;
+        ws.Cell(3, 7).Value = 420000;
+        ws.Cell(3, 8).Value = 0;
+        ws.Cell(3, 9).Value = "Thùng";
+        ws.Cell(3, 10).Value = "BQ001";
+        ws.Cell(3, 11).Value = 12;
+        ws.Cell(3, 12).Value = 0;
+        ws.Cell(3, 13).Value = 1;
+
+        // Row 4: Bool sai giá trị ("abc") -> ERROR
+        ws.Cell(4, 2).Value = "Bánh quy";
+        ws.Cell(4, 3).Value = "BQ002";
+        ws.Cell(4, 5).Value = "Bánh lỗi bool";
+        ws.Cell(4, 6).Value = 10000;
+        ws.Cell(4, 9).Value = "Gói";
+        ws.Cell(4, 12).Value = "abc";
+        ws.Cell(4, 13).Value = 1;
 
         using var ms = new MemoryStream();
         wb.SaveAs(ms);
-
-        // 1. Dry-run preview
         ms.Position = 0;
-        var preview = await service.ImportAsync(ms, "new-multi-units.xlsx", previewOnly: true);
-        Assert.Equal(2, preview.Summary.CreateCount);
-        Assert.Equal(0, preview.Summary.ErrorCount);
-        Assert.Equal("Lon (+Lốc×6, Thùng×24)", preview.Rows[0].UnitsSummary);
-        Assert.Equal("Chai (+Lốc×6, Thùng×24)", preview.Rows[1].UnitsSummary);
 
-        // 2. Commit
-        ms.Position = 0;
-        var committed = await service.ImportAsync(ms, "new-multi-units.xlsx", previewOnly: false);
-        Assert.Equal(2, committed.Summary.CreateCount);
-        Assert.Equal(0, committed.Summary.ErrorCount);
+        var committed = await service.ImportInitialInventoryAsync(ms, "kiotviet.xlsx", branch.Id, previewOnly: false);
+        Assert.Equal(1, committed.CreateCount);
+        Assert.Equal(1, committed.UpdateCount); // dòng ĐVT quy đổi
+        Assert.Equal(1, committed.ErrorCount);
+        Assert.Contains("1 hoặc 0", committed.Rows[2].Message);
 
-        var pepsi = await db.Products.Include(p => p.Units).FirstAsync(p => p.ProductCode == "SP000002");
-        Assert.Equal(3, pepsi.Units.Count);
+        var newCat = await db.Categories.FirstOrDefaultAsync(c => c.Name == "Bánh quy");
+        Assert.NotNull(newCat);
+        Assert.Equal("DM003", newCat!.CategoryCode);
 
-        var pepsiBase = pepsi.Units.Single(u => u.IsBaseUnit);
-        Assert.Equal("Lon", pepsiBase.UnitName);
-        Assert.Equal(1m, pepsiBase.ConversionRate);
-        Assert.Equal(10000m, pepsiBase.Price);
-        Assert.False(pepsiBase.IsPurchaseUnit);
+        var prod = await db.Products.Include(p => p.Units).FirstAsync(p => p.ProductCode == "BQ001");
+        Assert.Equal(newCat.Id, prod.CategoryId);
+        Assert.Equal(ProductStatus.Inactive, prod.Status);
+        Assert.Equal("Hàng nhập khẩu", prod.Description);
+        Assert.Contains(prod.Units, u => !u.IsBaseUnit && u.UnitName == "Thùng" && u.ConversionRate == 12m && u.Price == 520000m);
 
-        var pepsiLoc = pepsi.Units.Single(u => u.UnitName == "Lốc");
-        Assert.False(pepsiLoc.IsBaseUnit);
-        Assert.False(pepsiLoc.IsPurchaseUnit);
-        Assert.Equal(6m, pepsiLoc.ConversionRate);
-        Assert.Equal(57000m, pepsiLoc.Price);
-        Assert.Equal("8934588012129", pepsiLoc.Barcode);
-
-        var pepsiThung = pepsi.Units.Single(u => u.UnitName == "Thùng");
-        Assert.False(pepsiThung.IsBaseUnit);
-        Assert.True(pepsiThung.IsPurchaseUnit);
-        Assert.Equal(24m, pepsiThung.ConversionRate);
-        Assert.Equal(220000m, pepsiThung.Price);
-        Assert.Equal("8934588012136", pepsiThung.Barcode);
-
-        var tea = await db.Products.Include(p => p.Units).FirstAsync(p => p.ProductCode == "SP-NEW-01");
-        Assert.Equal(3, tea.Units.Count);
-        Assert.True(tea.Units.Single(u => u.IsBaseUnit).IsPurchaseUnit);
-        Assert.Equal(54000m, tea.Units.Single(u => u.UnitName == "Lốc").Price); // 9000 * 6
-        var teaThung = tea.Units.Single(u => u.UnitName == "Thùng");
-        Assert.Equal(216000m, teaThung.Price); // 9000 * 24
-        Assert.Equal("8934588999001", teaThung.Barcode);
+        var stock = await db.BranchStocks.SingleAsync(s => s.ProductId == prod.Id);
+        Assert.Equal(40m, stock.QuantityOnHand);
     }
 }

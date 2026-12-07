@@ -30,7 +30,6 @@ using MT_GRMS.Domain.Entities.SaaS;
 using MT_GRMS.Domain.Entities.Sales;
 using MT_GRMS.Domain.Enums;
 using MT_GRMS.Domain.Exceptions;
-using MT_GRMS.Infrastructure.Services.Printer;
 using Xunit;
 
 namespace MT_GRMS.UnitTests;
@@ -113,125 +112,11 @@ public class PosDbSyncOwnerShiftlessAndBranchCatalogTests
     }
 
     [Fact]
-    public async Task SelfCheckInAsync_EnforcesOwnershipIdempotencyAndFaceDescriptorGuard()
-    {
-        var vnToday = DateTime.UtcNow.AddHours(7).Date;
-        var tenantCtx = new TenantContext();
-        tenantCtx.SetContext("tenant_an_nhien_02", TenantContext.ResolveDeterministicGuid("usr_employee_annhien_02"), _branchId);
-        tenantCtx.SetRawUserId("usr_employee_annhien_02");
-        tenantCtx.SetRole("STAFF");
-
-        var emp = new Employee
-        {
-            Id = Guid.NewGuid(),
-            TenantId = "tenant_an_nhien_02",
-            BranchId = _branchId,
-            UserId = "usr_employee_annhien_02",
-            EmployeeCode = "NV-AN-01",
-            FullName = "Phạm Thị Yến",
-            FaceDescriptor = null,
-            Status = EmployeeStatus.Active
-        };
-
-        var schedule = new EmployeeSchedule
-        {
-            Id = Guid.NewGuid(),
-            TenantId = "tenant_an_nhien_02",
-            EmployeeId = emp.Id,
-            Employee = emp,
-            BranchId = _branchId,
-            WorkDate = vnToday,
-            ShiftCode = "CA-AN-247",
-            ShiftName = "Ca 24/7",
-            PlannedStartTime = TimeSpan.Zero,
-            PlannedEndTime = new TimeSpan(23, 59, 59),
-            Status = ScheduleStatus.Scheduled
-        };
-
-        var schedRepoMock = new Mock<IScheduleRepository>();
-        schedRepoMock.Setup(r => r.GetByIdAsync(schedule.Id, It.IsAny<CancellationToken>())).ReturnsAsync(schedule);
-
-        var empRepoMock = new Mock<IEmployeeRepository>();
-        var shiftCfgRepoMock = new Mock<IShiftConfigRepository>();
-        var uowMock = new Mock<IUnitOfWork>();
-
-        var scheduleService = new ScheduleService(
-            schedRepoMock.Object,
-            empRepoMock.Object,
-            shiftCfgRepoMock.Object,
-            uowMock.Object,
-            tenantCtx);
-
-        // 1. Happy path self check-in
-        var res = await scheduleService.SelfCheckInAsync(schedule.Id, new SelfCheckInRequest("Vào ca test POS"));
-        Assert.NotNull(res.CheckInTime);
-        Assert.Equal("SELF_CHECK_IN", res.CheckInMethod);
-        Assert.Equal(ScheduleStatus.InProgress, res.Status);
-
-        // 2. Duplicate call must reject ALREADY_CHECKED_IN without overwriting CheckInTime
-        var firstCheckIn = schedule.CheckInTime;
-        var dupEx = await Assert.ThrowsAsync<BusinessException>(() =>
-            scheduleService.SelfCheckInAsync(schedule.Id, new SelfCheckInRequest("Gọi lặp")));
-        Assert.Equal("ALREADY_CHECKED_IN", dupEx.ErrorCode);
-        Assert.Equal(firstCheckIn, schedule.CheckInTime);
-
-        // 3. Employee with enrolled FaceDescriptor must reject FACE_ID_REQUIRED
-        var scheduleWithFace = new EmployeeSchedule
-        {
-            Id = Guid.NewGuid(),
-            TenantId = "tenant_an_nhien_02",
-            EmployeeId = emp.Id,
-            Employee = new Employee
-            {
-                Id = emp.Id,
-                TenantId = "tenant_an_nhien_02",
-                BranchId = _branchId,
-                UserId = "usr_employee_annhien_02",
-                EmployeeCode = "NV-AN-01",
-                FullName = "Phạm Thị Yến",
-                FaceDescriptor = "[0.12, -0.34, 0.56]",
-                Status = EmployeeStatus.Active
-            },
-            BranchId = _branchId,
-            WorkDate = vnToday,
-            PlannedStartTime = TimeSpan.Zero,
-            PlannedEndTime = new TimeSpan(23, 59, 59),
-            Status = ScheduleStatus.Scheduled
-        };
-        schedRepoMock.Setup(r => r.GetByIdAsync(scheduleWithFace.Id, It.IsAny<CancellationToken>())).ReturnsAsync(scheduleWithFace);
-        var faceEx = await Assert.ThrowsAsync<BusinessException>(() =>
-            scheduleService.SelfCheckInAsync(scheduleWithFace.Id, null));
-        Assert.Equal("FACE_ID_REQUIRED", faceEx.ErrorCode);
-
-        // 4. Other employee schedule must reject Forbidden
-        var otherEmpSchedule = new EmployeeSchedule
-        {
-            Id = Guid.NewGuid(),
-            TenantId = "tenant_an_nhien_02",
-            EmployeeId = Guid.NewGuid(),
-            Employee = new Employee
-            {
-                Id = Guid.NewGuid(),
-                TenantId = "tenant_an_nhien_02",
-                BranchId = _branchId,
-                UserId = "usr_employee_annhien_04",
-                Status = EmployeeStatus.Active
-            },
-            BranchId = _branchId,
-            WorkDate = vnToday,
-            Status = ScheduleStatus.Scheduled
-        };
-        schedRepoMock.Setup(r => r.GetByIdAsync(otherEmpSchedule.Id, It.IsAny<CancellationToken>())).ReturnsAsync(otherEmpSchedule);
-        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
-            scheduleService.SelfCheckInAsync(otherEmpSchedule.Id, null));
-    }
-
-    [Fact]
     public async Task CreateOrderAsync_StoreOwnerShiftless_BypassesClosingShiftAndRoutesCashToSafeWithoutTouchingTillOrParticipants()
     {
         var orderRepoMock = new Mock<IOrderRepository>();
         var branch = new Branch { Id = _branchId, TenantId = "tenant_an_nhien_02", Name = "CN Ba Đình", IsActive = true };
-        var product = new Product { Id = _productId, TenantId = "tenant_an_nhien_02", ProductCode = "SP01", Name = "Gạo Lứt", SellingPrice = 50000m, BaseUnit = "Túi", IsActive = true };
+        var product = new Product { Id = _productId, TenantId = "tenant_an_nhien_02", BranchId = _branchId, ProductCode = "SP01", Name = "Gạo Lứt", BaseUnit = "Túi", Status = ProductStatus.Active, Units = { new ProductUnit(_productId, "Túi", 1m, 50000m, isBaseUnit: true) } };
         var stock = new BranchStock
         {
             Id = Guid.NewGuid(),
@@ -240,18 +125,12 @@ public class PosDbSyncOwnerShiftlessAndBranchCatalogTests
             ProductId = _productId,
             BatchCode = "B01",
             ExpiryDate = DateTime.UtcNow.AddMonths(6),
-            QuantityOnHand = 20m,
-            LandedCostPerUnit = 35000m
+            QuantityOnHand = 20m
         };
 
         orderRepoMock.Setup(r => r.GetBranchByIdAsync(_branchId, It.IsAny<CancellationToken>())).ReturnsAsync(branch);
         orderRepoMock.Setup(r => r.GetProductsByIdsAsync(It.IsAny<IEnumerable<Guid>>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new Dictionary<Guid, Product> { [_productId] = product });
-        orderRepoMock.Setup(r => r.GetBranchProductsByProductIdsAsync(_branchId, It.IsAny<IEnumerable<Guid>>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new Dictionary<Guid, BranchProduct>
-            {
-                [_productId] = new BranchProduct { Id = Guid.NewGuid(), TenantId = "tenant_an_nhien_02", BranchId = _branchId, ProductId = _productId, SellingPriceOverride = 50000m, Status = "Active" }
-            });
         orderRepoMock.Setup(r => r.GetBranchStocksForProductFefoAsync(_branchId, _productId, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new List<BranchStock> { stock });
 
@@ -294,7 +173,6 @@ public class PosDbSyncOwnerShiftlessAndBranchCatalogTests
         var orderService = new OrderService(
             orderRepoMock.Object,
             uowMock.Object,
-            new ThermalPrintService(),
             cashbookService: cashbookMock.Object,
             validator: new OrderCreateRequestValidator(),
             shiftRepository: shiftRepoMock.Object,
@@ -316,14 +194,11 @@ public class PosDbSyncOwnerShiftlessAndBranchCatalogTests
 
         Assert.NotNull(savedOrder);
         Assert.Null(savedOrder!.ShiftId);
-        // Per-order creation must NOT record individual cashbook entries; instead, EOD settlement aggregates and records into Safe!
+        // Owner sales post directly to Safe without a daily settlement step.
         cashbookMock.Verify(c => c.GetOrCreateTillAsync(It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
 
         orderRepoMock.Setup(r => r.GetAllOrdersForSummaryAsync(_branchId, null, null, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new List<Order> { savedOrder });
-        var settleResult = await orderService.SettleOwnerDailyOrdersAsync(new SettleOwnerDailyRequest(_branchId, "Chốt cuối ngày"));
-        Assert.Equal(1, settleResult.SettledOrdersCount);
-        Assert.Equal(50000m, settleResult.CashSettledAmount);
         cashbookMock.Verify(c => c.GetOrCreateSafeAsync(_branchId, It.IsAny<CancellationToken>()), Times.Once);
         cashbookMock.Verify(c => c.ReceiveCashAsync(safeAccount.Id, FinanceAccountType.Safe, 50000m, "POS_SALE", It.IsAny<Guid?>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Once);
 
@@ -338,7 +213,6 @@ public class PosDbSyncOwnerShiftlessAndBranchCatalogTests
         var staffOrderService = new OrderService(
             orderRepoMock.Object,
             uowMock.Object,
-            new ThermalPrintService(),
             cashbookService: cashbookMock.Object,
             validator: new OrderCreateRequestValidator(),
             shiftRepository: shiftRepoMock.Object,
@@ -384,7 +258,7 @@ public class PosDbSyncOwnerShiftlessAndBranchCatalogTests
     }
 
     [Fact]
-    public async Task LoginAsync_ReturnsEmployeeBranchIdAndEmbedsBranchIdClaimInJwt()
+    public async Task SendLoginOtpAsync_ReturnsEmployeeBranchIdAndEmbedsBranchIdClaimInJwt()
     {
         var user = new User
         {
@@ -415,7 +289,7 @@ public class PosDbSyncOwnerShiftlessAndBranchCatalogTests
         }).Build();
         var authService = new AuthService(userRepoMock.Object, authConfig);
 
-        var loginRes = await authService.LoginAsync(new LoginRequest("0917778888", "123456", "tenant_an_nhien_02"));
+        var loginRes = (await authService.SendLoginOtpAsync(new LoginRequest("0917778888", "123456", "tenant_an_nhien_02"))).Session!;
         Assert.Equal(_branchId, loginRes.User.BranchId);
 
         var jwt = new JwtSecurityTokenHandler().ReadJwtToken(loginRes.AccessToken);

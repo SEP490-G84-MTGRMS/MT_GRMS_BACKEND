@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.EntityFrameworkCore;
-using MT_GRMS.Application.Batches.Dtos;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Application.Stocktakes.Dtos;
 using MT_GRMS.Domain.Entities.Catalog;
@@ -84,96 +83,6 @@ public class InventoryAndStockRepositoriesIntegrationTests
     }
 
     [Fact]
-    public async Task BatchRepository_AllMethods_ShouldWork()
-    {
-        var (context, _) = CreateDbContext();
-        using (context)
-        {
-            var repo = new BatchRepository(context);
-
-            var branch = new Branch
-            {
-                Id = Guid.NewGuid(),
-                TenantId = TenantId,
-                BranchCode = "BR-B",
-                Name = "Chi nhánh Batch",
-                CreatedAt = DateTime.UtcNow
-            };
-            var cat = new Category
-            {
-                Id = Guid.NewGuid(),
-                TenantId = TenantId,
-                CategoryCode = "CAT-B",
-                Name = "Bánh",
-                CreatedAt = DateTime.UtcNow
-            };
-            var prod = new Product
-            {
-                Id = Guid.NewGuid(),
-                TenantId = TenantId,
-                ProductCode = "SP-B",
-                Name = "Bánh mì",
-                CategoryId = cat.Id,
-                Category = cat,
-                BaseUnit = "Cái",
-                HasBatches = true,
-                CreatedAt = DateTime.UtcNow
-            };
-            var stock = new BranchStock
-            {
-                Id = Guid.NewGuid(),
-                TenantId = TenantId,
-                BranchId = branch.Id,
-                ProductId = prod.Id,
-                QuantityOnHand = 10,
-                BatchCode = "LOT-001",
-                ExpiryDate = DateTime.UtcNow.AddDays(10),
-                CreatedAt = DateTime.UtcNow
-            };
-
-            await context.Branches.AddAsync(branch);
-            await context.Categories.AddAsync(cat);
-            await context.Products.AddAsync(prod);
-            await context.BranchStocks.AddAsync(stock);
-            await context.SaveChangesAsync();
-
-            // 1. GetBranchStockForUpdateAsync
-            var foundStock = await repo.GetBranchStockForUpdateAsync(TenantId, stock.Id);
-            Assert.NotNull(foundStock);
-            Assert.Equal("LOT-001", foundStock!.BatchCode);
-
-            // 2. GetPagedBatchesAsync
-            var paged = await repo.GetPagedBatchesAsync(TenantId, new BatchFilterQuery
-            {
-                BranchId = branch.Id,
-                PageIndex = 1,
-                PageSize = 10
-            });
-            Assert.NotNull(paged);
-
-            // 3. GetBatchByIdAsync
-            var batchById = await repo.GetBatchByIdAsync(TenantId, stock.Id);
-            Assert.NotNull(batchById);
-            Assert.Equal("LOT-001", batchById!.BatchCode);
-
-            // 4. AddBatchAsync legacy đã tắt
-            await Assert.ThrowsAsync<InvalidOperationException>(() =>
-                repo.AddBatchAsync(new Batch
-                {
-                    Id = Guid.NewGuid(),
-                    TenantId = TenantId,
-                    ProductId = prod.Id,
-                    BatchCode = "LOT-NEW",
-                    ExpiryDate = DateTime.UtcNow.AddDays(90)
-                }));
-
-            // 5. GetNearExpiryBatchesAsync
-            var nearExpiry = await repo.GetNearExpiryBatchesAsync(TenantId, 30, branch.Id);
-            Assert.NotEmpty(nearExpiry);
-        }
-    }
-
-    [Fact]
     public async Task StocktakeRepository_AllMethods_ShouldWork()
     {
         var (context, _) = CreateDbContext();
@@ -199,7 +108,7 @@ public class InventoryAndStockRepositoriesIntegrationTests
                 Status = "Draft",
                 Scope = "ALL",
                 ReasonType = "PERIODIC",
-                Lines = new List<StocktakeLine>(),
+                Lines = new List<StocktakeDetail>(),
                 CreatedAt = DateTime.UtcNow
             };
             await context.Branches.AddAsync(branch);
@@ -249,7 +158,7 @@ public class InventoryAndStockRepositoriesIntegrationTests
                 BatchCode = "LOT-ST-01",
                 CreatedAt = DateTime.UtcNow
             };
-            var stLine = new StocktakeLine
+            var stLine = new StocktakeDetail
             {
                 Id = Guid.NewGuid(),
                 TenantId = TenantId,
@@ -264,7 +173,7 @@ public class InventoryAndStockRepositoriesIntegrationTests
             };
             await context.Products.AddAsync(prod);
             await context.BranchStocks.AddAsync(bStock);
-            await context.StocktakeLines.AddAsync(stLine);
+            await context.StocktakeDetails.AddAsync(stLine);
             await context.SaveChangesAsync();
 
             // 6. GetDetailDtoByIdAsync
@@ -279,110 +188,6 @@ public class InventoryAndStockRepositoriesIntegrationTests
             // 8. GetBranchStockByIdAsync
             var fetchedBStock = await repo.GetBranchStockByIdAsync(TenantId, bStock.Id);
             Assert.NotNull(fetchedBStock);
-
-            // 9. GetGrnTraceByStockIdsAsync
-            var grnTrace = await repo.GetGrnTraceByStockIdsAsync(TenantId, new List<Guid> { bStock.Id });
-            Assert.NotNull(grnTrace);
-        }
-    }
-
-    [Fact]
-    public async Task RepackRepository_AllMethods_ShouldWork()
-    {
-        var (context, _) = CreateDbContext();
-        using (context)
-        {
-            var repo = new RepackRepository(context);
-
-            var stock = new BranchStock
-            {
-                Id = Guid.NewGuid(),
-                TenantId = TenantId,
-                BranchId = Guid.NewGuid(),
-                ProductId = Guid.NewGuid(),
-                QuantityOnHand = 50,
-                CreatedAt = DateTime.UtcNow
-            };
-            var pkg = new Package
-            {
-                Id = Guid.NewGuid(),
-                TenantId = TenantId,
-                InternalCode = "PKG001",
-                BranchStockId = stock.Id,
-                NetWeight = 2.5m,
-                Status = "AVAILABLE",
-                CreatedAt = DateTime.UtcNow
-            };
-
-            await context.BranchStocks.AddAsync(stock);
-            await context.Packages.AddAsync(pkg);
-            await context.SaveChangesAsync();
-
-            // 1. GetBranchStockAsync
-            Assert.NotNull(await repo.GetBranchStockAsync(TenantId, stock.Id));
-
-            // 2. GetActivePackageWeightAsync
-            var weight = await repo.GetActivePackageWeightAsync(TenantId, stock.Id);
-            Assert.Equal(2.5m, weight);
-
-            // 3. GetPackagesByBranchStockAsync
-            var packages = await repo.GetPackagesByBranchStockAsync(TenantId, stock.Id);
-            Assert.Single(packages);
-
-            // 4. GetPackageByIdAsync
-            Assert.NotNull(await repo.GetPackageByIdAsync(TenantId, pkg.Id));
-
-            // 5. CountPackagesCreatedTodayAsync
-            Assert.Equal(1, await repo.CountPackagesCreatedTodayAsync(TenantId, DateTime.UtcNow));
-
-            // 6. CountRepackOrdersTodayAsync
-            Assert.Equal(0, await repo.CountRepackOrdersTodayAsync(TenantId, DateTime.UtcNow));
-
-            // 7. GetProductWithUnitsAsync
-            var repackProd = new Product
-            {
-                Id = Guid.NewGuid(),
-                TenantId = TenantId,
-                ProductCode = "SP-RP-01",
-                Name = "Gao Nang Huong",
-                BaseUnit = "Kg",
-                CreatedAt = DateTime.UtcNow
-            };
-            await context.Products.AddAsync(repackProd);
-            await context.SaveChangesAsync();
-            var fetchedProdWithUnits = await repo.GetProductWithUnitsAsync(TenantId, repackProd.Id);
-            Assert.NotNull(fetchedProdWithUnits);
-
-            // 8. AddRepackOrderAsync
-            var repackOrder = new RepackOrder
-            {
-                Id = Guid.NewGuid(),
-                TenantId = TenantId,
-                BranchStockId = stock.Id,
-                Code = "RP-2026-001",
-                InputWeight = 5m,
-                CreatedAt = DateTime.UtcNow
-            };
-            await repo.AddRepackOrderAsync(repackOrder);
-            await context.SaveChangesAsync();
-
-            // 9. AddPackagesAsync
-            var pkg2 = new Package
-            {
-                Id = Guid.NewGuid(),
-                TenantId = TenantId,
-                InternalCode = "PKG002",
-                BranchStockId = stock.Id,
-                NetWeight = 3m,
-                Status = "AVAILABLE",
-                CreatedAt = DateTime.UtcNow
-            };
-            await repo.AddPackagesAsync(new[] { pkg2 });
-            await context.SaveChangesAsync();
-
-            // 10. IsCodeConflictAsync
-            Assert.True(await repo.IsCodeConflictAsync(TenantId, "PKG001", null));
-            Assert.False(await repo.IsCodeConflictAsync(TenantId, "PKG999", null));
         }
     }
 }

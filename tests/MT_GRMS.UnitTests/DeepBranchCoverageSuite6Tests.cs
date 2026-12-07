@@ -19,16 +19,11 @@ using MT_GRMS.Api.Hubs;
 using MT_GRMS.Application.Auth;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Application.Common.Interfaces;
-using MT_GRMS.Application.Common.Services;
 using MT_GRMS.Application.Notifications;
-using MT_GRMS.Application.GoodsReceipts.Dtos;
 using MT_GRMS.Application.HR.Employees;
 using MT_GRMS.Application.HR.Employees.Dtos;
 using MT_GRMS.Application.Promotions;
 using MT_GRMS.Application.Promotions.Dtos;
-using MT_GRMS.Application.PurchaseOrders;
-using MT_GRMS.Application.PurchaseOrders.Dispatch;
-using MT_GRMS.Application.PurchaseOrders.Dtos;
 using MT_GRMS.Application.Suppliers;
 using MT_GRMS.Application.Suppliers.Dtos;
 using MT_GRMS.Domain.Entities.Catalog;
@@ -89,70 +84,11 @@ public class DeepBranchCoverageSuite6Tests
     #endregion
 
     // =========================================================================
-    // SECTION 1: PurchaseOrderService - Status Transitions & Receipts Branches
+    // SECTION 2: SupplierService - Status & AP Summary Branches
     // =========================================================================
 
     [Fact]
-    public async Task PurchaseOrderService_StatusTransitions_And_Receipts_Branches()
-    {
-        var tenantContext = new FakeTenantContext();
-        var uow = new FakeUnitOfWork();
-        var poRepoMock = new Mock<IPurchaseOrderRepository>();
-        var dispatchPkgMock = new Mock<ISupplierDispatchPackageService>();
-
-        var service = new PurchaseOrderService(poRepoMock.Object, uow, tenantContext, dispatchPkgMock.Object);
-
-        // 1. PO Not Found throws NotFoundException
-        var missingId = Guid.NewGuid();
-        poRepoMock.Setup(r => r.GetPurchaseOrderByIdAsync(missingId, It.IsAny<CancellationToken>()))
-            .ReturnsAsync((PurchaseOrder?)null);
-
-        await Assert.ThrowsAsync<NotFoundException>(() =>
-            service.UpdatePurchaseOrderStatusAsync(missingId, "APPROVED"));
-
-        // 2. Status APPROVED sets ApprovedAtUtc
-        var po = new PurchaseOrder
-        {
-            Id = Guid.NewGuid(),
-            TenantId = tenantContext.CurrentTenantId,
-            Code = "PO-202611-001",
-            Status = "DRAFT",
-            Details = new List<PurchaseOrderDetail>()
-        };
-        poRepoMock.Setup(r => r.GetPurchaseOrderByIdAsync(po.Id, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(po);
-        poRepoMock.Setup(r => r.GetActiveGoodsReceiptsByPoIdsAsync(It.IsAny<IReadOnlyCollection<Guid>>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new Dictionary<Guid, (Guid ReceiptId, string Code, string Status)>());
-
-        var approved = await service.UpdatePurchaseOrderStatusAsync(po.Id, "APPROVED");
-        Assert.Equal("APPROVED", approved.Status);
-        Assert.NotNull(po.ApprovedAtUtc);
-
-        // 3. Status REJECTED sets RejectionReason
-        var rejected = await service.UpdatePurchaseOrderStatusAsync(po.Id, "REJECTED", reason: "Khong du kinh phi");
-        Assert.Equal("REJECTED", rejected.Status);
-        Assert.Equal("Khong du kinh phi", po.RejectionReason);
-
-        // 4. Status DISPATCHED sets DispatchedAtUtc
-        var dispatched = await service.UpdatePurchaseOrderStatusAsync(po.Id, "DISPATCHED");
-        Assert.Equal("DISPATCHED", dispatched.Status);
-        Assert.NotNull(po.DispatchedAtUtc);
-
-        // 5. Status CONFIRMED sets ConfirmedBySupplierAtUtc
-        var confirmed = await service.UpdatePurchaseOrderStatusAsync(po.Id, "CONFIRMED");
-        Assert.Equal("CONFIRMED", confirmed.Status);
-        Assert.NotNull(po.ConfirmedBySupplierAtUtc);
-
-        // 6. GetPurchaseOrderByIdAsync not found throws NotFoundException
-        await Assert.ThrowsAsync<NotFoundException>(() => service.GetPurchaseOrderByIdAsync(missingId));
-    }
-
-    // =========================================================================
-    // SECTION 2: SupplierService - Status, DeliveryConfig & AP Summary Branches
-    // =========================================================================
-
-    [Fact]
-    public async Task SupplierService_Status_DeliveryConfig_And_APSummary_Branches()
+    public async Task SupplierService_Status_And_APSummary_Branches()
     {
         var tenantContext = new FakeTenantContext();
         var uow = new FakeUnitOfWork();
@@ -185,22 +121,7 @@ public class DeepBranchCoverageSuite6Tests
         var updated = await service.UpdateStatusAsync(supplier.Id, new UpdateSupplierStatusRequest { Status = SupplierStatus.Inactive });
         Assert.Equal(SupplierStatus.Inactive, updated.Status);
 
-        // 3. GetDeliveryConfigAsync not found throws NotFoundException
-        await Assert.ThrowsAsync<NotFoundException>(() =>
-            service.GetDeliveryConfigAsync(missingSupplierId));
-
-        // 4. GetApSummaryAsync: non-owner throws BusinessException("FORBIDDEN")
-        tenantContext.SetRole("STAFF");
-        var exForbidden = await Assert.ThrowsAsync<BusinessException>(() => service.GetApSummaryAsync(supplier.Id));
-        Assert.Equal("FORBIDDEN", exForbidden.ErrorCode);
-
-        // When STORE_OWNER, returns summary
-        tenantContext.SetRole("STORE_OWNER");
-        var apSummary = await service.GetApSummaryAsync(supplier.Id);
-        Assert.NotNull(apSummary);
-        Assert.Equal(0m, apSummary.CurrentDebt);
-
-        // 5. GetSearchSuggestionsAsync returns matches
+        // 3. GetSearchSuggestionsAsync returns matches
         supplierRepoMock.Setup(r => r.GetSearchSuggestionsAsync("Test", 10, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new SupplierSearchSuggestionsDto
             {
@@ -292,15 +213,6 @@ public class DeepBranchCoverageSuite6Tests
 
         var service = new EmployeeService(empRepoMock.Object, userRepoMock.Object, uow, tenantContext);
 
-        // 1. RegisterFaceDescriptorAsync: not found throws NotFoundException
-        var missingEmpId = Guid.NewGuid();
-        empRepoMock.Setup(r => r.GetByIdAsync(missingEmpId, It.IsAny<CancellationToken>()))
-            .ReturnsAsync((Employee?)null);
-
-        await Assert.ThrowsAsync<NotFoundException>(() =>
-            service.RegisterFaceDescriptorAsync(missingEmpId, "descriptor-123", "https://img.face.jpg"));
-
-        // 2. RegisterFaceDescriptorAsync: saves successfully
         var employee = new Employee
         {
             Id = Guid.NewGuid(),
@@ -312,12 +224,7 @@ public class DeepBranchCoverageSuite6Tests
         empRepoMock.Setup(r => r.GetByIdAsync(employee.Id, It.IsAny<CancellationToken>()))
             .ReturnsAsync(employee);
 
-        var faceOk = await service.RegisterFaceDescriptorAsync(employee.Id, "descriptor-xyz", "https://image.url");
-        Assert.True(faceOk);
-        Assert.Equal("descriptor-xyz", employee.FaceDescriptor);
-        Assert.NotNull(employee.FaceRegisteredAt);
-
-        // 3. CreateIdentityAccountAsync: empty username or password throws ArgumentException
+        // 1. CreateIdentityAccountAsync: empty username or password throws ArgumentException
         await Assert.ThrowsAsync<ArgumentException>(() =>
             service.CreateIdentityAccountAsync(employee.Id, new CreateIdentityAccountRequest("", "Pass123!")));
         await Assert.ThrowsAsync<ArgumentException>(() =>
@@ -362,7 +269,6 @@ public class DeepBranchCoverageSuite6Tests
             tenantContext,
             new EphemeralDataProtectionProvider(),
             Mock.Of<IWebHostEnvironment>(),
-            Mock.Of<IAuditHashService>(),
             Mock.Of<INotificationService>(),
             Mock.Of<IHubContext<NotificationHub>>());
 

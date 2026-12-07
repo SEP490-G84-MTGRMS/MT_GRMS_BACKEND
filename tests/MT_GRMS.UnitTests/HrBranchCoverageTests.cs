@@ -472,57 +472,6 @@ public class HrBranchCoverageTests
         Assert.Equal(emp1, res[0].EmployeeId);
     }
 
-    [Fact]
-    public async Task CheckOutFaceIdAsync_ValidationAndEdgeCases()
-    {
-        var schedRepo = new Mock<IScheduleRepository>();
-        var empRepo = new Mock<IEmployeeRepository>();
-        var shiftCfgRepo = new Mock<IShiftConfigRepository>();
-        var policyRepo = new Mock<IBranchRepository>();
-        var uow = new FakeUnitOfWork();
-        var tenant = new FakeTenantContext();
-        var service = new ScheduleService(schedRepo.Object, empRepo.Object, shiftCfgRepo.Object, uow, tenant, policyRepo.Object);
-
-        var schedId = Guid.NewGuid();
-        var empId = Guid.NewGuid();
-
-        // 1. Schedule not found
-        schedRepo.Setup(r => r.GetByIdAsync(schedId, It.IsAny<CancellationToken>())).ReturnsAsync((EmployeeSchedule?)null);
-        var req1 = new FaceIdCheckOutRequest(schedId, empId, 0.20m, null);
-        await Assert.ThrowsAsync<NotFoundException>(() => service.CheckOutFaceIdAsync(req1));
-
-        // 2. Different employee
-        var sched = new EmployeeSchedule
-        {
-            Id = schedId,
-            TenantId = tenant.CurrentTenantId,
-            EmployeeId = empId,
-            BranchId = Guid.NewGuid(),
-            WorkDate = DateTime.Today,
-            PlannedStartTime = TimeSpan.FromHours(8),
-            PlannedEndTime = TimeSpan.FromHours(17),
-            CheckInTime = DateTime.Today.AddHours(8),
-            Status = ScheduleStatus.InProgress
-        };
-        schedRepo.Setup(r => r.GetByIdAsync(schedId, It.IsAny<CancellationToken>())).ReturnsAsync(sched);
-        var req2 = new FaceIdCheckOutRequest(schedId, Guid.NewGuid(), 0.20m, null);
-        var exEmp = await Assert.ThrowsAsync<BusinessException>(() => service.CheckOutFaceIdAsync(req2));
-        Assert.Equal("INVALID_EMPLOYEE", exEmp.ErrorCode);
-
-        // 3. Early leave policy threshold
-        var policy = new Branch
-        {
-            Id = sched.BranchId,
-            EnableEarlyLeaveThreshold = true,
-            EarlyLeaveThresholdMinutes = 15
-        };
-        policyRepo.Setup(r => r.GetByIdAsync(sched.BranchId, It.IsAny<CancellationToken>())).ReturnsAsync(policy);
-
-        var req3 = new FaceIdCheckOutRequest(schedId, empId, 0.20m, null);
-        var res3 = await service.CheckOutFaceIdAsync(req3);
-        Assert.NotNull(res3);
-    }
-
     // =========================================================================
     // SECTION 2: ScheduleApprovalService Branches
     // =========================================================================
@@ -724,7 +673,7 @@ public class HrBranchCoverageTests
         cashbookService.Setup(c => c.GetOrCreateSafeAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new FinanceAccount { Id = Guid.NewGuid(), AccountType = FinanceAccountType.Safe });
 
-        var closeReq = new PosShiftDtos.CloseShiftRequest(1000000m, 0m, 1000000m, null, "Chot ca mau", null);
+        var closeReq = new PosShiftDtos.CloseShiftRequest(1000000m, 0m, 1000000m, null, "Chot ca mau", null, "Lech ket mau de test");
         var res = await service.CloseShiftAsync(shiftId, closeReq);
         Assert.NotNull(res);
         Assert.Equal(ShiftState.Closed, shift.Status);
@@ -849,7 +798,7 @@ public class HrBranchCoverageTests
         cashbookService.Setup(c => c.ResolveDisbursementAccountAsync(It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new FinanceAccount { Id = Guid.NewGuid(), AccountType = FinanceAccountType.Safe });
         cashbookService.Setup(c => c.DisburseCashAsync(It.IsAny<Guid>(), It.IsAny<FinanceAccountType>(), It.IsAny<decimal>(), It.IsAny<string>(), It.IsAny<Guid?>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new CashbookEntryResponse(Guid.NewGuid(), "PC-2026-001", Guid.NewGuid(), "Safe", null, "Expense", 2000000m, 2000000m, "SALARY_ADVANCE", payslip.Id, "REF", "TX", "Chi ung luong", DateTime.UtcNow));
+            .ReturnsAsync(new CashbookEntryResponse(Guid.NewGuid(), "PC-2026-001", Guid.NewGuid(), "Safe", null, "Expense", 2000000m, 2000000m, "SALARY_ADVANCE", payslip.Id, "REF", "Chi ung luong", DateTime.UtcNow));
 
         var req = new SalaryAdvanceRequest(2000000m, "CASH", "Chi ung luong som");
         var res = await service.AdvanceSalaryAsync(payslipId, req);

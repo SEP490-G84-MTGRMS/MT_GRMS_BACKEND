@@ -9,29 +9,50 @@ public class TransferConfiguration : IEntityTypeConfiguration<Transfer>
 {
     public void Configure(EntityTypeBuilder<Transfer> builder)
     {
-        builder.ToTable("Transfers");
+        builder.ToTable("Transfers", t =>
+        {
+            t.HasCheckConstraint("CK_Transfers_DifferentBranches", "\"FromBranchID\" <> \"ToBranchID\"");
+            t.HasCheckConstraint(
+                "CK_Transfers_ValidStatus",
+                "\"Status\" IN ('Pending', 'InTransit', 'Completed', 'Cancelled', 'Returned')");
+        });
 
         builder.HasKey(x => x.Id);
         builder.Property(x => x.Id).HasColumnName("TransferID");
 
+        builder.Property(x => x.TenantId).HasMaxLength(50).IsRequired();
         builder.Property(x => x.TransferCode).HasMaxLength(50).IsRequired();
         builder.Property(x => x.FromBranchId).HasColumnName("FromBranchID").IsRequired();
         builder.Property(x => x.ToBranchId).HasColumnName("ToBranchID").IsRequired();
-        builder.Property(x => x.Status).HasConversion<string>().HasMaxLength(30).HasDefaultValue(TransferStatus.Draft).HasSentinel((TransferStatus)0).IsConcurrencyToken();
-        builder.Property(x => x.CompletionResult).HasConversion<string>().HasMaxLength(40);
-        builder.Property(x => x.Origin).HasConversion<string>().HasMaxLength(30).HasDefaultValue(TransferOrigin.OwnerAllocation).ValueGeneratedNever();
-        builder.Property(x => x.Priority).HasConversion<string>().HasMaxLength(20).HasDefaultValue(TransferPriority.Normal).ValueGeneratedNever();
-        builder.Property(x => x.CreatedByStaff).HasMaxLength(100).IsRequired();
-        builder.Property(x => x.TotalAmount).HasColumnType("decimal(18,2)").HasDefaultValue(0.00m);
+        builder.Property(x => x.Status)
+            .HasConversion<string>()
+            .HasMaxLength(20)
+            .HasDefaultValue(TransferStatus.Pending)
+            .HasSentinel((TransferStatus)0)
+            .IsConcurrencyToken();
+        builder.Property(x => x.DispatchedBy);
+        builder.Property(x => x.DispatchedAt).HasColumnType("timestamp with time zone");
+        builder.Property(x => x.ReceivedBy);
+        builder.Property(x => x.CompletedAt).HasColumnType("timestamp with time zone");
         builder.Property(x => x.Note).HasMaxLength(500);
-        builder.Property(x => x.DiscrepancyNote).HasMaxLength(500);
-        builder.Property(x => x.CancelReason).HasMaxLength(255);
-        builder.Property(x => x.IsFavorite).HasDefaultValue(false);
-        builder.Property(x => x.HasDiscrepancy).HasDefaultValue(false);
-        builder.Property(x => x.IsStockReserved).HasDefaultValue(false);
         builder.Property(x => x.RowVersion).IsConcurrencyToken().HasDefaultValue(1);
 
-        builder.HasIndex(x => new { x.TenantId, x.TransferCode }).IsUnique();
+        builder.HasIndex(x => new { x.TenantId, x.TransferCode })
+            .IsUnique()
+            .HasFilter("\"IsDeleted\" = false")
+            .HasDatabaseName("UX_Transfers_Tenant_Code");
+
+        builder.HasIndex(x => new { x.TenantId, x.FromBranchId, x.Status, x.CreatedAt })
+            .HasFilter("\"IsDeleted\" = false")
+            .HasDatabaseName("IX_Transfers_FromBranch_Status");
+
+        builder.HasIndex(x => new { x.TenantId, x.ToBranchId, x.Status, x.CreatedAt })
+            .HasFilter("\"IsDeleted\" = false")
+            .HasDatabaseName("IX_Transfers_ToBranch_Status");
+
+        builder.HasIndex(x => new { x.TenantId, x.ToBranchId, x.CompletedAt })
+            .HasFilter("\"IsDeleted\" = false AND \"Status\" = 'Completed'")
+            .HasDatabaseName("IX_Transfers_Completed_Dashboard");
 
         builder.HasOne(x => x.FromBranch)
             .WithMany()

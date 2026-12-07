@@ -34,11 +34,16 @@ public class CreateShiftConfigRequestValidator : AbstractValidator<CreateShiftCo
             .Must(x => x.StartTime != x.EndTime)
             .WithMessage("Giờ bắt đầu và giờ kết thúc ca không được trùng nhau (thời lượng ca phải lớn hơn 0).");
 
+        RuleFor(x => x)
+            .Must(x => CalculateDurationHours(x.StartTime, x.EndTime) <= 12m)
+            .When(x => x.StartTime != x.EndTime)
+            .WithMessage("Thời lượng ca làm việc không được vượt quá 12 giờ/ngày.");
+
         When(x => x.DurationHours.HasValue, () =>
         {
             RuleFor(x => x.DurationHours!.Value)
                 .GreaterThan(0).WithMessage("Thời lượng ca làm việc phải lớn hơn 0.")
-                .LessThanOrEqualTo(24).WithMessage("Thời lượng ca làm việc không được vượt quá 24 giờ.");
+                .LessThanOrEqualTo(12).WithMessage("Thời lượng ca làm việc không được vượt quá 12 giờ/ngày.");
         });
 
         When(x => !string.IsNullOrEmpty(x.Description), () =>
@@ -46,6 +51,14 @@ public class CreateShiftConfigRequestValidator : AbstractValidator<CreateShiftCo
             RuleFor(x => x.Description)
                 .MaximumLength(255).WithMessage("Ghi chú không được vượt quá 255 ký tự.");
         });
+    }
+
+    internal static decimal CalculateDurationHours(TimeSpan startTime, TimeSpan endTime)
+    {
+        TimeSpan diff = endTime >= startTime
+            ? endTime - startTime
+            : TimeSpan.FromDays(1) - startTime + endTime;
+        return Math.Round((decimal)diff.TotalHours, 2);
     }
 }
 
@@ -76,11 +89,16 @@ public class UpdateShiftConfigRequestValidator : AbstractValidator<UpdateShiftCo
             .Must(x => x.StartTime != x.EndTime)
             .WithMessage("Giờ bắt đầu và giờ kết thúc ca không được trùng nhau (thời lượng ca phải lớn hơn 0).");
 
+        RuleFor(x => x)
+            .Must(x => CreateShiftConfigRequestValidator.CalculateDurationHours(x.StartTime, x.EndTime) <= 12m)
+            .When(x => x.StartTime != x.EndTime)
+            .WithMessage("Thời lượng ca làm việc không được vượt quá 12 giờ/ngày.");
+
         When(x => x.DurationHours.HasValue, () =>
         {
             RuleFor(x => x.DurationHours!.Value)
                 .GreaterThan(0).WithMessage("Thời lượng ca làm việc phải lớn hơn 0.")
-                .LessThanOrEqualTo(24).WithMessage("Thời lượng ca làm việc không được vượt quá 24 giờ.");
+                .LessThanOrEqualTo(12).WithMessage("Thời lượng ca làm việc không được vượt quá 12 giờ/ngày.");
         });
 
         When(x => !string.IsNullOrEmpty(x.Description), () =>

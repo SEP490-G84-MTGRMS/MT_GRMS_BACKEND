@@ -1,17 +1,16 @@
 using System;
 using System.Collections.Generic;
 using System.Security.Claims;
-using Microsoft.AspNetCore.Http;
 using System.Threading;
 using System.Threading.Tasks;
-using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
 using Moq;
 using MT_GRMS.Api.Controllers;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Application.Stocktakes;
 using MT_GRMS.Application.Stocktakes.Dtos;
-using MT_GRMS.Application.SupplierReturns.Dtos;
 using Xunit;
 
 namespace MT_GRMS.UnitTests.Controllers;
@@ -38,9 +37,10 @@ public class StocktakesControllerTests
     private static StocktakeDetailDto CreateDetailDto(Guid id, string status = "DRAFT")
     {
         return new StocktakeDetailDto(
-            id, "KK-20261101-001", Guid.NewGuid(), "BR01", "Chi nhánh 1",
+            id, "KK-20261206-001", Guid.NewGuid(), "BR01", "Chi nhánh 1",
             "ALL", "PERIODIC", status, "NV Kho", DateTime.UtcNow,
-            null, null, null, null, "Ghi chú", new List<StocktakeLineDto>());
+            status == "COMPLETED" ? DateTime.UtcNow : null,
+            "Ghi chú", new List<StocktakeLineDto>());
     }
 
     [Fact]
@@ -51,7 +51,7 @@ public class StocktakesControllerTests
             Items = new List<StocktakeListItemDto>
             {
                 new(Guid.NewGuid(), "KK-01", Guid.NewGuid(), "BR01", "CN1", "ALL", "PERIODIC", "DRAFT",
-                    "NV", DateTime.UtcNow, null, null, null, 1, 0, 0, null)
+                    "NV", DateTime.UtcNow, null, 1, 0, null)
             },
             TotalItems = 1,
             Page = 1,
@@ -121,52 +121,19 @@ public class StocktakesControllerTests
     }
 
     [Fact]
-    public async Task Submit_ReturnsOkWithDetailDto()
+    public async Task Complete_ReturnsOkWithCompletedDetailDto()
     {
         var id = Guid.NewGuid();
-        var dto = CreateDetailDto(id, "PENDING_APPROVAL");
-        _mockService.Setup(s => s.SubmitAsync(id, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(dto);
-
-        var result = await _controller.Submit(id, CancellationToken.None);
-
-        var ok = Assert.IsType<OkObjectResult>(result);
-        var resp = Assert.IsType<ApiResponse<StocktakeDetailDto>>(ok.Value);
-        Assert.True(resp.Success);
-        Assert.Equal("PENDING_APPROVAL", resp.Data!.Status);
-    }
-
-    [Fact]
-    public async Task Review_ReturnsOkWithDetailDto()
-    {
-        var id = Guid.NewGuid();
-        var cmd = new ReviewStocktakeCommand("APPROVE", "Duyệt");
-        var dto = CreateDetailDto(id, "APPROVED");
-        _mockService.Setup(s => s.ReviewAsync(id, cmd, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(dto);
-
-        var result = await _controller.Review(id, cmd, CancellationToken.None);
-
-        var ok = Assert.IsType<OkObjectResult>(result);
-        var resp = Assert.IsType<ApiResponse<StocktakeDetailDto>>(ok.Value);
-        Assert.True(resp.Success);
-        Assert.Equal("APPROVED", resp.Data!.Status);
-    }
-
-    [Fact]
-    public async Task CreateReturnFromStocktake_ReturnsOkWithResult()
-    {
-        var id = Guid.NewGuid();
-        var cmd = new CreateReturnFromStocktakeCommand(Guid.NewGuid(), "EXCHANGE", "Hàng lỗi", null, new());
-        var returns = new List<SupplierReturnDetailDto>();
+        var dto = CreateDetailDto(id, "COMPLETED");
         _mockService.Setup(s => s.GetByIdAsync(id, It.IsAny<CancellationToken>())).ReturnsAsync(CreateDetailDto(id));
-        _mockService.Setup(s => s.CreateReturnFromStocktakeAsync(id, cmd, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(returns);
+        _mockService.Setup(s => s.CompleteAsync(id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(dto);
 
-        var result = await _controller.CreateReturnFromStocktake(id, cmd, CancellationToken.None);
+        var result = await _controller.Complete(id, CancellationToken.None);
 
         var ok = Assert.IsType<OkObjectResult>(result);
-        var resp = Assert.IsType<ApiResponse<object>>(ok.Value);
+        var resp = Assert.IsType<ApiResponse<StocktakeDetailDto>>(ok.Value);
         Assert.True(resp.Success);
+        Assert.Equal("COMPLETED", resp.Data!.Status);
     }
 }

@@ -4,7 +4,6 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using MT_GRMS.Application.Admin.Repositories;
 using MT_GRMS.Application.Auth;
-using MT_GRMS.Application.Batches;
 using MT_GRMS.Application.Branches;
 using MT_GRMS.Application.Cashbook;
 using MT_GRMS.Application.Catalog;
@@ -17,12 +16,11 @@ using MT_GRMS.Application.HR.Payslips;
 using MT_GRMS.Application.HR.Schedules;
 using MT_GRMS.Application.Inventory;
 using MT_GRMS.Application.PosOrders;
-using MT_GRMS.Application.PurchaseOrders.Dispatch;
 using MT_GRMS.Application.Suppliers;
 using MT_GRMS.Infrastructure.Persistence;
 using MT_GRMS.Infrastructure.Repositories;
 using MT_GRMS.Infrastructure.Services;
-using MT_GRMS.Infrastructure.Services.Printer;
+using MT_GRMS.Infrastructure.Services.SePay;
 using MT_GRMS.Infrastructure.Workers;
 
 namespace MT_GRMS.Infrastructure;
@@ -90,31 +88,25 @@ public static class DependencyInjection
         services.AddScoped<IInventoryRepository, InventoryRepository>();
         services.AddScoped<Application.Transfers.ITransferRepository, TransferRepository>();
         services.AddScoped<IOrderRepository, OrderRepository>();
+        services.AddScoped<Application.Finance.Payments.IPosPaymentRepository, PosPaymentRepository>();
         services.AddScoped<Application.PosShifts.IShiftRepository, ShiftRepository>();
         services.AddScoped<IProductRepository, ProductRepository>();
-        services.AddScoped<IProductPriceHistoryRepository, ProductPriceHistoryRepository>();
         services.AddScoped<ICategoryRepository, CategoryRepository>();
         services.AddScoped<IProductUnitRepository, ProductUnitRepository>();
-        services.AddScoped<IBatchRepository, BatchRepository>();
         services.AddScoped<ICashbookRepository, CashbookRepository>();
-        services.AddScoped<Application.BusinessDays.IBusinessDayClosingRepository, BusinessDayClosingRepository>();
-        services.AddScoped<Application.Expenses.IExpenseRepository, ExpenseRepository>();
+        services.AddScoped<Application.Finance.FinanceAccounts.IFinanceAccountRepository, FinanceAccountRepository>();
         services.AddScoped<Application.Debt.ICustomerDebtRepository, CustomerDebtRepository>();
-        services.AddScoped<Application.Reports.IPnLReportRepository, PnLReportRepository>();
-        services.AddScoped<Application.FinanceOverview.IFinanceOverviewRepository, FinanceOverviewRepository>();
-        services.AddScoped<Application.Reports.IStoreOwnerDashboardService, StoreOwnerDashboardService>();
+        services.AddScoped<Application.Reports.IStoreOwnerDashboardRepository, StoreOwnerDashboardRepository>();
         services.AddScoped<Application.Tax.IHouseholdTaxRepository, HouseholdTaxRepository>();
+        services.AddScoped<Application.Tax.IEInvoiceRepository, EInvoiceRepository>();
         services.AddScoped<Application.Tax.ITaxExportService, Services.TaxExportService>();
-        services.AddScoped<Application.Tax.ITaxPeriodLockGuard, Services.Tax.TaxPeriodLockGuard>();
         services.AddScoped<ISupplierRepository, SupplierRepository>();
+        services.AddScoped<Application.GoodsReceipts.IGoodsReceiptRepository, GoodsReceiptRepository>();
+        services.AddScoped<Application.GoodsReceipts.IGoodsReceiptReturnRepository, GoodsReceiptReturnRepository>();
         services.AddScoped<IBranchRepository, BranchRepository>();
         services.AddScoped<IBranchProductRepository, BranchProductRepository>();
-        services.AddScoped<MT_GRMS.Application.PurchaseOrders.IPurchaseOrderRepository, PurchaseOrderRepository>();
-        services.AddScoped<MT_GRMS.Application.PurchaseOrders.IMatrixExcelImportService, Services.MatrixExcelImportService>();
-        services.AddScoped<MT_GRMS.Application.GoodsReceipts.IGoodsReceiptRepository, GoodsReceiptRepository>();
-        services.AddScoped<MT_GRMS.Application.SupplierReturns.ISupplierReturnRepository, SupplierReturnRepository>();
         services.AddScoped<MT_GRMS.Application.Stocktakes.IStocktakeRepository, StocktakeRepository>();
-        services.AddScoped<MT_GRMS.Application.Repacks.IRepackRepository, RepackRepository>();
+        services.AddScoped<MT_GRMS.Application.Productions.IProductionRepository, ProductionRepository>();
         services.AddScoped<Application.Promotions.IPromotionRepository, PromotionRepository>();
         services.AddScoped<IEmployeeRepository, EmployeeRepository>();
         services.AddScoped<IShiftConfigRepository, ShiftConfigRepository>();
@@ -124,34 +116,23 @@ public static class DependencyInjection
         services.AddScoped<ISubscriptionPlanRepository, SubscriptionPlanRepository>();
         services.AddScoped<TenantSubscriptionService>();
         services.AddScoped<ITenantRepository, TenantRepository>();
-        services.AddScoped<IMasterProductRepository, MasterProductRepository>();
-        services.AddScoped<Application.Admin.Services.IMasterCatalogExcelService, Services.MasterCatalogExcelService>();
         services.AddScoped<Application.Admin.Services.IPlatformSettingService, Services.PlatformSettingService>();
-
-        // Đăng ký dịch vụ máy in nhiệt hóa đơn POS-58 (khổ in 43mm siêu thị mini)
-        services.AddScoped<IThermalPrintService, ThermalPrintService>();
 
         // Cấu hình & Đăng ký dịch vụ lưu trữ đám mây Cloudinary
         services.Configure<CloudinarySettings>(configuration.GetSection(CloudinarySettings.SectionName));
         services.AddScoped<ICloudinaryService, CloudinaryService>();
 
-        // Supplier order Excel + email + local storage + package
+        // Local storage + Excel exports
         services.AddScoped<IFileStorage, LocalFileStorage>();
-        services.AddScoped<ISupplierOrderExcelGenerator, SupplierOrderExcelGenerator>();
-        services.AddScoped<ISupplierProductExcelService, Services.SupplierProductExcelService>();
         services.AddScoped<IBranchProductExcelService, Services.BranchProductExcelService>();
         services.AddScoped<Application.Catalog.IProductExcelService, Services.ProductExcelService>();
-        services.AddScoped<MT_GRMS.Application.Inventory.SupplierVisits.ISupplierDirectVisitService, Services.SupplierDirectVisitService>();
-        services.AddScoped<ISupplierOrderEmailSender, SmtpSupplierOrderEmailSender>();
-        services.AddScoped<ISupplierDispatchPackageService, SupplierDispatchPackageService>();
-        services.AddHostedService<SupplierOrderDispatchWorker>();
         services.AddHostedService<BusinessNotificationWorker>();
-        services.AddHostedService<ExpenseReminderWorker>();
         services.AddHostedService<OperationalReminderWorker>();
         services.AddHostedService<PendingPaymentExpirationWorker>();
 
         // Cấu hình SePay & Dịch vụ Ví gian hàng
         services.Configure<MT_GRMS.Application.Common.SePaySettings>(configuration.GetSection(MT_GRMS.Application.Common.SePaySettings.SectionName));
+        services.AddScoped<MT_GRMS.Application.Finance.FinanceAccounts.ISepayGateway, SepayGatewayAdapter>();
         services.AddScoped<MT_GRMS.Application.SaaS.Services.IWalletService, Services.WalletService>();
 
         // Cấu hình Email & Dịch vụ gửi thư điện tử OTP (Đăng nhập 2FA, Đăng ký & Khôi phục mật khẩu)

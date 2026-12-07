@@ -80,12 +80,10 @@ public class CreateRecurringScheduleRequestValidator : AbstractValidator<CreateR
         RuleFor(x => x.StartDate)
             .Must(d => d != default).WithMessage("Ngày bắt đầu không hợp lệ.");
 
-        When(x => x.HasEndDate && x.EndDate.HasValue, () =>
-        {
-            RuleFor(x => x.EndDate!.Value)
-                .GreaterThanOrEqualTo(x => x.StartDate)
-                .WithMessage("Ngày kết thúc phải lớn hơn hoặc bằng ngày bắt đầu.");
-        });
+        RuleFor(x => x.EndDate)
+            .NotNull().WithMessage("Ngày kết thúc không được để trống.")
+            .Must((req, endDate) => !endDate.HasValue || endDate.Value.Date >= req.StartDate.Date)
+            .WithMessage("Ngày kết thúc phải lớn hơn hoặc bằng ngày bắt đầu.");
     }
 }
 

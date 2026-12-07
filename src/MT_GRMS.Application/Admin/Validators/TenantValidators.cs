@@ -20,7 +20,9 @@ public sealed class UpdateStoreInfoRequestValidator : AbstractValidator<UpdateTe
 
         RuleFor(x => x.TaxCode)
             .Must(value => value is null || value.Trim().Length <= 50)
-            .WithMessage("Mã số thuế tối đa 50 ký tự.");
+            .WithMessage("Mã số thuế tối đa 50 ký tự.")
+            .Must(value => string.IsNullOrWhiteSpace(value) || Regex.IsMatch(value.Trim(), @"^(\d{10}(-\d{3})?|\d{12}|\d{13})$"))
+            .WithMessage("Mã số thuế phải gồm 10, 12 (CCCD) hoặc 13 chữ số (có thể kèm hậu tố -001).");
 
         RuleFor(x => x.City)
             .Must(value => value is null || value.Trim().Length <= 100)

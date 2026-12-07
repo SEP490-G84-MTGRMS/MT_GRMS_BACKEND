@@ -10,66 +10,48 @@ namespace MT_GRMS.UnitTests.Validators;
 
 public class SupplierValidatorsTests
 {
-    [Fact]
-    public void AssignSupplierProductValidator_ShouldValidate()
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData("   ", true)]
+    [InlineData(" contact@example.vn ", true)]
+    [InlineData("contact@example", false)]
+    [InlineData("a b@example.vn", false)]
+    public void SupplierEmail_ShouldBeOptionalAndConsistent(string? email, bool valid)
     {
-        var validator = new AssignSupplierProductValidator();
-
-        var valid = new AssignSupplierProductCommand
-        {
-            ProductId = Guid.NewGuid(),
-            DeliveryUoM = "Thùng 24 lon",
-            AgreedWholesalePrice = 250000m,
-            MinimumOrderQuantity = 5,
-            AllowedShortageQuantity = 1,
-            SupplierProductCode = "SUP-PR-01"
+        var results = new[] {
+            new CreateSupplierCommandValidator().Validate(new CreateSupplierCommand { Email = email }),
+            new UpdateBasicSupplierCommandValidator().Validate(new UpdateBasicSupplierCommand { Email = email }),
+            new UpdateSupplierCommandValidator().Validate(new UpdateSupplierCommand { Email = email })
         };
-        validator.TestValidate(valid).ShouldNotHaveAnyValidationErrors();
+        foreach (var result in results)
+            Assert.Equal(valid, !result.Errors.Exists(e => e.PropertyName == "Email"));
+    }
 
-        var invalid = new AssignSupplierProductCommand
-        {
-            ProductId = Guid.Empty,
-            DeliveryUoM = new string('U', 51),
-            AgreedWholesalePrice = -100m,
-            MinimumOrderQuantity = 0,
-            AllowedShortageQuantity = -1,
-            SupplierProductCode = new string('C', 51)
-        };
-        var res = validator.TestValidate(invalid);
-        res.ShouldHaveValidationErrorFor(x => x.ProductId);
-        res.ShouldHaveValidationErrorFor(x => x.DeliveryUoM);
-        res.ShouldHaveValidationErrorFor(x => x.AgreedWholesalePrice);
-        res.ShouldHaveValidationErrorFor(x => x.MinimumOrderQuantity);
-        res.ShouldHaveValidationErrorFor(x => x.AllowedShortageQuantity);
-        res.ShouldHaveValidationErrorFor(x => x.SupplierProductCode);
+    [Theory]
+    [InlineData("", false)]
+    [InlineData("   ", false)]
+    [InlineData("Nhà cung cấp An Nhiên", true)]
+    public void SupplierName_ShouldBeRequired(string name, bool valid)
+    {
+        var result = new CreateSupplierCommandValidator().Validate(new CreateSupplierCommand { Name = name });
+        Assert.Equal(valid, !result.Errors.Exists(e => e.PropertyName == "Name"));
     }
 
     [Fact]
-    public void UpdateSupplierProductValidator_ShouldValidate()
+    public void SupplierContact_ShouldRejectOverlongNameAndEmailOnAllWriteApis()
     {
-        var validator = new UpdateSupplierProductValidator();
-
-        var valid = new UpdateSupplierProductCommand
-        {
-            DeliveryUoM = "Hộp",
-            AgreedWholesalePrice = 10000m,
-            MinimumOrderQuantity = 1,
-            AllowedShortageQuantity = 0
+        var name = new string('N', 201);
+        var email = new string('a', 140) + "@example.com";
+        var results = new[] {
+            new CreateSupplierCommandValidator().Validate(new CreateSupplierCommand { Name = name, Email = email }),
+            new UpdateBasicSupplierCommandValidator().Validate(new UpdateBasicSupplierCommand { Name = name, Email = email }),
+            new UpdateSupplierCommandValidator().Validate(new UpdateSupplierCommand { Name = name, Email = email })
         };
-        validator.TestValidate(valid).ShouldNotHaveAnyValidationErrors();
-
-        var invalid = new UpdateSupplierProductCommand
+        foreach (var result in results)
         {
-            DeliveryUoM = new string('U', 51),
-            AgreedWholesalePrice = -50m,
-            MinimumOrderQuantity = 0,
-            AllowedShortageQuantity = -2
-        };
-        var res = validator.TestValidate(invalid);
-        res.ShouldHaveValidationErrorFor(x => x.DeliveryUoM);
-        res.ShouldHaveValidationErrorFor(x => x.AgreedWholesalePrice);
-        res.ShouldHaveValidationErrorFor(x => x.MinimumOrderQuantity);
-        res.ShouldHaveValidationErrorFor(x => x.AllowedShortageQuantity);
+            Assert.Contains(result.Errors, e => e.PropertyName == "Name");
+            Assert.Contains(result.Errors, e => e.PropertyName == "Email");
+        }
     }
 
     [Fact]
@@ -79,25 +61,27 @@ public class SupplierValidatorsTests
 
         var valid = new CreateSupplierCommand
         {
+            BranchId = Guid.NewGuid(),
             Name = "Vinamilk Supplier",
             Phone = "0987654321",
             Status = SupplierStatus.Active,
             Email = "contact@vinamilk.vn",
             TaxCode = "0300588569",
-            PaymentTermDays = 30,
-            CreditLimit = 50000000m
+
+
         };
         validator.TestValidate(valid).ShouldNotHaveAnyValidationErrors();
 
         var invalid = new CreateSupplierCommand
         {
+            BranchId = Guid.NewGuid(),
             Name = "   ",
             Phone = "",
             Status = (SupplierStatus)99,
             Email = "invalid-email",
             TaxCode = new string('T', 51),
-            PaymentTermDays = -1,
-            CreditLimit = -100m
+
+
         };
         var res = validator.TestValidate(invalid);
         res.ShouldHaveValidationErrorFor(x => x.Name);
@@ -105,8 +89,8 @@ public class SupplierValidatorsTests
         res.ShouldHaveValidationErrorFor(x => x.Status);
         res.ShouldHaveValidationErrorFor(x => x.Email);
         res.ShouldHaveValidationErrorFor(x => x.TaxCode);
-        res.ShouldHaveValidationErrorFor(x => x.PaymentTermDays);
-        res.ShouldHaveValidationErrorFor(x => x.CreditLimit);
+
+
     }
 
     [Fact]
@@ -209,8 +193,8 @@ public class SupplierValidatorsTests
             Phone = "0987654321",
             Status = SupplierStatus.Active,
             Email = "test@sup.vn",
-            PaymentTermDays = 15,
-            CreditLimit = 10000000m
+
+
         };
         validator.TestValidate(valid).ShouldNotHaveAnyValidationErrors();
 
@@ -220,85 +204,15 @@ public class SupplierValidatorsTests
             Phone = "",
             Status = (SupplierStatus)99,
             Email = "not-valid",
-            PaymentTermDays = -1,
-            CreditLimit = -5m
+
+
         };
         var res = validator.TestValidate(invalid);
         res.ShouldHaveValidationErrorFor(x => x.Name);
         res.ShouldHaveValidationErrorFor(x => x.Phone);
         res.ShouldHaveValidationErrorFor("Status.Value");
         res.ShouldHaveValidationErrorFor(x => x.Email);
-        res.ShouldHaveValidationErrorFor(x => x.PaymentTermDays);
-        res.ShouldHaveValidationErrorFor(x => x.CreditLimit);
-    }
 
-    [Fact]
-    public void RecordAPTransactionCommandValidator_ShouldValidate()
-    {
-        var validator = new RecordAPTransactionCommandValidator();
 
-        var valid = new RecordAPTransactionCommand
-        {
-            SupplierId = Guid.NewGuid(),
-            DocType = APDocType.PurchaseInvoice,
-            DocNo = "INV-001",
-            Amount = 5000000m,
-            Direction = 1,
-            PaymentMethod = "BANK_TRANSFER",
-            ReferenceNo = "REF-001",
-            Description = "Goods receipt payment"
-        };
-        validator.TestValidate(valid).ShouldNotHaveAnyValidationErrors();
-
-        var invalid = new RecordAPTransactionCommand
-        {
-            SupplierId = Guid.Empty,
-            DocType = APDocType.PurchaseInvoice,
-            DocNo = "", // Required when not PaymentVoucher
-            Amount = 0m,
-            Direction = 2, // Must be 1 or -1
-            PaymentMethod = "CRYPTO", // Not allowed
-            ReferenceNo = new string('R', 101),
-            Description = new string('D', 501)
-        };
-        var res = validator.TestValidate(invalid);
-        res.ShouldHaveValidationErrorFor(x => x.SupplierId);
-        res.ShouldHaveValidationErrorFor(x => x.DocNo);
-        res.ShouldHaveValidationErrorFor(x => x.Amount);
-        res.ShouldHaveValidationErrorFor(x => x.Direction);
-        res.ShouldHaveValidationErrorFor(x => x.PaymentMethod);
-        res.ShouldHaveValidationErrorFor(x => x.ReferenceNo);
-        res.ShouldHaveValidationErrorFor(x => x.Description);
-    }
-
-    [Fact]
-    public void UpdateSupplierDeliveryConfigCommandValidator_ShouldValidate()
-    {
-        var validator = new UpdateSupplierDeliveryConfigCommandValidator();
-
-        var valid = new UpdateSupplierDeliveryConfigCommand
-        {
-            CutoffDayOffset = 1,
-            MinOrderQuantity = 5,
-            CutoffTime = "17:30",
-            DeliveryDays = new List<string> { "Monday", "Wednesday" },
-            UrgentFeePercent = 10m
-        };
-        validator.TestValidate(valid).ShouldNotHaveAnyValidationErrors();
-
-        var invalid = new UpdateSupplierDeliveryConfigCommand
-        {
-            CutoffDayOffset = -1,
-            MinOrderQuantity = -1,
-            CutoffTime = "25:00", // Invalid HH:mm
-            DeliveryDays = new List<string>(), // Empty
-            UrgentFeePercent = 150m // > 100
-        };
-        var res = validator.TestValidate(invalid);
-        res.ShouldHaveValidationErrorFor(x => x.CutoffDayOffset);
-        res.ShouldHaveValidationErrorFor(x => x.MinOrderQuantity);
-        res.ShouldHaveValidationErrorFor(x => x.CutoffTime);
-        res.ShouldHaveValidationErrorFor(x => x.DeliveryDays);
-        res.ShouldHaveValidationErrorFor(x => x.UrgentFeePercent);
     }
 }

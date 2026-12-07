@@ -1,3 +1,4 @@
+using MT_GRMS.Infrastructure.Repositories;
 using MT_GRMS.Infrastructure.Services;
 using System;
 using System.Collections.Generic;
@@ -31,7 +32,6 @@ using MT_GRMS.Application.Auth;
 using MT_GRMS.Application.Auth.Dtos;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Application.Common.Interfaces;
-using MT_GRMS.Application.Common.Services;
 using MT_GRMS.Application.Notifications;
 using MT_GRMS.Application.HR.Employees;
 using MT_GRMS.Application.Transfers;
@@ -144,7 +144,7 @@ public class DeepBranchCoverageSuite3Tests
         }
     }
 
-    private class FakeRepository<T> : IRepository<T> where T : BaseTenantEntity
+    private class FakeRepository<T> : IRepository<T> where T : class, ITenantEntity
     {
         public List<T> Items { get; } = new();
 
@@ -201,7 +201,7 @@ public class DeepBranchCoverageSuite3Tests
         var userEmptyHash = new User { Id = "u_empty", Username = "user_empty", PasswordHash = "", IsActive = true };
         repo.Users.Add(userEmptyHash);
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
-            service.LoginAsync(new LoginRequest("user_empty", "pass123", "tenant1")));
+            service.SendLoginOtpAsync(new LoginRequest("user_empty", "pass123", "tenant1")));
 
         // 2. Fallback 1: SHA256 hashed password with auto-rehash to PBKDF2
         var rawPasswordSha = "SecretSha123!";
@@ -209,7 +209,7 @@ public class DeepBranchCoverageSuite3Tests
         var userSha = new User { Id = "u_sha", Username = "user_sha", PasswordHash = shaHex, IsActive = true, TenantUsers = [ActiveOwnerMembership("u_sha")] };
         repo.Users.Add(userSha);
 
-        var loginShaRes = await service.LoginAsync(new LoginRequest("user_sha", rawPasswordSha, "tenant1"));
+        var loginShaRes = (await service.SendLoginOtpAsync(new LoginRequest("user_sha", rawPasswordSha, "tenant1"))).Session;
         Assert.NotNull(loginShaRes);
         Assert.NotEqual(shaHex, userSha.PasswordHash); // rehashed to PBKDF2
 
@@ -218,7 +218,7 @@ public class DeepBranchCoverageSuite3Tests
         var userPlain = new User { Id = "u_plain", Username = "user_plain", PasswordHash = rawPlain, IsActive = true, TenantUsers = [ActiveOwnerMembership("u_plain")] };
         repo.Users.Add(userPlain);
 
-        var loginPlainRes = await service.LoginAsync(new LoginRequest("user_plain", rawPlain, "tenant1"));
+        var loginPlainRes = (await service.SendLoginOtpAsync(new LoginRequest("user_plain", rawPlain, "tenant1"))).Session;
         Assert.NotNull(loginPlainRes);
         Assert.NotEqual(rawPlain, userPlain.PasswordHash);
 
@@ -228,13 +228,13 @@ public class DeepBranchCoverageSuite3Tests
         var cashierUser = new User { Id = "u_csh", Username = "cashier01", PasswordHash = "legacy_demo_hash", IsActive = true, TenantUsers = [ActiveOwnerMembership("u_csh")] };
         repo.Users.AddRange(new[] { adminUser, managerUser, cashierUser });
 
-        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => service.LoginAsync(new LoginRequest("admin", "password123", "tenant1")));
-        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => service.LoginAsync(new LoginRequest("manager01", "123456", "tenant1")));
-        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => service.LoginAsync(new LoginRequest("cashier01", "123456", "tenant1")));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => service.SendLoginOtpAsync(new LoginRequest("admin", "password123", "tenant1")));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => service.SendLoginOtpAsync(new LoginRequest("manager01", "123456", "tenant1")));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => service.SendLoginOtpAsync(new LoginRequest("cashier01", "123456", "tenant1")));
 
         // 5. Wrong password -> UnauthorizedAccessException
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
-            service.LoginAsync(new LoginRequest("admin", "wrong_pass", "tenant1")));
+            service.SendLoginOtpAsync(new LoginRequest("admin", "wrong_pass", "tenant1")));
     }
 
     [Fact]
@@ -255,7 +255,7 @@ public class DeepBranchCoverageSuite3Tests
         };
         repo.Users.Add(inactiveUser);
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
-            service.LoginAsync(new LoginRequest("user_inact", "Pass123!", "tenant1")));
+            service.SendLoginOtpAsync(new LoginRequest("user_inact", "Pass123!", "tenant1")));
 
         // 2. Inactive tenantUser -> UnauthorizedAccessException
         var userWithInactiveTenant = new User
@@ -271,7 +271,7 @@ public class DeepBranchCoverageSuite3Tests
         };
         repo.Users.Add(userWithInactiveTenant);
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
-            service.LoginAsync(new LoginRequest("user_tenant_inact", "Pass123!", "t_inact")));
+            service.SendLoginOtpAsync(new LoginRequest("user_tenant_inact", "Pass123!", "t_inact")));
 
         // 3. Linked employee inactive -> UnauthorizedAccessException
         var userInactiveEmp = new User
@@ -287,7 +287,7 @@ public class DeepBranchCoverageSuite3Tests
             .ReturnsAsync(new Employee { Id = Guid.NewGuid(), Status = EmployeeStatus.Inactive });
 
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
-            service.LoginAsync(new LoginRequest("user_emp_inact", "Pass123!", "tenant1")));
+            service.SendLoginOtpAsync(new LoginRequest("user_emp_inact", "Pass123!", "tenant1")));
 
         // Only the tenant ID associated with the active membership can establish a session.
         var activeUser = new User
@@ -303,9 +303,9 @@ public class DeepBranchCoverageSuite3Tests
         foreach (var alias in new[] { "default-tenant", "TENANT-HCM-01", "TENANT-DEFAULT", "DEFAULT" })
         {
             await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
-                service.LoginAsync(new LoginRequest("user_norm", "Pass123!", alias)));
+                service.SendLoginOtpAsync(new LoginRequest("user_norm", "Pass123!", alias)));
         }
-        var session = await service.LoginAsync(new LoginRequest("user_norm", "Pass123!", "tenant_mt_mart_01"));
+        var session = (await service.SendLoginOtpAsync(new LoginRequest("user_norm", "Pass123!", "tenant_mt_mart_01"))).Session!;
         Assert.Equal("tenant_mt_mart_01", session.User.TenantId);
     }
 
@@ -427,7 +427,7 @@ public class DeepBranchCoverageSuite3Tests
         var mockLogger = new Mock<ILogger<PaymentsController>>();
 
         var controller = new PaymentsController(dbContext, mockFactory.Object, mockConfig.Object, mockLogger.Object, tenantContext,
-            new EphemeralDataProtectionProvider(), Mock.Of<IWebHostEnvironment>(), Mock.Of<IAuditHashService>(),
+            new EphemeralDataProtectionProvider(), Mock.Of<IWebHostEnvironment>(),
             Mock.Of<INotificationService>(), Mock.Of<IHubContext<NotificationHub>>());
         var claims = new List<Claim> { new(ClaimTypes.Role, SystemRoles.StoreOwner), new("tenant_id", tenantId) };
         controller.ControllerContext = new ControllerContext
@@ -547,7 +547,7 @@ public class DeepBranchCoverageSuite3Tests
         var mockConfig = new Mock<IConfiguration>();
         var mockLogger = new Mock<ILogger<PaymentsController>>();
         var controller = new PaymentsController(dbContext, mockFactory.Object, mockConfig.Object, mockLogger.Object, tenantContext,
-            new EphemeralDataProtectionProvider(), Mock.Of<IWebHostEnvironment>(), Mock.Of<IAuditHashService>(),
+            new EphemeralDataProtectionProvider(), Mock.Of<IWebHostEnvironment>(),
             Mock.Of<INotificationService>(), Mock.Of<IHubContext<NotificationHub>>());
 
         var httpContext = new DefaultHttpContext();
@@ -786,44 +786,80 @@ public class DeepBranchCoverageSuite3Tests
     }
 
     // =========================================================================
-    // SECTION 4: TransferService - Filtering, Stock Resolution & Damaged Items
+    // SECTION 4: TransferService - Filtering, Stock Resolution & Partial Receipt
     // =========================================================================
+
+    private static (TransferService Service, AppDbContext Db, FakeTenantContext Tenant, Branch From, Branch To)
+        CreateTransferCoverageHarness()
+    {
+        var tenantContext = new FakeTenantContext();
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseInMemoryDatabase($"deep-cov3-trf-{Guid.NewGuid():N}")
+            .Options;
+        var db = new AppDbContext(options, tenantContext);
+
+        var bFrom = new Branch { TenantId = tenantContext.CurrentTenantId, BranchCode = "BF-C3", Name = "Branch From", IsActive = true };
+        var bTo = new Branch { TenantId = tenantContext.CurrentTenantId, BranchCode = "BT-C3", Name = "Branch To", IsActive = true };
+        db.Branches.AddRange(bFrom, bTo);
+        db.SaveChanges();
+
+        var service = new TransferService(
+            new GenericRepository<Transfer>(db),
+            new GenericRepository<TransferDetail>(db),
+            new GenericRepository<BranchStock>(db),
+            new GenericRepository<Branch>(db),
+            new TransferRepository(db),
+            tenantContext,
+            new UnitOfWork(db),
+            new NotificationOutbox(new GenericRepository<MT_GRMS.Domain.Entities.System.OutboxMessage>(db)),
+            new UserRepository(db));
+
+        return (service, db, tenantContext, bFrom, bTo);
+    }
 
     [Fact]
     public async Task TransferService_GetTransfers_FilterCombinations_Branches()
     {
-        var tenantContext = new FakeTenantContext();
-        var mockUow = new FakeUnitOfWork();
+        var (service, db, tenantContext, bFrom, bTo) = CreateTransferCoverageHarness();
 
-        var transfersRepo = new FakeRepository<Transfer>();
-        var detailsRepo = new FakeRepository<TransferDetail>();
-        var stocksRepo = new FakeRepository<BranchStock>();
-        var productsRepo = new FakeRepository<Product>();
-        var branchesRepo = new FakeRepository<Branch>();
-
-        var service = new TransferService(
-            transfersRepo, detailsRepo, stocksRepo, productsRepo, branchesRepo,
-            new FakeRepository<TransferStatusHistory>(), tenantContext, mockUow);
-
-        var bFrom = new Branch { Id = Guid.NewGuid(), TenantId = tenantContext.CurrentTenantId, Name = "Branch From", IsActive = true };
-        var bTo = new Branch { Id = Guid.NewGuid(), TenantId = tenantContext.CurrentTenantId, Name = "Branch To", IsActive = true };
-        branchesRepo.Items.AddRange(new[] { bFrom, bTo });
+        var category = new Category { TenantId = tenantContext.CurrentTenantId, CategoryCode = "C-TRF3", Name = "Cat" };
+        var product = new Product
+        {
+            TenantId = tenantContext.CurrentTenantId,
+            BranchId = bFrom.Id,
+            CategoryId = category.Id,
+            ProductCode = "SP-C3",
+            Name = "SP C3",
+            BaseUnit = "Cái",
+            CostPrice = 10000m,
+            HasBatches = false,
+            Status = ProductStatus.Active
+        };
+        var stock = new BranchStock
+        {
+            TenantId = tenantContext.CurrentTenantId,
+            BranchId = bFrom.Id,
+            ProductId = product.Id,
+            BatchCode = "DEFAULT",
+            QuantityOnHand = 50m
+        };
+        db.Categories.Add(category);
+        db.Products.Add(product);
+        db.BranchStocks.Add(stock);
 
         var tr1 = new Transfer
         {
-            Id = Guid.NewGuid(),
             TenantId = tenantContext.CurrentTenantId,
             TransferCode = "TRF-001",
             FromBranchId = bFrom.Id,
             ToBranchId = bTo.Id,
             Status = TransferStatus.Completed,
-            ReceivedAt = DateTime.UtcNow.AddDays(-2),
+            CompletedAt = DateTime.UtcNow.AddDays(-2),
             CreatedAt = DateTime.UtcNow.AddDays(-5),
             DispatchedAt = DateTime.UtcNow.AddDays(-3)
         };
         var tr2 = new Transfer
         {
-            Id = Guid.NewGuid(),
             TenantId = tenantContext.CurrentTenantId,
             TransferCode = "TRF-002",
             FromBranchId = bFrom.Id,
@@ -832,17 +868,17 @@ public class DeepBranchCoverageSuite3Tests
             CreatedAt = DateTime.UtcNow.AddDays(-1),
             DispatchedAt = DateTime.UtcNow
         };
-        transfersRepo.Items.AddRange(new[] { tr1, tr2 });
-
-        detailsRepo.Items.Add(new TransferDetail
+        db.Transfers.AddRange(tr1, tr2);
+        db.TransferDetails.Add(new TransferDetail
         {
-            Id = Guid.NewGuid(),
+            TenantId = tenantContext.CurrentTenantId,
             TransferId = tr1.Id,
+            SourceBranchStockId = stock.Id,
             SentQuantity = 10m,
             ReceivedQuantity = 10m,
-            DamagedQuantity = 0m,
-            LineStatus = TransferLineStatus.Matched
+            UnitCost = 10000m
         });
+        await db.SaveChangesAsync();
 
         // 1. Filter by FromBranchId and ToBranchId
         var paged1 = await service.GetTransfersAsync(new TransferFilterParams(
@@ -921,61 +957,58 @@ public class DeepBranchCoverageSuite3Tests
     }
 
     [Fact]
-    public async Task TransferService_StockResolution_And_DamagedReceipt_Branches()
+    public async Task TransferService_StockResolution_And_PartialReceipt_Branches()
     {
-        var tenantContext = new FakeTenantContext();
-        var mockUow = new FakeUnitOfWork();
+        var (service, db, tenantContext, bFrom, bTo) = CreateTransferCoverageHarness();
 
-        var transfersRepo = new FakeRepository<Transfer>();
-        var detailsRepo = new FakeRepository<TransferDetail>();
-        var stocksRepo = new FakeRepository<BranchStock>();
-        var productsRepo = new FakeRepository<Product>();
-        var branchesRepo = new FakeRepository<Branch>();
-
-        var service = new TransferService(
-            transfersRepo, detailsRepo, stocksRepo, productsRepo, branchesRepo,
-            new FakeRepository<TransferStatusHistory>(), tenantContext, mockUow);
-
-        var bFrom = new Branch { Id = Guid.NewGuid(), TenantId = tenantContext.CurrentTenantId, Name = "Branch From", IsActive = true };
-        var bTo = new Branch { Id = Guid.NewGuid(), TenantId = tenantContext.CurrentTenantId, Name = "Branch To", IsActive = true };
-        branchesRepo.Items.AddRange(new[] { bFrom, bTo });
-
+        var category = new Category { TenantId = tenantContext.CurrentTenantId, CategoryCode = "C-MULTI", Name = "Multi" };
         var product = new Product
         {
-            Id = Guid.NewGuid(),
             TenantId = tenantContext.CurrentTenantId,
+            BranchId = bFrom.Id,
+            CategoryId = category.Id,
             ProductCode = "SP-MULTI-BATCH",
+            Barcode = "8939999888877",
             Name = "Sản phẩm Nhiều Lô",
-            BaseUnit = "Hộp"
+            BaseUnit = "Hộp",
+            CostPrice = 35000m,
+            HasBatches = true,
+            Status = ProductStatus.Active
         };
-        productsRepo.Items.Add(product);
+        product.Units.Add(new ProductUnit
+        {
+            TenantId = tenantContext.CurrentTenantId,
+            ProductId = product.Id,
+            UnitName = "Hộp",
+            ConversionRate = 1m,
+            Price = 45000m,
+            IsBaseUnit = true
+        });
+        db.Categories.Add(category);
+        db.Products.Add(product);
 
-        // Seed multiple stocks at bFrom to trigger ResolveStockSourceAsync branches
-        var exp1 = DateTime.UtcNow.AddDays(10);
-        var exp2 = DateTime.UtcNow.AddDays(20);
+        var exp1 = DateTime.UtcNow.Date.AddDays(10);
+        var exp2 = DateTime.UtcNow.Date.AddDays(20);
         var stock1 = new BranchStock
         {
-            Id = Guid.NewGuid(),
             TenantId = tenantContext.CurrentTenantId,
             BranchId = bFrom.Id,
             ProductId = product.Id,
-            BatchCode = "BATCH-A",
+            BatchCode = "BATCH-A1",
             ExpiryDate = exp1,
             QuantityOnHand = 100m
         };
         var stock2 = new BranchStock
         {
-            Id = Guid.NewGuid(),
             TenantId = tenantContext.CurrentTenantId,
             BranchId = bFrom.Id,
             ProductId = product.Id,
-            BatchCode = "BATCH-A", // duplicate batch code with different expiry
+            BatchCode = "BATCH-A2",
             ExpiryDate = exp2,
             QuantityOnHand = 80m
         };
         var stock3 = new BranchStock
         {
-            Id = Guid.NewGuid(),
             TenantId = tenantContext.CurrentTenantId,
             BranchId = bFrom.Id,
             ProductId = product.Id,
@@ -983,59 +1016,52 @@ public class DeepBranchCoverageSuite3Tests
             ExpiryDate = exp1,
             QuantityOnHand = 50m
         };
-        stocksRepo.Items.AddRange(new[] { stock1, stock2, stock3 });
+        db.BranchStocks.AddRange(stock1, stock2, stock3);
+        await db.SaveChangesAsync();
 
-        // 1. CreateTransferAsync with BATCH-A and exp2 date -> matches stock2
+        // 1. CreateTransferAsync explicitly references stock2.Id -> starts in Pending
         var createReq = new CreateTransferRequest(
             bFrom.Id,
             bTo.Id,
-            DispatchNow: false,
-            ExpectedDeliveryDate: DateTime.UtcNow.AddDays(2),
             Note: "Chuyen hang nhieu lo",
-            Items: new List<TransferLineRequest>
-            {
-                new(product.Id, 10m, "Hộp", "BATCH-A", exp2, 35000m)
-            });
+            Items: [new TransferLineRequest(stock2.Id, 10m, "Hộp")]);
 
         var createdDto = await service.CreateTransferAsync(createReq, CancellationToken.None);
-        Assert.NotNull(createdDto);
-        var createdTransfer = transfersRepo.Items.First(t => t.Id == createdDto.Id);
-        Assert.Equal(TransferStatus.Draft, createdTransfer.Status);
-        await service.SubmitTransferAsync(createdTransfer.Id, CancellationToken.None);
-        await service.DispatchTransferAsync(createdTransfer.Id, CancellationToken.None);
-        Assert.Equal(TransferStatus.InTransit, createdTransfer.Status);
+        Assert.Equal("Pending", createdDto.Status);
+
+        // Dispatch deducts ONLY stock2
+        var dispatched = await service.DispatchTransferAsync(
+            createdDto.Id,
+            new DispatchTransferRequest(createdDto.RowVersion),
+            CancellationToken.None);
+        Assert.Equal("InTransit", dispatched.Status);
         Assert.Equal(100m, stock1.QuantityOnHand);
         Assert.Equal(70m, stock2.QuantityOnHand);
         Assert.Equal(50m, stock3.QuantityOnHand);
 
-        // 2. ReceiveTransferAsync: missing reason for damaged items -> InvalidOperationException
-        var lineDetail = createdTransfer.Details.First();
+        // 2. ReceiveTransferAsync: missing reason for shortage (8 < 10) -> BusinessException
+        var lineId = dispatched.Items[0].Id;
         var badReceiveReq = new ReceiveTransferRequest(
-            Note: "Nhan hang",
-            Items: new List<ReceiveTransferLineRequest>
-            {
-                new(lineDetail.Id, 8m, 2m, null) // Damaged = 2 but no reason
-            });
+            Note: null,
+            Items: [new ReceiveTransferLineRequest(lineId, 8m, null)],
+            ExpectedRowVersion: dispatched.RowVersion);
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            service.ReceiveTransferAsync(createdTransfer.Id, badReceiveReq, CancellationToken.None));
+        var exMissingNote = await Assert.ThrowsAsync<BusinessException>(() =>
+            service.ReceiveTransferAsync(createdDto.Id, badReceiveReq, CancellationToken.None));
+        Assert.Equal("DISCREPANCY_REASON_REQUIRED", exMissingNote.ErrorCode);
 
-        // 3. ReceiveTransferAsync: valid with damaged items -> updates dest stock quarantined
+        // 3. ReceiveTransferAsync: valid partial receipt -> destination stock receives 8, HasDiscrepancy = true
         var goodReceiveReq = new ReceiveTransferRequest(
-            Note: "Đã nhận có hàng hỏng",
-            Items: new List<ReceiveTransferLineRequest>
-            {
-                new(lineDetail.Id, 8m, 2m, "Bị móp méo khi vận chuyển")
-            });
+            Note: "Đã nhận thiếu 2 hộp",
+            Items: [new ReceiveTransferLineRequest(lineId, 8m, "Bị móp méo khi vận chuyển")],
+            ExpectedRowVersion: dispatched.RowVersion);
 
-        var receivedDto = await service.ReceiveTransferAsync(createdTransfer.Id, goodReceiveReq, CancellationToken.None);
+        var receivedDto = await service.ReceiveTransferAsync(createdDto.Id, goodReceiveReq, CancellationToken.None);
         Assert.Equal(nameof(TransferStatus.Completed), receivedDto.Status);
-        Assert.Equal(nameof(TransferCompletionResult.ReceivedWithDiscrepancy), receivedDto.CompletionResult);
+        Assert.True(receivedDto.HasDiscrepancy);
 
-        // Verify destination stock was created with quarantined amount
-        var destStock = stocksRepo.Items.FirstOrDefault(s => s.BranchId == bTo.Id && s.ProductId == product.Id);
-        Assert.NotNull(destStock);
-        Assert.Equal(10m, destStock.QuantityOnHand);
-        Assert.Equal(2m, destStock.QuantityQuarantined);
+        var destProd = await db.Products.SingleAsync(p => p.BranchId == bTo.Id && p.Barcode == product.Barcode);
+        var destStock = await db.BranchStocks.SingleAsync(s => s.BranchId == bTo.Id && s.ProductId == destProd.Id);
+        Assert.Equal(8m, destStock.QuantityOnHand);
     }
 }
