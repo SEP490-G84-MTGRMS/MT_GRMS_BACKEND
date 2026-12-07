@@ -1,0 +1,661 @@
+using System;
+using System.Collections.Generic;
+using System.Data;
+using System.Linq;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using MT_GRMS.Application.Cashbook;
+using MT_GRMS.Application.Common;
+using MT_GRMS.Application.HR.Employees;
+using MT_GRMS.Application.HR.Schedules;
+using MT_GRMS.Application.HR.Schedules.Dtos;
+using MT_GRMS.Application.HR.WorkShifts.Dtos;
+using MT_GRMS.Application.Notifications;
+using MT_GRMS.Application.PosShifts;
+using MT_GRMS.Application.PosShifts.Dtos;
+using MT_GRMS.Domain.Entities.Finance;
+using MT_GRMS.Domain.Entities.HR;
+using MT_GRMS.Domain.Enums;
+using MT_GRMS.Domain.Exceptions;
+
+namespace MT_GRMS.Application.HR.WorkShifts;
+
+/// <summary>
+/// Service chuyên biệt cho vòng đời mở ca và chốt ca làm việc của nhân viên:
+/// - Validate điểm danh HR (CheckIn/CheckOut), ca qua đêm và OT đã duyệt (+15p gia hạn).
+/// - Đảm bảo 1 chi nhánh chỉ có 1 ca mở, tự gắn khóa ngoại két quầy (FinanceAccounts.Id loại Till).
+/// - Tổng hợp 4 khối Phiếu bàn giao ca (Bán hàng, Phiếu thu, Phiếu chi, Trả hàng) và phân bổ tiền cuối ca.
+/// </summary>
+public class EmployeeWorkShiftService : IEmployeeWorkShiftService
+{
+    private const int ShiftEarlyOpenMinutes = 30;
+    private const int ShiftEndGraceMinutes = 15;
+    private const decimal DiscrepancyReasonThreshold = 1000m;
+    private const string DefaultTillName = "Két quầy chính";
+
+    private readonly IShiftRepository _shiftRepository;
+    private readonly IUnitOfWork _unitOfWork;
+    private readonly ITenantContext _tenantContext;
+    private readonly IEmployeeRepository _employeeRepository;
+    private readonly IScheduleRepository _scheduleRepository;
+    private readonly ICashbookService? _cashbookService;
+    private readonly INotificationService? _notificationService;
+    private readonly Func<DateTime> _utcNowProvider;
+
+    public EmployeeWorkShiftService(
+        IShiftRepository shiftRepository,
+        IUnitOfWork unitOfWork,
+        ITenantContext tenantContext,
+        IEmployeeRepository employeeRepository,
+        IScheduleRepository scheduleRepository,
+        ICashbookService? cashbookService = null,
+        INotificationService? notificationService = null,
+        Func<DateTime>? utcNowProvider = null)
+    {
+        _shiftRepository = shiftRepository;
+        _unitOfWork = unitOfWork;
+        _tenantContext = tenantContext;
+        _employeeRepository = employeeRepository;
+        _scheduleRepository = scheduleRepository;
+        _cashbookService = cashbookService;
+        _notificationService = notificationService;
+        _utcNowProvider = utcNowProvider ?? (() => DateTime.UtcNow);
+    }
+
+    public async Task<CashierShiftEligibilityDto> CheckEligibilityAsync(
+        Guid branchId,
+        Guid userId,
+        string? role,
+        CancellationToken cancellationToken = default)
+    {
+        if (IsExemptRole(role))
+        {
+            return new CashierShiftEligibilityDto(
+                IsAllowed: true,
+                IsExempt: true,
+                Role: role,
+                EmployeeName: null,
+                Reason: null,
+                ActiveSchedule: null,
+                CanOpenShift: true,
+                CanSell: true,
+                CanCloseShift: true);
+        }
+
+        if (userId == Guid.Empty)
+        {
+            return Denied(role, "EMPLOYEE_NOT_FOUND", "Không xác định được tài khoản nhân viên đang đăng nhập.");
+        }
+
+        var employee = await _employeeRepository.GetByUserIdAsync(userId.ToString(), cancellationToken);
+        if (employee == null)
+        {
+            return Denied(role, "EMPLOYEE_NOT_FOUND", "Tài khoản chưa được liên kết với hồ sơ nhân viên HR.");
+        }
+
+        var nowVn = GetVietnamNow();
+        var todayDate = nowVn.Date;
+        var yesterdayDate = todayDate.AddDays(-1);
+
+        var yesterdaySchedules = await _scheduleRepository.GetListAsync(
+            new ScheduleQueryFilter(branchId, employee.Id, yesterdayDate, yesterdayDate),
+            cancellationToken);
+        var todaySchedules = await _scheduleRepository.GetListAsync(
+            new ScheduleQueryFilter(branchId, employee.Id, todayDate, todayDate),
+            cancellationToken);
+
+        var schedules = yesterdaySchedules
+            .Where(s => GetScheduleWindowVn(s).EffectiveEnd > todayDate)
+            .Concat(todaySchedules)
+            .ToList();
+
+        if (schedules.Count == 0)
+        {
+            return Denied(
+                role,
+                "NO_SCHEDULE",
+                "Bạn chưa được phân ca làm việc hôm nay tại chi nhánh này.",
+                employee.FullName);
+        }
+
+        EmployeeSchedule? expiredCheckedIn = null;
+        DateTime? expiredEffectiveEnd = null;
+        EmployeeSchedule? pendingCheckIn = null;
+        EmployeeSchedule? checkedOutSchedule = null;
+        bool hasLeaveSchedule = false;
+
+        foreach (var s in schedules)
+        {
+            if (s.IsLeave || s.Status == ScheduleStatus.OnLeave)
+            {
+                hasLeaveSchedule = true;
+                continue;
+            }
+
+            var window = GetScheduleWindowVn(s);
+
+            if (s.CheckInTime.HasValue && !s.CheckOutTime.HasValue)
+            {
+                if (nowVn >= window.OpenWindowStart && nowVn <= window.EffectiveEnd)
+                {
+                    bool hasClosedToday = await HasClosedShiftTodayAsync(branchId, todayDate, userId, cancellationToken);
+                    return new CashierShiftEligibilityDto(
+                        IsAllowed: true,
+                        IsExempt: false,
+                        Role: role,
+                        EmployeeName: employee.FullName,
+                        Reason: null,
+                        ActiveSchedule: ToShiftInfo(s),
+                        HasClosedShiftToday: hasClosedToday,
+                        CanOpenShift: true,
+                        CanSell: true,
+                        CanCloseShift: true,
+                        ReasonCode: null,
+                        EffectiveEndAtVn: window.EffectiveEnd,
+                        ApprovedOvertimeMinutes: window.ApprovedOvertimeMinutes);
+                }
+
+                if (nowVn > window.EffectiveEnd)
+                {
+                    expiredCheckedIn = s;
+                    expiredEffectiveEnd = window.EffectiveEnd;
+                }
+                continue;
+            }
+
+            if (!s.CheckInTime.HasValue)
+            {
+                pendingCheckIn ??= s;
+            }
+            else if (s.CheckOutTime.HasValue)
+            {
+                checkedOutSchedule ??= s;
+            }
+        }
+
+        if (expiredCheckedIn != null)
+        {
+            return new CashierShiftEligibilityDto(
+                IsAllowed: false,
+                IsExempt: false,
+                Role: role,
+                EmployeeName: employee.FullName,
+                Reason: $"Ca '{expiredCheckedIn.ShiftName}' đã hết giờ hiệu lực ({expiredEffectiveEnd:HH:mm}). Vui lòng gửi đơn OT để bán tiếp hoặc chốt ca bàn giao két.",
+                ActiveSchedule: ToShiftInfo(expiredCheckedIn),
+                CanOpenShift: false,
+                CanSell: false,
+                CanCloseShift: true,
+                ReasonCode: "SHIFT_EXPIRED_NEED_OT",
+                EffectiveEndAtVn: expiredEffectiveEnd,
+                ApprovedOvertimeMinutes: Math.Max(0, expiredCheckedIn.OvertimeMinutes));
+        }
+
+        if (pendingCheckIn != null)
+        {
+            return Denied(
+                role,
+                "NOT_CHECKED_IN",
+                $"Bạn chưa được điểm danh vào ca '{pendingCheckIn.ShiftName}' ({pendingCheckIn.PlannedStartTime:hh\\:mm} - {pendingCheckIn.PlannedEndTime:hh\\:mm}).",
+                employee.FullName,
+                ToShiftInfo(pendingCheckIn));
+        }
+
+        if (checkedOutSchedule != null)
+        {
+            return Denied(
+                role,
+                "ALREADY_CHECKED_OUT",
+                $"Ca làm việc '{checkedOutSchedule.ShiftName}' đã được chấm công ra ca.",
+                employee.FullName,
+                ToShiftInfo(checkedOutSchedule));
+        }
+
+        if (hasLeaveSchedule)
+        {
+            return Denied(role, "SHIFT_ON_LEAVE", "Lịch làm việc hôm nay đang ở trạng thái nghỉ phép.", employee.FullName);
+        }
+
+        return Denied(role, "NO_SCHEDULE", "Không có ca làm việc hợp lệ tại thời điểm hiện tại.", employee.FullName);
+    }
+
+    public async Task<WorkShiftHandoverSummaryDto?> GetActiveWorkShiftAsync(
+        Guid branchId,
+        CancellationToken cancellationToken = default)
+    {
+        var shift = await _shiftRepository.GetActiveShiftAsync(branchId, cancellationToken: cancellationToken);
+        if (shift == null) return null;
+
+        await HydrateLiveMetricsAsync(shift, cancellationToken);
+        return MapToSummaryDto(shift);
+    }
+
+    public async Task<WorkShiftHandoverSummaryDto> GetHandoverSummaryAsync(
+        Guid shiftId,
+        CancellationToken cancellationToken = default)
+    {
+        var shift = await _shiftRepository.GetByIdAsync(shiftId, cancellationToken)
+            ?? throw new BusinessException("SHIFT_NOT_FOUND", "Không tìm thấy ca làm việc.");
+
+        if (shift.Status is ShiftState.Open or ShiftState.Closing)
+        {
+            await HydrateLiveMetricsAsync(shift, cancellationToken);
+        }
+
+        return MapToSummaryDto(shift);
+    }
+
+    public async Task<WorkShiftHandoverSummaryDto> OpenWorkShiftAsync(
+        Guid userId,
+        string? role,
+        OpenEmployeeWorkShiftRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        if (request.BranchId == Guid.Empty)
+            throw new BusinessException("INVALID_BRANCH", "Vui lòng chọn chi nhánh mở ca.");
+        if (request.OpeningFloat < 0)
+            throw new BusinessException("INVALID_OPENING_FLOAT", "Tiền mặt đầu ca không được âm.");
+        if (request.Notes?.Length > 500)
+            throw new BusinessException("NOTE_TOO_LONG", "Ghi chú mở ca tối đa 500 ký tự.");
+
+        var eligibility = await CheckEligibilityAsync(request.BranchId, userId, role, cancellationToken);
+        if (!(eligibility.CanOpenShift ?? eligibility.IsAllowed))
+        {
+            throw new BusinessException(
+                eligibility.ReasonCode ?? "EMPLOYEE_NOT_SCHEDULED",
+                eligibility.Reason ?? "Bạn không đủ điều kiện mở ca làm việc tại chi nhánh này.");
+        }
+
+        var existingOpen = await _shiftRepository.GetActiveShiftAsync(request.BranchId, cancellationToken: cancellationToken);
+        if (existingOpen != null)
+        {
+            throw new BusinessException(
+                "SHIFT_ALREADY_OPEN",
+                $"Chi nhánh đang có ca '{existingOpen.ShiftName}' ({existingOpen.ShiftCode}) đang mở. Vui lòng chốt ca trước khi mở ca mới.");
+        }
+
+        var resolvedTillId = await ResolveTillIdAsync(request.BranchId, request.TillId, role, cancellationToken);
+        var prevShift = await _shiftRepository.GetLatestClosedShiftAsync(request.BranchId, resolvedTillId, cancellationToken);
+        var shiftCode = await _shiftRepository.GenerateNextShiftCodeAsync(request.BranchId, cancellationToken);
+
+        var nowUtc = _utcNowProvider();
+        var shiftName = ResolveShiftName(request.ShiftName, eligibility.ActiveSchedule?.ShiftName, nowUtc);
+        var participantName = !string.IsNullOrWhiteSpace(eligibility.EmployeeName)
+            ? eligibility.EmployeeName
+            : "Thu ngân mở ca";
+
+        var shift = new ShiftZReport
+        {
+            TenantId = _tenantContext.CurrentTenantId,
+            BranchId = request.BranchId,
+            TillId = resolvedTillId,
+            ShiftCode = shiftCode,
+            ShiftName = shiftName,
+            CashierUserId = userId,
+            OpenedScheduleId = eligibility.ActiveSchedule?.ScheduleId,
+            PrevShiftId = prevShift?.Id,
+            OpenedAtUtc = nowUtc,
+            OpeningFloat = request.OpeningFloat,
+            TotalCashIn = 0m,
+            CashInCount = 0,
+            TotalCashOut = 0m,
+            CashOutCount = 0,
+            TotalCashRefunds = 0m,
+            ReturnOrdersCount = 0,
+            TotalBankRevenue = 0m,
+            TotalOrdersCount = 0,
+            ExpectedCash = request.OpeningFloat,
+            RetainedFloatAmount = 0m,
+            DroppedToSafeAmount = 0m,
+            HandoverStatus = HandoverStatus.PENDING,
+            Status = ShiftState.Open,
+            Notes = string.IsNullOrWhiteSpace(request.Notes) ? null : request.Notes.Trim()
+        };
+
+        shift.ParticipantsJson = JsonSerializer.Serialize(new[]
+        {
+            new ShiftParticipantDto(Guid.NewGuid(), shift.Id, userId, participantName, eligibility.EmployeeName, nowUtc, nowUtc)
+        });
+
+        await _shiftRepository.AddShiftAsync(shift, cancellationToken);
+        await _unitOfWork.SaveChangesAsync(cancellationToken);
+
+        return MapToSummaryDto(shift);
+    }
+
+    public Task<WorkShiftHandoverSummaryDto> CloseWorkShiftAsync(
+        Guid shiftId,
+        Guid userId,
+        string? role,
+        CloseEmployeeWorkShiftRequest request,
+        CancellationToken cancellationToken = default)
+        => _unitOfWork.ExecuteInTransactionAsync(
+            token => CloseWorkShiftCoreAsync(shiftId, userId, role, request, token),
+            cancellationToken,
+            IsolationLevel.Serializable);
+
+    private async Task<WorkShiftHandoverSummaryDto> CloseWorkShiftCoreAsync(
+        Guid shiftId,
+        Guid userId,
+        string? role,
+        CloseEmployeeWorkShiftRequest request,
+        CancellationToken cancellationToken)
+    {
+        if (request.ActualCashCounted < 0)
+            throw new BusinessException("INVALID_ACTUAL_CASH", "Tiền mặt cuối ca thực đếm không được âm.");
+        if (request.RetainedFloatAmount < 0 || request.DroppedToSafeAmount < 0)
+            throw new BusinessException("INVALID_CASH_ALLOCATION", "Tiền để lại két và tiền nộp két sắt không được âm.");
+        if (request.Notes?.Length > 1000)
+            throw new BusinessException("NOTE_TOO_LONG", "Ghi chú chốt ca tối đa 1000 ký tự.");
+
+        decimal allocatedSum = request.RetainedFloatAmount + request.DroppedToSafeAmount;
+        if (Math.Abs(allocatedSum - request.ActualCashCounted) > 0.01m)
+        {
+            throw new BusinessException(
+                "INVALID_CASH_ALLOCATION",
+                $"Tổng tiền để lại két ({request.RetainedFloatAmount:N0}đ) và tiền nộp két sắt ({request.DroppedToSafeAmount:N0}đ) không khớp với tiền thực đếm ({request.ActualCashCounted:N0}đ).");
+        }
+
+        var shift = await _shiftRepository.GetByIdAsync(shiftId, cancellationToken)
+            ?? throw new BusinessException("SHIFT_NOT_FOUND", "Không tìm thấy ca làm việc.");
+
+        if (shift.Status is not (ShiftState.Open or ShiftState.Closing))
+            throw new BusinessException("SHIFT_ALREADY_CLOSED", "Ca làm việc này đã được chốt trước đó.");
+
+        var closingEligibility = await CheckEligibilityAsync(shift.BranchId, userId, role, cancellationToken);
+        EnsureCanCloseShift(shift, userId, role, closingEligibility);
+
+        if (shift.CashMovements.Any(m => !m.IsDeleted && m.Status == CashMovementStatus.PendingApproval))
+        {
+            throw new BusinessException(
+                "PENDING_CASH_MOVEMENTS",
+                "Ca làm việc còn phiếu chi đang chờ Chủ cửa hàng duyệt. Vui lòng duyệt hoặc hủy trước khi chốt ca.");
+        }
+
+        await HydrateLiveMetricsAsync(shift, cancellationToken);
+
+        decimal discrepancy = request.ActualCashCounted - shift.ExpectedCash;
+        var trimmedNotes = request.Notes?.Trim();
+        if (Math.Abs(discrepancy) >= DiscrepancyReasonThreshold && string.IsNullOrWhiteSpace(trimmedNotes))
+        {
+            throw new BusinessException(
+                "DISCREPANCY_REASON_REQUIRED",
+                "Chênh lệch tiền từ 1.000đ trở lên bắt buộc nhập ghi chú giải trình.");
+        }
+
+        var closedAtUtc = _utcNowProvider();
+        shift.ActualCashCounted = request.ActualCashCounted;
+        shift.Discrepancy = discrepancy;
+        shift.RetainedFloatAmount = request.RetainedFloatAmount;
+        shift.DroppedToSafeAmount = request.DroppedToSafeAmount;
+        if (request.DroppedToSafeAmount > 0m)
+        {
+            var safeId = await _shiftRepository.GetBranchSafeAccountIdAsync(shift.BranchId, cancellationToken);
+            if (!safeId.HasValue && _cashbookService != null && IsExemptRole(role))
+            {
+                var safe = await _cashbookService.GetOrCreateSafeAsync(shift.BranchId, cancellationToken);
+                if (safe != null && safe.Id != Guid.Empty)
+                {
+                    safeId = safe.Id;
+                }
+            }
+            if (safeId.HasValue)
+            {
+                shift.DestinationFundId = safeId.Value;
+            }
+        }
+        shift.ClosedAtUtc = closedAtUtc;
+        shift.ClosedByUserId = userId;
+        shift.ClosedScheduleId = closingEligibility.ActiveSchedule?.ScheduleId ?? shift.OpenedScheduleId;
+        shift.Status = ShiftState.Closed;
+        shift.HandoverStatus = HandoverStatus.PENDING;
+        shift.CashbookPostingStatus = CashbookPostingStatus.NotPosted;
+        shift.UpdatedAt = closedAtUtc;
+
+        if (!string.IsNullOrWhiteSpace(trimmedNotes))
+        {
+            shift.Notes = AppendUniqueNote(shift.Notes, trimmedNotes);
+        }
+
+        await _unitOfWork.SaveChangesAsync(cancellationToken);
+
+        if (Math.Abs(discrepancy) >= DiscrepancyReasonThreshold && _notificationService != null)
+        {
+            try
+            {
+                var diffLabel = discrepancy > 0 ? $"Thừa +{discrepancy:N0}đ" : $"Thiếu {discrepancy:N0}đ";
+                await _notificationService.NotifyTenantOwnersAsync(
+                    _tenantContext.CurrentTenantId,
+                    "SHIFT_DISCREPANCY",
+                    $"Chênh lệch cuối ca {shift.ShiftCode} ({diffLabel})",
+                    string.IsNullOrWhiteSpace(trimmedNotes)
+                        ? $"Ca {shift.ShiftCode} chốt ca {diffLabel}."
+                        : $"Ca {shift.ShiftCode} chốt ca {diffLabel}. Ghi chú: {trimmedNotes}",
+                    "/store-owner/cash-control?tab=handover",
+                    cancellationToken);
+            }
+            catch
+            {
+                // Không làm gián đoạn luồng chốt ca nếu gửi thông báo thất bại
+            }
+        }
+
+        return MapToSummaryDto(shift);
+    }
+
+    private async Task<Guid> ResolveTillIdAsync(Guid branchId, Guid? requestedTillId, string? role, CancellationToken cancellationToken)
+    {
+        var branchTillId = await _shiftRepository.GetOrCreateBranchTillIdAsync(branchId, DefaultTillName, cancellationToken);
+        if (branchTillId.HasValue && branchTillId.Value != Guid.Empty)
+        {
+            return branchTillId.Value;
+        }
+
+        if (_cashbookService != null && IsExemptRole(role))
+        {
+            var till = await _cashbookService.GetOrCreateTillAsync(branchId, DefaultTillName, cancellationToken);
+            if (till != null && till.Id != Guid.Empty)
+            {
+                return till.Id;
+            }
+        }
+
+        if (requestedTillId.HasValue && requestedTillId.Value != Guid.Empty)
+        {
+            return requestedTillId.Value;
+        }
+
+        throw new BusinessException("TILL_ACCOUNT_NOT_FOUND", "Không xác định được két tiền mặt của chi nhánh.");
+    }
+
+    private async Task HydrateLiveMetricsAsync(ShiftZReport shift, CancellationToken cancellationToken)
+    {
+        var (cashSales, bankRevenue, ordersCount) = await _shiftRepository.GetShiftSalesMetricsAsync(shift.Id, cancellationToken);
+        var recordedMovements = shift.CashMovements
+            .Where(m => !m.IsDeleted && m.Status == CashMovementStatus.Recorded)
+            .ToList();
+
+        var cashInMovements = recordedMovements.Where(m => m.MovementType == CashMovementType.IN).ToList();
+        var refundMovements = recordedMovements
+            .Where(m => m.MovementType == CashMovementType.OUT && m.Category == CashMovementCategory.RETURN_REFUND)
+            .ToList();
+        var cashOutMovements = recordedMovements
+            .Where(m => m.MovementType == CashMovementType.OUT && m.Category != CashMovementCategory.RETURN_REFUND)
+            .ToList();
+
+        shift.TotalCashSales = cashSales;
+        shift.TotalBankRevenue = bankRevenue;
+        shift.TotalOrdersCount = ordersCount;
+
+        if (recordedMovements.Count > 0)
+        {
+            shift.CashInCount = cashInMovements.Count;
+            shift.TotalCashIn = cashInMovements.Sum(m => m.Amount);
+            shift.CashOutCount = cashOutMovements.Count;
+            shift.TotalCashOut = cashOutMovements.Sum(m => m.Amount);
+            shift.ReturnOrdersCount = refundMovements.Count;
+            shift.TotalCashRefunds = refundMovements.Sum(m => m.Amount);
+        }
+
+        shift.ExpectedCash = shift.OpeningFloat
+            + shift.TotalCashSales
+            + shift.TotalCashIn
+            - shift.TotalCashOut
+            - shift.TotalCashRefunds;
+    }
+
+    private static void EnsureCanCloseShift(
+        ShiftZReport shift,
+        Guid userId,
+        string? role,
+        CashierShiftEligibilityDto eligibility)
+    {
+        if (IsExemptRole(role)) return;
+        if (shift.CashierUserId == userId) return;
+
+        var participants = ReadParticipants(shift);
+        if (participants.Any(p => p.UserId == userId)) return;
+
+        if (eligibility.CanCloseShift == true) return;
+
+        throw new BusinessException(
+            "SHIFT_CLOSE_FORBIDDEN",
+            "Bạn không có quyền chốt ca làm việc này. Chỉ người tham gia ca, nhân viên đã check-in cùng chi nhánh hoặc Chủ cửa hàng mới được phép chốt ca.");
+    }
+
+    private async Task<bool> HasClosedShiftTodayAsync(
+        Guid branchId,
+        DateTime todayDateVn,
+        Guid userId,
+        CancellationToken cancellationToken)
+    {
+        var dayStartUtc = todayDateVn.AddHours(-7);
+        var dayEndUtc = dayStartUtc.AddDays(1);
+        var history = await _shiftRepository.GetHistoryAsync(branchId, dayStartUtc, dayEndUtc, cancellationToken);
+        return history.Any(s =>
+            s.Status is ShiftState.Closed or ShiftState.ForceClosed &&
+            (s.CashierUserId == userId || s.ClosedByUserId == userId || ReadParticipants(s).Any(p => p.UserId == userId)));
+    }
+
+    private WorkShiftHandoverSummaryDto MapToSummaryDto(ShiftZReport shift)
+    {
+        var pendingCount = shift.CashMovements.Count(m => !m.IsDeleted && m.Status == CashMovementStatus.PendingApproval);
+        var participants = ReadParticipants(shift).OrderBy(p => p.JoinedAtUtc).ToList();
+        var totalSales = shift.TotalCashSales + shift.TotalBankRevenue;
+        var netCashInShift = shift.ExpectedCash - shift.OpeningFloat;
+
+        return new WorkShiftHandoverSummaryDto(
+            ShiftId: shift.Id,
+            ShiftCode: shift.ShiftCode,
+            ShiftName: shift.ShiftName,
+            BranchId: shift.BranchId,
+            BranchName: shift.Branch?.Name,
+            TillId: shift.TillId,
+            CashierUserId: shift.CashierUserId,
+            OpenedScheduleId: shift.OpenedScheduleId,
+            ClosedScheduleId: shift.ClosedScheduleId,
+            Status: shift.Status,
+            HandoverStatus: shift.HandoverStatus,
+            OpenedAtUtc: DateTime.SpecifyKind(shift.OpenedAtUtc, DateTimeKind.Utc),
+            ClosedAtUtc: shift.ClosedAtUtc.HasValue ? DateTime.SpecifyKind(shift.ClosedAtUtc.Value, DateTimeKind.Utc) : null,
+            OpeningFloat: shift.OpeningFloat,
+            TotalOrdersCount: shift.TotalOrdersCount,
+            TotalCashSales: shift.TotalCashSales,
+            TotalBankRevenue: shift.TotalBankRevenue,
+            TotalSales: totalSales,
+            CashInCount: shift.CashInCount,
+            TotalCashIn: shift.TotalCashIn,
+            CashOutCount: shift.CashOutCount,
+            TotalCashOut: shift.TotalCashOut,
+            ReturnOrdersCount: shift.ReturnOrdersCount,
+            TotalCashRefunds: shift.TotalCashRefunds,
+            PendingApprovalCount: pendingCount,
+            NetCashInShift: netCashInShift,
+            ExpectedCash: shift.ExpectedCash,
+            ActualCashCounted: shift.ActualCashCounted,
+            Discrepancy: shift.Discrepancy,
+            RetainedFloatAmount: shift.RetainedFloatAmount,
+            DroppedToSafeAmount: shift.DroppedToSafeAmount,
+            Notes: shift.Notes,
+            Participants: participants);
+    }
+
+    private DateTime GetVietnamNow() => _utcNowProvider().AddHours(7);
+
+    private static bool IsExemptRole(string? role) =>
+        string.Equals(role, "STORE_OWNER", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(role, "ADMIN", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(role, "MANAGER", StringComparison.OrdinalIgnoreCase);
+
+    private static CashierShiftEligibilityDto Denied(
+        string? role,
+        string reasonCode,
+        string reason,
+        string? employeeName = null,
+        CashierShiftInfo? schedule = null) =>
+        new(
+            IsAllowed: false,
+            IsExempt: false,
+            Role: role,
+            EmployeeName: employeeName,
+            Reason: reason,
+            ActiveSchedule: schedule,
+            CanOpenShift: false,
+            CanSell: false,
+            CanCloseShift: false,
+            ReasonCode: reasonCode);
+
+    private static CashierShiftInfo ToShiftInfo(EmployeeSchedule s) =>
+        new(s.Id, s.ShiftCode, s.ShiftName, s.PlannedStartTime, s.PlannedEndTime);
+
+    private readonly record struct ScheduleWindowVn(
+        DateTime OpenWindowStart,
+        DateTime EffectiveEnd,
+        int ApprovedOvertimeMinutes);
+
+    private static ScheduleWindowVn GetScheduleWindowVn(EmployeeSchedule s)
+    {
+        var workDate = s.WorkDate.Date;
+        var plannedStart = workDate.Add(s.PlannedStartTime);
+        var plannedEnd = s.PlannedEndTime <= s.PlannedStartTime
+            ? workDate.AddDays(1).Add(s.PlannedEndTime)
+            : workDate.Add(s.PlannedEndTime);
+
+        int approvedOt = Math.Max(0, s.OvertimeMinutes);
+        return new ScheduleWindowVn(
+            OpenWindowStart: plannedStart.AddMinutes(-ShiftEarlyOpenMinutes),
+            EffectiveEnd: plannedEnd.AddMinutes(approvedOt + ShiftEndGraceMinutes),
+            ApprovedOvertimeMinutes: approvedOt);
+    }
+
+    private static string ResolveShiftName(string? requestedName, string? scheduleShiftName, DateTime nowUtc)
+    {
+        if (!string.IsNullOrWhiteSpace(requestedName)) return requestedName.Trim();
+        var vnNow = nowUtc.AddHours(7);
+        var baseName = !string.IsNullOrWhiteSpace(scheduleShiftName)
+            ? scheduleShiftName.Trim()
+            : vnNow.Hour < 12 ? "Ca Sáng" : vnNow.Hour < 18 ? "Ca Chiều" : "Ca Tối";
+        return $"{baseName} - {vnNow:dd/MM/yyyy}";
+    }
+
+    private static string AppendUniqueNote(string? current, string addition)
+    {
+        if (string.IsNullOrWhiteSpace(current)) return addition;
+        if (current.Contains(addition, StringComparison.OrdinalIgnoreCase)) return current;
+        var combined = $"{current} | {addition}";
+        return combined.Length <= 1000 ? combined : combined[..1000];
+    }
+
+    private static List<ShiftParticipantDto> ReadParticipants(ShiftZReport shift)
+    {
+        if (string.IsNullOrWhiteSpace(shift.ParticipantsJson)) return new List<ShiftParticipantDto>();
+        try
+        {
+            return JsonSerializer.Deserialize<List<ShiftParticipantDto>>(shift.ParticipantsJson) ?? new List<ShiftParticipantDto>();
+        }
+        catch
+        {
+            return new List<ShiftParticipantDto>();
+        }
+    }
+}

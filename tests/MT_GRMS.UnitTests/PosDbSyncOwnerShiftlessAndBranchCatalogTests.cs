@@ -102,13 +102,6 @@ public class PosDbSyncOwnerShiftlessAndBranchCatalogTests
         var eligibility = await shiftService.CheckCashierShiftEligibilityAsync(_branchId, detGuid, "STAFF");
         Assert.True(eligibility.IsAllowed);
         Assert.Equal("Phạm Thị Yến", eligibility.EmployeeName);
-
-        var opened = await shiftService.OpenShiftAsync(
-            new MT_GRMS.Application.PosShifts.Dtos.OpenShiftRequest(_branchId, Guid.NewGuid(), "Ca Sáng", 500000m, null),
-            detGuid);
-
-        Assert.Single(opened.Participants!);
-        Assert.Equal("Phạm Thị Yến", opened.Participants![0].FullName);
     }
 
     [Fact]

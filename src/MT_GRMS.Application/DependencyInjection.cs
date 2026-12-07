@@ -54,6 +54,7 @@ public static class DependencyInjection
         services.AddScoped<IBranchAttendancePolicyService, BranchAttendancePolicyService>();
         services.AddScoped<IScheduleService, ScheduleService>();
         services.AddScoped<IScheduleApprovalService, ScheduleApprovalService>();
+        services.AddScoped<HR.WorkShifts.IEmployeeWorkShiftService, HR.WorkShifts.EmployeeWorkShiftService>();
         services.AddScoped<HR.Payslips.IPayslipService, HR.Payslips.PayslipService>();
         services.AddScoped<Notifications.INotificationService, Notifications.NotificationService>();
         services.AddScoped<Notifications.NotificationOutbox>();
