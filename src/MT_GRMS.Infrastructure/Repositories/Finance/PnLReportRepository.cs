@@ -1,6 +1,7 @@
 using MT_GRMS.Domain.Entities.GoodsReceipts;
 using Microsoft.EntityFrameworkCore;
 using MT_GRMS.Application.Reports;
+using MT_GRMS.Domain.Constants;
 using MT_GRMS.Domain.Entities.Sales;
 using MT_GRMS.Domain.Entities.Finance;
 using MT_GRMS.Domain.Enums;
@@ -63,7 +64,7 @@ public class PnLReportRepository : IPnLReportRepository
             salesReturns += ro.ReturnedAmount;
         }
 
-        // Cộng thêm doanh thu ngoài POS (phiếu thu tay Sổ quỹ có IsTaxApplicable = true) để khớp 100% với Thuế & Sổ S2c
+        // Cộng thêm doanh thu ngoài POS (phiếu thu tay Sổ quỹ có IsTaxApplicable = true) để khớp 100% với Thuế & Sổ S1a/S2a-HKD
         var manualRevenueQuery = _context.CashbookEntries.AsNoTracking().Where(e =>
             e.OccurredAtUtc >= fromDate &&
             e.OccurredAtUtc <= toDate &&
@@ -242,53 +243,54 @@ public class PnLReportRepository : IPnLReportRepository
         return new CogsAggregation(finalCogs, "ACTUAL", 0m, null, finalWeightedCogs, finalFefoCogs);
     }
 
-    public async Task<List<CategoryExpenseItem>> GetOperatingExpensesAsync(Guid? branchId, DateTime fromDate, DateTime toDate, CancellationToken ct = default)
+    private IQueryable<CashbookEntry> BuildOperatingExpenseEntriesQuery(Guid? branchId, DateTime fromDate, DateTime toDate)
     {
-        var query = _context.ExpenseVouchers.AsQueryable();
+        var query = _context.CashbookEntries.AsNoTracking().Where(e =>
+            e.OccurredAtUtc >= fromDate && e.OccurredAtUtc <= toDate &&
+            (
+                (e.EntryType == CashbookEntryType.Payment &&
+                 ((e.SourceType == CashbookSourceTypes.Manual &&
+                   e.CategoryCode != "OWNER_DRAW" &&
+                   e.CategoryCode != "ASSET_PURCHASE" &&
+                   e.CategoryCode != "TAX_PAYMENT") ||
+                  e.SourceType == CashbookSourceTypes.Salary ||
+                  e.SourceType == CashbookSourceTypes.SalaryAdvance ||
+                  e.SourceType == CashbookSourceTypes.Payslip ||
+                  e.SourceType == CashbookSourceTypes.Expense ||
+                  e.SourceType == CashbookSourceTypes.ShiftExpense))
+                ||
+                (e.EntryType == CashbookEntryType.Receipt &&
+                 ((e.SourceType == CashbookSourceTypes.Compensating &&
+                   e.CategoryCode != "OWNER_DRAW" &&
+                   e.CategoryCode != "ASSET_PURCHASE" &&
+                   e.CategoryCode != "TAX_PAYMENT") ||
+                  e.SourceType == CashbookSourceTypes.ExpenseReversal))
+            ));
 
         if (branchId.HasValue)
         {
             query = query.Where(e => e.BranchId == branchId.Value);
         }
 
-        // Lọc nhất quán theo đúng 1 mốc hạch toán ExpenseDate (đồng nhất với S2c-HKD, tránh double-count qua 2 kỳ)
-        query = query.Where(e =>
-            e.ExpenseDate >= fromDate && e.ExpenseDate <= toDate &&
-            (e.Status == ExpenseVoucherStatus.Approved || e.Status == ExpenseVoucherStatus.Paid) &&
-            e.Nature == FinancialNature.OperatingExpense &&
-            !e.Category.ToLower().Contains("capital") &&
-            !e.Category.ToLower().Contains("equity") &&
-            !e.Category.ToLower().Contains("vốn") &&
-            !e.Category.ToLower().Contains("rút vốn"));
+        return query;
+    }
 
-        var groups = await query
-            .GroupBy(e => e.Category)
-            .Select(g => new CategoryExpenseItem(g.Key, g.Sum(x => x.Amount)))
+    public async Task<List<CategoryExpenseItem>> GetOperatingExpensesAsync(Guid? branchId, DateTime fromDate, DateTime toDate, CancellationToken ct = default)
+    {
+        // Đọc duy nhất từ nguồn sự thật CashbookEntries (bao gồm phiếu chi thủ công, lương, chi trong ca và bút toán đảo).
+        var opexEntries = await BuildOperatingExpenseEntriesQuery(branchId, fromDate, toDate)
+            .Select(e => new { e.SourceType, e.CategoryName, e.Description, e.EntryType, e.Amount })
             .ToListAsync(ct);
 
-        // Cộng thêm các phiếu chi chi phí dịch vụ lập trực tiếp từ Sổ quỹ (kiểu KiotViet, không đi qua ExpenseVouchers)
-        var manualOpexQuery = _context.CashbookEntries.AsNoTracking().Where(e =>
-            e.OccurredAtUtc >= fromDate && e.OccurredAtUtc <= toDate &&
-            ((e.SourceType == "MANUAL" && e.EntryType == CashbookEntryType.Payment) ||
-             (e.SourceType == "COMPENSATING" && e.EntryType == CashbookEntryType.Receipt)) &&
-            e.CategoryCode != "OWNER_DRAW" &&
-            e.CategoryCode != "ASSET_PURCHASE" &&
-            e.CategoryCode != "TAX_PAYMENT");
-        if (branchId.HasValue)
+        var combined = new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase);
+        foreach (var item in opexEntries)
         {
-            manualOpexQuery = manualOpexQuery.Where(e => e.BranchId == branchId.Value);
-        }
-
-        var manualOpexList = await manualOpexQuery
-            .Select(e => new { e.CategoryName, e.Description, e.EntryType, e.Amount })
-            .ToListAsync(ct);
-
-        var combined = groups.ToDictionary(x => x.Category, x => x.Amount, StringComparer.OrdinalIgnoreCase);
-        foreach (var item in manualOpexList)
-        {
+            var isSalary = item.SourceType is CashbookSourceTypes.Salary or CashbookSourceTypes.SalaryAdvance or CashbookSourceTypes.Payslip;
             var categoryLabel = !string.IsNullOrWhiteSpace(item.CategoryName)
                 ? item.CategoryName
-                : (!string.IsNullOrWhiteSpace(item.Description) ? item.Description : "Chi phí khác");
+                : isSalary
+                    ? "Lương nhân viên"
+                    : (!string.IsNullOrWhiteSpace(item.Description) ? item.Description : "Chi phí khác");
             var signedAmount = item.EntryType == CashbookEntryType.Payment ? item.Amount : -item.Amount;
             combined[categoryLabel] = combined.GetValueOrDefault(categoryLabel, 0m) + signedAmount;
         }
@@ -394,34 +396,12 @@ public class PnLReportRepository : IPnLReportRepository
         var productIds = orders.SelectMany(o => o.Details).Select(i => i.ProductId).Distinct().ToList();
         var productCostDict = await LoadProductCostMapAsync(productIds, ct);
 
-        // 2. Gom chi phí trong toàn kỳ (1 query)
-        var expenseQuery = _context.ExpenseVouchers.AsNoTracking().AsQueryable();
-        if (branchId.HasValue) expenseQuery = expenseQuery.Where(e => e.BranchId == branchId.Value);
-        var expenses = await expenseQuery
-            .Where(e =>
-                e.ExpenseDate >= fromDate && e.ExpenseDate <= toDate &&
-                (e.Status == ExpenseVoucherStatus.Approved || e.Status == ExpenseVoucherStatus.Paid) &&
-                e.Nature == FinancialNature.OperatingExpense &&
-                !e.Category.ToLower().Contains("capital") &&
-                !e.Category.ToLower().Contains("equity") &&
-                !e.Category.ToLower().Contains("vốn") &&
-                !e.Category.ToLower().Contains("rút vốn"))
-            .ToListAsync(ct);
-
-        // 2B. Cộng thêm phiếu chi chi phí vận hành lập trực tiếp từ Sổ quỹ (không cộng đúp ExpenseVouchers)
-        var manualOpexQuery = _context.CashbookEntries.AsNoTracking().Where(e =>
-            e.OccurredAtUtc >= fromDate && e.OccurredAtUtc <= toDate &&
-            ((e.SourceType == "MANUAL" && e.EntryType == CashbookEntryType.Payment) ||
-             (e.SourceType == "COMPENSATING" && e.EntryType == CashbookEntryType.Receipt)) &&
-            e.CategoryCode != "OWNER_DRAW" &&
-            e.CategoryCode != "ASSET_PURCHASE" &&
-            e.CategoryCode != "TAX_PAYMENT");
-        if (branchId.HasValue) manualOpexQuery = manualOpexQuery.Where(e => e.BranchId == branchId.Value);
-        var manualOpexEntries = await manualOpexQuery
+        // 2. Gom chi phí vận hành trong toàn kỳ từ nguồn sự thật CashbookEntries (1 query)
+        var opexEntries = await BuildOperatingExpenseEntriesQuery(branchId, fromDate, toDate)
             .Select(e => new { e.OccurredAtUtc, e.EntryType, e.Amount })
             .ToListAsync(ct);
 
-        // 3. Gom doanh thu ngoài POS theo ngày (khớp 100% với GetRevenueAsync và S2c-HKD)
+        // 3. Gom doanh thu ngoài POS theo ngày (khớp 100% với GetRevenueAsync và S1a/S2a-HKD)
         var manualRevenueQuery = _context.CashbookEntries.AsNoTracking().Where(e =>
             e.OccurredAtUtc >= fromDate &&
             e.OccurredAtUtc <= toDate &&
@@ -437,7 +417,6 @@ public class PnLReportRepository : IPnLReportRepository
         var vnTz = MT_GRMS.Application.Tax.HouseholdTaxService.GetVietnamTimeZone();
         DateTime ToReportDate(DateTime dt) =>
             (dt.Kind == DateTimeKind.Utc ? TimeZoneInfo.ConvertTimeFromUtc(dt, vnTz) : dt).Date;
-        DateTime GetEffectiveExpenseDate(ExpenseVoucher e) => e.ExpenseDate;
 
         var orderCodeSet = orders.Select(o => o.OrderCode).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var returnedOrderCodeSet = orders
@@ -445,12 +424,9 @@ public class PnLReportRepository : IPnLReportRepository
             .Select(o => o.OrderCode)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         var ordersByDay = orders.GroupBy(o => ToReportDate(o.CreatedAt)).ToDictionary(g => g.Key, g => g.ToList());
-        var expensesByDay = expenses.GroupBy(e => ToReportDate(GetEffectiveExpenseDate(e))).ToDictionary(g => g.Key, g => g.Sum(x => x.Amount));
-        foreach (var opexGroup in manualOpexEntries.GroupBy(e => ToReportDate(e.OccurredAtUtc)))
-        {
-            var netOpex = opexGroup.Sum(x => x.EntryType == CashbookEntryType.Payment ? x.Amount : -x.Amount);
-            expensesByDay[opexGroup.Key] = expensesByDay.GetValueOrDefault(opexGroup.Key, 0m) + netOpex;
-        }
+        var expensesByDay = opexEntries
+            .GroupBy(e => ToReportDate(e.OccurredAtUtc))
+            .ToDictionary(g => g.Key, g => g.Sum(x => x.EntryType == CashbookEntryType.Payment ? x.Amount : -x.Amount));
         var manualRevByDay = manualRevenues
             .GroupBy(e => ToReportDate(e.OccurredAtUtc))
             .ToDictionary(g => g.Key, g => g.Sum(x => x.EntryType == CashbookEntryType.Receipt ? x.Amount : -x.Amount));

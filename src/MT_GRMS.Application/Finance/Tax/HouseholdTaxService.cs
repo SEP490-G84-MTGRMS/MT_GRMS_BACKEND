@@ -1,5 +1,6 @@
 using MT_GRMS.Application.Common;
 using MT_GRMS.Application.Tax.Dtos;
+using MT_GRMS.Application.Tax.Validators;
 using MT_GRMS.Domain.Entities.Finance;
 using MT_GRMS.Domain.Enums;
 using MT_GRMS.Domain.Exceptions;
@@ -49,6 +50,7 @@ public sealed class HouseholdTaxService : IHouseholdTaxService
         CancellationToken cancellationToken = default)
     {
         RequireOwner();
+        await TaxRequestValidation.EnsureValidAsync(new UpdateTaxProfileRequestValidator(), request, cancellationToken);
         var tenant = await _repository.GetCurrentTenantAsync(cancellationToken)
             ?? throw new NotFoundException("Không tìm thấy thông tin cửa hàng.");
 
@@ -319,8 +321,7 @@ public sealed class HouseholdTaxService : IHouseholdTaxService
         CancellationToken cancellationToken = default)
     {
         RequireOwner();
-        if (string.IsNullOrWhiteSpace(request.Reason))
-            throw new BusinessException("EXCLUDE_REASON_REQUIRED", "Vui lòng nhập lý do loại bỏ đơn hàng khỏi sổ doanh thu thuế.");
+        await TaxRequestValidation.EnsureValidAsync(new ExcludeOrderFromTaxRequestValidator(), request, cancellationToken);
 
         var order = await _repository.GetOrderByIdForUpdateAsync(orderId, cancellationToken)
             ?? throw new NotFoundException("Không tìm thấy đơn hàng cần loại bỏ.");
@@ -348,9 +349,7 @@ public sealed class HouseholdTaxService : IHouseholdTaxService
         CancellationToken cancellationToken = default)
     {
         RequireOwner();
-        ValidateYear(request.Year);
-        if (request.Quarter is < 0 or > 4)
-            throw new BusinessException("INVALID_TAX_PERIOD", "Kỳ kê khai phải là cả năm (0) hoặc từ quý 1 đến quý 4.");
+        await TaxRequestValidation.EnsureValidAsync(new UpdatePeriodFilingStatusRequestValidator(), request, cancellationToken);
 
         var existing = await _repository.GetPeriodFilingAsync(request.Year, request.Quarter, cancellationToken);
         var nowUtc = DateTime.UtcNow;

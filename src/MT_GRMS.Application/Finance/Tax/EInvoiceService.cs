@@ -1,6 +1,7 @@
 using System.Text.RegularExpressions;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Application.Tax.Dtos;
+using MT_GRMS.Application.Tax.Validators;
 using MT_GRMS.Domain.Entities.Finance;
 using MT_GRMS.Domain.Entities.SaaS;
 using MT_GRMS.Domain.Entities.Sales;
@@ -18,7 +19,6 @@ namespace MT_GRMS.Application.Tax;
 public sealed class EInvoiceService : IEInvoiceService
 {
     private static readonly Regex InvoiceSymbolRegex = new(@"^2C(\d{2})[A-Z0-9]{1,6}$", RegexOptions.Compiled);
-    private static readonly Regex InvoiceNumberRegex = new(@"^\d{1,8}$", RegexOptions.Compiled);
     private static readonly Regex TaxCodeRegex = new(@"^(\d{10}(-\d{3})?|\d{13})$", RegexOptions.Compiled);
     private static readonly Regex CccdRegex = new(@"^\d{12}$", RegexOptions.Compiled);
     private static readonly HashSet<string> ValidPaymentMethods = ["TM", "CK", "TM/CK", "KHAC"];
@@ -107,6 +107,7 @@ public sealed class EInvoiceService : IEInvoiceService
         CancellationToken cancellationToken = default)
     {
         RequireOwner();
+        await TaxRequestValidation.EnsureValidAsync(new CreateEInvoiceFromOrderRequestValidator(), request, cancellationToken);
         var order = await _repository.GetOrderWithDetailsAsync(request.OrderId, cancellationToken)
             ?? throw new NotFoundException("Không tìm thấy đơn hàng để lập hóa đơn điện tử.");
 
@@ -169,6 +170,7 @@ public sealed class EInvoiceService : IEInvoiceService
         CancellationToken cancellationToken = default)
     {
         RequireOwner();
+        await TaxRequestValidation.EnsureValidAsync(new UpdateEInvoiceBuyerRequestValidator(), request, cancellationToken);
         var invoice = await _repository.GetByIdForUpdateAsync(id, cancellationToken)
             ?? throw new NotFoundException("Không tìm thấy hóa đơn điện tử.");
 
@@ -201,6 +203,7 @@ public sealed class EInvoiceService : IEInvoiceService
         CancellationToken cancellationToken = default)
     {
         RequireOwner();
+        await TaxRequestValidation.EnsureValidAsync(new CreateAdjustmentEInvoiceRequestValidator(), request, cancellationToken);
         var origin = await _repository.GetByIdAsync(request.OriginalInvoiceId, cancellationToken)
             ?? throw new NotFoundException("Không tìm thấy hóa đơn gốc để điều chỉnh.");
 
@@ -211,16 +214,11 @@ public sealed class EInvoiceService : IEInvoiceService
             throw new BusinessException("INVALID_ORIGIN_INVOICE", "Vui lòng chọn trực tiếp hóa đơn gốc ban đầu để lập phiếu điều chỉnh.");
         if (request.InvoiceDate < origin.InvoiceDate)
             throw new BusinessException("INVALID_ADJUSTMENT_DATE", "Ngày lập hóa đơn điều chỉnh không được sớm hơn ngày phát hành hóa đơn gốc.");
-        if (string.IsNullOrWhiteSpace(request.AdjustmentReason))
-            throw new BusinessException("ADJUSTMENT_REASON_REQUIRED", "Vui lòng nhập lý do điều chỉnh hóa đơn.");
 
         // 2. Tính số tiền chuẩn: điều chỉnh thông tin bắt buộc bằng 0; tăng/giảm phải nguyên dương > 0
         var normalizedAmount = request.AdjustmentType == EInvoiceAdjustmentType.Info
             ? 0m
             : Math.Round(request.Amount, 0, MidpointRounding.AwayFromZero);
-
-        if (request.AdjustmentType == EInvoiceAdjustmentType.Info && request.Amount != 0m)
-            throw new BusinessException("INVALID_INFO_ADJUSTMENT_AMOUNT", "Hóa đơn điều chỉnh thông tin không thay đổi số tiền nên giá trị bắt buộc bằng 0 đồng.");
         if (request.AdjustmentType != EInvoiceAdjustmentType.Info && normalizedAmount <= 0m)
             throw new BusinessException("INVALID_AMOUNT", "Số tiền điều chỉnh tăng hoặc giảm phải lớn hơn 0 đồng.");
 
@@ -274,20 +272,12 @@ public sealed class EInvoiceService : IEInvoiceService
         CancellationToken cancellationToken = default)
     {
         RequireOwner();
-        if (request.Items == null || request.Items.Count == 0)
-            throw new BusinessException("ITEMS_REQUIRED", "Vui lòng chọn ít nhất một hóa đơn điện tử để xác nhận đã nộp.");
+        await TaxRequestValidation.EnsureValidAsync(new MarkEInvoicesSubmittedRequestValidator(), request, cancellationToken);
 
         var numberById = new Dictionary<Guid, string?>(request.Items.Count);
         foreach (var item in request.Items)
         {
-            var cleanedNumber = TrimOrNull(item.InvoiceNumber);
-            if (!string.IsNullOrEmpty(cleanedNumber) && !InvoiceNumberRegex.IsMatch(cleanedNumber))
-            {
-                throw new BusinessException(
-                    "INVALID_INVOICE_NUMBER",
-                    "Số hóa đơn chỉ được gồm từ 1 đến 8 chữ số (ví dụ: 00000123).");
-            }
-            numberById[item.Id] = cleanedNumber;
+            numberById[item.Id] = TrimOrNull(item.InvoiceNumber);
         }
 
         var ids = request.Items.Select(x => x.Id).Distinct().ToList();

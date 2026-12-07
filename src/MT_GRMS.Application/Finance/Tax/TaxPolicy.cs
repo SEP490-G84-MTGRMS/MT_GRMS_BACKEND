@@ -8,7 +8,6 @@ namespace MT_GRMS.Application.Tax;
 
 /// <summary>
 /// Versioned JSON tax policy for Vietnam Household Business retail rules (2026-2027).
-/// Legacy 5-field snapshots remain deserializable and signature-verifiable via WhenWritingNull.
 /// </summary>
 public sealed record TaxPolicy(
     string Version,
@@ -76,18 +75,6 @@ public sealed record TaxPolicy(
 
     [JsonIgnore]
     public decimal EffectivePitReductionMaxRevenue => PitReductionMaxRevenue ?? 10_000_000_000m;
-
-    /// <summary>
-    /// Returns the effective revenue threshold above which profit-based declaration becomes mandatory for a given tax year.
-    /// 2026: 3B VND (Decree 68/2026). 2027+: 10B VND (Law passed 20/11/2026).
-    /// </summary>
-    public decimal GetMethodSwitchThreshold(int year)
-        => year >= 2027 ? (MethodSwitchThresholdFrom2027 ?? 10_000_000_000m) : MethodSwitchRevenueThreshold;
-
-    /// <summary>
-    /// Returns true if business license fee (Le phi mon bai) is abolished for the given tax year.
-    /// </summary>
-    public bool IsLicenseFeeAbolished(int year) => year >= (LicenseFeeAbolishedFromYear ?? 2026);
 
     /// <summary>
     /// Returns true if the 30% PIT reduction policy (Res. 43/2026 & Decree 398/2026) is active for the given tax year.

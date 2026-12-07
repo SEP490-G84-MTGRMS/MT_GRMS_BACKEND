@@ -25,8 +25,6 @@ public class TaxPeriodLockGuardTests
         _repoMock.Setup(r => r.GetPeriodFilingsByYearAsync(2026, It.IsAny<CancellationToken>()))
             .ReturnsAsync([new TaxPeriodFiling { Year = 2026, Quarter = 1, Status = TaxFilingStatus.Submitted }]);
 
-        Assert.True(await _guard.IsPeriodFinalizedAsync(dateUtc));
-
         var ex = await Assert.ThrowsAsync<BusinessException>(() =>
             _guard.ValidateTaxPeriodUnlockedAsync(dateUtc, "lập phiếu thu có tính thuế"));
         Assert.Equal("TAX_PERIOD_LOCKED", ex.ErrorCode);
@@ -40,7 +38,6 @@ public class TaxPeriodLockGuardTests
         _repoMock.Setup(r => r.GetPeriodFilingsByYearAsync(2026, It.IsAny<CancellationToken>()))
             .ReturnsAsync([new TaxPeriodFiling { Year = 2026, Quarter = 1, Status = TaxFilingStatus.Submitted }]);
 
-        Assert.False(await _guard.IsPeriodFinalizedAsync(dateUtc));
         await _guard.ValidateTaxPeriodUnlockedAsync(dateUtc, "lập phiếu thu có tính thuế");
     }
 }

@@ -43,9 +43,9 @@ public static class DbInitializer
             await context.Database.ExecuteSqlRawAsync(schema.Replace("{", "{{").Replace("}", "}}"));
         }
         await context.Database.ExecuteSqlRawAsync(Migrations.AddOrderDetailStockAllocations.UpSql);
-        await context.Database.ExecuteSqlRawAsync(Migrations.AddExpenseVoucherDueDate.UpSql);
         await context.Database.ExecuteSqlRawAsync(@"ALTER TABLE IF EXISTS ""Transfers"" ADD COLUMN IF NOT EXISTS ""RowVersion"" integer NOT NULL DEFAULT 1;");
         await ExecuteSqlSafeAsync(context, Migrations.MinimalTaxAndEInvoices.UpSql, logger);
+        await ExecuteSqlSafeAsync(context, Migrations.DropExpenseVouchers.UpSql, logger);
         await context.Database.ExecuteSqlRawAsync(Migrations.AddBranchConversionRulesAndNotifications.UpSql);
         await context.Database.ExecuteSqlRawAsync(Migrations.ScheduleFefoDiscounts.UpSql);
         await EnsureBranchProductsSchemaAsync(context, logger);
@@ -1389,8 +1389,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS ""IX_OutboxMessages_TenantId_IdempotencyKey""
                 await ApplyLegacyMergesAsync(context);
                 try
                 {
-                    await context.Database.ExecuteSqlRawAsync(Migrations.AddExpenseVoucherDueDate.UpSql);
                     await context.Database.ExecuteSqlRawAsync(Migrations.MinimalTaxAndEInvoices.UpSql);
+                    await context.Database.ExecuteSqlRawAsync(Migrations.DropExpenseVouchers.UpSql);
                     await context.Database.ExecuteSqlRawAsync(Migrations.AddBranchConversionRulesAndNotifications.UpSql);
                     await context.Database.ExecuteSqlRawAsync(Migrations.ScheduleFefoDiscounts.UpSql);
                     await context.Database.ExecuteSqlRawAsync(@"DROP TABLE IF EXISTS ""TenantMedia"";");
@@ -1690,10 +1690,9 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
             CashbookEntry AddCashbook(
                 FinanceAccount account, Guid branchId, DateTime utcTime, string entryCode,
                 CashbookEntryType type, decimal amount, string sourceType, string category,
-                FinancialNature nature, bool isTaxApplicable, string description,
+                bool isTaxApplicable, string description,
                 string reference, Guid? sourceId = null)
             {
-                _ = nature;
                 account.CurrentBalance += type == CashbookEntryType.Receipt ? amount : -amount;
                 var occurredAt = AsDbTime(utcTime);
                 var entry = new CashbookEntry
@@ -1711,36 +1710,14 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
             void AddPaidExpenseWithCashbook(
                 FinanceAccount account, Guid branchId, DateTime utcTime, string voucherCode,
                 string beneficiary, string category, decimal amount, string description,
-                string? invoiceNo = null, string? sellerTaxCode = null)
+                string? invoiceNo = null)
             {
-                var occurredAt = AsDbTime(utcTime);
-                var voucher = new ExpenseVoucher
-                {
-                    TenantId = tenantId,
-                    BranchId = branchId,
-                    VoucherCode = voucherCode,
-                    BeneficiaryName = beneficiary,
-                    Category = category,
-                    Amount = amount,
-                    Status = ExpenseVoucherStatus.Paid,
-                    Nature = FinancialNature.OperatingExpense,
-                    PaymentSourceType = account.AccountType,
-                    PaymentSourceAccountId = account.Id,
-                    IsTaxDeductible = true,
-                    InvoiceNumber = invoiceNo,
-                    SellerTaxCode = sellerTaxCode,
-                    IsSettled = true,
-                    ExpenseDate = occurredAt,
-                    PaidAtUtc = occurredAt,
-                    ApprovedAtUtc = occurredAt,
-                    CreatedAt = occurredAt,
-                    Note = description
-                };
-                db.ExpenseVouchers.Add(voucher);
-                AddCashbook(
+                var cbEntry = AddCashbook(
                     account, branchId, utcTime, "CB-" + voucherCode, CashbookEntryType.Payment,
-                    amount, "EXPENSE", "EXPENSE", FinancialNature.OperatingExpense,
-                    true, description, voucherCode, voucher.Id);
+                    amount, "MANUAL", "OTHER_PAYMENT",
+                    true, description, invoiceNo ?? voucherCode, null);
+                cbEntry.CategoryName = category;
+                cbEntry.CounterpartyName = beneficiary;
             }
 
             // 1. Nộp vốn lưu động đầu kỳ cho tất cả chi nhánh
@@ -1751,19 +1728,19 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
                     bankByBranch[branch.Id], branch.Id, openingTime.AddMinutes(bIdx),
                     bIdx == 1 ? openingBankCode : $"{openingBankCode}-{bIdx}",
                     CashbookEntryType.Receipt, 220_000_000m, "MANUAL", "OWNER_DEPOSIT",
-                    FinancialNature.OwnerDeposit, false,
+                    false,
                     $"Chủ hộ nộp vốn lưu động đầu kỳ vào TK ngân hàng CN{bIdx}", $"GV-{tag}-B{bIdx}");
                 AddCashbook(
                     safeByBranch[branch.Id], branch.Id, openingTime.AddMinutes(10 + bIdx),
                     $"DM-{tag}-VON-SAFE-{bIdx}",
                     CashbookEntryType.Receipt, 45_000_000m, "MANUAL", "OWNER_DEPOSIT",
-                    FinancialNature.OwnerDeposit, false,
+                    false,
                     $"Nộp quỹ tiền mặt dự phòng đầu kỳ két sắt CN{bIdx}", $"GV-{tag}-S{bIdx}");
                 AddCashbook(
                     tillByBranch[branch.Id], branch.Id, openingTime.AddMinutes(20 + bIdx),
                     $"DM-{tag}-VON-TILL-{bIdx}",
                     CashbookEntryType.Receipt, 5_000_000m, "SHIFT_OPENING_FLOAT", "SHIFT_OPENING_FLOAT",
-                    FinancialNature.InternalTransfer, false,
+                    false,
                     $"Tiền lẻ đầu ca tại quầy thu ngân CN{bIdx}", $"CA-{tag}-{bIdx}");
             }
 
@@ -1799,14 +1776,14 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
                     AddCashbook(
                         bank, branch.Id, mStart.AddDays(dSale1 - 1).AddHours(3),
                         prefix + "-THU-SI1", CashbookEntryType.Receipt, batch1,
-                        "MANUAL", "OFF_POS_SALE", FinancialNature.OtherIncome, true,
+                        "MANUAL", "OFF_POS_SALE", true,
                         $"Thu tiền giao hàng tạp hóa hợp đồng đại lý đợt 1 ({mStart:MM/yyyy}) - CN{bIdx}",
                         $"HD-SI1-{mStart:yyyyMM}-{bIdx}");
 
                     AddCashbook(
                         bank, branch.Id, mStart.AddDays(dSale2 - 1).AddHours(4),
                         prefix + "-THU-SI2", CashbookEntryType.Receipt, batch2,
-                        "MANUAL", "OFF_POS_SALE", FinancialNature.OtherIncome, true,
+                        "MANUAL", "OFF_POS_SALE", true,
                         $"Thu tiền cung ứng nhu yếu phẩm bếp ăn & tạp hóa đợt 2 ({mStart:MM/yyyy}) - CN{bIdx}",
                         $"HD-SI2-{mStart:yyyyMM}-{bIdx}");
 
@@ -1816,31 +1793,31 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
                         bank, branch.Id, mStart.AddDays(dSale1 - 1).AddHours(5),
                         prefix + "-NHAP-SI", "Công ty CP Phân Phối Tiêu Dùng Việt", "Nhập hàng hợp đồng",
                         stockPurchaseCost, $"Thanh toán chuyển khoản lô hàng cung ứng sỉ tháng {mStart:MM/yyyy} - CN{bIdx}",
-                        $"VAT-NH-{mStart:yyyyMM}{bIdx:00}", "0102345678");
+                        $"VAT-NH-{mStart:yyyyMM}{bIdx:00}");
 
                     AddPaidExpenseWithCashbook(
                         bank, branch.Id, mStart.AddDays(dRent - 1).AddHours(2),
                         prefix + "-THUE-MB", "Công ty Quản lý Bất động sản Đô Thị", "Thuê mặt bằng",
                         15_000_000m, $"Chuyển khoản tiền thuê mặt bằng cửa hàng tháng {mStart:MM/yyyy} - CN{bIdx}",
-                        $"VAT-MB-{mStart:yyyyMM}{bIdx:00}", "0105566778");
+                        $"VAT-MB-{mStart:yyyyMM}{bIdx:00}");
 
                     AddPaidExpenseWithCashbook(
                         bank, branch.Id, mStart.AddDays(dUtil - 1).AddHours(3),
                         prefix + "-DIEN-NUOC", "Tổng công ty Điện lực & Nước sạch", "Điện nước & Internet",
                         3_200_000m, $"Thanh toán hóa đơn điện, nước, cáp quang tháng {mStart:MM/yyyy} - CN{bIdx}",
-                        $"VAT-DN-{mStart:yyyyMM}{bIdx:00}", "0100100079");
+                        $"VAT-DN-{mStart:yyyyMM}{bIdx:00}");
 
                     AddPaidExpenseWithCashbook(
                         bank, branch.Id, mStart.AddDays(dShip - 1).AddHours(6),
                         prefix + "-VAN-CHUYEN", "Công ty Vận tải Nhanh Bắc Nam", "Vận chuyển",
                         5_500_000m, $"Chuyển khoản cước vận chuyển & giao hàng tháng {mStart:MM/yyyy} - CN{bIdx}",
-                        $"VAT-VC-{mStart:yyyyMM}{bIdx:00}", "0107788990");
+                        $"VAT-VC-{mStart:yyyyMM}{bIdx:00}");
 
                     AddPaidExpenseWithCashbook(
                         safe, branch.Id, mStart.AddDays(dPack - 1).AddHours(7),
                         prefix + "-BAO-BI", "Cửa hàng Bao bì Sinh học Xanh", "Vật tư cửa hàng",
                         950_000m, $"Chi tiền mặt mua túi sinh học, giấy in nhiệt quầy POS ({mStart:MM/yyyy}) - CN{bIdx}",
-                        $"BL-{mStart:yyyyMM}{bIdx:00}", "0109988776");
+                        $"BL-{mStart:yyyyMM}{bIdx:00}");
                 }
             }
 
@@ -1848,7 +1825,7 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
             AddCashbook(
                 bankByBranch[hqBranch.Id], hqBranch.Id, prevMonthStart.AddDays(25).AddHours(8),
                 $"DM-{tag}-RUTVON", CashbookEntryType.Payment, 20_000_000m,
-                "MANUAL", "OWNER_DRAW", FinancialNature.OwnerDraw, false,
+                "MANUAL", "OWNER_DRAW", false,
                 "Chủ hộ rút lợi nhuận phục vụ chi tiêu gia đình", $"RV-{tag}-01");
 
             // 3. Ghi nhận toàn bộ hóa đơn bán hàng POS (Orders) vào Sổ Quỹ Thu Chi
@@ -1865,7 +1842,7 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
                 AddCashbook(
                     targetAcc, order.BranchId, order.CreatedAt,
                     "CB-" + order.OrderCode, CashbookEntryType.Receipt, order.FinalAmount,
-                    "POS", "POS", FinancialNature.OtherIncome, true,
+                    "POS", "POS", true,
                     $"Thu tiền hóa đơn bán lẻ POS #{order.OrderCode} ({(isBank ? "Chuyển khoản VietQR" : "Tiền mặt")})",
                     order.OrderCode, order.Id);
             }
@@ -1985,31 +1962,9 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
                         var cbEntry = AddCashbook(
                             bank, emp.BranchId, payTime, salaryVoucherCode,
                             CashbookEntryType.Payment, netSalary, "SALARY", "SALARY",
-                            FinancialNature.OperatingExpense, true,
+                            true,
                             salaryDesc, payslipCode, payslipId);
                         salaryCashbookId = cbEntry.Id;
-
-                        db.ExpenseVouchers.Add(new ExpenseVoucher
-                        {
-                            TenantId = tenantId,
-                            BranchId = emp.BranchId,
-                            VoucherCode = $"EXP-SAL-{periodShort}-{tag}-{seq:D3}",
-                            BeneficiaryName = emp.FullName,
-                            Category = "Salary",
-                            Amount = netSalary,
-                            Status = ExpenseVoucherStatus.Paid,
-                            Nature = FinancialNature.OperatingExpense,
-                            PaymentSourceType = FinanceAccountType.Bank,
-                            PaymentSourceAccountId = bank.Id,
-                            IsTaxDeductible = true,
-                            IsSettled = true,
-                            ExpenseDate = paidAt.Value,
-                            PaidAtUtc = paidAt.Value,
-                            ApprovedAtUtc = paidAt.Value,
-                            CreatedAt = paidAt.Value,
-                            ReferenceCode = payslipCode,
-                            Note = salaryDesc
-                        });
                     }
 
                     db.Payslips.Add(new Payslip
@@ -2779,22 +2734,6 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
                 }
                 db.Orders.Add(order);
             }
-            db.ExpenseVouchers.Add(new ExpenseVoucher
-            {
-                TenantId = tenantId,
-                BranchId = branch.Id,
-                VoucherCode = $"DM-{tag}-CP-{index}",
-                BeneficiaryName = "Dịch vụ Kỹ thuật Điện lạnh Hà Nội",
-                Category = "Bảo trì thiết bị",
-                Amount = 1_500_000m,
-                Status = ExpenseVoucherStatus.PendingApproval,
-                Nature = FinancialNature.OperatingExpense,
-                IsTaxDeductible = true,
-                DueDate = DateOnly.FromDateTime(now.AddHours(7).AddDays(2)),
-                ExpenseDate = now,
-                CreatedAt = now,
-                Note = $"Bảo dưỡng định kỳ tủ mát trưng bày chi nhánh {index}"
-            });
         }
         await db.SaveChangesAsync(ct);
     }

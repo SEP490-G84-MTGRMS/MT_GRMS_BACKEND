@@ -17,19 +17,6 @@ public sealed class TaxPeriodLockGuard : ITaxPeriodLockGuard
         _taxRepository = taxRepository ?? throw new ArgumentNullException(nameof(taxRepository));
     }
 
-    public async Task<bool> IsPeriodFinalizedAsync(
-        DateTime dateUtc,
-        CancellationToken cancellationToken = default)
-    {
-        var localDate = HouseholdTaxService.ConvertToVietnamDate(dateUtc);
-        var quarter = (localDate.Month - 1) / 3 + 1;
-        var filings = await _taxRepository.GetPeriodFilingsByYearAsync(localDate.Year, cancellationToken);
-
-        return filings.Any(f =>
-            f.Status == TaxFilingStatus.Submitted &&
-            (f.Quarter == quarter || f.Quarter == 0));
-    }
-
     public async Task ValidateTaxPeriodUnlockedAsync(
         DateTime dateUtc,
         string actionDescription,

@@ -256,4 +256,17 @@ public class HouseholdTaxServiceTests
             service.ExcludeOrderFromTaxAsync(order.Id, new ExcludeOrderFromTaxRequest("Thử sửa sau khi nộp")));
         Assert.Equal("TAX_PERIOD_LOCKED", ex.ErrorCode);
     }
+
+    [Fact]
+    public async Task UpdateTaxProfile_InvalidInvoiceSymbol_BlockedByValidator()
+    {
+        var (_, service, _, _, _) = CreateSut();
+        var ex = await Assert.ThrowsAsync<BusinessException>(() =>
+            service.UpdateTaxProfileAsync(new UpdateTaxProfileRequest(
+                TaxAuthorityName: "CCT Quận 1",
+                TaxSignerName: "Chủ hộ",
+                DefaultInvoiceSymbol: "INVALID_SYMBOL",
+                TaxApprovedDate: new DateOnly(2026, 1, 1))));
+        Assert.Equal("VALIDATION_ERROR", ex.ErrorCode);
+    }
 }

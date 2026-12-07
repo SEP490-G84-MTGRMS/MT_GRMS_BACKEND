@@ -1228,29 +1228,6 @@ namespace MT_GRMS.Infrastructure.Persistence.Migrations
                     b.ToTable("ShiftZReports", (string)null);
                 });
 
-            modelBuilder.Entity("MT_GRMS.Domain.Entities.Finance.TaxFilingConfirmation", b =>
-                {
-                    b.Property<Guid>("SnapshotId")
-                        .HasColumnType("uuid");
-
-                    b.Property<DateTime>("ConfirmedAtUtc")
-                        .HasColumnType("timestamp without time zone");
-
-                    b.Property<string>("ConfirmedBy")
-                        .IsRequired()
-                        .HasMaxLength(64)
-                        .HasColumnType("character varying(64)");
-
-                    b.Property<string>("TenantId")
-                        .IsRequired()
-                        .HasMaxLength(50)
-                        .HasColumnType("character varying(50)");
-
-                    b.HasKey("SnapshotId");
-
-                    b.ToTable("TaxFilingConfirmations", (string)null);
-                });
-
             modelBuilder.Entity("MT_GRMS.Domain.Entities.GoodsReceipts.GoodsReceipt", b =>
                 {
                     b.Property<Guid>("Id")
@@ -5255,15 +5232,6 @@ namespace MT_GRMS.Infrastructure.Persistence.Migrations
                     b.Navigation("DestinationFund");
 
                     b.Navigation("PrevShift");
-                });
-
-            modelBuilder.Entity("MT_GRMS.Domain.Entities.Finance.TaxFilingConfirmation", b =>
-                {
-                    b.HasOne("MT_GRMS.Domain.Entities.Finance.HouseholdTaxSnapshot", null)
-                        .WithOne()
-                        .HasForeignKey("MT_GRMS.Domain.Entities.Finance.TaxFilingConfirmation", "SnapshotId")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
                 });
 
             modelBuilder.Entity("MT_GRMS.Domain.Entities.GoodsReceipts.GoodsReceipt", b =>

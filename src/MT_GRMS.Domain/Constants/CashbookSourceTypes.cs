@@ -12,15 +12,11 @@ public static class CashbookSourceTypes
     public const string Reversal = "REVERSAL";
     public const string Adjustment = "ADJUSTMENT";
 
-    // --- Bán hàng POS & đặt trước ---
+    // --- Bán hàng POS ---
     public const string Pos = "POS";
     public const string PosSale = "POS_SALE";
-    public const string PreorderDeposit = "PREORDER_DEPOSIT";
-    public const string PreorderPickup = "PREORDER_PICKUP";
-    public const string PreorderCancelRefund = "PREORDER_CANCEL_REFUND";
     public const string ExchangeExtra = "EXCHANGE_EXTRA";
     public const string ReturnRefund = "RETURN_REFUND";
-    public const string BusinessDayClose = "BUSINESS_DAY_CLOSE";
 
     // --- Công nợ khách hàng & nhà cung cấp ---
     public const string Debt = "DEBT";
@@ -43,8 +39,6 @@ public static class CashbookSourceTypes
     public const string BankDeposit = "BANK_DEPOSIT";
     public const string ShiftOpeningFloat = "SHIFT_OPENING_FLOAT";
     public const string ShiftCashIn = "SHIFT_CASH_IN";
-    public const string CashOverSuspense = "CASH_OVER_SUSPENSE";
-    public const string CashShortagePending = "CASH_SHORTAGE_PENDING";
 
     /// <summary>Kiểm tra bút toán có phải bút toán đảo/bù trừ hay không.</summary>
     public static bool IsReversal(string? sourceType) =>
