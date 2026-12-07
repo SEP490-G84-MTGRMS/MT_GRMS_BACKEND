@@ -4,8 +4,10 @@ using MT_GRMS.Domain.Entities.Sales;
 
 namespace MT_GRMS.Infrastructure.Persistence.Configurations.Sales;
 
+/// <summary>Cấu hình ánh xạ EF Core cho bảng Orders (hóa đơn bán lẻ POS, đơn chờ VietQR và phiếu đổi/trả).</summary>
 public class OrderConfiguration : IEntityTypeConfiguration<Order>
 {
+    /// <summary>Khai báo khóa chính, kiểu tiền tệ, chỉ mục và quan hệ khóa ngoại của bảng Orders.</summary>
     public void Configure(EntityTypeBuilder<Order> builder)
     {
         builder.ToTable("Orders");
@@ -27,7 +29,6 @@ public class OrderConfiguration : IEntityTypeConfiguration<Order>
         builder.Property(x => x.PaymentStatus).HasMaxLength(30).HasDefaultValue("PAID");
         builder.Property(x => x.ShiftId).HasColumnName("ShiftID");
         builder.Property(x => x.Status).HasMaxLength(30).HasDefaultValue("Completed").IsConcurrencyToken();
-        builder.Property(x => x.ExpectedPickupDate);
         builder.Property(x => x.Note).HasMaxLength(1000);
         builder.Property(x => x.TaxExcludeReason).HasMaxLength(300);
         builder.Property(x => x.AppliedPromotionId);

@@ -162,7 +162,7 @@ public class PosPaymentService : IPosPaymentService
             isPaid = true;
         }
 
-        var expectedBankAmount = OrderPaymentSplitHelper.GetExpectedBankAmount(order);
+        var expectedBankAmount = OrderPaymentSplitHelper.GetBankAmount(order);
         if (expectedBankAmount <= 0m)
         {
             expectedBankAmount = order.FinalAmount;

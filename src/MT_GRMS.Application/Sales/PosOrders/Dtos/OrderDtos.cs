@@ -83,7 +83,7 @@ public record QuickStockInPosProductRequest(
     Guid? BranchId,
     [Range(0.001, 1_000_000, ErrorMessage = "Số lượng nhập nhanh phải lớn hơn 0.")]
     decimal Quantity,
-    [Range(0, 1_000_000_000, ErrorMessage = "Giá vốn nhập không được âm.")]
+    [Range(0.01, 1_000_000_000, ErrorMessage = "Giá vốn nhập phải lớn hơn 0.")]
     decimal? CostPrice = null,
     DateTime? ExpiryDate = null,
     [MaxLength(500, ErrorMessage = "Ghi chú tối đa 500 ký tự.")]
@@ -103,9 +103,9 @@ public record QuickCreatePosProductRequest(
     [Required(ErrorMessage = "Đơn vị tính là bắt buộc.")]
     [MaxLength(30, ErrorMessage = "Đơn vị tính tối đa 30 ký tự.")]
     string BaseUnit = "Cái",
-    [Range(0, 1_000_000_000, ErrorMessage = "Giá bán phải từ 0 đến 1 tỷ.")]
+    [Range(0.01, 1_000_000_000, ErrorMessage = "Giá bán là bắt buộc và phải lớn hơn 0.")]
     decimal SellingPrice = 0m,
-    [Range(0, 1_000_000_000, ErrorMessage = "Giá vốn phải từ 0 đến 1 tỷ.")]
+    [Range(0.01, 1_000_000_000, ErrorMessage = "Giá vốn là bắt buộc và phải lớn hơn 0.")]
     decimal CostPrice = 0m,
     [Range(0, 1_000_000, ErrorMessage = "Số lượng nhập ban đầu không hợp lệ.")]
     decimal InitialStock = 0m,
@@ -143,8 +143,6 @@ public record OrderCreateRequest(
     decimal? CashTendered = null,
     [Range(0, double.MaxValue, ErrorMessage = "Giảm giá không được âm.")]
     decimal? DiscountAmount = null,
-    [MaxLength(100)]
-    string? ManagerBypassCode = null,
     [MaxLength(1000, ErrorMessage = "Ghi chú tối đa 1000 ký tự.")]
     string? Note = null,
     [MaxLength(50)]
@@ -166,13 +164,8 @@ public record OrderCreateRequest(
     [Range(0, double.MaxValue)]
     decimal? PointsDiscountAmount = null,
     bool IsPendingPayment = false,
-    List<OrderPaymentSplitDto>? PaymentSplits = null,
-    Guid? HoldOrderId = null
-)
-{
-    // Hỗ trợ tương thích ngược cho StoreId
-    public Guid StoreId => BranchId ?? Guid.Empty;
-}
+    List<OrderPaymentSplitDto>? PaymentSplits = null
+);
 
 /// <summary>Thông tin từng dòng sản phẩm gửi lên khi tạo đơn hàng POS.</summary>
 public record OrderItemCreateDto(
@@ -219,8 +212,6 @@ public record OrderResponse(
     string? Note = null,
     Guid? ShiftId = null,
     string? CashierName = null,
-    string? FulfilledByCashierName = null,
-    DateTime? FulfilledAtUtc = null,
     Guid? AppliedPromotionId = null,
     string? AppliedPromotionSummary = null,
     decimal PromotionDiscountAmount = 0m,
@@ -230,17 +221,13 @@ public record OrderResponse(
     decimal PointsDiscountAmount = 0m,
     string? GiftStockWarning = null,
     decimal ReturnedAmount = 0m,
-    DateTime? ExpectedPickupDate = null,
     List<OrderPaymentSplitDto>? PaymentSplits = null,
     decimal DebtAmount = 0m,
     decimal OverpaidAmount = 0m,
     bool OverpaidRefunded = false,
     string? CustomerAddress = null,
     int CustomerLoyaltyPoints = 0
-)
-{
-    public Guid StoreId => BranchId;
-}
+);
 
 /// <summary>Chi tiết từng dòng mặt hàng trong hóa đơn bán lẻ.</summary>
 public record OrderItemResponse(
@@ -337,38 +324,6 @@ public record OrderSummaryResponse(
     decimal TotalRevenue,
     decimal CashRevenue,
     decimal TransferRevenue,
-    int PendingPreOrdersCount,
     int CompletedOrdersCount,
     int CancelledOrdersCount
-);
-
-/// <summary>Yêu cầu tạo mới hoặc cập nhật tab giữ hàng (Status=Draft trên bảng Orders) để đồng bộ tồn kho giữa nhiều máy POS.</summary>
-public record SavePosHoldOrderRequest(
-    Guid BranchId,
-    [MaxLength(150)]
-    string TabName,
-    List<OrderItemCreateDto> Items,
-    Guid? HoldOrderId = null,
-    Guid? CustomerId = null,
-    [MaxLength(30)]
-    string? PaymentMethod = null,
-    [MaxLength(100)]
-    string? CouponCode = null,
-    [MaxLength(1000)]
-    string? Note = null
-);
-
-/// <summary>Thông tin một tab giữ hàng đang hoạt động (Status=Draft) trả về cho màn POS khi mở lại hoặc đổi máy.</summary>
-public record PosHoldOrderResponse(
-    Guid Id,
-    string OrderCode,
-    Guid BranchId,
-    string TabName,
-    Guid? CustomerId,
-    string? CustomerName,
-    string PaymentMethod,
-    string? AppliedVoucherCode,
-    string? Note,
-    DateTime UpdatedAt,
-    List<OrderItemResponse> Items
 );

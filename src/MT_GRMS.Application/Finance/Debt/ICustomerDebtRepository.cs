@@ -26,4 +26,6 @@ public interface ICustomerDebtRepository : IRepository<Customer>
         => throw new NotSupportedException();
     Task<Customer?> GetByIdForUpdateAsync(string tenantId, Guid customerId, CancellationToken ct = default)
         => throw new NotSupportedException();
+    Task<Dictionary<Guid, CustomerDebtOrderStat>> GetDebtOrderStatsByCustomerAsync(string tenantId, IReadOnlyCollection<Guid> customerIds, CancellationToken ct = default)
+        => Task.FromResult(new Dictionary<Guid, CustomerDebtOrderStat>());
 }

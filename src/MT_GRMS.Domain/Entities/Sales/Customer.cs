@@ -38,10 +38,6 @@ public class Customer : ITenantEntity
     [MaxLength(255)]
     public string? Address { get; set; }
 
-    /// <summary>Hạng thành viên (Standard, Silver, Gold, VIP).</summary>
-    [Required, MaxLength(30)]
-    public string MembershipTier { get; set; } = "Standard";
-
     /// <summary>Số điểm thưởng tích lũy hiện có (có thể đổi giảm tiền trên POS).</summary>
     public int RewardPoints { get; set; } = 0;
 
@@ -58,10 +54,6 @@ public class Customer : ITenantEntity
 
     /// <summary>Thời điểm gần nhất khách hàng trả nợ (UTC).</summary>
     public DateTime? LastRepaymentAtUtc { get; set; }
-
-    /// <summary>Ghi chú nội bộ về khách hàng.</summary>
-    [MaxLength(500)]
-    public string? Notes { get; set; }
 
     /// <summary>Token chống ghi đè đồng thời (Optimistic Concurrency trên PostgreSQL bytea).</summary>
     [ConcurrencyCheck]

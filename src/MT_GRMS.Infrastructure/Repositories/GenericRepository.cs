@@ -40,13 +40,19 @@ public class GenericRepository<T> : IRepository<T> where T : class, ITenantEntit
     public virtual void Update(T entity)
     {
         entity.UpdatedAt = DateTime.UtcNow;
-        _dbSet.Update(entity);
+        if (_context.Entry(entity).State == EntityState.Detached)
+        {
+            _dbSet.Update(entity);
+        }
     }
 
     public virtual void Delete(T entity)
     {
         entity.IsDeleted = true;
         entity.UpdatedAt = DateTime.UtcNow;
-        _dbSet.Update(entity);
+        if (_context.Entry(entity).State == EntityState.Detached)
+        {
+            _dbSet.Update(entity);
+        }
     }
 }

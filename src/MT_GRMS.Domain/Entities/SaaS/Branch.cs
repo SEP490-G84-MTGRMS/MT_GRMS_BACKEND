@@ -36,6 +36,7 @@ public class Branch : ITenantEntity
 
     public bool IsHeadquarter { get; set; } = false;
     public bool IsActive { get; set; } = true;
+    /// <summary>ID tài khoản ngân hàng (FinanceAccounts) đang được gắn làm mặc định nhận VietQR tại chi nhánh.</summary>
     public Guid? CurrentBankFinanceAccountId { get; set; }
     public TimeSpan BusinessDayStartTime { get; set; } = new(6, 0, 0);
 

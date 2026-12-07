@@ -1,38 +1,13 @@
-using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.SignalR;
-using MT_GRMS.Application.PosOrders;
 
 namespace MT_GRMS.Api.Hubs;
 
-/// <summary>Adapter phát tín hiệu SignalR khi tồn kho chi nhánh đổi để các máy POS cập nhật tức thì.</summary>
-public sealed class PosStockRealtimeNotifier(IHubContext<NotificationHub> hubContext) : IPosStockRealtimeNotifier
-{
-    public async Task NotifyBranchStockChangedAsync(string tenantId, Guid branchId, CancellationToken cancellationToken = default)
-    {
-        if (string.IsNullOrWhiteSpace(tenantId) || branchId == Guid.Empty)
-        {
-            return;
-        }
-        try
-        {
-            await hubContext.Clients
-                .Group(NotificationHub.BuildTenantGroup(tenantId))
-                .SendAsync("BranchStockUpdated", new { branchId, timestamp = DateTime.UtcNow }, cancellationToken);
-        }
-        catch
-        {
-            // Không làm gián đoạn nghiệp vụ POS nếu kết nối SignalR tạm thời gián đoạn
-        }
-    }
-}
-
+/// <summary>Hub SignalR đẩy sự kiện xác nhận tiền về (PaymentReceived) realtime cho màn thanh toán VietQR POS.</summary>
 [Authorize]
 public class NotificationHub : Hub
 {
-    public static string BuildUserGroup(string tenantId, string userId)
-        => $"tenant:{tenantId}:user:{userId}";
-
+    /// <summary>Tạo khóa group theo mã gian hàng (TenantId).</summary>
     public static string BuildTenantGroup(string tenantId)
         => $"tenant:{tenantId}";
 
@@ -40,25 +15,19 @@ public class NotificationHub : Hub
     public static string BuildOrderGroup(string tenantId, string orderCode)
         => $"tenant:{tenantId}:order:{orderCode.Trim().ToUpperInvariant()}";
 
+    /// <summary>Tự động đưa kết nối mới vào group của gian hàng theo claim tenant_id.</summary>
     public override async Task OnConnectedAsync()
     {
         string? tenantId = Context.User?.FindFirst("tenant_id")?.Value;
-        string? userId = Context.User?.FindFirst(ClaimTypes.NameIdentifier)?.Value
-                      ?? Context.User?.FindFirst("sub")?.Value;
-
         if (!string.IsNullOrWhiteSpace(tenantId))
         {
             await Groups.AddToGroupAsync(Context.ConnectionId, BuildTenantGroup(tenantId));
-
-            if (!string.IsNullOrWhiteSpace(userId))
-            {
-                await Groups.AddToGroupAsync(Context.ConnectionId, BuildUserGroup(tenantId, userId));
-            }
         }
 
         await base.OnConnectedAsync();
     }
 
+    /// <summary>Đăng ký lắng nghe sự kiện PaymentReceived cho một mã đơn hàng cụ thể của gian hàng.</summary>
     public async Task JoinOrderGroup(string orderCode)
     {
         string? tenantId = Context.User?.FindFirst("tenant_id")?.Value;
@@ -68,6 +37,7 @@ public class NotificationHub : Hub
         }
     }
 
+    /// <summary>Hủy đăng ký lắng nghe sự kiện PaymentReceived khi đơn hàng đã thanh toán xong hoặc đóng modal QR.</summary>
     public async Task LeaveOrderGroup(string orderCode)
     {
         string? tenantId = Context.User?.FindFirst("tenant_id")?.Value;

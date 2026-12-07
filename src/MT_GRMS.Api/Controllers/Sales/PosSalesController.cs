@@ -16,9 +16,9 @@ namespace MT_GRMS.Api.Controllers;
 
 /// <summary>
 /// Controller chuẩn API v1 cho màn Bán hàng (POS Checkout):
-/// - Sản phẩm & mã vạch lấy trực tiếp từ Products + ProductUnits + BranchStocks
-/// - Tạo đơn, xác nhận VietQR, hủy đơn chờ thanh toán, in hóa đơn
-/// - Cấu hình VietQR công khai & polling trạng thái chuyển khoản
+/// - Sản phẩm, mã vạch và nhập kho nhanh lấy trực tiếp từ Products + ProductUnits + BranchStocks
+/// - Tạo đơn, xác nhận VietQR, hủy đơn chờ thanh toán và thối tiền thừa
+/// - Cấu hình VietQR công khai & kiểm tra trạng thái chuyển khoản
 /// </summary>
 [ApiController]
 [Route("api/v1/pos")]
@@ -29,6 +29,7 @@ public class PosSalesController : BaseApiController
     private readonly IPosPaymentService _posPaymentService;
     private readonly ITenantContext _tenantContext;
 
+    /// <summary>Khởi tạo controller POS API v1.</summary>
     public PosSalesController(
         IOrderService orderService,
         IPosPaymentService posPaymentService,
@@ -106,48 +107,6 @@ public class PosSalesController : BaseApiController
             BranchId: result.BranchId,
             NewValues: new { result.Sku, result.Name, request.Quantity, request.CostPrice }), cancellationToken);
         return Ok(ApiResponse<PosProductDto>.Ok(result, "Đã nhập nhanh tồn kho và tạo phiếu nhập hàng thành công."));
-    }
-
-    /// <summary>Lấy danh sách các tab giữ hàng (Status=Draft) đang hoạt động của thu ngân tại chi nhánh.</summary>
-    [HttpGet("hold-orders")]
-    public async Task<ActionResult<ApiResponse<IReadOnlyList<PosHoldOrderResponse>>>> GetHoldOrders(
-        [FromQuery] Guid branchId,
-        CancellationToken cancellationToken)
-    {
-        if (branchId != Guid.Empty)
-        {
-            BranchScopeGuard.EnsureCanAccessBranch(_tenantContext, branchId);
-        }
-        var result = await _orderService.GetHoldOrdersAsync(branchId, cancellationToken);
-        return Ok(ApiResponse<IReadOnlyList<PosHoldOrderResponse>>.Ok(result));
-    }
-
-    /// <summary>Tạo mới hoặc cập nhật tab giữ hàng POS (khóa và giữ tồn trên BranchStocks theo FEFO/lô chỉ định).</summary>
-    [HttpPut("hold-orders")]
-    public async Task<ActionResult<ApiResponse<PosHoldOrderResponse?>>> SaveHoldOrder(
-        [FromBody] SavePosHoldOrderRequest request,
-        CancellationToken cancellationToken)
-    {
-        BranchScopeGuard.EnsureCanAccessBranch(_tenantContext, request.BranchId);
-        var result = await _orderService.SaveHoldOrderAsync(request, cancellationToken);
-        return Ok(ApiResponse<PosHoldOrderResponse?>.Ok(result));
-    }
-
-    /// <summary>Giải phóng tab giữ hàng POS (hoàn tồn kho về BranchStocks và đóng đơn Draft).</summary>
-    [HttpDelete("hold-orders/{id:guid}")]
-    public async Task<ActionResult<ApiResponse<bool>>> ReleaseHoldOrder(
-        [FromRoute] Guid id,
-        CancellationToken cancellationToken)
-    {
-        // Đọc đơn trước để kiểm tra quyền truy cập chi nhánh; nếu đã tự hết hạn 15 phút hoặc máy khác đã chốt thì trả Ok(false) tránh báo lỗi giả
-        var existingOrder = await _orderService.GetOrderByIdAsync(id, cancellationToken);
-        if (existingOrder == null)
-        {
-            return Ok(ApiResponse<bool>.Ok(false, "Tab giữ hàng đã được giải phóng trước đó."));
-        }
-        BranchScopeGuard.EnsureCanAccessBranch(_tenantContext, existingOrder.BranchId);
-        var released = await _orderService.ReleaseHoldOrderAsync(id, isSystemTimeout: false, cancellationToken);
-        return Ok(ApiResponse<bool>.Ok(released, "Đã giải phóng tab giữ hàng và hoàn trả tồn kho."));
     }
 
     /// <summary>Tạo đơn hàng bán lẻ POS (Tiền mặt / VietQR / Ghi nợ / Kết hợp), tự động trừ kho FEFO.</summary>

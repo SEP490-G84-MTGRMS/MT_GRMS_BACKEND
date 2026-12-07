@@ -89,7 +89,16 @@ public class EmployeeWorkShiftService : IEmployeeWorkShiftService
             return Denied(role, "EMPLOYEE_NOT_FOUND", "Không xác định được tài khoản nhân viên đang đăng nhập.");
         }
 
-        var employee = await _employeeRepository.GetByUserIdAsync(userId.ToString(), cancellationToken);
+        var rawUserId = (userId == Guid.Empty || userId == _tenantContext.CurrentUserId)
+            && !string.IsNullOrWhiteSpace(_tenantContext.CurrentRawUserId)
+            ? _tenantContext.CurrentRawUserId
+            : userId.ToString();
+
+        var employee = await _employeeRepository.GetByUserIdAsync(rawUserId, cancellationToken);
+        if (employee == null && userId != Guid.Empty && !string.Equals(rawUserId, userId.ToString(), StringComparison.OrdinalIgnoreCase))
+        {
+            employee = await _employeeRepository.GetByUserIdAsync(userId.ToString(), cancellationToken);
+        }
         if (employee == null)
         {
             return Denied(role, "EMPLOYEE_NOT_FOUND", "Tài khoản chưa được liên kết với hồ sơ nhân viên HR.");
@@ -559,8 +568,8 @@ public class EmployeeWorkShiftService : IEmployeeWorkShiftService
             ClosedScheduleId: shift.ClosedScheduleId,
             Status: shift.Status,
             HandoverStatus: shift.HandoverStatus,
-            OpenedAtUtc: DateTime.SpecifyKind(shift.OpenedAtUtc, DateTimeKind.Utc),
-            ClosedAtUtc: shift.ClosedAtUtc.HasValue ? DateTime.SpecifyKind(shift.ClosedAtUtc.Value, DateTimeKind.Utc) : null,
+            OpenedAtUtc: NormalizeUtc(shift.OpenedAtUtc),
+            ClosedAtUtc: shift.ClosedAtUtc.HasValue ? NormalizeUtc(shift.ClosedAtUtc.Value) : null,
             OpeningFloat: shift.OpeningFloat,
             TotalOrdersCount: shift.TotalOrdersCount,
             TotalCashSales: shift.TotalCashSales,
@@ -583,12 +592,23 @@ public class EmployeeWorkShiftService : IEmployeeWorkShiftService
             Participants: participants);
     }
 
-    private DateTime GetVietnamNow() => _utcNowProvider().AddHours(7);
+    // Giờ Việt Nam (UTC+7) với Kind=Unspecified để không bị Npgsql hiểu nhầm là UTC khi lọc cột timestamptz WorkDate
+    private DateTime GetVietnamNow() => DateTime.SpecifyKind(_utcNowProvider().AddHours(7), DateTimeKind.Unspecified);
 
-    private static bool IsExemptRole(string? role) =>
-        string.Equals(role, "STORE_OWNER", StringComparison.OrdinalIgnoreCase)
-        || string.Equals(role, "ADMIN", StringComparison.OrdinalIgnoreCase)
-        || string.Equals(role, "MANAGER", StringComparison.OrdinalIgnoreCase);
+    // Chuyển đổi chính xác mốc UTC (kể cả khi Npgsql legacy trả Kind=Local từ cột timestamptz)
+    private static DateTime NormalizeUtc(DateTime value) => value.Kind switch
+    {
+        DateTimeKind.Utc => value,
+        DateTimeKind.Local => value.ToUniversalTime(),
+        _ => DateTime.SpecifyKind(value, DateTimeKind.Utc)
+    };
+
+    private static bool IsExemptRole(string? role)
+    {
+        if (string.IsNullOrWhiteSpace(role)) return false;
+        var upper = role.ToUpperInvariant();
+        return upper.Contains("OWNER") || upper.Contains("ADMIN") || upper.Contains("MANAGER");
+    }
 
     private static CashierShiftEligibilityDto Denied(
         string? role,
@@ -618,7 +638,7 @@ public class EmployeeWorkShiftService : IEmployeeWorkShiftService
 
     private static ScheduleWindowVn GetScheduleWindowVn(EmployeeSchedule s)
     {
-        var workDate = s.WorkDate.Date;
+        var workDate = DateTime.SpecifyKind(s.WorkDate.Date, DateTimeKind.Unspecified);
         var plannedStart = workDate.Add(s.PlannedStartTime);
         var plannedEnd = s.PlannedEndTime <= s.PlannedStartTime
             ? workDate.AddDays(1).Add(s.PlannedEndTime)

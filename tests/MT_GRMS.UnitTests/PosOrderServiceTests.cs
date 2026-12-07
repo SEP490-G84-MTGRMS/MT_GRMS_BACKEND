@@ -703,6 +703,43 @@ public class PosOrderServiceTests
     }
 
     [Fact]
+    public async Task ProcessReturnExchange_MixedOrderWithDebt_OffsetsDebtFirstThenRefundsRemainderCash()
+    {
+        _tenantContext.SetRole("STORE_OWNER");
+        var customer = _orderRepo.Customers.First(c => c.Id == _customerId);
+        customer.TotalDebt = 0m;
+
+        // Đơn MIXED 20.000đ: Tiền mặt 12.000đ + Ghi nợ 8.000đ
+        var order = await _orderService.CreateOrderAsync(new OrderCreateRequest(
+            BranchId: _branchId,
+            CustomerId: _customerId,
+            PaymentMethod: "MIXED",
+            Items: new List<OrderItemCreateDto> { new(_prodHaoHaoId, 4m, 5000m) },
+            CashTendered: 12000m,
+            PaymentSplits: new List<OrderPaymentSplitDto>
+            {
+                new("CASH", 12000m),
+                new("CREDIT", 8000m)
+            }));
+        Assert.Equal(8000m, customer.TotalDebt);
+
+        // Trả 1 gói (5.000đ <= nợ 8.000đ) -> trừ nợ còn 3.000đ, không chi tiền mặt
+        var partialRes = await _orderService.ProcessReturnExchangeAsync(order.Id, new ReturnExchangeRequest(
+            new List<ReturnItemDto> { new(_prodHaoHaoId, 1m, 5000m) },
+            new List<OrderItemCreateDto>(), "REDUCE_DEBT"));
+        Assert.Equal(3000m, customer.TotalDebt);
+        Assert.Equal(0m, partialRes.ChangeAmount);
+
+        // Trả tiếp 3 gói còn lại (15.000đ > nợ 3.000đ) -> trừ sạch nợ 3.000đ về 0, hoàn tiền mặt đúng phần dư 12.000đ
+        var fullRes = await _orderService.ProcessReturnExchangeAsync(order.Id, new ReturnExchangeRequest(
+            new List<ReturnItemDto> { new(_prodHaoHaoId, 3m, 5000m) },
+            new List<OrderItemCreateDto>(), "REDUCE_DEBT"));
+        Assert.Equal(0m, customer.TotalDebt);
+        Assert.Equal(12000m, fullRes.ChangeAmount);
+        Assert.Contains("Đã trừ nợ", fullRes.Note);
+    }
+
+    [Fact]
     public async Task REQ_POS_RET_01_ProcessReturnExchange_InsufficientStock_ThrowsInvalidOperationException()
     {
         // Arrange
@@ -2316,7 +2353,8 @@ public class PosOrderServiceTests
         var res = await cashierOrderService.ProcessReturnExchangeAsync(originalOrder.Id, refundReq);
 
         Assert.Equal(5000m, res.ChangeAmount);
-        Assert.Equal(5000m, shift.TotalCashOut);
+        Assert.Equal(5000m, shift.TotalCashRefunds);
+        Assert.Equal(0m, shift.TotalCashOut);
         Assert.Equal(45000m, shift.ExpectedCash);
     }
 
@@ -2668,7 +2706,8 @@ public class PosOrderServiceTests
 
         var resReturnStaff = await serviceStaff.ProcessReturnExchangeAsync(origOrderId2, returnReq2);
         Assert.NotNull(resReturnStaff);
-        Assert.Equal(20_000m, openShift.TotalCashOut);
+        Assert.Equal(20_000m, openShift.TotalCashRefunds);
+        Assert.Equal(0m, openShift.TotalCashOut);
         Assert.Equal(480_000m, openShift.ExpectedCash);
     }
 
@@ -2948,97 +2987,6 @@ public class PosOrderServiceTests
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
             _orderService.ProcessReturnExchangeAsync(dummyOrderId, reqNegativeReturnPrice));
     }
-
-    [Fact]
-    public async Task SaveHoldOrderAsync_DeductsAndAdjustsStockFefo_AndNotifiesRealtime()
-    {
-        _orderRepo.Branches.Single(b => b.Id == _branchId).TenantId = "tenant-01";
-        var mockNotifier = new Mock<IPosStockRealtimeNotifier>();
-        var service = new OrderService(_orderRepo, _uow, posStockNotifier: mockNotifier.Object);
-        var cocaStock = _orderRepo.BranchStocks.Single(s => s.ProductId == _prodCocaId);
-        Assert.Equal(3m, cocaStock.QuantityOnHand);
-
-        // 1. Tạo Hold Tab giữ hết 3 lon Coca -> tồn về 0
-        var saved1 = await service.SaveHoldOrderAsync(new SavePosHoldOrderRequest(
-            HoldOrderId: null,
-            BranchId: _branchId,
-            TabName: "Hóa đơn 1",
-            Items: new List<OrderItemCreateDto> { new(_prodCocaId, 3m, 10000m) }
-        ));
-        Assert.NotNull(saved1);
-        Assert.Equal(0m, cocaStock.QuantityOnHand);
-
-        // 2. Giảm số lượng trên Hold Tab từ 3 xuống 2 -> hoàn lại 1 lon (tồn thành 1)
-        var saved2 = await service.SaveHoldOrderAsync(new SavePosHoldOrderRequest(
-            HoldOrderId: saved1!.Id,
-            BranchId: _branchId,
-            TabName: "Hóa đơn 1",
-            Items: new List<OrderItemCreateDto> { new(_prodCocaId, 2m, 10000m) }
-        ));
-        Assert.NotNull(saved2);
-        Assert.Equal(saved1.Id, saved2!.Id);
-        Assert.Equal(1m, cocaStock.QuantityOnHand);
-
-        // 3. GetHoldOrdersAsync trả về đúng tab đang giữ
-        var holds = await service.GetHoldOrdersAsync(_branchId);
-        var activeHold = Assert.Single(holds);
-        Assert.Equal(saved1.Id, activeHold.Id);
-        Assert.Equal(2m, Assert.Single(activeHold.Items).Quantity);
-        mockNotifier.Verify(n => n.NotifyBranchStockChangedAsync(It.IsAny<string>(), _branchId, It.IsAny<CancellationToken>()), Times.Exactly(2));
-    }
-
-    [Fact]
-    public async Task CreateOrderAsync_WithHoldOrderId_ReleasesDraftWithoutDoubleDeducting()
-    {
-        var cocaStock = _orderRepo.BranchStocks.Single(s => s.ProductId == _prodCocaId);
-        Assert.Equal(3m, cocaStock.QuantityOnHand);
-
-        // Giữ toàn bộ 3 lon Coca -> DB còn 0
-        var hold = await _orderService.SaveHoldOrderAsync(new SavePosHoldOrderRequest(
-            HoldOrderId: null,
-            BranchId: _branchId,
-            TabName: "Hóa đơn 1",
-            Items: new List<OrderItemCreateDto> { new(_prodCocaId, 3m, 10000m) }
-        ));
-        Assert.NotNull(hold);
-        Assert.Equal(0m, cocaStock.QuantityOnHand);
-
-        // Thanh toán đơn truyền HoldOrderId -> không bị lỗi hết tồn và không bị trừ kép
-        var completed = await _orderService.CreateOrderAsync(new OrderCreateRequest(
-            BranchId: _branchId,
-            CustomerId: null,
-            PaymentMethod: "CASH",
-            CashTendered: 30000m,
-            Items: new List<OrderItemCreateDto> { new(_prodCocaId, 3m, 10000m) },
-            HoldOrderId: hold!.Id
-        ));
-
-        Assert.Equal("Completed", completed.Status);
-        Assert.Equal(0m, cocaStock.QuantityOnHand);
-        var draftEntity = _orderRepo.Orders.Single(o => o.Id == hold.Id);
-        Assert.True(draftEntity.IsDeleted);
-        Assert.Equal("Cancelled", draftEntity.Status);
-    }
-
-    [Fact]
-    public async Task ReleaseHoldOrderAsync_RestoresFullStockAndMarksDraftDeleted()
-    {
-        var cocaStock = _orderRepo.BranchStocks.Single(s => s.ProductId == _prodCocaId);
-        var hold = await _orderService.SaveHoldOrderAsync(new SavePosHoldOrderRequest(
-            HoldOrderId: null,
-            BranchId: _branchId,
-            TabName: "Hóa đơn 2",
-            Items: new List<OrderItemCreateDto> { new(_prodCocaId, 2m, 10000m) }
-        ));
-        Assert.NotNull(hold);
-        Assert.Equal(1m, cocaStock.QuantityOnHand);
-
-        var released = await _orderService.ReleaseHoldOrderAsync(hold!.Id);
-        Assert.True(released);
-        Assert.Equal(3m, cocaStock.QuantityOnHand);
-        Assert.Empty(await _orderService.GetHoldOrdersAsync(_branchId));
-    }
-
 }
 
 // ----------------- FAKE IMPLEMENTATIONS DÀNH CHO UNIT TEST -----------------
@@ -3110,25 +3058,6 @@ public class FakeOrderRepository : IOrderRepository
     public Task<Order?> GetOrderWithDetailsForUpdateAsync(Guid id, CancellationToken cancellationToken = default)
     {
         return GetOrderWithDetailsAsync(id, cancellationToken);
-    }
-
-    public Task<IReadOnlyList<Order>> GetActiveHoldOrdersAsync(
-        Guid branchId,
-        Guid? ownerUserId,
-        CancellationToken cancellationToken = default)
-    {
-        var query = Orders.Where(o =>
-            !o.IsDeleted
-            && o.BranchId == branchId
-            && o.Status == "Draft"
-            && o.PaymentStatus == "DRAFT");
-        if (ownerUserId.HasValue && ownerUserId.Value != Guid.Empty)
-            query = query.Where(o => o.CreatedBy == ownerUserId.Value);
-        return Task.FromResult<IReadOnlyList<Order>>(query.OrderBy(o => o.CreatedAt).ToList());
-    }
-
-    public void RemoveOrderDetails(IEnumerable<OrderDetail> details)
-    {
     }
 
     public Task<(IReadOnlyList<Product> Products, IReadOnlyList<BranchStock> Stocks, int TotalCount)> GetPosProductsPagedAsync(
@@ -3214,8 +3143,6 @@ public class FakeOrderRepository : IOrderRepository
     }
 
     public List<GoodsReceipt> GoodsReceipts { get; } = new();
-    public List<Supplier> Suppliers { get; } = new();
-    public string DefaultReceiverUserId { get; set; } = Guid.NewGuid().ToString();
 
     public Task AddQuickProductWithStockAsync(
         Product product,
@@ -3236,33 +3163,20 @@ public class FakeOrderRepository : IOrderRepository
         return Task.CompletedTask;
     }
 
-    public Task<Supplier> GetOrCreateQuickReceiptSupplierAsync(
-        string tenantId,
+    public Task<BranchStock?> FindBranchStockByLotAsync(
         Guid branchId,
+        Guid productId,
+        DateTime? normalizedExpiryDate,
         CancellationToken cancellationToken = default)
     {
-        var existing = Suppliers.FirstOrDefault(s => s.TenantId == tenantId && s.Code == "NCC-NHAPNHANH");
-        if (existing != null) return Task.FromResult(existing);
-        var sup = new Supplier
-        {
-            Id = Guid.NewGuid(),
-            TenantId = tenantId,
-            BranchId = branchId,
-            Code = "NCC-NHAPNHANH",
-            Name = "Nhập nhanh tại quầy POS",
-            ContactPerson = "Quầy bán hàng",
-            Phone = "0000000000"
-        };
-        Suppliers.Add(sup);
-        return Task.FromResult(sup);
-    }
-
-    public Task<string?> ResolveValidReceiverUserIdAsync(
-        string tenantId,
-        Guid? currentUserId,
-        CancellationToken cancellationToken = default)
-    {
-        return Task.FromResult<string?>(DefaultReceiverUserId);
+        var stock = BranchStocks.FirstOrDefault(s =>
+            !s.IsDeleted
+            && s.BranchId == branchId
+            && s.ProductId == productId
+            && (normalizedExpiryDate.HasValue
+                ? s.ExpiryDate.HasValue && s.ExpiryDate.Value.Date == normalizedExpiryDate.Value.Date
+                : !s.ExpiryDate.HasValue));
+        return Task.FromResult(stock);
     }
 
     public Task AddQuickGoodsReceiptAsync(GoodsReceipt receipt, CancellationToken cancellationToken = default)

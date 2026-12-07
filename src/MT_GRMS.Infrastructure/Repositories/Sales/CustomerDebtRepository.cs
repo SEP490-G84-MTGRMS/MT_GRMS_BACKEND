@@ -131,6 +131,32 @@ public class CustomerDebtRepository : GenericRepository<Customer>, ICustomerDebt
             .ToList();
     }
 
+    public async Task<Dictionary<Guid, CustomerDebtOrderStat>> GetDebtOrderStatsByCustomerAsync(
+        string tenantId,
+        IReadOnlyCollection<Guid> customerIds,
+        CancellationToken ct = default)
+    {
+        if (customerIds.Count == 0)
+            return new Dictionary<Guid, CustomerDebtOrderStat>();
+
+        var rawOrders = await BuildCandidateDebtOrdersQuery(tenantId)
+            .Where(o => o.CustomerId.HasValue && customerIds.Contains(o.CustomerId.Value))
+            .Select(o => new { CustomerId = o.CustomerId!.Value, o.PaymentMethod, o.PaymentSplitsJson, o.FinalAmount })
+            .ToListAsync(ct);
+
+        return rawOrders
+            .Select(o => new
+            {
+                o.CustomerId,
+                DebtAmount = OrderPaymentSplitHelper.GetDebtAmount(o.PaymentMethod, o.PaymentSplitsJson, o.FinalAmount)
+            })
+            .Where(x => x.DebtAmount > 0m)
+            .GroupBy(x => x.CustomerId)
+            .ToDictionary(
+                g => g.Key,
+                g => new CustomerDebtOrderStat(g.Count(), g.Sum(x => x.DebtAmount)));
+    }
+
     public async Task<List<CustomerPaymentSummaryResponse>> GetRecentDebtPaymentsAsync(
         string tenantId,
         Guid customerId,

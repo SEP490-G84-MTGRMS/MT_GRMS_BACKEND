@@ -61,7 +61,6 @@ public class CustomersControllerTests
                 CustomerCode = "KH01",
                 Name = "Nguyen Van A",
                 Phone = "0901234567",
-                MembershipTier = "Silver",
                 TotalDebt = 0m
             },
             new Customer
@@ -71,7 +70,6 @@ public class CustomersControllerTests
                 CustomerCode = "KH02",
                 Name = "Tran Thi B",
                 Phone = "0909999999",
-                MembershipTier = "Gold",
                 TotalDebt = 500_000m
             }
         );
@@ -206,45 +204,24 @@ public class CustomersControllerTests
         var controller = CreateController(context);
 
         await Assert.ThrowsAsync<ValidationException>(() =>
-            controller.CreateCustomer(new CreateCustomerRequest("0901234567", "<b>Customer</b>", null, null, "Standard"), CancellationToken.None));
+            controller.CreateCustomer(new CreateCustomerRequest("0901234567", "<b>Customer</b>", null, null), CancellationToken.None));
 
         await Assert.ThrowsAsync<ValidationException>(() =>
-            controller.CreateCustomer(new CreateCustomerRequest("", "Nguyen Van C", null, null, "Standard"), CancellationToken.None));
+            controller.CreateCustomer(new CreateCustomerRequest("", "Nguyen Van C", null, null), CancellationToken.None));
 
         await Assert.ThrowsAsync<ValidationException>(() =>
-            controller.CreateCustomer(new CreateCustomerRequest("0901234567", "  ", null, null, "Standard"), CancellationToken.None));
+            controller.CreateCustomer(new CreateCustomerRequest("0901234567", "  ", null, null), CancellationToken.None));
 
-        var reqSuccess = new CreateCustomerRequest(" 0901234567 ", " Nguyen Van C ", "c@example.com", "Hanoi", null);
+        var reqSuccess = new CreateCustomerRequest(" 0901234567 ", " Nguyen Van C ", "c@example.com", "Hanoi");
         var resSuccess = await controller.CreateCustomer(reqSuccess, CancellationToken.None);
         var apiRes = Assert.IsType<ApiResponse<CustomerResponse>>(Assert.IsType<OkObjectResult>(resSuccess.Result).Value);
         Assert.True(apiRes.Success);
         Assert.Equal("Nguyen Van C", apiRes.Data?.FullName);
         Assert.Equal("0901234567", apiRes.Data?.PhoneNumber);
-        Assert.Equal("Standard", apiRes.Data?.MembershipTier);
         Assert.Equal(0m, apiRes.Data?.CurrentDebtAR);
 
         var dupEx = await Assert.ThrowsAsync<BusinessException>(() => controller.CreateCustomer(reqSuccess, CancellationToken.None));
         Assert.Equal("PHONE_EXISTS", dupEx.ErrorCode);
-    }
-
-    [Fact]
-    public async Task CreateCustomer_StaffCannotAssignNonStandardTier_AndOwnerCanonicalizesTier()
-    {
-        using var context = CreateDbContext();
-        _mockTenant.SetupGet(t => t.CurrentRole).Returns("STAFF");
-        var controller = CreateController(context);
-
-        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
-            controller.CreateCustomer(new CreateCustomerRequest("0903111222", "Khach VIP", null, null, "VIP"), CancellationToken.None));
-
-        var staffStdRes = await controller.CreateCustomer(new CreateCustomerRequest("0903111223", "Khach Standard", null, null, "standard"), CancellationToken.None);
-        var stdApi = Assert.IsType<ApiResponse<CustomerResponse>>(Assert.IsType<OkObjectResult>(staffStdRes.Result).Value);
-        Assert.Equal("Standard", stdApi.Data?.MembershipTier);
-
-        _mockTenant.SetupGet(t => t.CurrentRole).Returns("STORE_OWNER");
-        var ownerVipRes = await controller.CreateCustomer(new CreateCustomerRequest("0903111224", "Khach Owner VIP", null, null, "vip"), CancellationToken.None);
-        var ownerApi = Assert.IsType<ApiResponse<CustomerResponse>>(Assert.IsType<OkObjectResult>(ownerVipRes.Result).Value);
-        Assert.Equal("VIP", ownerApi.Data?.MembershipTier);
     }
 
     [Fact]
@@ -266,19 +243,18 @@ public class CustomersControllerTests
         var controller = CreateController(context);
 
         await Assert.ThrowsAsync<NotFoundException>(() =>
-            controller.UpdateCustomer(Guid.NewGuid(), new UpdateCustomerRequest(null, null, null, null), CancellationToken.None));
+            controller.UpdateCustomer(Guid.NewGuid(), new UpdateCustomerRequest(null, null, null), CancellationToken.None));
 
         await Assert.ThrowsAsync<ValidationException>(() =>
-            controller.UpdateCustomer(id, new UpdateCustomerRequest("Name <script>", null, null, null), CancellationToken.None));
+            controller.UpdateCustomer(id, new UpdateCustomerRequest("Name <script>", null, null), CancellationToken.None));
 
         await Assert.ThrowsAsync<ValidationException>(() =>
-            controller.UpdateCustomer(id, new UpdateCustomerRequest("  ", null, null, null), CancellationToken.None));
+            controller.UpdateCustomer(id, new UpdateCustomerRequest("  ", null, null), CancellationToken.None));
 
         var reqSuccess = new UpdateCustomerRequest(
             FullName: "New Clean Name",
             Email: " new@test.com ",
-            Address: " 123 Le Loi ",
-            MembershipTier: "gold"
+            Address: " 123 Le Loi "
         );
         var resSuccess = await controller.UpdateCustomer(id, reqSuccess, CancellationToken.None);
         var apiRes = Assert.IsType<ApiResponse<CustomerResponse>>(Assert.IsType<OkObjectResult>(resSuccess.Result).Value);
@@ -286,7 +262,6 @@ public class CustomersControllerTests
         Assert.Equal("New Clean Name", apiRes.Data?.FullName);
         Assert.Equal("new@test.com", apiRes.Data?.Email);
         Assert.Equal("123 Le Loi", apiRes.Data?.Address);
-        Assert.Equal("Gold", apiRes.Data?.MembershipTier);
         Assert.Equal(1_500_000m, apiRes.Data?.CurrentDebtAR);
     }
 
@@ -302,7 +277,6 @@ public class CustomersControllerTests
             CustomerCode = "KH-DEBT-01",
             Name = "Khach Co No",
             Phone = "0908887776",
-            MembershipTier = "Gold",
             TotalDebt = 750_000m,
             RewardPoints = 120
         });
@@ -337,5 +311,97 @@ public class CustomersControllerTests
         Assert.Empty(detail.Invoices!);
         Assert.Empty(detail.Payments!);
         Assert.Equal(120, detail.LoyaltyPoints);
+    }
+
+    [Fact]
+    public async Task GetCustomers_AndDetail_ShouldIncludeMixedOrdersWithCreditSplit_AndExcludeMixedWithoutCredit()
+    {
+        using var context = CreateDbContext();
+        var customerId = Guid.NewGuid();
+        var branchId = Guid.NewGuid();
+        context.Customers.Add(new Customer
+        {
+            Id = customerId,
+            TenantId = TenantId,
+            CustomerCode = "KH-MIX-01",
+            Name = "Khach Ket Hop",
+            Phone = "0903334445",
+            TotalDebt = 350_000m
+        });
+        context.Orders.AddRange(
+            // 1. Pure CREDIT order -> counted (200k)
+            new Order
+            {
+                Id = Guid.NewGuid(),
+                TenantId = TenantId,
+                BranchId = branchId,
+                CustomerId = customerId,
+                OrderCode = "HD-CREDIT-01",
+                OrderDate = DateTime.UtcNow.AddMinutes(-30),
+                Status = "Completed",
+                PaymentMethod = "CREDIT",
+                PaymentStatus = "DEBT",
+                TotalAmount = 200_000m,
+                FinalAmount = 200_000m
+            },
+            // 2. MIXED order with CASH + CREDIT -> counted (only 150k CREDIT portion)
+            new Order
+            {
+                Id = Guid.NewGuid(),
+                TenantId = TenantId,
+                BranchId = branchId,
+                CustomerId = customerId,
+                OrderCode = "HD-MIXED-DEBT",
+                OrderDate = DateTime.UtcNow.AddMinutes(-20),
+                Status = "Completed",
+                PaymentMethod = "MIXED",
+                PaymentStatus = "PARTIALLY_PAID",
+                TotalAmount = 400_000m,
+                FinalAmount = 400_000m,
+                PaymentSplitsJson = "[{\"method\":\"CASH\",\"amount\":250000},{\"method\":\"CREDIT\",\"amount\":150000}]"
+            },
+            // 3. MIXED order with CASH + BANK only -> NOT counted as debt
+            new Order
+            {
+                Id = Guid.NewGuid(),
+                TenantId = TenantId,
+                BranchId = branchId,
+                CustomerId = customerId,
+                OrderCode = "HD-MIXED-NODEBT",
+                OrderDate = DateTime.UtcNow.AddMinutes(-10),
+                Status = "Completed",
+                PaymentMethod = "MIXED",
+                PaymentStatus = "PAID",
+                TotalAmount = 300_000m,
+                FinalAmount = 300_000m,
+                PaymentSplitsJson = "[{\"method\":\"CASH\",\"amount\":100000},{\"method\":\"BANK\",\"amount\":200000}]"
+            });
+        await context.SaveChangesAsync();
+
+        var controller = CreateController(context);
+
+        // List: counts both pure CREDIT and MIXED-with-CREDIT (2 orders, 350k total debt)
+        var listRes = await controller.GetCustomers(new CustomerListQuery(null, null), CancellationToken.None);
+        var listOk = Assert.IsType<OkObjectResult>(listRes.Result);
+        var listData = Assert.IsType<ApiResponse<List<CustomerResponse>>>(listOk.Value).Data!;
+        var cust = Assert.Single(listData);
+        Assert.Equal(2, cust.DebtOrderCount);
+        Assert.Equal(350_000m, cust.TotalDebtPurchased);
+
+        // Search by MIXED debt order code finds the customer
+        var searchRes = await controller.GetCustomers(new CustomerListQuery("HD-MIXED-DEBT", null), CancellationToken.None);
+        var searchOk = Assert.IsType<OkObjectResult>(searchRes.Result);
+        var searchData = Assert.IsType<ApiResponse<List<CustomerResponse>>>(searchOk.Value).Data!;
+        Assert.Equal(customerId, Assert.Single(searchData).Id);
+
+        // Detail: returns both debt orders with exact debt amounts
+        var detailRes = await controller.GetCustomerById(customerId, CancellationToken.None);
+        var detailOk = Assert.IsType<OkObjectResult>(detailRes.Result);
+        var detail = Assert.IsType<ApiResponse<CustomerResponse>>(detailOk.Value).Data!;
+        Assert.Equal(2, detail.DebtOrderCount);
+        Assert.Equal(350_000m, detail.TotalDebtPurchased);
+        Assert.Equal(2, detail.Invoices!.Count);
+        Assert.Contains(detail.Invoices, i => i.Id == "HD-MIXED-DEBT" && i.Amount == 150_000m);
+        Assert.Contains(detail.Invoices, i => i.Id == "HD-CREDIT-01" && i.Amount == 200_000m);
     }
 }

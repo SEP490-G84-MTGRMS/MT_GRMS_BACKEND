@@ -2,12 +2,8 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Globalization;
-using System.IO;
 using System.Linq;
-using System.Net;
 using System.Net.Http;
-using System.Net.Http.Json;
-using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -43,6 +39,7 @@ using Npgsql;
 
 namespace MT_GRMS.Api.Controllers;
 
+/// <summary>Controller tiếp nhận webhook SePay cho đơn POS và các API cấu hình thanh toán chuyển khoản.</summary>
 [ApiController]
 [Authorize]
 [Route("api/payments")]
@@ -111,7 +108,7 @@ public class PaymentsController : BaseApiController
             });
         }
 
-        var tenantPrefix = GetTenantPrefix(resolvedTenantId);
+        var tenantPrefix = PosPaymentService.GetTenantPrefix(resolvedTenantId);
 
         var tenant = await _context.Tenants.AsNoTracking()
             .FirstOrDefaultAsync(t => t.Id == resolvedTenantId && !t.IsDeleted, ct);
@@ -240,7 +237,7 @@ public class PaymentsController : BaseApiController
         return Ok(new
         {
             tenantId,
-            tenantPrefix = GetTenantPrefix(tenantId),
+            tenantPrefix = PosPaymentService.GetTenantPrefix(tenantId),
             bankCode = selected?.BankCode ?? "MB",
             bankName = selected?.BankName ?? "",
             bankAccountNumber = selected?.AccountNumber ?? "",
@@ -351,7 +348,7 @@ public class PaymentsController : BaseApiController
             success = true,
             message = "Đã lưu tài khoản nhận VietQR của chi nhánh.",
             tenantId,
-            tenantPrefix = GetTenantPrefix(tenantId),
+            tenantPrefix = PosPaymentService.GetTenantPrefix(tenantId),
             paymentAccountId = bank.Id,
             financeAccountId = bank.Id,
             branchIds,
@@ -486,7 +483,7 @@ public class PaymentsController : BaseApiController
             }
             catch (Exception ex)
             {
-                _logger.LogWarning(ex, "Không thể kết nối trực tiếp tới SePay bankaccounts/list, sử dụng danh sách tài khoản cấu hình của Chủ tiệm.");
+                _logger.LogWarning(ex, "Không thể kết nối trực tiếp tới SePay bankaccounts/list.");
             }
         }
 
@@ -532,7 +529,7 @@ public class PaymentsController : BaseApiController
 
         var tenantId = GetAuthenticatedTenantId();
         if (tenantId == null) return Forbid();
-        var tenantPrefix = GetTenantPrefix(tenantId);
+        var tenantPrefix = PosPaymentService.GetTenantPrefix(tenantId);
         var config = await _context.Tenants.AsNoTracking()
             .FirstOrDefaultAsync(c => c.Id == tenantId && !c.IsDeleted, ct);
 
@@ -725,7 +722,7 @@ public class PaymentsController : BaseApiController
         if (!string.IsNullOrEmpty(debtCustomerCode) && incomingAmount > 0m && _customerDebtService != null)
         {
             if (!string.IsNullOrEmpty(debtPrefix) &&
-                !string.Equals(debtPrefix, GetTenantPrefix(authenticatedTenant.Id), StringComparison.OrdinalIgnoreCase))
+                !string.Equals(debtPrefix, PosPaymentService.GetTenantPrefix(authenticatedTenant.Id), StringComparison.OrdinalIgnoreCase))
             {
                 return BadRequest(new { message = "Tiền tố cửa hàng không khớp với token SePay." });
             }
@@ -758,7 +755,7 @@ public class PaymentsController : BaseApiController
         }
 
         if (!string.IsNullOrEmpty(extractedPrefix) &&
-            !string.Equals(extractedPrefix, GetTenantPrefix(authenticatedTenant.Id), StringComparison.OrdinalIgnoreCase))
+            !string.Equals(extractedPrefix, PosPaymentService.GetTenantPrefix(authenticatedTenant.Id), StringComparison.OrdinalIgnoreCase))
             return BadRequest(new { message = "Tiền tố cửa hàng không khớp với token SePay." });
 
         var orderCodes = new List<string> { orderCode, $"HD{orderCode}" };
@@ -767,7 +764,7 @@ public class PaymentsController : BaseApiController
             System.Text.RegularExpressions.Regex.IsMatch(orderCode, @"^(AN|MT|CG|CH)\d{2}(?:HD)?\d+$"))
         {
             var prefix = orderCode[..4];
-            if (!string.Equals(prefix, GetTenantPrefix(authenticatedTenant.Id), StringComparison.OrdinalIgnoreCase))
+            if (!string.Equals(prefix, PosPaymentService.GetTenantPrefix(authenticatedTenant.Id), StringComparison.OrdinalIgnoreCase))
             {
                 return BadRequest(new { message = "Tiền tố cửa hàng không khớp với token SePay." });
             }
@@ -830,45 +827,18 @@ public class PaymentsController : BaseApiController
         string decryptedApiKey;
         try
         {
-            decryptedApiKey = DecryptSecret(tenant.SepayApiKeyEncrypted);
+            decryptedApiKey = DecryptSecret(authenticatedTenant.SepayApiKeyEncrypted);
         }
         catch (CryptographicException ex)
         {
             _logger.LogError(ex, "Unable to decrypt SePay account token.");
             return StatusCode(StatusCodes.Status503ServiceUnavailable);
         }
-        var webhookSecret = tenant.SepayWebhookSecret;
+        var webhookSecret = authenticatedTenant.SepayWebhookSecret;
         if (string.IsNullOrWhiteSpace(decryptedApiKey) && string.IsNullOrWhiteSpace(webhookSecret))
             return Unauthorized(new { message = "SePay credentials are not configured." });
 
-        // LỚP 1B: So khớp Constant-Time API Key / Webhook Secret của cửa hàng (Chống Timing Attack)
-        if (!string.IsNullOrEmpty(decryptedApiKey) || !string.IsNullOrEmpty(webhookSecret))
-        {
-            bool keyMatched = FixedTimeEquals(incomingKey, decryptedApiKey) ||
-                              FixedTimeEquals(incomingKey, webhookSecret);
-
-            if (!keyMatched)
-            {
-                _logger.LogWarning("CẢNH BÁO BẢO MẬT [Lớp 1B]: API Key/Secret Webhook không khớp với Tenant {TenantId}!", order.TenantId);
-                return Unauthorized(new { message = "Invalid SePay API Key or Webhook Secret for this store." });
-            }
-        }
-
-        // LỚP 4B: Kiểm tra Số tài khoản ngân hàng nhận tiền (nếu payload có gửi kèm accountNumber)
         var expectedAccountNumber = bankAccount.AccountNumber;
-        if (string.IsNullOrWhiteSpace(payload.AccountNumber))
-            return BadRequest(new { message = "Webhook không có số tài khoản nhận; cần đối soát thủ công." });
-        if (!string.IsNullOrWhiteSpace(expectedAccountNumber) &&
-            !string.IsNullOrWhiteSpace(payload.AccountNumber) &&
-            !string.Equals(payload.AccountNumber.Trim(), expectedAccountNumber.Trim(), StringComparison.OrdinalIgnoreCase))
-        {
-            _logger.LogWarning("CẢNH BÁO BẢO MẬT [Lớp 4B]: STK nhận tiền trong Webhook ({WebhookAcc}) không khớp với STK cấu hình của Chủ tiệm ({StoreAcc})!",
-                payload.AccountNumber, expectedAccountNumber);
-            return BadRequest(new
-            {
-                message = $"Số tài khoản nhận tiền ({payload.AccountNumber}) không khớp với tài khoản ngân hàng của cửa hàng."
-            });
-        }
 
         // LỚP 5: Kiểm tra Idempotency (Chống tấn công Replay Attack lặp lại cùng một giao dịch ngân hàng)
         var testMode = SePayTestMode.IsEnabled(_configuration);
@@ -1117,7 +1087,7 @@ public class PaymentsController : BaseApiController
         // Tính toán lũy kế thanh toán của đơn hàng (Hỗ trợ chuyển thiếu tiền, chuyển thừa tiền và đơn MIXED)
         bool wasPendingPayment = string.Equals(order.Status, "PendingPayment", StringComparison.OrdinalIgnoreCase) ||
             string.Equals(order.Status, "PENDING_PAYMENT", StringComparison.OrdinalIgnoreCase);
-        decimal expectedBankAmount = OrderPaymentSplitHelper.GetExpectedBankAmount(order);
+        decimal expectedBankAmount = OrderPaymentSplitHelper.GetBankAmount(order);
         if (expectedBankAmount <= 0m)
         {
             expectedBankAmount = order.FinalAmount;
@@ -1486,9 +1456,6 @@ public class PaymentsController : BaseApiController
             ? null
             : _tenantContext.CurrentTenantId.Trim();
     }
-
-    private static string GetTenantPrefix(string tenantId)
-        => PosPaymentService.GetTenantPrefix(tenantId);
 
     private bool IsStoreOwnerOrAdminIfAuthenticated()
     {

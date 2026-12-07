@@ -349,7 +349,7 @@ public class ScheduleApprovalService : IScheduleApprovalService
 
                 if (!schedule.CheckInTime.HasValue)
                 {
-                    schedule.CheckInTime = schedule.WorkDate.Date + schedule.PlannedStartTime;
+                    schedule.CheckInTime = DateTime.SpecifyKind(schedule.WorkDate.Date, DateTimeKind.Unspecified) + schedule.PlannedStartTime;
                     schedule.CheckInMethod = "MANUAL";
                 }
 

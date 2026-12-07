@@ -447,7 +447,6 @@ public class PosOrderServiceExtendedTests
                     Quantity = 2,
                     UnitPrice = 10000m,
                     ActualPrice = 10000m,
-                    TotalLineAmount = 20000m,
                     UnitName = "Cái",
                     ConversionRate = 1m
                 }
@@ -529,7 +528,6 @@ public class PosOrderServiceExtendedTests
                     Quantity = 2,
                     UnitPrice = 58000m,
                     ActualPrice = 58000m,
-                    TotalLineAmount = 116000m,
                     UnitName = "Lốc 6 lon",
                     ConversionRate = 6m
                 }
@@ -654,7 +652,6 @@ public class PosOrderServiceExtendedTests
                     Quantity = 1,
                     UnitPrice = 10000m,
                     ActualPrice = 10000m,
-                    TotalLineAmount = 10000m,
                     UnitName = "Chai",
                     ConversionRate = 1m
                 }

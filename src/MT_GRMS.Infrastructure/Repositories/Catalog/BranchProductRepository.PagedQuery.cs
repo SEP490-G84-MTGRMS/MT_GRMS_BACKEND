@@ -109,7 +109,8 @@ public partial class BranchProductRepository
                     .AsNoTracking()
                     .Where(l => !l.IsDeleted && l.GoodsReceipt != null && !l.GoodsReceipt.IsDeleted
                                 && l.GoodsReceipt.Status == "COMPLETED"
-                                && matchedSupIdSet.Contains(l.GoodsReceipt.SupplierId)
+                                && l.GoodsReceipt.SupplierId.HasValue
+                                && matchedSupIdSet.Contains(l.GoodsReceipt.SupplierId.Value)
                                 && branchIds.Contains(l.GoodsReceipt.BranchId) && ids.Contains(l.ProductId))
                     .Select(l => new { l.GoodsReceipt!.BranchId, l.ProductId })
                     .ToListAsync(cancellationToken);
