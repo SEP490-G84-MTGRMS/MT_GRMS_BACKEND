@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel.DataAnnotations;
 
 namespace MT_GRMS.Application.Productions;
 
+/// <summary>Bộ lọc phân trang danh sách phiếu sản xuất.</summary>
 public class ProductionOrderFilter
 {
     public string? SearchTerm { get; set; }
@@ -11,15 +13,18 @@ public class ProductionOrderFilter
     public int PageSize { get; set; } = 20;
 }
 
+/// <summary>Dữ liệu đầu vào khi tạo mới phiếu sản xuất.</summary>
 public class CreateProductionOrderRequest
 {
     public Guid ProductId { get; set; }
     public Guid BranchId { get; set; }
     public decimal Quantity { get; set; }
+    [MaxLength(1000)]
     public string? Note { get; set; }
     public List<CreateProductionComponentItem> Components { get; set; } = new();
 }
 
+/// <summary>Dòng nguyên liệu gửi kèm khi tạo phiếu sản xuất.</summary>
 public class CreateProductionComponentItem
 {
     public Guid ProductId { get; set; }
@@ -30,6 +35,15 @@ public class CreateProductionComponentItem
     public decimal? CostPrice { get; set; }
 }
 
+/// <summary>Dữ liệu đầu vào khi cập nhật phiếu sản xuất (chỉ cho phép cập nhật ngày tạo và ghi chú).</summary>
+public class UpdateProductionOrderRequest
+{
+    public DateTime? CreatedAt { get; set; }
+    [MaxLength(1000)]
+    public string? Note { get; set; }
+}
+
+/// <summary>Chi tiết nguyên liệu đã trừ kho trong một phiếu sản xuất.</summary>
 public class ProductionComponentUsageDto
 {
     public Guid ProductId { get; set; }
@@ -43,6 +57,7 @@ public class ProductionComponentUsageDto
     public decimal CostPrice { get; set; }
 }
 
+/// <summary>Thông tin hiển thị của một phiếu sản xuất.</summary>
 public class ProductionOrderDto
 {
     public Guid Id { get; set; }
