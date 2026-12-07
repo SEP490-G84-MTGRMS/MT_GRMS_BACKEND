@@ -47,8 +47,6 @@ public class CustomerDebtServiceTests
             => Task.FromResult(Customer != null && string.Equals(Customer.CustomerCode, customerCode, StringComparison.OrdinalIgnoreCase) ? Customer : null);
         public Task<bool> HasCashbookReferenceAsync(string tenantId, string referenceCode, CancellationToken ct = default)
             => Task.FromResult(RecordedRefs.Contains(referenceCode));
-        public Task<List<CustomerDebtLedgerItemResponse>> GetLedgerAsync(Guid id, int page, int pageSize, CancellationToken ct = default)
-            => Task.FromResult(new List<CustomerDebtLedgerItemResponse>());
         public Task<Customer?> GetByIdAsync(Guid id, CancellationToken ct = default) => GetCustomerWithLockAsync(id, ct);
         public Task<IReadOnlyList<Customer>> GetAllAsync(CancellationToken ct = default) => Task.FromResult<IReadOnlyList<Customer>>(Customer == null ? [] : [Customer]);
         public Task<IReadOnlyList<Customer>> FindAsync(Expression<Func<Customer, bool>> predicate, CancellationToken ct = default) => Task.FromResult<IReadOnlyList<Customer>>(Customer == null ? [] : [Customer]);

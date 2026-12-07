@@ -50,12 +50,4 @@ public class CustomersController : BaseApiController
         var result = await _customerService.UpdateCustomerAsync(id, request, ct);
         return Ok(ApiResponse<CustomerResponse>.Ok(result, "Cập nhật khách hàng thành công."));
     }
-
-    [HttpGet("debts/summary")]
-    [Authorize(Roles = SystemRoles.StoreOwner)]
-    public async Task<ActionResult<ApiResponse<CustomerKpiSummaryResponse>>> GetDebtsSummary(CancellationToken ct)
-    {
-        var result = await _customerService.GetDebtsSummaryAsync(ct);
-        return Ok(ApiResponse<CustomerKpiSummaryResponse>.Ok(result));
-    }
 }

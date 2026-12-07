@@ -79,25 +79,21 @@ public class CustomersControllerTests
 
         var controller = CreateController(context);
 
-        var res1 = await controller.GetCustomers(new CustomerListQuery("Nguyen", null, null), CancellationToken.None);
+        var res1 = await controller.GetCustomers(new CustomerListQuery("Nguyen", null), CancellationToken.None);
         var apiRes1 = Assert.IsType<ApiResponse<List<CustomerResponse>>>(Assert.IsType<OkObjectResult>(res1.Result).Value);
         Assert.Equal("KH01", Assert.Single(apiRes1.Data!).CustomerCode);
 
-        var res2 = await controller.GetCustomers(new CustomerListQuery(null, null, "NO_DEBT"), CancellationToken.None);
+        var res2 = await controller.GetCustomers(new CustomerListQuery(null, "NO_DEBT"), CancellationToken.None);
         var apiRes2 = Assert.IsType<ApiResponse<List<CustomerResponse>>>(Assert.IsType<OkObjectResult>(res2.Result).Value);
         Assert.Equal("KH01", Assert.Single(apiRes2.Data!).CustomerCode);
 
-        var res3 = await controller.GetCustomers(new CustomerListQuery(null, "Gold", "DEBT"), CancellationToken.None);
+        var res3 = await controller.GetCustomers(new CustomerListQuery(null, "DEBT"), CancellationToken.None);
         var apiRes3 = Assert.IsType<ApiResponse<List<CustomerResponse>>>(Assert.IsType<OkObjectResult>(res3.Result).Value);
         Assert.Equal("KH02", Assert.Single(apiRes3.Data!).CustomerCode);
 
-        var res4 = await controller.GetCustomers(new CustomerListQuery(null, "gold", "DEBT"), CancellationToken.None);
-        var apiRes4 = Assert.IsType<ApiResponse<List<CustomerResponse>>>(Assert.IsType<OkObjectResult>(res4.Result).Value);
-        Assert.Equal("KH02", Assert.Single(apiRes4.Data!).CustomerCode);
-
         // Invalid filter must throw INVALID_FILTER (no silent fallback)
         var ex = await Assert.ThrowsAsync<BusinessException>(() =>
-            controller.GetCustomers(new CustomerListQuery(null, null, "INVALID_VAL"), CancellationToken.None));
+            controller.GetCustomers(new CustomerListQuery(null, "INVALID_VAL"), CancellationToken.None));
         Assert.Equal("INVALID_FILTER", ex.ErrorCode);
     }
 
@@ -164,15 +160,15 @@ public class CustomersControllerTests
         // Tìm kiếm theo mã đơn MIXED phải tìm ra khách hàng
         var searchRes = await controller.GetCustomers(new CustomerListQuery("HD-MIX-01"), CancellationToken.None);
         var listed = Assert.Single(Assert.IsType<ApiResponse<List<CustomerResponse>>>(Assert.IsType<OkObjectResult>(searchRes.Result).Value).Data!);
-        Assert.Equal(2, listed.DebtOrderCount);
-        Assert.Equal(450_000m, listed.TotalDebtPurchased);
+        Assert.Equal(customerId, listed.Id);
+        Assert.Equal(450_000m, listed.CurrentDebtAR);
 
-        // Chi tiết khách hàng hiển thị đúng số tiền ghi nợ thực tế của từng đơn (300k & 150k)
+        // Chi tiết khách hàng hiển thị đúng số tiền ghi nợ thực tế + tổng đơn + loại thanh toán của từng đơn (300k & 150k)
         var detailRes = await controller.GetCustomerById(customerId, CancellationToken.None);
         var detail = Assert.IsType<ApiResponse<CustomerResponse>>(Assert.IsType<OkObjectResult>(detailRes.Result).Value).Data!;
         Assert.Equal(2, detail.Invoices!.Count);
-        Assert.Contains(detail.Invoices, i => i.Id == "HD-MIX-01" && i.Amount == 300_000m);
-        Assert.Contains(detail.Invoices, i => i.Id == "HD-PART-02" && i.Amount == 150_000m);
+        Assert.Contains(detail.Invoices, i => i.Id == "HD-MIX-01" && i.Amount == 300_000m && i.PaymentMethod == "MIXED" && i.OrderTotal == 500_000m);
+        Assert.Contains(detail.Invoices, i => i.Id == "HD-PART-02" && i.Amount == 150_000m && i.PaymentMethod == "CREDIT" && i.OrderTotal == 250_000m);
     }
 
     [Fact]
@@ -295,53 +291,6 @@ public class CustomersControllerTests
     }
 
     [Fact]
-    public async Task GetDebtsSummary_ShouldReturnCalculatedKpis()
-    {
-        using var context = CreateDbContext();
-        context.Customers.AddRange(
-            new Customer
-            {
-                Id = Guid.NewGuid(),
-                TenantId = TenantId,
-                CustomerCode = "C1",
-                Name = "Cust 1",
-                Phone = "0901234567",
-                TotalDebt = 300_000m,
-                RewardPoints = 50
-            },
-            new Customer
-            {
-                Id = Guid.NewGuid(),
-                TenantId = TenantId,
-                CustomerCode = "C2",
-                Name = "Cust 2",
-                Phone = "0901234568",
-                TotalDebt = 0m,
-                RewardPoints = 100
-            },
-            new Customer
-            {
-                TenantId = "tenant-cust-02",
-                CustomerCode = "C3",
-                Name = "Other tenant",
-                Phone = "0901234569",
-                TotalDebt = 300_000m,
-                RewardPoints = 100
-            }
-        );
-        await context.SaveChangesAsync();
-
-        var controller = CreateController(context);
-        var res = await controller.GetDebtsSummary(CancellationToken.None);
-        var apiRes = Assert.IsType<ApiResponse<CustomerKpiSummaryResponse>>(Assert.IsType<OkObjectResult>(res.Result).Value);
-        Assert.True(apiRes.Success);
-        Assert.Equal(2, apiRes.Data?.TotalCustomers);
-        Assert.Equal(300_000m, apiRes.Data?.TotalDebtAR);
-        Assert.Equal(1, apiRes.Data?.DebtorCount);
-        Assert.Equal(150, apiRes.Data?.TotalLoyaltyPoints);
-    }
-
-    [Fact]
     public async Task GetCustomers_AndGetCustomerById_AsStaff_HidesArDebtData()
     {
         using var context = CreateDbContext();
@@ -376,13 +325,11 @@ public class CustomersControllerTests
         _mockTenant.SetupGet(t => t.CurrentRole).Returns("STAFF");
         var controller = CreateController(context);
 
-        var listRes = await controller.GetCustomers(new CustomerListQuery(null, null, "NO_DEBT"), CancellationToken.None);
+        var listRes = await controller.GetCustomers(new CustomerListQuery(null, "NO_DEBT"), CancellationToken.None);
         var listed = Assert.Single(Assert.IsType<ApiResponse<List<CustomerResponse>>>(Assert.IsType<OkObjectResult>(listRes.Result).Value).Data!);
         Assert.Equal("KH-DEBT-01", listed.CustomerCode);
         Assert.Equal(120, listed.LoyaltyPoints);
         Assert.Equal(0m, listed.CurrentDebtAR);
-        Assert.Equal(0, listed.DebtOrderCount);
-        Assert.Equal(0m, listed.TotalDebtPurchased);
 
         var detailRes = await controller.GetCustomerById(customerId, CancellationToken.None);
         var detail = Assert.IsType<ApiResponse<CustomerResponse>>(Assert.IsType<OkObjectResult>(detailRes.Result).Value).Data!;

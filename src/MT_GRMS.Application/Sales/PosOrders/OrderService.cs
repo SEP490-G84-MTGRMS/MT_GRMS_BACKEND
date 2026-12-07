@@ -2477,6 +2477,11 @@ public class OrderService : IOrderService
                 order.PaymentMethod = "MIXED";
                 order.PaymentSplitsJson = OrderPaymentSplitHelper.SerializeSplits(updatedSplits);
             }
+            else if (updatedSplits.Count == 1)
+            {
+                order.PaymentMethod = updatedSplits[0].Method;
+                order.PaymentSplitsJson = null;
+            }
             else
             {
                 order.PaymentMethod = "CASH";

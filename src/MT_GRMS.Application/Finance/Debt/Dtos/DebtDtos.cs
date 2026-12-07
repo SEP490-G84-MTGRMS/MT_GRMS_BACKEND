@@ -12,29 +12,7 @@ public record RepayDebtRequest(
 /// <summary>Bộ lọc truy vấn danh sách khách hàng dùng chung giữa Controller và Service.</summary>
 public sealed record CustomerListQuery(
     string? Search = null,
-    string? Tier = null,
     string? DebtStatus = null
-);
-
-/// <summary>Dòng sổ biến động công nợ khách hàng (phát sinh mua nợ, trả nợ, trả hàng trừ nợ).</summary>
-public record CustomerDebtLedgerItemResponse(
-    Guid Id,
-    string EntryCode,
-    Guid CustomerId,
-    string EntryType,
-    decimal Amount,
-    decimal? BalanceBefore,
-    decimal? BalanceAfter,
-    string ReferenceCode,
-    string Description,
-    DateTime OccurredAtUtc,
-    Guid? PaymentAccountId,
-    string? PaymentMethod,
-    Guid? CashbookEntryId,
-    decimal? TotalIncreased = null,
-    decimal? TotalDecreased = null,
-    decimal? CurrentBalance = null,
-    int? TotalCount = null
 );
 
 /// <summary>Kết quả lập phiếu thu nợ khách hàng.</summary>
@@ -73,16 +51,16 @@ public record CustomerResponse(
     string Status,
     DateTime CreatedAt,
     List<CustomerInvoiceSummaryResponse>? Invoices = null,
-    List<CustomerPaymentSummaryResponse>? Payments = null,
-    int DebtOrderCount = 0,
-    decimal TotalDebtPurchased = 0m
+    List<CustomerPaymentSummaryResponse>? Payments = null
 );
 
 public record CustomerInvoiceSummaryResponse(
     string Id,
     string Date,
     decimal Amount,
-    string Status
+    string Status,
+    string PaymentMethod = "CREDIT",
+    decimal? OrderTotal = null
 );
 
 public record CustomerPaymentSummaryResponse(
@@ -94,30 +72,17 @@ public record CustomerPaymentSummaryResponse(
     string? Note
 );
 
-public record CustomerKpiSummaryResponse(
-    int TotalCustomers,
-    decimal TotalDebtAR,
-    int DebtorCount,
-    int TotalLoyaltyPoints
-);
-
 public record CreateCustomerRequest(
     string PhoneNumber,
     string FullName,
     string? Email,
     string? Address,
-    string? MembershipTier
+    string? MembershipTier = null
 );
 
 public record UpdateCustomerRequest(
     string? FullName,
     string? Email,
     string? Address,
-    string? MembershipTier
-);
-
-/// <summary>Thống kê phát sinh công nợ theo từng khách hàng (gom từ các hóa đơn có phần ghi nợ &gt; 0).</summary>
-public sealed record CustomerDebtOrderStat(
-    int OrderCount,
-    decimal TotalDebtPurchased
+    string? MembershipTier = null
 );
