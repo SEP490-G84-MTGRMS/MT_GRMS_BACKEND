@@ -412,9 +412,9 @@ public class PnLAndTaxCogsAccuracyTests
             TenantId = tenant.CurrentTenantId,
             BranchId = branchId,
             Code = "KK-01",
-            Status = "APPROVED",
+            Status = "COMPLETED",
             StartedAt = txUtc,
-            ReviewedAt = txUtc,
+            CompletedAt = txUtc,
             Lines = new List<StocktakeDetail>
             {
                 new() { Id = Guid.NewGuid(), TenantId = tenant.CurrentTenantId, ProductId = Guid.NewGuid(), VarianceQty = -2m, UnitCost = 50_000m }

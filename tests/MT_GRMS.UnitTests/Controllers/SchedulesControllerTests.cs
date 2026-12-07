@@ -65,10 +65,7 @@ public class SchedulesControllerTests
             CheckInTime: null,
             CheckOutTime: null,
             CheckInMethod: null,
-            CheckInFaceImageUrl: null,
-            FaceMatchScore: null,
             CheckOutMethod: null,
-            CheckOutFaceImageUrl: null,
             LateMinutes: 0,
             EarlyLeaveMinutes: 0,
             OvertimeMinutes: 0,
@@ -342,58 +339,6 @@ public class SchedulesControllerTests
     }
 
     [Fact]
-    public async Task GetTodayStaffDescriptors_ShouldReturnOk()
-    {
-        var branchId = Guid.NewGuid();
-        _mockService.Setup(s => s.GetTodayStaffDescriptorsAsync(branchId, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new List<TodayStaffDescriptorDto>());
-
-        var result = await _controller.GetTodayStaffDescriptors(branchId, CancellationToken.None);
-        var ok = Assert.IsType<OkObjectResult>(result);
-        Assert.NotNull(ok.Value);
-    }
-
-    [Fact]
-    public async Task SelfCheckIn_ShouldReturnOk()
-    {
-        var id = Guid.NewGuid();
-        var request = new SelfCheckInRequest("Self checkin");
-        var schedule = CreateSampleSchedule(id);
-        _mockService.Setup(s => s.SelfCheckInAsync(id, request, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(schedule);
-
-        var result = await _controller.SelfCheckIn(id, request, CancellationToken.None);
-        var ok = Assert.IsType<OkObjectResult>(result);
-        Assert.NotNull(ok.Value);
-    }
-
-    [Fact]
-    public async Task CheckInFaceId_ShouldReturnOk()
-    {
-        var request = new FaceIdCheckInRequest(Guid.NewGuid(), Guid.NewGuid(), 0.95m, "http://face.jpg");
-        var schedule = CreateSampleSchedule(Guid.NewGuid());
-        _mockService.Setup(s => s.CheckInFaceIdAsync(request, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(schedule);
-
-        var result = await _controller.CheckInFaceId(request, CancellationToken.None);
-        var ok = Assert.IsType<OkObjectResult>(result);
-        Assert.NotNull(ok.Value);
-    }
-
-    [Fact]
-    public async Task CheckOutFaceId_ShouldReturnOk()
-    {
-        var request = new FaceIdCheckOutRequest(Guid.NewGuid(), Guid.NewGuid(), 0.95m, "http://face.jpg");
-        var schedule = CreateSampleSchedule(Guid.NewGuid());
-        _mockService.Setup(s => s.CheckOutFaceIdAsync(request, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(schedule);
-
-        var result = await _controller.CheckOutFaceId(request, CancellationToken.None);
-        var ok = Assert.IsType<OkObjectResult>(result);
-        Assert.NotNull(ok.Value);
-    }
-
-    [Fact]
     public async Task ScheduleController_ExceptionPaths_ShouldReturnAppropriateStatuses()
     {
         var id = Guid.NewGuid();
@@ -461,43 +406,5 @@ public class SchedulesControllerTests
             .ThrowsAsync(new Exception("Unknown crash"));
         var reset500 = Assert.IsType<ObjectResult>(await _controller.ResetAttendance(id, resetReq, CancellationToken.None));
         Assert.Equal(500, reset500.StatusCode);
-
-        // 7. SelfCheckIn NotFound, Forbidden, Conflict, and BusinessException
-        var selfReq = new SelfCheckInRequest("Self");
-        _mockService.Setup(s => s.SelfCheckInAsync(id, selfReq, It.IsAny<CancellationToken>()))
-            .ThrowsAsync(new NotFoundException("Not found"));
-        Assert.IsType<NotFoundObjectResult>(await _controller.SelfCheckIn(id, selfReq, CancellationToken.None));
-
-        _mockService.Setup(s => s.SelfCheckInAsync(id, selfReq, It.IsAny<CancellationToken>()))
-            .ThrowsAsync(new UnauthorizedAccessException("Forbidden"));
-        var self403 = Assert.IsType<ObjectResult>(await _controller.SelfCheckIn(id, selfReq, CancellationToken.None));
-        Assert.Equal(403, self403.StatusCode);
-
-        _mockService.Setup(s => s.SelfCheckInAsync(id, selfReq, It.IsAny<CancellationToken>()))
-            .ThrowsAsync(new BusinessException("ALREADY_CHECKED_IN", "Already in"));
-        Assert.IsType<ConflictObjectResult>(await _controller.SelfCheckIn(id, selfReq, CancellationToken.None));
-
-        _mockService.Setup(s => s.SelfCheckInAsync(id, selfReq, It.IsAny<CancellationToken>()))
-            .ThrowsAsync(new BusinessException("ERR", "Cannot self checkin"));
-        Assert.IsType<BadRequestObjectResult>(await _controller.SelfCheckIn(id, selfReq, CancellationToken.None));
-
-        // 8. CheckInFaceId & CheckOutFaceId exceptions
-        var faceInReq = new FaceIdCheckInRequest(Guid.NewGuid(), Guid.NewGuid(), 0.9m, "http://face.jpg");
-        _mockService.Setup(s => s.CheckInFaceIdAsync(faceInReq, It.IsAny<CancellationToken>()))
-            .ThrowsAsync(new NotFoundException("Not found"));
-        Assert.IsType<NotFoundObjectResult>(await _controller.CheckInFaceId(faceInReq, CancellationToken.None));
-
-        _mockService.Setup(s => s.CheckInFaceIdAsync(faceInReq, It.IsAny<CancellationToken>()))
-            .ThrowsAsync(new BusinessException("ERR", "Face not recognized"));
-        Assert.IsType<BadRequestObjectResult>(await _controller.CheckInFaceId(faceInReq, CancellationToken.None));
-
-        var faceOutReq = new FaceIdCheckOutRequest(Guid.NewGuid(), Guid.NewGuid(), 0.9m, "http://face.jpg");
-        _mockService.Setup(s => s.CheckOutFaceIdAsync(faceOutReq, It.IsAny<CancellationToken>()))
-            .ThrowsAsync(new NotFoundException("Not found"));
-        Assert.IsType<NotFoundObjectResult>(await _controller.CheckOutFaceId(faceOutReq, CancellationToken.None));
-
-        _mockService.Setup(s => s.CheckOutFaceIdAsync(faceOutReq, It.IsAny<CancellationToken>()))
-            .ThrowsAsync(new BusinessException("ERR", "Face not recognized"));
-        Assert.IsType<BadRequestObjectResult>(await _controller.CheckOutFaceId(faceOutReq, CancellationToken.None));
     }
 }

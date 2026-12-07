@@ -45,14 +45,8 @@ public interface IStocktakeRepository
         Guid? categoryId,
         CancellationToken cancellationToken = default);
 
-    Task<Dictionary<Guid, (Guid GrnId, Guid GrnLineId, string GrnCode, Guid SupplierId)>> GetGrnTraceByStockIdsAsync(
-        string tenantId,
-        List<Guid> branchStockIds,
-        CancellationToken cancellationToken = default);
-
     Task<BranchStock?> GetBranchStockByIdAsync(
         string tenantId,
         Guid branchStockId,
         CancellationToken cancellationToken = default);
 }
-

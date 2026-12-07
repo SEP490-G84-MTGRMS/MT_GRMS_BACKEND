@@ -46,7 +46,6 @@ public class EInvoiceServiceTests
             BranchId = branch.Id,
             OrderCode = "HD-260201-001",
             OrderDate = new DateTime(2026, 2, 1, 6, 0, 0, DateTimeKind.Utc),
-            BusinessDate = new DateOnly(2026, 2, 1),
             TotalAmount = 100_000m,
             FinalAmount = 100_000m,
             PaymentMethod = "BANK",

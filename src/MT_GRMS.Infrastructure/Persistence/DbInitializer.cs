@@ -1,5 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using MT_GRMS.Application.Auth;
+using MT_GRMS.Application.HR.Employees;
+using MT_GRMS.Application.HR.Employees.Dtos;
 using MT_GRMS.Domain.Entities.Catalog;
 using MT_GRMS.Domain.Entities.Finance;
 using MT_GRMS.Domain.Entities.HR;
@@ -45,7 +47,9 @@ public static class DbInitializer
         await context.Database.ExecuteSqlRawAsync(Migrations.AddOrderDetailStockAllocations.UpSql);
         await context.Database.ExecuteSqlRawAsync(@"ALTER TABLE IF EXISTS ""Transfers"" ADD COLUMN IF NOT EXISTS ""RowVersion"" integer NOT NULL DEFAULT 1;");
         await ExecuteSqlSafeAsync(context, Migrations.MinimalTaxAndEInvoices.UpSql, logger);
+        await ExecuteSqlSafeAsync(context, Migrations.AddEInvoiceUniqueNumberIndex.UpSql, logger);
         await ExecuteSqlSafeAsync(context, Migrations.DropExpenseVouchers.UpSql, logger);
+        await ExecuteSqlSafeAsync(context, Migrations.DropOrderAndShiftBusinessDate.UpSql, logger);
         await context.Database.ExecuteSqlRawAsync(Migrations.AddBranchConversionRulesAndNotifications.UpSql);
         await context.Database.ExecuteSqlRawAsync(Migrations.ScheduleFefoDiscounts.UpSql);
         await EnsureBranchProductsSchemaAsync(context, logger);
@@ -74,6 +78,7 @@ END $$;
 ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""GoodsReceiptId"" uuid NULL;");
         await context.Database.ExecuteSqlRawAsync(Migrations.SimplifyBranchStockSchema.UpSql);
         await context.Database.ExecuteSqlRawAsync(Migrations.SyncCleanGoodsReceiptSchema.UpSql);
+        await context.Database.ExecuteSqlRawAsync(Migrations.SimplifyStocktakeSchema.UpSql);
 
         await EnsureMissingModelSchemaAsync(context, logger);
         await SyncMissingColumnsAsync(context, logger);
@@ -435,16 +440,12 @@ CREATE UNIQUE INDEX IF NOT EXISTS ""IX_OutboxMessages_TenantId_IdempotencyKey""
                     ""ReasonType"" character varying(50) NOT NULL DEFAULT 'PERIODIC',
                     ""Status"" character varying(50) NOT NULL DEFAULT 'DRAFT',
                     ""CreatedByName"" character varying(150) NULL,
-                    ""StartedAt"" timestamp without time zone NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                    ""SubmittedAt"" timestamp without time zone NULL,
-                    ""ReviewedByUserId"" uuid NULL,
-                    ""ReviewedByName"" character varying(150) NULL,
-                    ""ReviewedAt"" timestamp without time zone NULL,
-                    ""ReviewNote"" character varying(1000) NULL,
+                    ""StartedAt"" timestamp with time zone NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    ""CompletedAt"" timestamp with time zone NULL,
                     ""Note"" character varying(1000) NULL,
                     ""CreatedBy"" uuid NULL,
-                    ""CreatedAt"" timestamp without time zone NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                    ""UpdatedAt"" timestamp without time zone NULL,
+                    ""CreatedAt"" timestamp with time zone NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    ""UpdatedAt"" timestamp with time zone NULL,
                     ""IsDeleted"" boolean NOT NULL DEFAULT false
                 );
 
@@ -458,37 +459,23 @@ CREATE UNIQUE INDEX IF NOT EXISTS ""IX_OutboxMessages_TenantId_IdempotencyKey""
                     ""ProductId"" uuid NOT NULL,
                     ""BranchStockId"" uuid NULL,
                     ""BatchCode"" character varying(100) NULL,
-                    ""ManufactureDate"" timestamp without time zone NULL,
-                    ""ExpiryDate"" timestamp without time zone NULL,
+                    ""ExpiryDate"" timestamp with time zone NULL,
                     ""UnitCost"" numeric(18,2) NOT NULL DEFAULT 0.00,
                     ""SystemQty"" numeric(18,3) NOT NULL DEFAULT 0.000,
-                    ""GoodQty"" numeric(18,3) NOT NULL DEFAULT 0.000,
-                    ""DefectiveQty"" numeric(18,3) NOT NULL DEFAULT 0.000,
-                    ""DamagedQty"" numeric(18,3) NOT NULL DEFAULT 0.000,
-                    ""NearExpiryQty"" numeric(18,3) NOT NULL DEFAULT 0.000,
-                    ""ExpiredQty"" numeric(18,3) NOT NULL DEFAULT 0.000,
                     ""ActualQty"" numeric(18,3) NOT NULL DEFAULT 0.000,
                     ""VarianceQty"" numeric(18,3) NOT NULL DEFAULT 0.000,
-                    ""DefectiveReasonCode"" character varying(50) NULL,
-                    ""NearExpiryAction"" character varying(50) NULL,
-                    ""ReturnedQty"" numeric(18,3) NOT NULL DEFAULT 0.000,
-                    ""OriginalGrnId"" uuid NULL,
-                    ""OriginalGrnLineId"" uuid NULL,
-                    ""OriginalGrnCode"" character varying(50) NULL,
-                    ""SupplierId"" uuid NULL,
-                    ""EvidenceUrl"" character varying(1000) NULL,
                     ""Note"" character varying(1000) NULL,
                     ""CreatedBy"" uuid NULL,
-                    ""CreatedAt"" timestamp without time zone NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                    ""UpdatedAt"" timestamp without time zone NULL,
+                    ""CreatedAt"" timestamp with time zone NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    ""UpdatedAt"" timestamp with time zone NULL,
                     ""IsDeleted"" boolean NOT NULL DEFAULT false
                 );
 
-                CREATE INDEX IF NOT EXISTS ""IX_StocktakeLines_StocktakeId"" ON ""StocktakeDetails"" (""StocktakeId"");
-                CREATE INDEX IF NOT EXISTS ""IX_StocktakeLines_BranchStockId"" ON ""StocktakeDetails"" (""BranchStockId"");
-                CREATE INDEX IF NOT EXISTS ""IX_StocktakeLines_ProductId"" ON ""StocktakeDetails"" (""ProductId"");
+                CREATE INDEX IF NOT EXISTS ""IX_StocktakeDetails_StocktakeId"" ON ""StocktakeDetails"" (""StocktakeId"");
+                CREATE INDEX IF NOT EXISTS ""IX_StocktakeDetails_BranchStockId"" ON ""StocktakeDetails"" (""BranchStockId"");
+                CREATE INDEX IF NOT EXISTS ""IX_StocktakeDetails_ProductId"" ON ""StocktakeDetails"" (""ProductId"");
             ");
-            logger?.LogInformation("[MT-GRMS] Đã đồng bộ bảng Stocktakes, StocktakeDetails và các cột mở rộng BranchStocks/SupplierReturns.");
+            logger?.LogInformation("[MT-GRMS] Đã đồng bộ bảng Stocktakes và StocktakeDetails tối giản.");
         }
         catch (Exception ex)
         {
@@ -790,6 +777,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS ""IX_OutboxMessages_TenantId_IdempotencyKey""
         await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""OrderDetails"" ADD COLUMN IF NOT EXISTS ""UpdatedAt"" timestamp without time zone;", logger);
         await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""OrderDetails"" ADD COLUMN IF NOT EXISTS ""IsDeleted"" boolean DEFAULT false;", logger);
         await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""OrderDetails"" ADD COLUMN IF NOT EXISTS ""CostPriceAtSale"" numeric(18,4) NOT NULL DEFAULT 0.0000;", logger);
+        await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""Products"" ALTER COLUMN ""CostPrice"" TYPE numeric(18,4);", logger);
+        await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""GoodsReceiptReturnDetails"" ADD COLUMN IF NOT EXISTS ""ReturnUnitPrice"" numeric(18,4) NOT NULL DEFAULT 0.0000;", logger);
+        await ExecuteSqlSafeAsync(context, @"UPDATE ""GoodsReceiptReturnDetails"" SET ""ReturnUnitPrice"" = CASE WHEN ""ReturnQty"" > 0 THEN ROUND(""LineAmount"" / ""ReturnQty"", 4) ELSE ROUND(""UnitCost"" * ""ConversionRate"", 4) END WHERE ""ReturnUnitPrice"" = 0 AND ""LineAmount"" > 0;", logger);
         await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""OrderDetails"" ADD COLUMN IF NOT EXISTS ""AppliedVatRate"" numeric(5,2) NOT NULL DEFAULT 0.00;", logger);
         await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""OrderDetails"" ADD COLUMN IF NOT EXISTS ""VatAmount"" numeric(18,2) NOT NULL DEFAULT 0.00;", logger);
         await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""OrderDetails"" ADD COLUMN IF NOT EXISTS ""BatchCode"" character varying(100);", logger);
@@ -937,9 +927,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS ""IX_OutboxMessages_TenantId_IdempotencyKey""
                         ALTER TABLE IF EXISTS ""Orders"" ADD COLUMN IF NOT EXISTS ""VoucherDiscountAmount"" numeric(18,2) DEFAULT 0;
                         ALTER TABLE IF EXISTS ""Orders"" ADD COLUMN IF NOT EXISTS ""PointsRedeemed"" integer DEFAULT 0;
                         ALTER TABLE IF EXISTS ""Orders"" ADD COLUMN IF NOT EXISTS ""PointsDiscountAmount"" numeric(18,2) DEFAULT 0;
-                        ALTER TABLE IF EXISTS ""Orders"" ADD COLUMN IF NOT EXISTS ""BusinessDate"" date;
-                        UPDATE ""Orders"" SET ""BusinessDate"" = (""OrderDate"" + interval '7 hours' - interval '6 hours')::date WHERE ""BusinessDate"" IS NULL;
-                        ALTER TABLE IF EXISTS ""Orders"" ALTER COLUMN ""BusinessDate"" SET NOT NULL;
+                        ALTER TABLE IF EXISTS ""Orders"" DROP COLUMN IF EXISTS ""BusinessDate"";
                         ALTER TABLE IF EXISTS ""Orders"" DROP COLUMN IF EXISTS ""BusinessDayClosingId"";
                         ALTER TABLE IF EXISTS ""ShiftZReports"" DROP COLUMN IF EXISTS ""BusinessDayClosingId"";
                         DROP TABLE IF EXISTS ""BusinessDayClosings"" CASCADE;
@@ -981,15 +969,13 @@ CREATE UNIQUE INDEX IF NOT EXISTS ""IX_OutboxMessages_TenantId_IdempotencyKey""
                         ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""ClosingStartedAtUtc"" timestamp without time zone;
                         ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""ClosedByUserId"" uuid;
                         ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""ForceCloseReason"" text;
-                        ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""BusinessDate"" date;
+                        ALTER TABLE IF EXISTS ""ShiftZReports"" DROP COLUMN IF EXISTS ""BusinessDate"";
                         ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""TotalCashSales"" numeric(18,2) DEFAULT 0;
                         ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""SnapshotLocked"" boolean DEFAULT false;
                         ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""CashbookPostingStatus"" integer DEFAULT 1;
                         ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""DiscrepancyReason"" character varying(500);
                         ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""ClosingVersion"" bigint NOT NULL DEFAULT 1;
                         ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""DestinationFundId"" uuid;
-                        UPDATE ""ShiftZReports"" SET ""BusinessDate"" = (""OpenedAtUtc"" + interval '7 hours' - interval '6 hours')::date WHERE ""BusinessDate"" IS NULL;
-                        ALTER TABLE IF EXISTS ""ShiftZReports"" ALTER COLUMN ""BusinessDate"" SET NOT NULL;
                         ALTER TABLE IF EXISTS ""ShiftCashMovements"" DROP COLUMN IF EXISTS ""PostedCashbookEntryId"";
                         ALTER TABLE IF EXISTS ""ShiftCashMovements"" ADD COLUMN IF NOT EXISTS ""PostedAtUtc"" timestamp without time zone;
 
@@ -1082,11 +1068,6 @@ CREATE UNIQUE INDEX IF NOT EXISTS ""IX_OutboxMessages_TenantId_IdempotencyKey""
                 try
                 {
                     await context.Database.ExecuteSqlRawAsync(@"
-                        ALTER TABLE IF EXISTS ""Employees"" ADD COLUMN IF NOT EXISTS ""FaceDescriptor"" text;
-                        ALTER TABLE IF EXISTS ""Employees"" ADD COLUMN IF NOT EXISTS ""FaceImageUrls"" text;
-                        ALTER TABLE IF EXISTS ""Employees"" ADD COLUMN IF NOT EXISTS ""FaceRegisteredAt"" timestamp without time zone;
-                        ALTER TABLE IF EXISTS ""EmployeeSchedules"" ADD COLUMN IF NOT EXISTS ""CheckInFaceImageUrl"" text;
-                        ALTER TABLE IF EXISTS ""EmployeeSchedules"" ADD COLUMN IF NOT EXISTS ""CheckOutFaceImageUrl"" text;
                         ALTER TABLE IF EXISTS ""EmployeeSchedules"" ADD COLUMN IF NOT EXISTS ""CheckInMethod"" text;
                         ALTER TABLE IF EXISTS ""EmployeeSchedules"" ADD COLUMN IF NOT EXISTS ""CheckOutMethod"" text;
                     ");
@@ -1152,6 +1133,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS ""IX_OutboxMessages_TenantId_IdempotencyKey""
                             ""BankName"" character varying(100),
                             ""BankAccountHolder"" character varying(100),
                             ""DebtAmount"" numeric(18,2) NOT NULL DEFAULT 0.00,
+                            ""AllowancesJson"" text,
                             ""Status"" character varying(30) NOT NULL DEFAULT 'active',
                             ""CreatedAt"" timestamp without time zone NOT NULL DEFAULT CURRENT_TIMESTAMP,
                             ""UpdatedAt"" timestamp without time zone,
@@ -1165,25 +1147,6 @@ CREATE UNIQUE INDEX IF NOT EXISTS ""IX_OutboxMessages_TenantId_IdempotencyKey""
                     ");
                 }
                 catch (Exception ex) { logger?.LogWarning(ex, "Employees DDL warning"); }
-
-                // 4. Bảng Phụ cấp nhân viên (EmployeeAllowances)
-                try
-                {
-                    await context.Database.ExecuteSqlRawAsync(@"
-                        CREATE TABLE IF NOT EXISTS ""EmployeeAllowances"" (
-                            ""AllowanceID"" uuid NOT NULL PRIMARY KEY,
-                            ""TenantID"" character varying(50) NOT NULL,
-                            ""EmployeeID"" uuid NOT NULL,
-                            ""Name"" character varying(100) NOT NULL,
-                            ""Amount"" numeric(18,2) NOT NULL DEFAULT 0.00,
-                            ""CreatedAt"" timestamp without time zone NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                            ""UpdatedAt"" timestamp without time zone,
-                            ""IsDeleted"" boolean NOT NULL DEFAULT false,
-                            ""CreatedBy"" uuid
-                        );
-                    ");
-                }
-                catch (Exception ex) { logger?.LogWarning(ex, "EmployeeAllowances DDL warning"); }
 
                 // 6. Bảng Phiếu lương (Payslips)
                 try
@@ -1274,11 +1237,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS ""IX_OutboxMessages_TenantId_IdempotencyKey""
                             ""IsCheckInNextDay"" boolean NOT NULL DEFAULT false,
                             ""CheckInTime"" timestamp without time zone,
                             ""CheckInMethod"" character varying(30),
-                            ""CheckInFaceImageUrl"" character varying(255),
-                            ""FaceMatchScore"" numeric(5,2),
                             ""CheckOutTime"" timestamp without time zone,
                             ""CheckOutMethod"" character varying(30),
-                            ""CheckOutFaceImageUrl"" character varying(255),
                             ""LateMinutes"" integer NOT NULL DEFAULT 0,
                             ""EarlyLeaveMinutes"" integer NOT NULL DEFAULT 0,
                             ""OvertimeMinutes"" integer NOT NULL DEFAULT 0,
@@ -1311,9 +1271,6 @@ CREATE UNIQUE INDEX IF NOT EXISTS ""IX_OutboxMessages_TenantId_IdempotencyKey""
                         ALTER TABLE IF EXISTS ""Employees"" ADD COLUMN IF NOT EXISTS ""StartDate"" timestamp without time zone;
                         ALTER TABLE IF EXISTS ""Employees"" ADD COLUMN IF NOT EXISTS ""DateOfBirth"" timestamp without time zone;
                         ALTER TABLE IF EXISTS ""Employees"" ADD COLUMN IF NOT EXISTS ""AvatarUrl"" character varying(500);
-                        ALTER TABLE IF EXISTS ""Employees"" ADD COLUMN IF NOT EXISTS ""FaceDescriptor"" text;
-                        ALTER TABLE IF EXISTS ""Employees"" ADD COLUMN IF NOT EXISTS ""FaceImageUrls"" text;
-                        ALTER TABLE IF EXISTS ""Employees"" ADD COLUMN IF NOT EXISTS ""FaceRegisteredAt"" timestamp without time zone;
                         ALTER TABLE IF EXISTS ""Employees"" ADD COLUMN IF NOT EXISTS ""DebtAmount"" numeric(18,2) DEFAULT 0;
 
                         ALTER TABLE IF EXISTS ""EmployeeSchedules"" ADD COLUMN IF NOT EXISTS ""BranchID"" uuid;
@@ -1322,11 +1279,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS ""IX_OutboxMessages_TenantId_IdempotencyKey""
                         ALTER TABLE IF EXISTS ""EmployeeSchedules"" ADD COLUMN IF NOT EXISTS ""DurationHours"" numeric(4,2) DEFAULT 4.00;
                         ALTER TABLE IF EXISTS ""EmployeeSchedules"" ADD COLUMN IF NOT EXISTS ""CheckInTime"" timestamp without time zone;
                         ALTER TABLE IF EXISTS ""EmployeeSchedules"" ADD COLUMN IF NOT EXISTS ""CheckInMethod"" character varying(30);
-                        ALTER TABLE IF EXISTS ""EmployeeSchedules"" ADD COLUMN IF NOT EXISTS ""CheckInFaceImageUrl"" character varying(255);
-                        ALTER TABLE IF EXISTS ""EmployeeSchedules"" ADD COLUMN IF NOT EXISTS ""FaceMatchScore"" numeric(5,2);
                         ALTER TABLE IF EXISTS ""EmployeeSchedules"" ADD COLUMN IF NOT EXISTS ""CheckOutTime"" timestamp without time zone;
                         ALTER TABLE IF EXISTS ""EmployeeSchedules"" ADD COLUMN IF NOT EXISTS ""CheckOutMethod"" character varying(30);
-                        ALTER TABLE IF EXISTS ""EmployeeSchedules"" ADD COLUMN IF NOT EXISTS ""CheckOutFaceImageUrl"" character varying(255);
                         ALTER TABLE IF EXISTS ""EmployeeSchedules"" ADD COLUMN IF NOT EXISTS ""LateMinutes"" integer DEFAULT 0;
                         ALTER TABLE IF EXISTS ""EmployeeSchedules"" ADD COLUMN IF NOT EXISTS ""ActualWorkHours"" numeric(4,2) DEFAULT 0.00;
                         ALTER TABLE IF EXISTS ""EmployeeSchedules"" ADD COLUMN IF NOT EXISTS ""IsLeave"" boolean DEFAULT false;
@@ -1390,7 +1344,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS ""IX_OutboxMessages_TenantId_IdempotencyKey""
                 try
                 {
                     await context.Database.ExecuteSqlRawAsync(Migrations.MinimalTaxAndEInvoices.UpSql);
+                    await context.Database.ExecuteSqlRawAsync(Migrations.AddEInvoiceUniqueNumberIndex.UpSql);
                     await context.Database.ExecuteSqlRawAsync(Migrations.DropExpenseVouchers.UpSql);
+                    await context.Database.ExecuteSqlRawAsync(Migrations.DropOrderAndShiftBusinessDate.UpSql);
                     await context.Database.ExecuteSqlRawAsync(Migrations.AddBranchConversionRulesAndNotifications.UpSql);
                     await context.Database.ExecuteSqlRawAsync(Migrations.ScheduleFefoDiscounts.UpSql);
                     await context.Database.ExecuteSqlRawAsync(@"DROP TABLE IF EXISTS ""TenantMedia"";");
@@ -1417,7 +1373,8 @@ BEGIN
 END $$;
 ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""GoodsReceiptId"" uuid NULL;");
                     await context.Database.ExecuteSqlRawAsync(Migrations.SimplifyBranchStockSchema.UpSql);
-        await context.Database.ExecuteSqlRawAsync(Migrations.SyncCleanGoodsReceiptSchema.UpSql);
+                    await context.Database.ExecuteSqlRawAsync(Migrations.SyncCleanGoodsReceiptSchema.UpSql);
+                    await context.Database.ExecuteSqlRawAsync(Migrations.SimplifyStocktakeSchema.UpSql);
                 }
                 catch (Exception ex)
                 {
@@ -1697,11 +1654,22 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
                 var occurredAt = AsDbTime(utcTime);
                 var entry = new CashbookEntry
                 {
-                    TenantId = tenantId, AccountId = account.Id, BranchId = branchId,
-                    EntryCode = entryCode, EntryType = type, Amount = amount, BalanceAfter = account.CurrentBalance,
-                    SourceType = sourceType, CategoryCode = category, CategoryName = category, IsTaxApplicable = isTaxApplicable,
-                    SourceId = sourceId, Description = description, ReferenceCode = reference,
-                    OccurredAtUtc = occurredAt, CreatedAt = occurredAt
+                    TenantId = tenantId,
+                    AccountId = account.Id,
+                    BranchId = branchId,
+                    EntryCode = entryCode,
+                    EntryType = type,
+                    Amount = amount,
+                    BalanceAfter = account.CurrentBalance,
+                    SourceType = sourceType,
+                    CategoryCode = category,
+                    CategoryName = category,
+                    IsTaxApplicable = isTaxApplicable,
+                    SourceId = sourceId,
+                    Description = description,
+                    ReferenceCode = reference,
+                    OccurredAtUtc = occurredAt,
+                    CreatedAt = occurredAt
                 };
                 db.CashbookEntries.Add(entry);
                 return entry;
@@ -1849,7 +1817,6 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
 
             // 4. Chấm công thực tế (EmployeeSchedules) & Bảng tính lương (Payslips) kỳ Tháng trước + Tháng hiện tại
             var employees = await db.Employees.IgnoreQueryFilters()
-                .Include(e => e.Allowances)
                 .Where(e => e.TenantId == tenantId && !e.IsDeleted && e.Status == EmployeeStatus.Active)
                 .OrderBy(e => e.EmployeeCode)
                 .ToListAsync(ct);
@@ -1914,9 +1881,8 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
                             DurationHours = 8m,
                             CheckInTime = AsDbTime(pStart.AddDays(d - 1).Add(plannedStart).AddMinutes(lateMins)),
                             CheckOutTime = AsDbTime(pStart.AddDays(d - 1).Add(plannedEnd).AddMinutes(otMins)),
-                            CheckInMethod = "FACE_ID",
-                            CheckOutMethod = "FACE_ID",
-                            FaceMatchScore = 98.6m,
+                            CheckInMethod = "MANUAL",
+                            CheckOutMethod = "MANUAL",
                             LateMinutes = lateMins,
                             OvertimeMinutes = otMins,
                             ActualWorkHours = actualHours,
@@ -1933,7 +1899,9 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
                     var baseSalaryEarned = Math.Round(emp.BaseRate * workedDays / standardDays, 0, MidpointRounding.AwayFromZero);
                     var hourlyRate = emp.BaseRate / (standardDays * 8m);
                     var overtimePay = Math.Round(hourlyRate * otHours * 1.5m, 0, MidpointRounding.AwayFromZero);
-                    var allowances = emp.Allowances.Where(a => a.Amount > 0).ToList();
+                    List<EmployeeAllowanceDto> allowances = EmployeeService.ParseAllowancesJson(emp.AllowancesJson)
+                        .Where(a => a.Amount > 0m)
+                        .ToList();
                     var totalAllowance = allowances.Sum(a => a.Amount);
                     var allowanceJson = allowances.Count > 0
                         ? JsonSerializer.Serialize(allowances.Select(a => new { name = a.Name, amount = a.Amount }))
@@ -1995,13 +1963,12 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
                         NetSalary = netSalary,
                         Status = shouldPay ? PayslipStatus.Paid : PayslipStatus.Unpaid,
                         PaidAt = paidAt,
-                        PaymentMethod = shouldPay ? "BANK_TRANSFER" : null,
+                        PaymentMethod = shouldPay ? PayslipPaymentMethod.BankTransfer : null,
                         BankName = emp.BankName,
                         BankAccountNumber = emp.BankAccountNumber,
                         BankAccountHolder = emp.BankAccountHolder,
                         CashbookEntryId = salaryCashbookId,
                         CashbookVoucherCode = salaryVoucherCode,
-                        ApprovedAt = AsDbTime(pStart.AddDays(Math.Max(1, maxWorkDay - 1)).AddHours(8)),
                         Note = shouldPay ? $"Đã tất toán lương kỳ {periodMonth}" : $"Bảng lương kỳ {periodMonth} chờ thanh toán",
                         CreatedAt = AsDbTime(pStart.AddDays(Math.Max(1, maxWorkDay - 1)))
                     });
@@ -2550,11 +2517,15 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
                         BankAccountHolder = $"NHAN VIEN DEMO {b} {employeeIndex}",
                         Status = EmployeeStatus.Active
                     };
-                    employee.Allowances.Add(new EmployeeAllowance { TenantId = id, EmployeeId = employee.Id, Name = "Phụ cấp ăn trưa", Amount = 780_000m });
+                    List<EmployeeAllowanceDto> seededAllowances = new List<EmployeeAllowanceDto>
+                    {
+                        new EmployeeAllowanceDto("Phụ cấp ăn trưa", 780_000m)
+                    };
                     if (isManager)
                     {
-                        employee.Allowances.Add(new EmployeeAllowance { TenantId = id, EmployeeId = employee.Id, Name = "Phụ cấp trách nhiệm quản lý", Amount = 1_200_000m });
+                        seededAllowances.Add(new EmployeeAllowanceDto("Phụ cấp trách nhiệm quản lý", 1_200_000m));
                     }
+                    employee.AllowancesJson = EmployeeService.SerializeAllowancesJson(seededAllowances);
                     db.Employees.Add(employee);
                     db.EmployeeSchedules.Add(new EmployeeSchedule
                     {
@@ -2709,7 +2680,6 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
                     OrderCode = $"DM-{tag}-HD-{index}-{day}",
                     OrderDate = soldAt,
                     CreatedAt = soldAt,
-                    BusinessDate = DateOnly.FromDateTime(soldAt.AddHours(7)),
                     TotalAmount = orderTotal,
                     FinalAmount = orderTotal,
                     Status = "Completed",

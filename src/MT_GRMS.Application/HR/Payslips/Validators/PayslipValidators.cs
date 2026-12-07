@@ -22,37 +22,76 @@ public class GeneratePayrollBatchRequestValidator : AbstractValidator<GeneratePa
 public class PayPayslipRequestValidator : AbstractValidator<PayPayslipRequest>
 {
     private static readonly string[] AllowedPaymentMethods = { "CASH", "VIETQR", "BANK_TRANSFER" };
+    private static readonly DateTime MinAllowedPaidAt = new(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc);
 
     public PayPayslipRequestValidator()
     {
         RuleFor(x => x.PaymentMethod)
             .NotEmpty().WithMessage("Phương thức thanh toán không được để trống.")
-            .Must(m => AllowedPaymentMethods.Contains(m.Trim().ToUpper()))
+            .Must(m => !string.IsNullOrWhiteSpace(m) && AllowedPaymentMethods.Contains(m.Trim().ToUpperInvariant()))
             .WithMessage("Phương thức thanh toán phải là CASH, VIETQR hoặc BANK_TRANSFER.");
+
+        RuleFor(x => x.CashbookAccountId)
+            .Must(id => !id.HasValue || id.Value != Guid.Empty)
+            .WithMessage("Tài khoản nguồn quỹ không hợp lệ.");
+
+        RuleFor(x => x.PaidAt)
+            .Must(BeValidPaidAt)
+            .WithMessage("Thời gian thanh toán không hợp lệ hoặc không được ở tương lai.");
 
         RuleFor(x => x.Note)
             .MaximumLength(500).WithMessage("Ghi chú thanh toán không được vượt quá 500 ký tự.");
     }
+
+    private static bool BeValidPaidAt(DateTime? paidAt)
+    {
+        if (!paidAt.HasValue)
+        {
+            return true;
+        }
+
+        DateTime value = paidAt.Value;
+        return value >= MinAllowedPaidAt && value <= DateTime.UtcNow.AddDays(1);
+    }
 }
 
-public class BatchPayPayslipsRequestValidator : AbstractValidator<BatchPayPayslipsRequest>
+public class SalaryAdvanceRequestValidator : AbstractValidator<SalaryAdvanceRequest>
 {
     private static readonly string[] AllowedPaymentMethods = { "CASH", "VIETQR", "BANK_TRANSFER" };
+    private static readonly DateTime MinAllowedPaidAt = new(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+    private const decimal MaxAdvanceAmount = 1_000_000_000m;
 
-    public BatchPayPayslipsRequestValidator()
+    public SalaryAdvanceRequestValidator()
     {
-        RuleFor(x => x.PayslipIds)
-            .NotNull().WithMessage("Danh sách phiếu lương không được null.")
-            .Must(ids => ids != null && ids.Count > 0)
-            .WithMessage("Phải chọn ít nhất 1 phiếu lương để thanh toán.");
+        RuleFor(x => x.Amount)
+            .GreaterThan(0m).WithMessage("Số tiền tạm ứng phải lớn hơn 0.")
+            .LessThanOrEqualTo(MaxAdvanceAmount).WithMessage("Số tiền tạm ứng không được vượt quá 1,000,000,000 VNĐ.");
 
         RuleFor(x => x.PaymentMethod)
             .NotEmpty().WithMessage("Phương thức thanh toán không được để trống.")
-            .Must(m => AllowedPaymentMethods.Contains(m.Trim().ToUpper()))
+            .Must(m => !string.IsNullOrWhiteSpace(m) && AllowedPaymentMethods.Contains(m.Trim().ToUpperInvariant()))
             .WithMessage("Phương thức thanh toán phải là CASH, VIETQR hoặc BANK_TRANSFER.");
 
+        RuleFor(x => x.CashbookAccountId)
+            .Must(id => !id.HasValue || id.Value != Guid.Empty)
+            .WithMessage("Tài khoản nguồn quỹ không hợp lệ.");
+
+        RuleFor(x => x.PaidAt)
+            .Must(BeValidPaidAt)
+            .WithMessage("Thời gian lập phiếu chi không hợp lệ hoặc không được ở tương lai.");
+
         RuleFor(x => x.Note)
-            .MaximumLength(500).WithMessage("Ghi chú thanh toán không được vượt quá 500 ký tự.");
+            .MaximumLength(500).WithMessage("Ghi chú tạm ứng không được vượt quá 500 ký tự.");
+    }
+
+    private static bool BeValidPaidAt(DateTime? paidAt)
+    {
+        if (!paidAt.HasValue)
+        {
+            return true;
+        }
+
+        DateTime value = paidAt.Value;
+        return value >= MinAllowedPaidAt && value <= DateTime.UtcNow.AddDays(1);
     }
 }
-

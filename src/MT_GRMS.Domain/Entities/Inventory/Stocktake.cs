@@ -1,13 +1,12 @@
 using System.ComponentModel.DataAnnotations;
 using System.ComponentModel.DataAnnotations.Schema;
 using MT_GRMS.Domain.Common;
-using MT_GRMS.Domain.Entities.Catalog;
 using MT_GRMS.Domain.Entities.SaaS;
 
 namespace MT_GRMS.Domain.Entities.Inventory;
 
 /// <summary>
-/// Bảng Stocktakes (Phiếu kiểm kê hàng hóa tại chi nhánh)
+/// Bảng Stocktakes (Phiếu kiểm kê hàng hóa tại chi nhánh — tối giản 2 trạng thái DRAFT / COMPLETED, không qua bước duyệt).
 /// </summary>
 public class Stocktake : ITenantEntity
 {
@@ -22,30 +21,22 @@ public class Stocktake : ITenantEntity
 
     public Guid BranchId { get; set; }
 
-    [Required, MaxLength(30)]
+    [Required, MaxLength(50)]
     public string Scope { get; set; } = "LOT"; // ALL, CATEGORY, PRODUCT, LOT
 
-    [Required, MaxLength(30)]
-    public string ReasonType { get; set; } = "PERIODIC"; // PERIODIC, ANOMALY, OWNER_REQUEST
+    [Required, MaxLength(50)]
+    public string ReasonType { get; set; } = "PERIODIC"; // PERIODIC, ANOMALY, OWNER_REQUEST, CUSTOMER_RETURN
 
-    [Required, MaxLength(30)]
-    public string Status { get; set; } = "DRAFT"; // DRAFT, PENDING_APPROVAL, APPROVED, REJECTED, NEEDS_RECOUNT, CANCELLED
+    [Required, MaxLength(50)]
+    public string Status { get; set; } = "DRAFT"; // DRAFT, COMPLETED
 
     [MaxLength(150)]
     public string? CreatedByName { get; set; }
 
     public DateTime StartedAt { get; set; } = DateTime.UtcNow;
-    public DateTime? SubmittedAt { get; set; }
 
-    public Guid? ReviewedByUserId { get; set; }
-
-    [MaxLength(150)]
-    public string? ReviewedByName { get; set; }
-
-    public DateTime? ReviewedAt { get; set; }
-
-    [MaxLength(1000)]
-    public string? ReviewNote { get; set; }
+    /// <summary>Thời điểm hoàn thành và cân bằng tồn kho (null khi phiếu còn ở trạng thái DRAFT).</summary>
+    public DateTime? CompletedAt { get; set; }
 
     [MaxLength(1000)]
     public string? Note { get; set; }

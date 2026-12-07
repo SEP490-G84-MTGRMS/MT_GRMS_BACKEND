@@ -19,8 +19,6 @@ public class StocktakeConfiguration : IEntityTypeConfiguration<Stocktake>
         builder.Property(x => x.ReasonType).HasMaxLength(50).HasDefaultValue("PERIODIC");
         builder.Property(x => x.Status).HasMaxLength(50).HasDefaultValue("DRAFT");
         builder.Property(x => x.CreatedByName).HasMaxLength(150);
-        builder.Property(x => x.ReviewedByName).HasMaxLength(150);
-        builder.Property(x => x.ReviewNote).HasMaxLength(1000);
         builder.Property(x => x.Note).HasMaxLength(1000);
 
         builder.HasIndex(x => new { x.TenantId, x.Code }).IsUnique();
@@ -37,4 +35,3 @@ public class StocktakeConfiguration : IEntityTypeConfiguration<Stocktake>
             .OnDelete(DeleteBehavior.Cascade);
     }
 }
-

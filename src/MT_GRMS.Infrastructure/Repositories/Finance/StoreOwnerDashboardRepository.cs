@@ -320,7 +320,7 @@ public sealed class StoreOwnerDashboardRepository : IStoreOwnerDashboardReposito
         var stocktakeQuery = _context.Stocktakes
             .AsNoTracking()
             .Include(s => s.Lines)
-            .Where(s => !s.IsDeleted && s.Status == "APPROVED");
+            .Where(s => !s.IsDeleted && (s.Status == "COMPLETED" || s.Status == "APPROVED"));
 
         if (branchId.HasValue)
             stocktakeQuery = stocktakeQuery.Where(s => s.BranchId == branchId.Value);
@@ -328,8 +328,8 @@ public sealed class StoreOwnerDashboardRepository : IStoreOwnerDashboardReposito
             stocktakeQuery = stocktakeQuery.Where(s => scopedBranchIds.Contains(s.BranchId));
 
         var approvedStocktakes = await stocktakeQuery
-            .Where(s => (s.ReviewedAt ?? s.UpdatedAt ?? s.StartedAt) >= fromUtc &&
-                        (s.ReviewedAt ?? s.UpdatedAt ?? s.StartedAt) < toUtc)
+            .Where(s => (s.CompletedAt ?? s.UpdatedAt ?? s.StartedAt) >= fromUtc &&
+                        (s.CompletedAt ?? s.UpdatedAt ?? s.StartedAt) < toUtc)
             .ToListAsync(ct);
 
         var transferQuery = _context.Transfers
@@ -349,13 +349,29 @@ public sealed class StoreOwnerDashboardRepository : IStoreOwnerDashboardReposito
 
         var discrepancyTransfers = await transferQuery.ToListAsync(ct);
 
-        if (approvedStocktakes.Count == 0 && discrepancyTransfers.Count == 0)
+        var returnQuery = _context.GoodsReceiptReturns
+            .AsNoTracking()
+            .Include(r => r.Lines)
+            .Where(r => !r.IsDeleted &&
+                        r.Status == "COMPLETED" &&
+                        r.CreatedAt >= fromUtc &&
+                        r.CreatedAt < toUtc);
+
+        if (branchId.HasValue)
+            returnQuery = returnQuery.Where(r => r.BranchId == branchId.Value);
+        else if (scopedBranchIds.Count > 0)
+            returnQuery = returnQuery.Where(r => scopedBranchIds.Contains(r.BranchId));
+
+        var completedReturns = await returnQuery.ToListAsync(ct);
+
+        if (approvedStocktakes.Count == 0 && discrepancyTransfers.Count == 0 && completedReturns.Count == 0)
         {
             return 0m;
         }
 
         var allStocktakeLines = approvedStocktakes.SelectMany(s => s.Lines).Where(l => !l.IsDeleted).ToList();
         var allTransferLines = discrepancyTransfers.SelectMany(t => t.Details).Where(l => !l.IsDeleted).ToList();
+        var allReturnLines = completedReturns.SelectMany(r => r.Lines).Where(l => !l.IsDeleted).ToList();
 
         var missingCostIds = allStocktakeLines.Where(l => l.UnitCost <= 0m).Select(l => l.ProductId)
             .Concat(allTransferLines.Where(l => l.UnitPrice <= 0m).Select(l => l.ProductId))
@@ -372,12 +388,7 @@ public sealed class StoreOwnerDashboardRepository : IStoreOwnerDashboardReposito
 
         foreach (var line in allStocktakeLines)
         {
-            var missingQty = line.VarianceQty < 0 ? Math.Abs(line.VarianceQty) : 0m;
-            var damagedQty = line.DamagedQty > 0 && (string.IsNullOrWhiteSpace(line.DamagedAction) || string.Equals(line.DamagedAction, "WRITE_OFF", StringComparison.OrdinalIgnoreCase))
-                ? line.DamagedQty : 0m;
-            var expiredQty = line.ExpiredQty > 0 && (string.IsNullOrWhiteSpace(line.ExpiredAction) || string.Equals(line.ExpiredAction, "WRITE_OFF", StringComparison.OrdinalIgnoreCase))
-                ? line.ExpiredQty : 0m;
-            var totalLossQty = missingQty + damagedQty + expiredQty;
+            var totalLossQty = line.VarianceQty < 0 ? Math.Abs(line.VarianceQty) : 0m;
             if (totalLossQty <= 0m) continue;
 
             var unitCost = line.UnitCost > 0m ? line.UnitCost : productCostMap.GetValueOrDefault(line.ProductId, 0m);
@@ -391,6 +402,12 @@ public sealed class StoreOwnerDashboardRepository : IStoreOwnerDashboardReposito
 
             var unitCost = line.UnitPrice > 0m ? line.UnitPrice : productCostMap.GetValueOrDefault(line.ProductId, 0m);
             totalLoss += inTransitLossQty * unitCost;
+        }
+
+        foreach (var line in allReturnLines)
+        {
+            var inventoryOutValue = Math.Round(line.ReturnQty * line.ConversionRate * line.UnitCost, 2, MidpointRounding.AwayFromZero);
+            totalLoss += inventoryOutValue - line.LineAmount;
         }
 
         return Math.Round(totalLoss, 0, MidpointRounding.AwayFromZero);

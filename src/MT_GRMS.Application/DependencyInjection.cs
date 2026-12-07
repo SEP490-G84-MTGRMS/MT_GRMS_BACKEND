@@ -40,6 +40,7 @@ public static class DependencyInjection
         services.AddScoped<Tax.IEInvoiceService, Tax.EInvoiceService>();
         services.AddScoped<Suppliers.ISupplierService, Suppliers.SupplierService>();
         services.AddScoped<GoodsReceipts.IGoodsReceiptService, GoodsReceipts.GoodsReceiptService>();
+        services.AddScoped<GoodsReceipts.IGoodsReceiptReturnService, GoodsReceipts.GoodsReceiptReturnService>();
         services.AddScoped<Branches.IBranchService, Branches.BranchService>();
         services.AddScoped<Branches.IBranchProductService, Branches.BranchProductService>();
         services.AddScoped<Stocktakes.IStocktakeService, Stocktakes.StocktakeService>();

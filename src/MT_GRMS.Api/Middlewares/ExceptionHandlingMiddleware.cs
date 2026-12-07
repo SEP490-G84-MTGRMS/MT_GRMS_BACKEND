@@ -56,7 +56,7 @@ public class ExceptionHandlingMiddleware
             case BusinessException businessEx:
                 statusCode = businessEx.ErrorCode switch
                 {
-                    "CONFLICT" or "DUPLICATE_KEY" or "DUPLICATE_CODE" or "DUPLICATE_BARCODE" or "DUPLICATE_CITIZEN_ID" or "DUPLICATE_PHONE" or "DUPLICATE_USERNAME" or "PRODUCT_ALREADY_ASSIGNED_TO_SUPPLIER" or "SHIFT_ALREADY_OPEN" or "SHIFT_CLOSING_LOCKDOWN" or "ORDER_HAS_SUBMITTED_EINVOICE" or "ORDER_HAS_ACTIVE_EINVOICE" or "ORDER_HAS_EINVOICE" or "TAX_PERIOD_LOCKED" => (int)HttpStatusCode.Conflict,
+                    "CONFLICT" or "DUPLICATE_KEY" or "DUPLICATE_CODE" or "DUPLICATE_BARCODE" or "DUPLICATE_CITIZEN_ID" or "DUPLICATE_PHONE" or "DUPLICATE_USERNAME" or "PRODUCT_ALREADY_ASSIGNED_TO_SUPPLIER" or "SHIFT_ALREADY_OPEN" or "SHIFT_CLOSING_LOCKDOWN" or "STOCKTAKE_STALE_SNAPSHOT" or "ORDER_HAS_SUBMITTED_EINVOICE" or "ORDER_HAS_ACTIVE_EINVOICE" or "ORDER_HAS_EINVOICE" or "TAX_PERIOD_LOCKED" => (int)HttpStatusCode.Conflict,
                     "FORBIDDEN" => (int)HttpStatusCode.Forbidden,
                     _ => (int)HttpStatusCode.UnprocessableEntity
                 };

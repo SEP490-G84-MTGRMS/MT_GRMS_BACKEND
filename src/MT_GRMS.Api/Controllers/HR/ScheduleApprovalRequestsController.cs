@@ -1,9 +1,10 @@
-using MT_GRMS.Api.Middlewares;
 using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using MT_GRMS.Api.Middlewares;
 using MT_GRMS.Application.Common;
+using MT_GRMS.Application.Common.DTOs;
 using MT_GRMS.Application.Common.Interfaces;
 using MT_GRMS.Application.HR.Schedules;
 using MT_GRMS.Application.HR.Schedules.Dtos;
@@ -18,6 +19,11 @@ namespace MT_GRMS.Api.Controllers;
 [RequiresStaffManagement]
 public class ScheduleApprovalRequestsController : BaseApiController
 {
+    private const int MaxEvidenceFileCount = 10;
+    private const long MaxEvidenceFileSizeBytes = 5 * 1024 * 1024;
+    private static readonly HashSet<string> AllowedEvidenceExtensions =
+        new(StringComparer.OrdinalIgnoreCase) { ".jpg", ".jpeg", ".png", ".webp" };
+
     private readonly IScheduleApprovalService _approvalService;
 
     public ScheduleApprovalRequestsController(IScheduleApprovalService approvalService)
@@ -34,13 +40,17 @@ public class ScheduleApprovalRequestsController : BaseApiController
         [FromQuery] Guid? scheduleId,
         CancellationToken cancellationToken)
     {
-        var targetScheduleId = dto.ScheduleId ?? scheduleId
-            ?? throw new ArgumentException("Vui lòng cung cấp mã ca làm việc (ScheduleId).");
+        Guid? resolvedScheduleId = dto.ScheduleId ?? scheduleId;
+        if (!resolvedScheduleId.HasValue)
+        {
+            throw new ArgumentException("Vui lòng cung cấp mã ca làm việc (ScheduleId).");
+        }
 
-        var currentUserId = User.FindFirst(ClaimTypes.NameIdentifier)?.Value
-            ?? throw new UnauthorizedAccessException("Không tìm thấy thông tin định danh người dùng.");
-
-        var result = await _approvalService.CreateRequestAsync(targetScheduleId, currentUserId, dto, cancellationToken);
+        ScheduleApprovalRequestDto result = await _approvalService.CreateRequestAsync(
+            resolvedScheduleId.Value,
+            GetRequiredUserId(),
+            dto,
+            cancellationToken);
         return StatusCode(StatusCodes.Status201Created, ApiResponse<ScheduleApprovalRequestDto>.Ok(result, "Gửi phiếu yêu cầu thành công."));
     }
 
@@ -59,30 +69,36 @@ public class ScheduleApprovalRequestsController : BaseApiController
             return BadRequest(ApiResponse<object>.Fail("NO_FILES", "Vui lòng chọn ít nhất một tệp ảnh."));
         }
 
-        if (files.Count > 10)
+        if (files.Count > MaxEvidenceFileCount)
         {
             return BadRequest(ApiResponse<object>.Fail("TOO_MANY_FILES", "Chỉ được phép tải lên tối đa 10 ảnh trong một lần gửi."));
         }
 
-        var allowedExtensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".jpg", ".jpeg", ".png", ".webp" };
         var urls = new List<string>();
-
-        foreach (var file in files)
+        foreach (IFormFile file in files)
         {
-            if (file.Length == 0) continue;
-            if (file.Length > 5 * 1024 * 1024)
+            if (file.Length == 0)
+            {
+                continue;
+            }
+
+            if (file.Length > MaxEvidenceFileSizeBytes)
             {
                 return BadRequest(ApiResponse<object>.Fail("FILE_TOO_LARGE", $"Tệp {file.FileName} vượt quá dung lượng tối đa 5MB."));
             }
 
-            var ext = Path.GetExtension(file.FileName);
-            if (string.IsNullOrWhiteSpace(ext) || !allowedExtensions.Contains(ext))
+            string extension = Path.GetExtension(file.FileName);
+            if (string.IsNullOrWhiteSpace(extension) || !AllowedEvidenceExtensions.Contains(extension))
             {
                 return BadRequest(ApiResponse<object>.Fail("INVALID_FORMAT", $"Tệp {file.FileName} có định dạng không được hỗ trợ (.jpg, .jpeg, .png, .webp)."));
             }
 
-            await using var stream = file.OpenReadStream();
-            var uploadResult = await cloudinaryService.UploadImageAsync(stream, file.FileName, "mtgrms/schedule-requests", cancellationToken);
+            await using Stream stream = file.OpenReadStream();
+            ImageUploadResponseDto uploadResult = await cloudinaryService.UploadImageAsync(
+                stream,
+                file.FileName,
+                "mtgrms/schedule-requests",
+                cancellationToken);
             urls.Add(uploadResult.Url);
         }
 
@@ -100,7 +116,7 @@ public class ScheduleApprovalRequestsController : BaseApiController
         [FromQuery] ScheduleApprovalStatus? status,
         CancellationToken cancellationToken)
     {
-        var result = await _approvalService.GetAllRequestsAsync(branchId, requestType, status, cancellationToken);
+        PendingApprovalRequestsResponse result = await _approvalService.GetAllRequestsAsync(branchId, requestType, status, cancellationToken);
         return Ok(ApiResponse<PendingApprovalRequestsResponse>.Ok(result));
     }
 
@@ -114,7 +130,7 @@ public class ScheduleApprovalRequestsController : BaseApiController
         [FromQuery] ScheduleRequestType? requestType,
         CancellationToken cancellationToken)
     {
-        var result = await _approvalService.GetPendingRequestsAsync(branchId, requestType, cancellationToken);
+        PendingApprovalRequestsResponse result = await _approvalService.GetPendingRequestsAsync(branchId, requestType, cancellationToken);
         return Ok(ApiResponse<PendingApprovalRequestsResponse>.Ok(result));
     }
 
@@ -127,11 +143,9 @@ public class ScheduleApprovalRequestsController : BaseApiController
         [FromBody] PeerConfirmShiftSwapDto dto,
         CancellationToken cancellationToken)
     {
-        var currentUserId = User.FindFirst(ClaimTypes.NameIdentifier)?.Value
-            ?? throw new UnauthorizedAccessException("Không tìm thấy thông tin định danh người dùng.");
-
-        var success = await _approvalService.PeerConfirmShiftSwapAsync(requestId, currentUserId, dto, cancellationToken);
-        return Ok(ApiResponse<bool>.Ok(success, dto.IsAgreed ? "Đã đồng ý đổi ca làm việc." : "Đã từ chối đổi ca."));
+        bool success = await _approvalService.PeerConfirmShiftSwapAsync(requestId, GetRequiredUserId(), dto, cancellationToken);
+        string message = dto.IsAgreed ? "Đã đồng ý đổi ca làm việc." : "Đã từ chối đổi ca.";
+        return Ok(ApiResponse<bool>.Ok(success, message));
     }
 
     /// <summary>
@@ -144,12 +158,12 @@ public class ScheduleApprovalRequestsController : BaseApiController
         [FromBody] ReviewScheduleApprovalRequestDto dto,
         CancellationToken cancellationToken)
     {
-        var reviewerUserId = User.FindFirst(ClaimTypes.NameIdentifier)?.Value
+        string reviewerUserId = User.FindFirst(ClaimTypes.NameIdentifier)?.Value
             ?? User.FindFirst(ClaimTypes.Name)?.Value
             ?? "Manager";
 
-        var success = await _approvalService.ReviewRequestAsync(requestId, reviewerUserId, dto, cancellationToken);
-        var message = dto.IsApproved ? "Phê duyệt yêu cầu thành công." : "Đã từ chối yêu cầu.";
+        bool success = await _approvalService.ReviewRequestAsync(requestId, reviewerUserId, dto, cancellationToken);
+        string message = dto.IsApproved ? "Phê duyệt yêu cầu thành công." : "Đã từ chối yêu cầu.";
         return Ok(ApiResponse<bool>.Ok(success, message));
     }
 
@@ -162,11 +176,8 @@ public class ScheduleApprovalRequestsController : BaseApiController
         [FromBody] CreateScheduleApprovalRequestDto dto,
         CancellationToken cancellationToken)
     {
-        var currentUserId = User.FindFirst(ClaimTypes.NameIdentifier)?.Value
-            ?? throw new UnauthorizedAccessException("Không tìm thấy thông tin định danh người dùng.");
-
-        var isOwnerOrAdmin = User.IsInRole(SystemRoles.StoreOwner);
-        var result = await _approvalService.UpdateRequestAsync(requestId, currentUserId, isOwnerOrAdmin, dto, cancellationToken);
+        bool isOwnerOrAdmin = User.IsInRole(SystemRoles.StoreOwner);
+        ScheduleApprovalRequestDto result = await _approvalService.UpdateRequestAsync(requestId, GetRequiredUserId(), isOwnerOrAdmin, dto, cancellationToken);
         return Ok(ApiResponse<ScheduleApprovalRequestDto>.Ok(result, "Cập nhật phiếu yêu cầu thành công."));
     }
 
@@ -178,11 +189,19 @@ public class ScheduleApprovalRequestsController : BaseApiController
         [FromRoute] Guid requestId,
         CancellationToken cancellationToken)
     {
-        var currentUserId = User.FindFirst(ClaimTypes.NameIdentifier)?.Value
-            ?? throw new UnauthorizedAccessException("Không tìm thấy thông tin định danh người dùng.");
-
-        var isOwnerOrAdmin = User.IsInRole(SystemRoles.StoreOwner);
-        var success = await _approvalService.DeleteRequestAsync(requestId, currentUserId, isOwnerOrAdmin, cancellationToken);
+        bool isOwnerOrAdmin = User.IsInRole(SystemRoles.StoreOwner);
+        bool success = await _approvalService.DeleteRequestAsync(requestId, GetRequiredUserId(), isOwnerOrAdmin, cancellationToken);
         return Ok(ApiResponse<bool>.Ok(success, "Xóa phiếu yêu cầu thành công."));
+    }
+
+    private string GetRequiredUserId()
+    {
+        string? userId = User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
+        if (userId == null)
+        {
+            throw new UnauthorizedAccessException("Không tìm thấy thông tin định danh người dùng.");
+        }
+
+        return userId;
     }
 }

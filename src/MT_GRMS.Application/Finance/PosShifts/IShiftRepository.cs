@@ -27,9 +27,5 @@ public interface IShiftRepository
     Task<IReadOnlyList<EmployeeSchedule>> GetCashierSchedulesAsync(Guid employeeId, Guid branchId, DateTime workDate, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<EmployeeSchedule>> GetBranchCashierSchedulesAsync(Guid branchId, DateTime workDate, CancellationToken cancellationToken = default);
     Task<TimeSpan> GetBusinessDayStartTimeAsync(Guid branchId, CancellationToken cancellationToken = default) => Task.FromResult(new TimeSpan(6, 0, 0));
-
-    /// <summary>Lấy danh sách mã hóa đơn trong ca có tiền chuyển khoản dư nhưng chưa thối lại cho khách.</summary>
-    Task<IReadOnlyList<string>> GetUnrefundedOverpaymentOrderCodesAsync(Guid shiftId, CancellationToken cancellationToken = default)
-        => Task.FromResult<IReadOnlyList<string>>(Array.Empty<string>());
 }
 

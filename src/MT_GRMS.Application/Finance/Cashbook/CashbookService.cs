@@ -419,6 +419,9 @@ public partial class CashbookService : ICashbookService
             return new EntryClassification("DEBT_COLLECTION", "Thu nợ khách hàng", false);
         if (source is CashbookSourceTypes.SupplierPayment or CashbookSourceTypes.ApPayment)
             return new EntryClassification(CashbookSourceTypes.SupplierPayment, "Thanh toán công nợ NCC", false);
+        // Chi thối tiền khách chuyển thừa VietQR (không phải doanh thu chịu thuế)
+        if (source == CashbookSourceTypes.OverpaymentRefund)
+            return new EntryClassification(source, "Hoàn tiền thối thừa VietQR", false);
         if (source is CashbookSourceTypes.ReturnRefund or CashbookSourceTypes.Adjustment)
             return new EntryClassification(source, "Hoàn tiền / Điều chỉnh kiểm kê", false);
         if (source == CashbookSourceTypes.ShiftExpense)

@@ -27,9 +27,6 @@ public class EmployeeConfiguration : IEntityTypeConfiguration<Employee>
         builder.Property(x => x.StartDate);
         builder.Property(x => x.Note).HasMaxLength(500);
         builder.Property(x => x.AvatarUrl).HasMaxLength(255);
-        builder.Property(x => x.FaceDescriptor).HasColumnType("text");
-        builder.Property(x => x.FaceImageUrls).HasColumnType("text");
-        builder.Property(x => x.FaceRegisteredAt);
         builder.Property(x => x.OtWeekday).HasMaxLength(20);
         builder.Property(x => x.OtSunday).HasMaxLength(20);
         builder.Property(x => x.SalaryType)
@@ -46,6 +43,7 @@ public class EmployeeConfiguration : IEntityTypeConfiguration<Employee>
         builder.Property(x => x.BankName).HasMaxLength(100);
         builder.Property(x => x.BankAccountHolder).HasMaxLength(100);
         builder.Property(x => x.DebtAmount).HasColumnType("decimal(18,2)").HasDefaultValue(0.00m);
+        builder.Property(x => x.AllowancesJson).HasColumnType("text");
         builder.Property(x => x.Status)
             .HasConversion(
                 v => v.ToString().ToLower(),
@@ -66,10 +64,5 @@ public class EmployeeConfiguration : IEntityTypeConfiguration<Employee>
             .WithMany()
             .HasForeignKey(x => x.UserId)
             .OnDelete(DeleteBehavior.SetNull);
-
-        builder.HasMany(x => x.Allowances)
-            .WithOne(x => x.Employee)
-            .HasForeignKey(x => x.EmployeeId)
-            .OnDelete(DeleteBehavior.Cascade);
     }
 }

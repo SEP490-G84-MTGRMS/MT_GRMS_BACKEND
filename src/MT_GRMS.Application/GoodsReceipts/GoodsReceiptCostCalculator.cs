@@ -66,26 +66,13 @@ public static class GoodsReceiptCostCalculator
             throw new BusinessException("VALIDATION_ERROR", "Giảm giá toàn phiếu không được âm hoặc lớn hơn tổng tiền hàng.");
 
         var grandTotal = subTotal - headerDiscount;
-        var lastPositiveIndex = staged.FindLastIndex(x => x.LineAmount > 0m);
-        decimal allocatedSoFar = 0m;
+        var netCosts = AllocateNetCosts(staged.Select(x => x.LineAmount).ToList(), headerDiscount);
         var calculated = new List<CalculatedLine>(staged.Count);
 
         for (var i = 0; i < staged.Count; i++)
         {
-            var (detail, baseQty, lineAmount) = staged[i];
-            decimal allocatedDiscount = 0m;
-
-            // Khi SubTotal == 0 (toàn bộ là hàng tặng), không chia cho 0 -> AllocatedDiscount = 0
-            if (subTotal > 0m && headerDiscount > 0m && lineAmount > 0m)
-            {
-                // Dòng dương cuối cùng nhận phần dư để đảm bảo Sum(NetCost) == GrandTotal tuyệt đối
-                allocatedDiscount = i == lastPositiveIndex
-                    ? headerDiscount - allocatedSoFar
-                    : Math.Round(headerDiscount * (lineAmount / subTotal), 2, MidpointRounding.AwayFromZero);
-                allocatedSoFar += allocatedDiscount;
-            }
-
-            var netCost = Math.Max(0m, lineAmount - allocatedDiscount);
+            var (detail, baseQty, _) = staged[i];
+            var netCost = netCosts[i];
             detail.PurchaseUnitCost = baseQty > 0m
                 ? Math.Round(netCost / baseQty, 4, MidpointRounding.AwayFromZero)
                 : 0m;
@@ -94,6 +81,35 @@ public static class GoodsReceiptCostCalculator
         }
 
         return new CalculationResult(subTotal, grandTotal, calculated);
+    }
+
+    /// <summary>Phân bổ giảm giá toàn phiếu theo tỷ trọng LineAmount / SubTotal (bù phần dư vào dòng dương cuối) để tính NetCost chính xác từng dòng.</summary>
+    public static List<decimal> AllocateNetCosts(IReadOnlyList<decimal> lineAmounts, decimal headerDiscount)
+    {
+        var subTotal = lineAmounts.Sum();
+        var lastPositiveIndex = -1;
+        for (var i = lineAmounts.Count - 1; i >= 0; i--)
+        {
+            if (lineAmounts[i] > 0m) { lastPositiveIndex = i; break; }
+        }
+
+        decimal allocatedSoFar = 0m;
+        var result = new List<decimal>(lineAmounts.Count);
+        for (var i = 0; i < lineAmounts.Count; i++)
+        {
+            var lineAmount = lineAmounts[i];
+            decimal allocated = 0m;
+            if (subTotal > 0m && headerDiscount > 0m && lineAmount > 0m)
+            {
+                allocated = i == lastPositiveIndex
+                    ? headerDiscount - allocatedSoFar
+                    : Math.Round(headerDiscount * (lineAmount / subTotal), 2, MidpointRounding.AwayFromZero);
+                allocatedSoFar += allocated;
+            }
+            result.Add(Math.Max(0m, lineAmount - allocated));
+        }
+
+        return result;
     }
 
     /// <summary>
@@ -125,7 +141,12 @@ public static class GoodsReceiptCostCalculator
         return Math.Round(totalValue / totalQty, 4, MidpointRounding.AwayFromZero);
     }
 
-    /// <summary>Tính lại giá vốn bình quân khi hủy phiếu nhập đã hoàn thành (đảo ngược phần giá trị đã nhập).</summary>
+    /// <summary>
+    /// Tính lại giá vốn bình quân khi hủy phiếu nhập đã hoàn thành hoặc trả hàng nhập (đảo ngược phần giá trị đã nhập/trả).
+    /// Case C09/R27: Nếu tồn sau đảo về 0 → giữ nguyên giá vốn hiện tại (không chia cho 0).
+    /// Case C16: Nếu vẫn còn tồn (remainingQty &gt; 0) nhưng giá trị tồn bị âm sâu (&lt; -1đ, vượt dung sai làm tròn)
+    ///           → báo lỗi nghiệp vụ thay vì âm thầm gán về 0.
+    /// </summary>
     public static decimal? CalculateReversedWeightedAverageCost(
         decimal totalQtyBeforeCancel,
         decimal? currentCostPrice,
@@ -137,20 +158,46 @@ public static class GoodsReceiptCostCalculator
             return currentCostPrice;
 
         var remainingValue = (totalQtyBeforeCancel * currentCostPrice.Value) - valueToReverse;
+        if (remainingValue < -1m)
+        {
+            throw new BusinessException(
+                "INVALID_REVERSED_COST",
+                $"Giá trị tồn kho sau khi đảo giá vốn bị âm ({remainingValue:N2}đ). Không thể thực hiện do giá vốn bình quân đã biến động bởi các giao dịch khác.");
+        }
+
         return remainingValue > 0m
             ? Math.Round(remainingValue / remainingQty, 4, MidpointRounding.AwayFromZero)
             : 0m;
     }
 
-    private static (Guid? UnitId, string UnitName, decimal ConversionRate) ResolveUnit(Product product, Guid? requestedUnitId)
+    /// <summary>Xác thực và quy đổi đơn vị tính hợp lệ của sản phẩm (dùng chung cho Nhập hàng & Trả hàng nhập).</summary>
+    public static (Guid? UnitId, string UnitName, decimal ConversionRate) ResolveUnit(
+        Product product,
+        Guid? requestedUnitId,
+        string? requestedUnitName = null)
     {
-        if (!requestedUnitId.HasValue)
-            return (null, product.BaseUnit, 1m);
+        var activeUnits = (product.Units ?? Enumerable.Empty<ProductUnit>()).Where(u => !u.IsDeleted).ToList();
 
-        var unit = product.Units.FirstOrDefault(u => !u.IsDeleted && u.Id == requestedUnitId.Value)
-            ?? throw new BusinessException("VALIDATION_ERROR", $"Đơn vị tính không thuộc sản phẩm {product.ProductCode}.");
+        if (requestedUnitId.HasValue && requestedUnitId.Value != Guid.Empty)
+        {
+            var unit = activeUnits.FirstOrDefault(u => u.Id == requestedUnitId.Value)
+                ?? throw new BusinessException("VALIDATION_ERROR", $"Đơn vị tính không thuộc sản phẩm {product.ProductCode}.");
+            return (unit.Id, unit.UnitName, unit.ConversionRate > 0m ? unit.ConversionRate : 1m);
+        }
 
-        var rate = unit.ConversionRate > 0m ? unit.ConversionRate : 1m;
-        return (unit.Id, unit.UnitName, rate);
+        if (!string.IsNullOrWhiteSpace(requestedUnitName))
+        {
+            var trimmed = requestedUnitName.Trim();
+            var matched = activeUnits.FirstOrDefault(u => string.Equals(u.UnitName?.Trim(), trimmed, StringComparison.OrdinalIgnoreCase));
+            if (matched != null)
+                return (matched.Id, matched.UnitName, matched.ConversionRate > 0m ? matched.ConversionRate : 1m);
+
+            if (!string.IsNullOrWhiteSpace(product.BaseUnit) && string.Equals(product.BaseUnit.Trim(), trimmed, StringComparison.OrdinalIgnoreCase))
+                return (activeUnits.FirstOrDefault(u => u.IsBaseUnit)?.Id, product.BaseUnit.Trim(), 1m);
+
+            throw new BusinessException("VALIDATION_ERROR", $"Đơn vị tính '{trimmed}' không thuộc sản phẩm {product.ProductCode}.");
+        }
+
+        return (null, product.BaseUnit, 1m);
     }
 }

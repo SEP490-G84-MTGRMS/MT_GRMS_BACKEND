@@ -97,7 +97,7 @@ namespace MT_GRMS.Infrastructure.Persistence.Migrations
                         .HasColumnName("CategoryID");
 
                     b.Property<decimal?>("CostPrice")
-                        .HasColumnType("decimal(18,2)");
+                        .HasColumnType("decimal(18,4)");
 
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("timestamp without time zone");
@@ -269,6 +269,7 @@ namespace MT_GRMS.Infrastructure.Persistence.Migrations
 
                     b.ToTable("ProductComponents", (string)null);
                 });
+
             modelBuilder.Entity("MT_GRMS.Domain.Entities.Catalog.ProductUnit", b =>
                 {
                     b.Property<Guid>("Id")
@@ -703,6 +704,11 @@ namespace MT_GRMS.Infrastructure.Persistence.Migrations
                         .HasDatabaseName("UX_EInvoices_Tenant_ReferenceCode")
                         .HasFilter("NOT \"IsDeleted\"");
 
+                    b.HasIndex("TenantId", "InvoiceSymbol", "InvoiceNumber")
+                        .IsUnique()
+                        .HasDatabaseName("UX_EInvoices_Tenant_Symbol_Number")
+                        .HasFilter("\"InvoiceNumber\" IS NOT NULL AND NOT \"IsDeleted\"");
+
                     b.HasIndex("TenantId", "InvoiceDate", "SubmissionStatus")
                         .HasDatabaseName("IX_EInvoices_Tenant_Date_Status");
 
@@ -939,7 +945,6 @@ namespace MT_GRMS.Infrastructure.Persistence.Migrations
 
                     b.Property<DateOnly>("BusinessDate")
                         .HasColumnType("date");
-
 
                     b.Property<int>("CashbookPostingStatus")
                         .HasColumnType("integer");
@@ -1302,6 +1307,184 @@ namespace MT_GRMS.Infrastructure.Persistence.Migrations
                     b.HasIndex("ProductId");
 
                     b.ToTable("GoodsReceiptDetails", (string)null);
+                });
+
+            modelBuilder.Entity("MT_GRMS.Domain.Entities.GoodsReceipts.GoodsReceiptReturn", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("BranchId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Code")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<Guid?>("CreatedBy")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("GoodsReceiptId")
+                        .HasColumnType("uuid");
+
+                    b.Property<bool>("IsDeleted")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("Note")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)");
+
+                    b.Property<decimal>("RefundAmount")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("decimal(18,2)")
+                        .HasDefaultValue(0.00m);
+
+                    b.Property<string>("RefundMethod")
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
+                    b.Property<int>("RowVersion")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(1);
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)")
+                        .HasDefaultValue("COMPLETED");
+
+                    b.Property<Guid>("SupplierId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("TenantId")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)");
+
+                    b.Property<decimal>("TotalReturnAmount")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("decimal(18,2)")
+                        .HasDefaultValue(0.00m);
+
+                    b.Property<DateTime?>("UpdatedAt")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("BranchId");
+
+                    b.HasIndex("GoodsReceiptId");
+
+                    b.HasIndex("SupplierId");
+
+                    b.HasIndex("TenantId", "Code")
+                        .IsUnique();
+
+                    b.HasIndex("TenantId", "GoodsReceiptId");
+
+                    b.HasIndex("TenantId", "BranchId", "CreatedAt");
+
+                    b.ToTable("GoodsReceiptReturns", (string)null);
+                });
+
+            modelBuilder.Entity("MT_GRMS.Domain.Entities.GoodsReceipts.GoodsReceiptReturnDetail", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("BatchCode")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<Guid?>("BranchStockId")
+                        .HasColumnType("uuid");
+
+                    b.Property<decimal>("ConversionRate")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("decimal(18,4)")
+                        .HasDefaultValue(1.0000m);
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<Guid?>("CreatedBy")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("ExpiryDate")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<Guid?>("GoodsReceiptDetailId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("GoodsReceiptReturnId")
+                        .HasColumnType("uuid");
+
+                    b.Property<bool>("IsDeleted")
+                        .HasColumnType("boolean");
+
+                    b.Property<decimal>("LineAmount")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("decimal(18,2)")
+                        .HasDefaultValue(0.00m);
+
+                    b.Property<Guid>("ProductId")
+                        .HasColumnType("uuid");
+
+                    b.Property<decimal>("ReturnQty")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("decimal(18,3)")
+                        .HasDefaultValue(0.000m);
+
+                    b.Property<decimal>("ReturnUnitPrice")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("decimal(18,4)")
+                        .HasDefaultValue(0.0000m);
+
+                    b.Property<string>("TenantId")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)");
+
+                    b.Property<decimal>("UnitCost")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("decimal(18,4)")
+                        .HasDefaultValue(0.0000m);
+
+                    b.Property<Guid?>("UnitId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("UnitName")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)")
+                        .HasDefaultValue("");
+
+                    b.Property<DateTime?>("UpdatedAt")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("BranchStockId");
+
+                    b.HasIndex("GoodsReceiptDetailId");
+
+                    b.HasIndex("GoodsReceiptReturnId");
+
+                    b.HasIndex("ProductId");
+
+                    b.HasIndex("TenantId", "GoodsReceiptDetailId");
+
+                    b.ToTable("GoodsReceiptReturnDetails", (string)null);
                 });
 
             modelBuilder.Entity("MT_GRMS.Domain.Entities.HR.Employee", b =>
@@ -2307,8 +2490,9 @@ namespace MT_GRMS.Infrastructure.Persistence.Migrations
                     b.HasIndex("TenantId", "BranchId", "ProductId", "ExpiryDate")
                         .IsUnique()
                         .HasDatabaseName("UX_BranchStocks_UniqueLot")
-                        .HasFilter("\"IsDeleted\" = false")
-                        .AreNullsDistinct(false);
+                        .HasFilter("\"IsDeleted\" = false");
+
+                    NpgsqlIndexBuilderExtensions.AreNullsDistinct(b.HasIndex("TenantId", "BranchId", "ProductId", "ExpiryDate"), false);
 
                     b.ToTable("BranchStocks", null, t =>
                         {
@@ -3507,6 +3691,53 @@ namespace MT_GRMS.Infrastructure.Persistence.Migrations
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
 
+                    b.Property<bool>("LoyaltyAllowPointsWithPromotions")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(true);
+
+                    b.Property<int>("LoyaltyEarningPoints")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(1);
+
+                    b.Property<decimal>("LoyaltyEarningRateAmount")
+                        .ValueGeneratedOnAdd()
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)")
+                        .HasDefaultValue(10000.00m);
+
+                    b.Property<bool>("LoyaltyIsEnabled")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(true);
+
+                    b.Property<int>("LoyaltyMaxRedemptionPercent")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(50);
+
+                    b.Property<int>("LoyaltyMinRedemptionPoints")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(20);
+
+                    b.Property<int>("LoyaltyPointsExpiryMonths")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(12);
+
+                    b.Property<decimal>("LoyaltyRedemptionRateAmount")
+                        .ValueGeneratedOnAdd()
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)")
+                        .HasDefaultValue(1000.00m);
+
+                    b.Property<int>("LoyaltyRedemptionRatePoints")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(1);
+
                     b.Property<string>("Name")
                         .IsRequired()
                         .HasMaxLength(150)
@@ -3832,7 +4063,6 @@ namespace MT_GRMS.Infrastructure.Persistence.Migrations
                     b.Property<DateOnly>("BusinessDate")
                         .HasColumnType("date");
 
-
                     b.Property<string>("CashierName")
                         .HasMaxLength(150)
                         .HasColumnType("character varying(150)");
@@ -3897,6 +4127,16 @@ namespace MT_GRMS.Infrastructure.Persistence.Migrations
                     b.Property<DateTime>("OrderDate")
                         .HasColumnType("timestamp without time zone");
 
+                    b.Property<decimal>("OverpaidAmount")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("decimal(18,2)")
+                        .HasDefaultValue(0.00m);
+
+                    b.Property<bool>("OverpaidRefunded")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false);
+
                     b.Property<Guid?>("PaymentAccountId")
                         .HasColumnType("uuid");
 
@@ -3906,6 +4146,10 @@ namespace MT_GRMS.Infrastructure.Persistence.Migrations
                         .HasMaxLength(50)
                         .HasColumnType("character varying(50)")
                         .HasDefaultValue("CASH");
+
+                    b.Property<string>("PaymentSplitsJson")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)");
 
                     b.Property<string>("PaymentStatus")
                         .IsRequired()
@@ -4857,6 +5101,7 @@ namespace MT_GRMS.Infrastructure.Persistence.Migrations
 
                     b.Navigation("ParentProduct");
                 });
+
             modelBuilder.Entity("MT_GRMS.Domain.Entities.Catalog.ProductUnit", b =>
                 {
                     b.HasOne("MT_GRMS.Domain.Entities.Catalog.Product", "Product")
@@ -4997,6 +5242,62 @@ namespace MT_GRMS.Infrastructure.Persistence.Migrations
                     b.Navigation("BranchStock");
 
                     b.Navigation("GoodsReceipt");
+
+                    b.Navigation("Product");
+                });
+
+            modelBuilder.Entity("MT_GRMS.Domain.Entities.GoodsReceipts.GoodsReceiptReturn", b =>
+                {
+                    b.HasOne("MT_GRMS.Domain.Entities.SaaS.Branch", "Branch")
+                        .WithMany()
+                        .HasForeignKey("BranchId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("MT_GRMS.Domain.Entities.GoodsReceipts.GoodsReceipt", "GoodsReceipt")
+                        .WithMany()
+                        .HasForeignKey("GoodsReceiptId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("MT_GRMS.Domain.Entities.Supplier.Supplier", "Supplier")
+                        .WithMany()
+                        .HasForeignKey("SupplierId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.Navigation("Branch");
+
+                    b.Navigation("GoodsReceipt");
+
+                    b.Navigation("Supplier");
+                });
+
+            modelBuilder.Entity("MT_GRMS.Domain.Entities.GoodsReceipts.GoodsReceiptReturnDetail", b =>
+                {
+                    b.HasOne("MT_GRMS.Domain.Entities.Inventory.BranchStock", "BranchStock")
+                        .WithMany()
+                        .HasForeignKey("BranchStockId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("MT_GRMS.Domain.Entities.GoodsReceipts.GoodsReceiptDetail", "GoodsReceiptDetail")
+                        .WithMany()
+                        .HasForeignKey("GoodsReceiptDetailId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("MT_GRMS.Domain.Entities.GoodsReceipts.GoodsReceiptReturn", "GoodsReceiptReturn")
+                        .WithMany("Lines")
+                        .HasForeignKey("GoodsReceiptReturnId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("MT_GRMS.Domain.Entities.Catalog.Product", "Product")
+                        .WithMany()
+                        .HasForeignKey("ProductId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.Navigation("BranchStock");
+
+                    b.Navigation("GoodsReceiptDetail");
+
+                    b.Navigation("GoodsReceiptReturn");
 
                     b.Navigation("Product");
                 });
@@ -5495,6 +5796,11 @@ namespace MT_GRMS.Infrastructure.Persistence.Migrations
                 });
 
             modelBuilder.Entity("MT_GRMS.Domain.Entities.GoodsReceipts.GoodsReceipt", b =>
+                {
+                    b.Navigation("Lines");
+                });
+
+            modelBuilder.Entity("MT_GRMS.Domain.Entities.GoodsReceipts.GoodsReceiptReturn", b =>
                 {
                     b.Navigation("Lines");
                 });

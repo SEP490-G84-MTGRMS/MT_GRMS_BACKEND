@@ -92,8 +92,6 @@ public class PayslipsControllerTests
             CashbookEntryId: null,
             CashbookVoucherCode: null,
             Note: null,
-            ApprovedBy: null,
-            ApprovedAt: null,
             CreatedAt: DateTime.UtcNow,
             UserId: userId ?? Guid.NewGuid().ToString()
         );
@@ -269,20 +267,6 @@ public class PayslipsControllerTests
 
         var result = await _controller.PayPayslip(id, request, CancellationToken.None);
         var actionResult = Assert.IsType<ActionResult<ApiResponse<PayslipResponse>>>(result);
-        var ok = Assert.IsType<OkObjectResult>(actionResult.Result);
-        Assert.NotNull(ok.Value);
-    }
-
-    [Fact]
-    public async Task BatchPayPayslips_ShouldReturnOk()
-    {
-        var request = new BatchPayPayslipsRequest(new List<Guid> { Guid.NewGuid() }, "BANK_TRANSFER");
-        var batchResult = new BatchPayResultDto(1, 1, 0, new List<string> { "PAY-001" }, new List<string>());
-        _mockService.Setup(s => s.BatchPayPayslipsAsync(request, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(batchResult);
-
-        var result = await _controller.BatchPayPayslips(request, CancellationToken.None);
-        var actionResult = Assert.IsType<ActionResult<ApiResponse<BatchPayResultDto>>>(result);
         var ok = Assert.IsType<OkObjectResult>(actionResult.Result);
         Assert.NotNull(ok.Value);
     }

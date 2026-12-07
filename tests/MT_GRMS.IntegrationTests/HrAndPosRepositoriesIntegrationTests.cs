@@ -7,6 +7,7 @@ using Microsoft.EntityFrameworkCore;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Application.PosShifts;
 using MT_GRMS.Application.PosShifts.Dtos;
+using MT_GRMS.Application.HR.Employees;
 using MT_GRMS.Application.HR.Employees.Dtos;
 using MT_GRMS.Application.HR.Payslips.Dtos;
 using MT_GRMS.Application.HR.Schedules.Dtos;
@@ -131,40 +132,50 @@ public class HrAndPosRepositoriesIntegrationTests
             var dup = await repo.GetDeletedDuplicateAsync(TenantId, "001200000001", "0934567890");
             Assert.Null(dup);
 
-            // 10. Update & Allowances full lifecycle (Insert, Update, Delete)
+            // 10. Update & AllowancesJson full lifecycle (Insert, Update, Delete)
             emp.FullName = "Nguyen Van Updated";
+            emp.AllowancesJson = EmployeeService.SerializeAllowancesJson(new List<EmployeeAllowanceDto>
+            {
+                new EmployeeAllowanceDto("Xang xe", 200_000m)
+            });
             repo.Update(emp);
-
-            // Step 1: Add initial allowance
-            repo.SyncAllowances(emp, new List<EmployeeAllowanceDto>
-            {
-                new("Xang xe", 200_000m)
-            }, TenantId);
             await context.SaveChangesAsync();
-            var allow1 = emp.Allowances.First();
 
-            // Step 2: Update existing + Add without ID + Add with non-matching ID
-            repo.SyncAllowances(emp, new List<EmployeeAllowanceDto>
+            Employee? loadedAfterAdd = await repo.GetByIdAsync(emp.Id);
+            Assert.NotNull(loadedAfterAdd);
+            List<EmployeeAllowanceDto> parsedAfterAdd = EmployeeService.ParseAllowancesJson(loadedAfterAdd!.AllowancesJson);
+            EmployeeAllowanceDto allow1 = Assert.Single(parsedAfterAdd);
+            Assert.True(allow1.Id.HasValue && allow1.Id.Value != Guid.Empty);
+
+            // Step 2: Update existing + Add without ID + Add with custom ID
+            emp.AllowancesJson = EmployeeService.SerializeAllowancesJson(new List<EmployeeAllowanceDto>
             {
-                new("Xang xe updated", 250_000m, allow1.Id),
-                new("Com trua", 300_000m),
-                new("Thuong ngoai", 500_000m, Guid.NewGuid())
-            }, TenantId);
+                new EmployeeAllowanceDto("Xang xe updated", 250_000m, allow1.Id),
+                new EmployeeAllowanceDto("Com trua", 300_000m),
+                new EmployeeAllowanceDto("Thuong ngoai", 500_000m, Guid.NewGuid())
+            });
+            repo.Update(emp);
             await context.SaveChangesAsync();
-            Assert.Equal(3, emp.Allowances.Count);
+
+            List<EmployeeAllowanceDto> parsedAfterUpdate = EmployeeService.ParseAllowancesJson(emp.AllowancesJson);
+            Assert.Equal(3, parsedAfterUpdate.Count);
 
             // Step 3: Delete by omitting from new list
-            var comTrua = emp.Allowances.First(a => a.Name == "Com trua");
-            repo.SyncAllowances(emp, new List<EmployeeAllowanceDto>
+            EmployeeAllowanceDto comTrua = parsedAfterUpdate.First(a => a.Name == "Com trua");
+            emp.AllowancesJson = EmployeeService.SerializeAllowancesJson(new List<EmployeeAllowanceDto>
             {
-                new("Com trua giu lai", 350_000m, comTrua.Id)
-            }, TenantId);
+                new EmployeeAllowanceDto("Com trua giu lai", 350_000m, comTrua.Id)
+            });
+            repo.Update(emp);
             await context.SaveChangesAsync();
-            Assert.Single(emp.Allowances);
 
-            repo.RemoveAllowances(emp.Allowances);
+            List<EmployeeAllowanceDto> parsedAfterTrim = EmployeeService.ParseAllowancesJson(emp.AllowancesJson);
+            Assert.Single(parsedAfterTrim);
+
+            emp.AllowancesJson = null;
+            repo.Update(emp);
             await context.SaveChangesAsync();
-            Assert.Empty(emp.Allowances);
+            Assert.Empty(EmployeeService.ParseAllowancesJson(emp.AllowancesJson));
 
             // 11. HasWorkOrPayrollHistoryAsync
             Assert.False(await repo.HasWorkOrPayrollHistoryAsync(emp.Id));
@@ -690,7 +701,7 @@ public class HrAndPosRepositoriesIntegrationTests
                 FinalAmount = 50000m,
                 Status = "COMPLETED",
                 OrderDate = DateTime.UtcNow,
-                Items = new List<OrderDetail>
+                Details = new List<OrderDetail>
                 {
                     new OrderDetail
                     {
@@ -707,7 +718,7 @@ public class HrAndPosRepositoriesIntegrationTests
 
             var orderDetails = await repo.GetOrderWithDetailsAsync(order.Id);
             Assert.NotNull(orderDetails);
-            Assert.NotEmpty(orderDetails!.Items);
+            Assert.NotEmpty(orderDetails!.Details);
 
             var filteredOrders = await repo.GetOrdersWithFilterAsync(branch.Id, null, null, null, null, null, 1, 10);
             Assert.NotEmpty(filteredOrders);

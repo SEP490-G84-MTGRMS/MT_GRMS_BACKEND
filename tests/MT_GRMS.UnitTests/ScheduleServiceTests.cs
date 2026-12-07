@@ -214,8 +214,6 @@ public class ScheduleServiceTests
 
         public void Update(Employee employee) { }
         public void Delete(Employee employee) => employee.IsDeleted = true;
-        public void RemoveAllowances(IEnumerable<EmployeeAllowance> allowances) { }
-        public void SyncAllowances(Employee employee, IEnumerable<EmployeeAllowanceDto> newAllowances, string tenantId) { }
         public Task<bool> HasWorkOrPayrollHistoryAsync(Guid employeeId, CancellationToken cancellationToken = default) => Task.FromResult(false);
     }
 
@@ -614,7 +612,7 @@ public class ScheduleServiceTests
     }
 
     [Fact]
-    public async Task CreateRecurringAsync_ShouldGenerateUntilEndOfNextMonth_WhenNoEndDateSpecified()
+    public async Task CreateRecurringAsync_ShouldThrow_WhenEndDateMissing()
     {
         // Arrange
         var scheduleRepo = new FakeScheduleRepository();
@@ -629,7 +627,7 @@ public class ScheduleServiceTests
 
         var service = new ScheduleService(scheduleRepo, employeeRepo, shiftConfigRepo, uow, tenantContext);
 
-        var startDate = new DateTime(2026, 11, 6); // Tháng 11/2026 -> hết tháng sau là 31/12/2026
+        var startDate = new DateTime(2026, 11, 6);
 
         var request = new CreateRecurringScheduleRequest(
             emp.Id,
@@ -637,18 +635,12 @@ public class ScheduleServiceTests
             startDate,
             HasEndDate: false,
             EndDate: null,
-            RepeatDays: new[] { "CN" } // Lặp Chủ nhật
+            RepeatDays: new[] { "CN" }
         );
 
-        // Act
-        var result = await service.CreateRecurringAsync(request);
-
-        // Assert: Các ca phải được tạo đến hết tháng 12/2026 (31/12/2026)
-        Assert.NotEmpty(result);
-        var maxWorkDate = result.Max(s => s.WorkDate);
-        Assert.True(maxWorkDate <= new DateTime(2026, 12, 31));
-        Assert.True(maxWorkDate >= new DateTime(2026, 12, 25)); // Ca Chủ nhật cuối cùng trong tháng 12/2026
-        Assert.All(result, s => Assert.True(s.WorkDate <= new DateTime(2026, 12, 31)));
+        // Act & Assert
+        var ex = await Assert.ThrowsAsync<BusinessException>(() => service.CreateRecurringAsync(request));
+        Assert.Equal("END_DATE_REQUIRED", ex.ErrorCode);
     }
 
     [Fact]
@@ -942,161 +934,6 @@ public class ScheduleServiceTests
         Assert.Null(result.CheckOutTime);
         Assert.Equal(0.00m, result.ActualWorkHours);
         Assert.Equal("Nghỉ việc riêng không lương", result.ApprovalReason);
-    }
-
-    [Fact]
-    public async Task GetTodayStaffDescriptorsAsync_ReturnsEmployeesWithFaceDescriptor()
-    {
-        var scheduleRepo = new FakeScheduleRepository();
-        var employeeRepo = new FakeEmployeeRepository();
-        var shiftConfigRepo = new FakeShiftConfigRepository();
-        var uow = new FakeUnitOfWork();
-        var tenantContext = new FakeTenantContext();
-
-        var branchId = Guid.NewGuid();
-        var emp1 = new Employee { Id = Guid.NewGuid(), FullName = "NV Co FaceID", EmployeeCode = "NV01", BranchId = branchId, FaceDescriptor = "[0.1, 0.2]" };
-        var emp2 = new Employee { Id = Guid.NewGuid(), FullName = "NV Khong FaceID", EmployeeCode = "NV02", BranchId = branchId, FaceDescriptor = null };
-        employeeRepo.Employees.Add(emp1);
-        employeeRepo.Employees.Add(emp2);
-
-        var service = new ScheduleService(scheduleRepo, employeeRepo, shiftConfigRepo, uow, tenantContext);
-
-        var result = await service.GetTodayStaffDescriptorsAsync(branchId);
-
-        Assert.Single(result);
-        Assert.Equal("NV01", result[0].EmployeeCode);
-        Assert.Equal("[0.1, 0.2]", result[0].FaceDescriptor);
-    }
-
-    [Fact]
-    public async Task CheckInFaceIdAsync_ValidMatch_UpdatesCheckIn()
-    {
-        var scheduleRepo = new FakeScheduleRepository();
-        var employeeRepo = new FakeEmployeeRepository();
-        var shiftConfigRepo = new FakeShiftConfigRepository();
-        var uow = new FakeUnitOfWork();
-        var tenantContext = new FakeTenantContext();
-
-        var empId = Guid.NewGuid();
-        var schedule = new EmployeeSchedule
-        {
-            Id = Guid.NewGuid(),
-            EmployeeId = empId,
-            BranchId = Guid.NewGuid(),
-            WorkDate = DateTime.UtcNow.Date,
-            PlannedStartTime = new TimeSpan(8, 0, 0),
-            PlannedEndTime = new TimeSpan(17, 0, 0),
-            DurationHours = 8.00m
-        };
-        scheduleRepo.Schedules.Add(schedule);
-
-        var service = new ScheduleService(scheduleRepo, employeeRepo, shiftConfigRepo, uow, tenantContext);
-
-        var request = new FaceIdCheckInRequest(schedule.Id, empId, 0.35m, null);
-        var result = await service.CheckInFaceIdAsync(request);
-
-        Assert.NotNull(result.CheckInTime);
-        Assert.Equal("FACE_ID", result.CheckInMethod);
-        Assert.Equal(0.35m, result.FaceMatchScore);
-        Assert.Equal(ScheduleStatus.InProgress, result.Status);
-        Assert.True(uow.SaveChangesCalled);
-    }
-
-    [Fact]
-    public async Task CheckInFaceIdAsync_ScoreBelowThreshold_ThrowsException()
-    {
-        var scheduleRepo = new FakeScheduleRepository();
-        var employeeRepo = new FakeEmployeeRepository();
-        var shiftConfigRepo = new FakeShiftConfigRepository();
-        var uow = new FakeUnitOfWork();
-        var tenantContext = new FakeTenantContext();
-
-        var empId = Guid.NewGuid();
-        var schedule = new EmployeeSchedule
-        {
-            Id = Guid.NewGuid(),
-            EmployeeId = empId,
-            BranchId = Guid.NewGuid(),
-            WorkDate = DateTime.UtcNow.Date,
-            PlannedStartTime = new TimeSpan(8, 0, 0),
-            PlannedEndTime = new TimeSpan(17, 0, 0),
-            DurationHours = 8.00m
-        };
-        scheduleRepo.Schedules.Add(schedule);
-
-        var service = new ScheduleService(scheduleRepo, employeeRepo, shiftConfigRepo, uow, tenantContext);
-
-        var request = new FaceIdCheckInRequest(schedule.Id, empId, 0.75m, null);
-        await Assert.ThrowsAsync<BusinessException>(() => service.CheckInFaceIdAsync(request));
-    }
-
-    [Fact]
-    public async Task CheckOutFaceIdAsync_ValidMatch_UpdatesCheckOutAndCalculatesHours()
-    {
-        var scheduleRepo = new FakeScheduleRepository();
-        var employeeRepo = new FakeEmployeeRepository();
-        var shiftConfigRepo = new FakeShiftConfigRepository();
-        var uow = new FakeUnitOfWork();
-        var tenantContext = new FakeTenantContext();
-
-        var empId = Guid.NewGuid();
-        var nowVn = DateTime.UtcNow.AddHours(7);
-        var checkInTime = nowVn.AddHours(-4);
-        var schedule = new EmployeeSchedule
-        {
-            Id = Guid.NewGuid(),
-            EmployeeId = empId,
-            BranchId = Guid.NewGuid(),
-            WorkDate = nowVn.Date,
-            PlannedStartTime = nowVn.TimeOfDay.Subtract(TimeSpan.FromHours(5)),
-            PlannedEndTime = nowVn.TimeOfDay.Add(TimeSpan.FromHours(5)),
-            CheckInTime = checkInTime,
-            CheckInMethod = "FACE_ID",
-            Status = ScheduleStatus.InProgress
-        };
-        scheduleRepo.Schedules.Add(schedule);
-
-        var service = new ScheduleService(scheduleRepo, employeeRepo, shiftConfigRepo, uow, tenantContext);
-
-        var request = new FaceIdCheckOutRequest(schedule.Id, empId, 0.38m, null);
-        var result = await service.CheckOutFaceIdAsync(request);
-
-        Assert.NotNull(result.CheckOutTime);
-        Assert.Equal("FACE_ID", result.CheckOutMethod);
-        Assert.Equal(ScheduleStatus.Completed, result.Status);
-        Assert.True(result.ActualWorkHours >= 3.9m);
-        Assert.Equal(0, result.OvertimeMinutes); // Không tự tiện tính OT nếu chưa có đơn duyệt OT
-        Assert.True(uow.SaveChangesCalled);
-    }
-
-    [Fact]
-    public async Task CheckOutFaceIdAsync_DistanceExceedsThreshold_ThrowsException()
-    {
-        var scheduleRepo = new FakeScheduleRepository();
-        var employeeRepo = new FakeEmployeeRepository();
-        var shiftConfigRepo = new FakeShiftConfigRepository();
-        var uow = new FakeUnitOfWork();
-        var tenantContext = new FakeTenantContext();
-
-        var empId = Guid.NewGuid();
-        var schedule = new EmployeeSchedule
-        {
-            Id = Guid.NewGuid(),
-            EmployeeId = empId,
-            BranchId = Guid.NewGuid(),
-            WorkDate = DateTime.UtcNow.Date,
-            PlannedStartTime = new TimeSpan(8, 0, 0),
-            PlannedEndTime = new TimeSpan(17, 0, 0),
-            CheckInTime = DateTime.UtcNow.AddHours(-4),
-            CheckInMethod = "FACE_ID",
-            Status = ScheduleStatus.InProgress
-        };
-        scheduleRepo.Schedules.Add(schedule);
-
-        var service = new ScheduleService(scheduleRepo, employeeRepo, shiftConfigRepo, uow, tenantContext);
-
-        var request = new FaceIdCheckOutRequest(schedule.Id, empId, 0.72m, null);
-        await Assert.ThrowsAsync<BusinessException>(() => service.CheckOutFaceIdAsync(request));
     }
 
     [Fact]
@@ -1410,6 +1247,397 @@ public class ScheduleServiceTests
     }
 
     [Fact]
+    public async Task SwapScheduleAsync_SourceAlreadyAttended_ThrowsBusinessException()
+    {
+        var scheduleRepo = new FakeScheduleRepository();
+        var employeeRepo = new FakeEmployeeRepository();
+        var shiftConfigRepo = new FakeShiftConfigRepository();
+        var uow = new FakeUnitOfWork();
+        var tenantContext = new FakeTenantContext();
+        var branchId = Guid.NewGuid();
+
+        var empA = new Employee { Id = Guid.NewGuid(), BranchId = branchId, EmployeeCode = "NV01", FullName = "Nguyen Van A", Status = EmployeeStatus.Active };
+        var empB = new Employee { Id = Guid.NewGuid(), BranchId = branchId, EmployeeCode = "NV02", FullName = "Tran Thi B", Status = EmployeeStatus.Active };
+        employeeRepo.Employees.AddRange(new[] { empA, empB });
+
+        var scheduleA = new EmployeeSchedule
+        {
+            Id = Guid.NewGuid(),
+            EmployeeId = empA.Id,
+            Employee = empA,
+            BranchId = branchId,
+            WorkDate = new DateTime(2026, 12, 8),
+            ShiftCode = "SANG",
+            ShiftName = "Ca sang",
+            PlannedStartTime = new TimeSpan(7, 0, 0),
+            PlannedEndTime = new TimeSpan(11, 0, 0),
+            DurationHours = 4m,
+            Status = ScheduleStatus.InProgress,
+            CheckInTime = new DateTime(2026, 12, 8, 7, 5, 0)
+        };
+        scheduleRepo.Schedules.Add(scheduleA);
+
+        var service = new ScheduleService(scheduleRepo, employeeRepo, shiftConfigRepo, uow, tenantContext);
+
+        var ex = await Assert.ThrowsAsync<BusinessException>(() =>
+            service.SwapScheduleAsync(new SwapScheduleRequest(scheduleA.Id, empB.Id)));
+
+        Assert.Equal("SCHEDULE_ALREADY_ATTENDED", ex.ErrorCode);
+    }
+
+    [Fact]
+    public async Task SwapScheduleAsync_TargetAlreadyAttended_ThrowsBusinessException()
+    {
+        var scheduleRepo = new FakeScheduleRepository();
+        var employeeRepo = new FakeEmployeeRepository();
+        var shiftConfigRepo = new FakeShiftConfigRepository();
+        var uow = new FakeUnitOfWork();
+        var tenantContext = new FakeTenantContext();
+        var branchId = Guid.NewGuid();
+
+        var empA = new Employee { Id = Guid.NewGuid(), BranchId = branchId, EmployeeCode = "NV01", FullName = "Nguyen Van A", Status = EmployeeStatus.Active };
+        var empB = new Employee { Id = Guid.NewGuid(), BranchId = branchId, EmployeeCode = "NV02", FullName = "Tran Thi B", Status = EmployeeStatus.Active };
+        employeeRepo.Employees.AddRange(new[] { empA, empB });
+
+        var scheduleA = new EmployeeSchedule
+        {
+            Id = Guid.NewGuid(),
+            EmployeeId = empA.Id,
+            Employee = empA,
+            BranchId = branchId,
+            WorkDate = new DateTime(2026, 12, 8),
+            ShiftCode = "SANG",
+            ShiftName = "Ca sang",
+            PlannedStartTime = new TimeSpan(7, 0, 0),
+            PlannedEndTime = new TimeSpan(11, 0, 0),
+            DurationHours = 4m,
+            Status = ScheduleStatus.Published
+        };
+        var scheduleB = new EmployeeSchedule
+        {
+            Id = Guid.NewGuid(),
+            EmployeeId = empB.Id,
+            Employee = empB,
+            BranchId = branchId,
+            WorkDate = new DateTime(2026, 12, 9),
+            ShiftCode = "CHIEU",
+            ShiftName = "Ca chieu",
+            PlannedStartTime = new TimeSpan(13, 0, 0),
+            PlannedEndTime = new TimeSpan(17, 0, 0),
+            DurationHours = 4m,
+            Status = ScheduleStatus.Completed,
+            CheckInTime = new DateTime(2026, 12, 9, 13, 0, 0),
+            CheckOutTime = new DateTime(2026, 12, 9, 17, 0, 0)
+        };
+        scheduleRepo.Schedules.AddRange(new[] { scheduleA, scheduleB });
+
+        var service = new ScheduleService(scheduleRepo, employeeRepo, shiftConfigRepo, uow, tenantContext);
+
+        var ex = await Assert.ThrowsAsync<BusinessException>(() =>
+            service.SwapScheduleAsync(new SwapScheduleRequest(scheduleA.Id, empB.Id, scheduleB.Id)));
+
+        Assert.Equal("SCHEDULE_ALREADY_ATTENDED", ex.ErrorCode);
+    }
+
+    [Fact]
+    public async Task SwapScheduleAsync_DifferentBranch_ThrowsBusinessException()
+    {
+        var scheduleRepo = new FakeScheduleRepository();
+        var employeeRepo = new FakeEmployeeRepository();
+        var shiftConfigRepo = new FakeShiftConfigRepository();
+        var uow = new FakeUnitOfWork();
+        var tenantContext = new FakeTenantContext();
+        var branchA = Guid.NewGuid();
+        var branchB = Guid.NewGuid();
+
+        var empA = new Employee { Id = Guid.NewGuid(), BranchId = branchA, EmployeeCode = "NV01", FullName = "Nguyen Van A", Status = EmployeeStatus.Active };
+        var empB = new Employee { Id = Guid.NewGuid(), BranchId = branchB, EmployeeCode = "NV02", FullName = "Tran Thi B", Status = EmployeeStatus.Active };
+        employeeRepo.Employees.AddRange(new[] { empA, empB });
+
+        var scheduleA = new EmployeeSchedule
+        {
+            Id = Guid.NewGuid(),
+            EmployeeId = empA.Id,
+            Employee = empA,
+            BranchId = branchA,
+            WorkDate = new DateTime(2026, 12, 8),
+            ShiftCode = "SANG",
+            ShiftName = "Ca sang",
+            PlannedStartTime = new TimeSpan(7, 0, 0),
+            PlannedEndTime = new TimeSpan(11, 0, 0),
+            DurationHours = 4m,
+            Status = ScheduleStatus.Published
+        };
+        scheduleRepo.Schedules.Add(scheduleA);
+
+        var service = new ScheduleService(scheduleRepo, employeeRepo, shiftConfigRepo, uow, tenantContext);
+
+        var ex = await Assert.ThrowsAsync<BusinessException>(() =>
+            service.SwapScheduleAsync(new SwapScheduleRequest(scheduleA.Id, empB.Id)));
+
+        Assert.Equal("SHIFT_SWAP_DIFFERENT_BRANCH", ex.ErrorCode);
+    }
+
+    [Fact]
+    public async Task SwapScheduleAsync_Cover_Valid_TransfersScheduleAndAutoApprovesPendingSwapRequest()
+    {
+        var scheduleRepo = new FakeScheduleRepository();
+        var employeeRepo = new FakeEmployeeRepository();
+        var shiftConfigRepo = new FakeShiftConfigRepository();
+        var uow = new FakeUnitOfWork();
+        var tenantContext = new FakeTenantContext();
+        var branchId = Guid.NewGuid();
+
+        var empA = new Employee { Id = Guid.NewGuid(), BranchId = branchId, EmployeeCode = "NV01", FullName = "Nguyen Van A", Status = EmployeeStatus.Active };
+        var empB = new Employee { Id = Guid.NewGuid(), BranchId = branchId, EmployeeCode = "NV02", FullName = "Tran Thi B", Status = EmployeeStatus.Active };
+        employeeRepo.Employees.AddRange(new[] { empA, empB });
+
+        var pendingSwapReq = new ScheduleApprovalRequest
+        {
+            Id = Guid.NewGuid(),
+            RequestType = ScheduleRequestType.ShiftSwap,
+            Status = ScheduleApprovalStatus.Pending,
+            Reason = "Xin nho ban B lam thay"
+        };
+        var scheduleA = new EmployeeSchedule
+        {
+            Id = Guid.NewGuid(),
+            EmployeeId = empA.Id,
+            Employee = empA,
+            BranchId = branchId,
+            WorkDate = new DateTime(2026, 12, 8),
+            ShiftCode = "SANG",
+            ShiftName = "Ca sang",
+            PlannedStartTime = new TimeSpan(7, 0, 0),
+            PlannedEndTime = new TimeSpan(11, 0, 0),
+            DurationHours = 4m,
+            Status = ScheduleStatus.Published,
+            ApprovalRequests = new List<ScheduleApprovalRequest> { pendingSwapReq }
+        };
+        scheduleRepo.Schedules.Add(scheduleA);
+
+        var service = new ScheduleService(scheduleRepo, employeeRepo, shiftConfigRepo, uow, tenantContext);
+
+        SwapScheduleResponse result = await service.SwapScheduleAsync(new SwapScheduleRequest(scheduleA.Id, empB.Id));
+
+        Assert.Equal(ShiftSwapType.Cover, result.SwapType);
+        Assert.Equal(empB.Id, scheduleA.EmployeeId);
+        Assert.Equal(empB.Id, result.SourceSchedule.EmployeeId);
+        Assert.Null(result.TargetSchedule);
+        Assert.Equal("SHIFT_SWAP", scheduleA.ApprovalType);
+        Assert.Equal(ScheduleApprovalStatus.Approved, pendingSwapReq.Status);
+    }
+
+    [Fact]
+    public async Task SwapScheduleAsync_CrossSwap_Valid_SwapsBothSchedulesAtomically()
+    {
+        var scheduleRepo = new FakeScheduleRepository();
+        var employeeRepo = new FakeEmployeeRepository();
+        var shiftConfigRepo = new FakeShiftConfigRepository();
+        var uow = new FakeUnitOfWork();
+        var tenantContext = new FakeTenantContext();
+        var branchId = Guid.NewGuid();
+
+        var empA = new Employee { Id = Guid.NewGuid(), BranchId = branchId, EmployeeCode = "NV01", FullName = "Nguyen Van A", Status = EmployeeStatus.Active };
+        var empB = new Employee { Id = Guid.NewGuid(), BranchId = branchId, EmployeeCode = "NV02", FullName = "Tran Thi B", Status = EmployeeStatus.Active };
+        employeeRepo.Employees.AddRange(new[] { empA, empB });
+
+        var scheduleA = new EmployeeSchedule
+        {
+            Id = Guid.NewGuid(),
+            EmployeeId = empA.Id,
+            Employee = empA,
+            BranchId = branchId,
+            WorkDate = new DateTime(2026, 12, 8),
+            ShiftCode = "SANG",
+            ShiftName = "Ca sang",
+            PlannedStartTime = new TimeSpan(7, 0, 0),
+            PlannedEndTime = new TimeSpan(11, 0, 0),
+            DurationHours = 4m,
+            Status = ScheduleStatus.Published
+        };
+        var scheduleB = new EmployeeSchedule
+        {
+            Id = Guid.NewGuid(),
+            EmployeeId = empB.Id,
+            Employee = empB,
+            BranchId = branchId,
+            WorkDate = new DateTime(2026, 12, 9),
+            ShiftCode = "CHIEU",
+            ShiftName = "Ca chieu",
+            PlannedStartTime = new TimeSpan(13, 0, 0),
+            PlannedEndTime = new TimeSpan(17, 0, 0),
+            DurationHours = 4m,
+            Status = ScheduleStatus.Published
+        };
+        scheduleRepo.Schedules.AddRange(new[] { scheduleA, scheduleB });
+
+        var service = new ScheduleService(scheduleRepo, employeeRepo, shiftConfigRepo, uow, tenantContext);
+
+        SwapScheduleResponse result = await service.SwapScheduleAsync(new SwapScheduleRequest(scheduleA.Id, empB.Id, scheduleB.Id));
+
+        Assert.Equal(ShiftSwapType.CrossSwap, result.SwapType);
+        Assert.Equal(empB.Id, scheduleA.EmployeeId);
+        Assert.Equal(empA.Id, scheduleB.EmployeeId);
+        Assert.NotNull(result.TargetSchedule);
+        Assert.Equal(empA.Id, result.TargetSchedule!.EmployeeId);
+    }
+
+    [Fact]
+    public async Task SwapScheduleAsync_TimeOverlap_ThrowsBusinessException()
+    {
+        var scheduleRepo = new FakeScheduleRepository();
+        var employeeRepo = new FakeEmployeeRepository();
+        var shiftConfigRepo = new FakeShiftConfigRepository();
+        var uow = new FakeUnitOfWork();
+        var tenantContext = new FakeTenantContext();
+        var branchId = Guid.NewGuid();
+
+        var empA = new Employee { Id = Guid.NewGuid(), BranchId = branchId, EmployeeCode = "NV01", FullName = "Nguyen Van A", Status = EmployeeStatus.Active };
+        var empB = new Employee { Id = Guid.NewGuid(), BranchId = branchId, EmployeeCode = "NV02", FullName = "Tran Thi B", Status = EmployeeStatus.Active };
+        employeeRepo.Employees.AddRange(new[] { empA, empB });
+
+        var scheduleA = new EmployeeSchedule
+        {
+            Id = Guid.NewGuid(),
+            EmployeeId = empA.Id,
+            Employee = empA,
+            BranchId = branchId,
+            WorkDate = new DateTime(2026, 12, 8),
+            ShiftCode = "SANG",
+            ShiftName = "Ca sang",
+            PlannedStartTime = new TimeSpan(7, 0, 0),
+            PlannedEndTime = new TimeSpan(12, 0, 0),
+            DurationHours = 5m,
+            Status = ScheduleStatus.Published
+        };
+        var scheduleBExisting = new EmployeeSchedule
+        {
+            Id = Guid.NewGuid(),
+            EmployeeId = empB.Id,
+            Employee = empB,
+            BranchId = branchId,
+            WorkDate = new DateTime(2026, 12, 8),
+            ShiftCode = "TRUA",
+            ShiftName = "Ca trua",
+            PlannedStartTime = new TimeSpan(10, 0, 0),
+            PlannedEndTime = new TimeSpan(14, 0, 0),
+            DurationHours = 4m,
+            Status = ScheduleStatus.Published
+        };
+        scheduleRepo.Schedules.AddRange(new[] { scheduleA, scheduleBExisting });
+
+        var service = new ScheduleService(scheduleRepo, employeeRepo, shiftConfigRepo, uow, tenantContext);
+
+        await Assert.ThrowsAsync<BusinessException>(() =>
+            service.SwapScheduleAsync(new SwapScheduleRequest(scheduleA.Id, empB.Id)));
+    }
+
+    [Fact]
+    public async Task SwapScheduleAsync_Exceeds12HoursDaily_ThrowsBusinessException()
+    {
+        var scheduleRepo = new FakeScheduleRepository();
+        var employeeRepo = new FakeEmployeeRepository();
+        var shiftConfigRepo = new FakeShiftConfigRepository();
+        var uow = new FakeUnitOfWork();
+        var tenantContext = new FakeTenantContext();
+        var branchId = Guid.NewGuid();
+
+        var empA = new Employee { Id = Guid.NewGuid(), BranchId = branchId, EmployeeCode = "NV01", FullName = "Nguyen Van A", Status = EmployeeStatus.Active };
+        var empB = new Employee { Id = Guid.NewGuid(), BranchId = branchId, EmployeeCode = "NV02", FullName = "Tran Thi B", Status = EmployeeStatus.Active };
+        employeeRepo.Employees.AddRange(new[] { empA, empB });
+
+        var scheduleA = new EmployeeSchedule
+        {
+            Id = Guid.NewGuid(),
+            EmployeeId = empA.Id,
+            Employee = empA,
+            BranchId = branchId,
+            WorkDate = new DateTime(2026, 12, 8),
+            ShiftCode = "TOI",
+            ShiftName = "Ca toi",
+            PlannedStartTime = new TimeSpan(17, 0, 0),
+            PlannedEndTime = new TimeSpan(22, 0, 0),
+            DurationHours = 5m,
+            Status = ScheduleStatus.Published
+        };
+        var scheduleBExisting = new EmployeeSchedule
+        {
+            Id = Guid.NewGuid(),
+            EmployeeId = empB.Id,
+            Employee = empB,
+            BranchId = branchId,
+            WorkDate = new DateTime(2026, 12, 8),
+            ShiftCode = "HC",
+            ShiftName = "Ca hanh chinh",
+            PlannedStartTime = new TimeSpan(8, 0, 0),
+            PlannedEndTime = new TimeSpan(16, 0, 0),
+            DurationHours = 8m,
+            Status = ScheduleStatus.Published
+        };
+        scheduleRepo.Schedules.AddRange(new[] { scheduleA, scheduleBExisting });
+
+        var service = new ScheduleService(scheduleRepo, employeeRepo, shiftConfigRepo, uow, tenantContext);
+
+        await Assert.ThrowsAsync<BusinessException>(() =>
+            service.SwapScheduleAsync(new SwapScheduleRequest(scheduleA.Id, empB.Id)));
+    }
+
+    [Fact]
+    public async Task SwapScheduleAsync_PaidPayslipLocked_ThrowsBusinessException()
+    {
+        var scheduleRepo = new FakeScheduleRepository();
+        var employeeRepo = new FakeEmployeeRepository();
+        var shiftConfigRepo = new FakeShiftConfigRepository();
+        var payslipRepo = new FakePayslipRepository();
+        var uow = new FakeUnitOfWork();
+        var tenantContext = new FakeTenantContext();
+        var branchId = Guid.NewGuid();
+
+        var empA = new Employee { Id = Guid.NewGuid(), BranchId = branchId, EmployeeCode = "NV01", FullName = "Nguyen Van A", Status = EmployeeStatus.Active };
+        var empB = new Employee { Id = Guid.NewGuid(), BranchId = branchId, EmployeeCode = "NV02", FullName = "Tran Thi B", Status = EmployeeStatus.Active };
+        employeeRepo.Employees.AddRange(new[] { empA, empB });
+
+        var scheduleA = new EmployeeSchedule
+        {
+            Id = Guid.NewGuid(),
+            EmployeeId = empA.Id,
+            Employee = empA,
+            BranchId = branchId,
+            WorkDate = new DateTime(2026, 12, 8),
+            ShiftCode = "SANG",
+            ShiftName = "Ca sang",
+            PlannedStartTime = new TimeSpan(7, 0, 0),
+            PlannedEndTime = new TimeSpan(11, 0, 0),
+            DurationHours = 4m,
+            Status = ScheduleStatus.Published
+        };
+        scheduleRepo.Schedules.Add(scheduleA);
+
+        payslipRepo.Payslips.Add(new Payslip
+        {
+            Id = Guid.NewGuid(),
+            EmployeeId = empB.Id,
+            BranchId = branchId,
+            PeriodMonth = "2026-12",
+            Status = PayslipStatus.Paid
+        });
+
+        var service = new ScheduleService(
+            scheduleRepo,
+            employeeRepo,
+            shiftConfigRepo,
+            uow,
+            tenantContext,
+            payslipRepository: payslipRepo);
+
+        var ex = await Assert.ThrowsAsync<BusinessException>(() =>
+            service.SwapScheduleAsync(new SwapScheduleRequest(scheduleA.Id, empB.Id)));
+
+        Assert.Equal("PAYSLIP_LOCKED", ex.ErrorCode);
+    }
+
+    [Fact]
     public async Task ScheduleService_Crud_And_Publish_Lifecycle()
     {
         var scheduleRepo = new FakeScheduleRepository();
@@ -1482,152 +1710,6 @@ public class ScheduleServiceTests
         await service.DeleteAsync(created.Id);
         Assert.True(scheduleRepo.Schedules.First(s => s.Id == created.Id).IsDeleted);
         await Assert.ThrowsAsync<NotFoundException>(() => service.DeleteAsync(Guid.NewGuid()));
-    }
-
-    [Fact]
-    public async Task FaceId_CheckIn_And_CheckOut_Lifecycle_And_Validations()
-    {
-        var scheduleRepo = new FakeScheduleRepository();
-        var employeeRepo = new FakeEmployeeRepository();
-        var shiftConfigRepo = new FakeShiftConfigRepository();
-        var uow = new FakeUnitOfWork();
-        var tenantContext = new FakeTenantContext();
-
-        var empId = Guid.NewGuid();
-        var branchId = Guid.NewGuid();
-        employeeRepo.Employees.Add(new Employee
-        {
-            Id = empId,
-            TenantId = tenantContext.CurrentTenantId,
-            FullName = "Le Thi B",
-            EmployeeCode = "NV02",
-            Status = EmployeeStatus.Active,
-            BranchId = branchId
-        });
-
-        var service = new ScheduleService(scheduleRepo, employeeRepo, shiftConfigRepo, uow, tenantContext);
-
-        var today = DateTime.UtcNow.Date;
-        var schedule = new EmployeeSchedule
-        {
-            Id = Guid.NewGuid(),
-            TenantId = tenantContext.CurrentTenantId,
-            EmployeeId = empId,
-            BranchId = branchId,
-            WorkDate = today,
-            PlannedStartTime = new TimeSpan(8, 0, 0),
-            PlannedEndTime = new TimeSpan(17, 0, 0),
-            Status = ScheduleStatus.Published
-        };
-        scheduleRepo.Schedules.Add(schedule);
-
-        // 1. CheckIn: Schedule not found
-        await Assert.ThrowsAsync<NotFoundException>(() =>
-            service.CheckInFaceIdAsync(new FaceIdCheckInRequest(Guid.NewGuid(), empId, 0.2m, null)));
-
-        // 2. CheckIn: EmployeeId mismatch
-        var exEmp = await Assert.ThrowsAsync<BusinessException>(() =>
-            service.CheckInFaceIdAsync(new FaceIdCheckInRequest(schedule.Id, Guid.NewGuid(), 0.2m, null)));
-        Assert.Equal("INVALID_EMPLOYEE", exEmp.ErrorCode);
-
-        // 3. CheckIn: FaceMatchScore > 0.45m
-        var exFace = await Assert.ThrowsAsync<BusinessException>(() =>
-            service.CheckInFaceIdAsync(new FaceIdCheckInRequest(schedule.Id, empId, 0.65m, null)));
-        Assert.Equal("FACE_MATCH_FAILED", exFace.ErrorCode);
-
-        // 4. CheckIn: Locked by paid payslip
-        schedule.PayslipId = Guid.NewGuid();
-        schedule.Payslip = new Payslip { Status = PayslipStatus.Paid };
-        var exLocked = await Assert.ThrowsAsync<BusinessException>(() =>
-            service.CheckInFaceIdAsync(new FaceIdCheckInRequest(schedule.Id, empId, 0.2m, null)));
-        Assert.Equal("PAYSLIP_LOCKED", exLocked.ErrorCode);
-        schedule.PayslipId = null;
-        schedule.Payslip = null;
-
-        // 5. CheckOut before CheckIn
-        var exNotCheckedIn = await Assert.ThrowsAsync<BusinessException>(() =>
-            service.CheckOutFaceIdAsync(new FaceIdCheckOutRequest(schedule.Id, empId, 0.2m, null)));
-        Assert.Equal("NOT_CHECKED_IN", exNotCheckedIn.ErrorCode);
-
-        // 6. CheckIn success
-        var checkInRes = await service.CheckInFaceIdAsync(new FaceIdCheckInRequest(schedule.Id, empId, 0.25m, null));
-        Assert.NotNull(checkInRes);
-        Assert.Equal(ScheduleStatus.InProgress, checkInRes.Status);
-        Assert.NotNull(checkInRes.CheckInTime);
-
-        // 7. Double CheckIn -> ALREADY_CHECKED_IN
-        var exAlready = await Assert.ThrowsAsync<BusinessException>(() =>
-            service.CheckInFaceIdAsync(new FaceIdCheckInRequest(schedule.Id, empId, 0.25m, null)));
-        Assert.Equal("ALREADY_CHECKED_IN", exAlready.ErrorCode);
-
-        // 8. CheckOut success
-        var checkOutRes = await service.CheckOutFaceIdAsync(new FaceIdCheckOutRequest(schedule.Id, empId, 0.30m, null));
-        Assert.NotNull(checkOutRes);
-        Assert.Equal(ScheduleStatus.Completed, checkOutRes.Status);
-        Assert.NotNull(checkOutRes.CheckOutTime);
-    }
-
-    [Fact]
-    public async Task SelfCheckInAsync_Validations_And_Success()
-    {
-        var scheduleRepo = new FakeScheduleRepository();
-        var employeeRepo = new FakeEmployeeRepository();
-        var shiftConfigRepo = new FakeShiftConfigRepository();
-        var uow = new FakeUnitOfWork();
-        var tenantContext = new FakeTenantContext();
-
-        var empId = Guid.NewGuid();
-        var branchId = Guid.NewGuid();
-        var userId = tenantContext.CurrentUserId.ToString();
-
-        var emp = new Employee
-        {
-            Id = empId,
-            UserId = userId,
-            TenantId = tenantContext.CurrentTenantId,
-            FullName = "Tran Van C",
-            EmployeeCode = "NV03",
-            Status = EmployeeStatus.Active,
-            BranchId = branchId
-        };
-        employeeRepo.Employees.Add(emp);
-
-        var service = new ScheduleService(scheduleRepo, employeeRepo, shiftConfigRepo, uow, tenantContext);
-
-        var vnToday = DateTime.UtcNow.AddHours(7).Date;
-        var schedule = new EmployeeSchedule
-        {
-            Id = Guid.NewGuid(),
-            TenantId = tenantContext.CurrentTenantId,
-            EmployeeId = empId,
-            Employee = emp,
-            BranchId = branchId,
-            WorkDate = vnToday,
-            PlannedStartTime = TimeSpan.Zero,
-            PlannedEndTime = new TimeSpan(23, 59, 59),
-            Status = ScheduleStatus.Published
-        };
-        scheduleRepo.Schedules.Add(schedule);
-
-        // 1. FaceDescriptor registered -> FACE_ID_REQUIRED
-        emp.FaceDescriptor = "vector-descriptor-data";
-        var exFaceReq = await Assert.ThrowsAsync<BusinessException>(() =>
-            service.SelfCheckInAsync(schedule.Id, new SelfCheckInRequest()));
-        Assert.Equal("FACE_ID_REQUIRED", exFaceReq.ErrorCode);
-        emp.FaceDescriptor = null;
-
-        // 2. Schedule not in Published/Scheduled status
-        schedule.Status = ScheduleStatus.Draft;
-        var exStatus = await Assert.ThrowsAsync<BusinessException>(() =>
-            service.SelfCheckInAsync(schedule.Id, new SelfCheckInRequest()));
-        Assert.Equal("INVALID_SCHEDULE_STATUS", exStatus.ErrorCode);
-        schedule.Status = ScheduleStatus.Published;
-
-        // 3. Success SelfCheckIn
-        var selfCheckInRes = await service.SelfCheckInAsync(schedule.Id, new SelfCheckInRequest("Chấm công thủ công"));
-        Assert.NotNull(selfCheckInRes);
-        Assert.Equal(ScheduleStatus.InProgress, selfCheckInRes.Status);
-        Assert.NotNull(selfCheckInRes.CheckInTime);
     }
 
     [Fact]
@@ -1879,198 +1961,6 @@ public class ScheduleServiceTests
     }
 
     [Fact]
-    public async Task CheckInFaceIdAsync_AllBranchConditions_ShouldWorkExpectedly()
-    {
-        var scheduleRepo = new FakeScheduleRepository();
-        var employeeRepo = new FakeEmployeeRepository();
-        var shiftConfigRepo = new FakeShiftConfigRepository();
-        var policyRepo = new FakeBranchAttendancePolicyRepository();
-        var uow = new FakeUnitOfWork();
-        var tenantContext = new FakeTenantContext();
-
-        var mockCloudinary = new Mock<ICloudinaryService>();
-        mockCloudinary
-            .Setup(c => c.UploadImageAsync(It.IsAny<Stream>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new ImageUploadResponseDto { Url = "https://cdn.example.com/face.jpg", PublicId = "face_123" });
-
-        var service = new ScheduleService(scheduleRepo, employeeRepo, shiftConfigRepo, uow, tenantContext, policyRepo, mockCloudinary.Object);
-
-        var empId = Guid.NewGuid();
-        var branchId = Guid.NewGuid();
-        var schedId = Guid.NewGuid();
-
-        var schedule = new EmployeeSchedule
-        {
-            Id = schedId,
-            TenantId = tenantContext.CurrentTenantId,
-            EmployeeId = empId,
-            BranchId = branchId,
-            WorkDate = DateTime.UtcNow.AddHours(7).Date,
-            PlannedStartTime = new TimeSpan(6, 0, 0),
-            PlannedEndTime = new TimeSpan(14, 0, 0),
-            Status = ScheduleStatus.Published
-        };
-        scheduleRepo.Schedules.Add(schedule);
-
-        // 1. Not Found
-        await Assert.ThrowsAsync<NotFoundException>(() =>
-            service.CheckInFaceIdAsync(new FaceIdCheckInRequest(Guid.NewGuid(), empId, 0.2m, null)));
-
-        // 2. Employee mismatch
-        await Assert.ThrowsAsync<BusinessException>(() =>
-            service.CheckInFaceIdAsync(new FaceIdCheckInRequest(schedId, Guid.NewGuid(), 0.2m, null)));
-
-        // 3. Face match score > 0.45
-        var exFace = await Assert.ThrowsAsync<BusinessException>(() =>
-            service.CheckInFaceIdAsync(new FaceIdCheckInRequest(schedId, empId, 0.55m, null)));
-        Assert.Equal("FACE_MATCH_FAILED", exFace.ErrorCode);
-
-        // 4. Valid check-in with base64 snapshot (including data URI prefix)
-        var sampleBase64 = "data:image/jpeg;base64," + Convert.ToBase64String(Encoding.UTF8.GetBytes("fake_image_bytes"));
-        var result = await service.CheckInFaceIdAsync(new FaceIdCheckInRequest(schedId, empId, 0.35m, sampleBase64));
-        Assert.NotNull(result);
-        Assert.Equal(ScheduleStatus.InProgress, result.Status);
-        Assert.Equal("FACE_ID", result.CheckInMethod);
-
-        // 5. Already checked in
-        var exAlready = await Assert.ThrowsAsync<BusinessException>(() =>
-            service.CheckInFaceIdAsync(new FaceIdCheckInRequest(schedId, empId, 0.2m, null)));
-        Assert.Equal("ALREADY_CHECKED_IN", exAlready.ErrorCode);
-    }
-
-    [Fact]
-    public async Task CheckOutFaceIdAsync_AllBranchConditions_ShouldWorkExpectedly()
-    {
-        var scheduleRepo = new FakeScheduleRepository();
-        var employeeRepo = new FakeEmployeeRepository();
-        var shiftConfigRepo = new FakeShiftConfigRepository();
-        var policyRepo = new FakeBranchAttendancePolicyRepository();
-        var uow = new FakeUnitOfWork();
-        var tenantContext = new FakeTenantContext();
-
-        var mockCloudinary = new Mock<ICloudinaryService>();
-        mockCloudinary
-            .Setup(c => c.UploadImageAsync(It.IsAny<Stream>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new ImageUploadResponseDto { Url = "https://cdn.example.com/face_out.jpg", PublicId = "face_out_123" });
-
-        var service = new ScheduleService(scheduleRepo, employeeRepo, shiftConfigRepo, uow, tenantContext, policyRepo, mockCloudinary.Object);
-
-        var empId = Guid.NewGuid();
-        var branchId = Guid.NewGuid();
-        var schedId = Guid.NewGuid();
-
-        var schedule = new EmployeeSchedule
-        {
-            Id = schedId,
-            TenantId = tenantContext.CurrentTenantId,
-            EmployeeId = empId,
-            BranchId = branchId,
-            WorkDate = DateTime.UtcNow.AddHours(7).Date,
-            PlannedStartTime = new TimeSpan(6, 0, 0),
-            PlannedEndTime = new TimeSpan(14, 0, 0),
-            Status = ScheduleStatus.InProgress,
-            ApprovalType = "OVERTIME",
-            OvertimeMinutes = 30
-        };
-        scheduleRepo.Schedules.Add(schedule);
-
-        // 1. Not checked in yet
-        var exNotCheckedIn = await Assert.ThrowsAsync<BusinessException>(() =>
-            service.CheckOutFaceIdAsync(new FaceIdCheckOutRequest(schedId, empId, 0.2m, null)));
-        Assert.Equal("NOT_CHECKED_IN", exNotCheckedIn.ErrorCode);
-
-        // 2. Set CheckInTime
-        schedule.CheckInTime = DateTime.UtcNow.AddHours(7).Date.AddHours(6);
-
-        // 3. Face match failed
-        var exFace = await Assert.ThrowsAsync<BusinessException>(() =>
-            service.CheckOutFaceIdAsync(new FaceIdCheckOutRequest(schedId, empId, 0.55m, null)));
-        Assert.Equal("FACE_MATCH_FAILED", exFace.ErrorCode);
-
-        // 4. Valid check-out with snapshot
-        var sampleBase64 = Convert.ToBase64String(Encoding.UTF8.GetBytes("checkout_image_bytes"));
-        var result = await service.CheckOutFaceIdAsync(new FaceIdCheckOutRequest(schedId, empId, 0.25m, sampleBase64));
-        Assert.NotNull(result);
-        Assert.Equal(ScheduleStatus.Completed, result.Status);
-        Assert.Equal("FACE_ID", result.CheckOutMethod);
-    }
-
-    [Fact]
-    public async Task FaceIdMultiShift_AutoDetectAndExplicitScheduleId_WorksForSecondShiftAndOvernight()
-    {
-        var scheduleRepo = new FakeScheduleRepository();
-        var employeeRepo = new FakeEmployeeRepository();
-        var shiftConfigRepo = new FakeShiftConfigRepository();
-        var policyRepo = new FakeBranchAttendancePolicyRepository();
-        var uow = new FakeUnitOfWork();
-        var tenantContext = new FakeTenantContext();
-        var service = new ScheduleService(scheduleRepo, employeeRepo, shiftConfigRepo, uow, tenantContext, policyRepo);
-
-        var empId = Guid.NewGuid();
-        var branchId = Guid.NewGuid();
-        var vnNow = DateTime.UtcNow.AddHours(7);
-        var today = vnNow.Date;
-
-        // Ca 1 đã hoàn thành (Completed), Ca 2 chưa chấm công (Scheduled)
-        var shift1 = new EmployeeSchedule
-        {
-            Id = Guid.NewGuid(),
-            TenantId = tenantContext.CurrentTenantId,
-            EmployeeId = empId,
-            BranchId = branchId,
-            WorkDate = today,
-            ShiftName = "Ca Sáng",
-            PlannedStartTime = new TimeSpan(7, 0, 0),
-            PlannedEndTime = new TimeSpan(11, 0, 0),
-            CheckInTime = today.AddHours(7),
-            CheckOutTime = today.AddHours(11),
-            Status = ScheduleStatus.Completed
-        };
-        var shift2 = new EmployeeSchedule
-        {
-            Id = Guid.NewGuid(),
-            TenantId = tenantContext.CurrentTenantId,
-            EmployeeId = empId,
-            BranchId = branchId,
-            WorkDate = today,
-            ShiftName = "Ca Chiều",
-            PlannedStartTime = new TimeSpan(13, 0, 0),
-            PlannedEndTime = new TimeSpan(17, 0, 0),
-            Status = ScheduleStatus.Scheduled
-        };
-        scheduleRepo.Schedules.AddRange(new[] { shift1, shift2 });
-
-        // Auto-detect Check-in (ScheduleId == null) -> phải chọn Ca 2 thay vì Ca 1 đã Completed
-        var checkInRes = await service.CheckInFaceIdAsync(new FaceIdCheckInRequest(null, empId, 0.25m, null));
-        Assert.Equal(shift2.Id, checkInRes.Id);
-        Assert.Equal(ScheduleStatus.InProgress, checkInRes.Status);
-
-        // Auto-detect Check-out (ScheduleId == null) -> phải chọn Ca 2 đang InProgress
-        var checkOutRes = await service.CheckOutFaceIdAsync(new FaceIdCheckOutRequest(null, empId, 0.25m, null));
-        Assert.Equal(shift2.Id, checkOutRes.Id);
-        Assert.Equal(ScheduleStatus.Completed, checkOutRes.Status);
-
-        // Explicit ScheduleId cho Ca 3
-        var shift3 = new EmployeeSchedule
-        {
-            Id = Guid.NewGuid(),
-            TenantId = tenantContext.CurrentTenantId,
-            EmployeeId = empId,
-            BranchId = branchId,
-            WorkDate = today,
-            ShiftName = "Ca Tối",
-            PlannedStartTime = new TimeSpan(18, 0, 0),
-            PlannedEndTime = new TimeSpan(22, 0, 0),
-            Status = ScheduleStatus.Scheduled
-        };
-        scheduleRepo.Schedules.Add(shift3);
-
-        var explicitCheckIn = await service.CheckInFaceIdAsync(new FaceIdCheckInRequest(shift3.Id, empId, 0.20m, null));
-        Assert.Equal(shift3.Id, explicitCheckIn.Id);
-        Assert.Equal(ScheduleStatus.InProgress, explicitCheckIn.Status);
-    }
-
-    [Fact]
     public async Task RecordManualAttendance_WithCustom3TierConversionRules_ComputesWorkUnitsCorrectly()
     {
         var scheduleRepo = new FakeScheduleRepository();
@@ -2117,103 +2007,6 @@ public class ScheduleServiceTests
 
         Assert.Equal(8.00m, res.ActualWorkHours);
         Assert.Equal(1.50m, res.WorkUnits);
-    }
-
-    [Fact]
-    public async Task SelfCheckInAsync_AllBranchConditions_ShouldWorkExpectedly()
-    {
-        var scheduleRepo = new FakeScheduleRepository();
-        var employeeRepo = new FakeEmployeeRepository();
-        var shiftConfigRepo = new FakeShiftConfigRepository();
-        var policyRepo = new FakeBranchAttendancePolicyRepository();
-        var uow = new FakeUnitOfWork();
-        var tenantContext = new FakeTenantContext();
-
-        var service = new ScheduleService(scheduleRepo, employeeRepo, shiftConfigRepo, uow, tenantContext, policyRepo);
-
-        var empId = Guid.NewGuid();
-        var branchId = Guid.NewGuid();
-        var schedId = Guid.NewGuid();
-        var currentUserIdStr = tenantContext.CurrentUserId.ToString();
-
-        var employee = new Employee
-        {
-            Id = empId,
-            TenantId = tenantContext.CurrentTenantId,
-            UserId = currentUserIdStr,
-            FullName = "Nguyen Van A",
-            EmployeeCode = "NV01",
-            Status = EmployeeStatus.Active,
-            BranchId = branchId
-        };
-        employeeRepo.Employees.Add(employee);
-
-        var vnNow = DateTime.UtcNow.AddHours(7);
-
-        var schedule = new EmployeeSchedule
-        {
-            Id = schedId,
-            TenantId = tenantContext.CurrentTenantId,
-            EmployeeId = empId,
-            Employee = employee,
-            BranchId = branchId,
-            WorkDate = vnNow.Date,
-            PlannedStartTime = TimeSpan.Zero,
-            PlannedEndTime = new TimeSpan(23, 59, 0),
-            Status = ScheduleStatus.Published
-        };
-        scheduleRepo.Schedules.Add(schedule);
-
-        // 1. RawUserId empty -> Unauthorized
-        tenantContext.SetRawUserId(" ");
-        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
-            service.SelfCheckInAsync(schedId, new SelfCheckInRequest()));
-        tenantContext.SetRawUserId(currentUserIdStr);
-
-        // 2. Tenant mismatch -> Unauthorized
-        schedule.TenantId = "different_tenant";
-        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
-            service.SelfCheckInAsync(schedId, new SelfCheckInRequest()));
-        schedule.TenantId = tenantContext.CurrentTenantId;
-
-        // 3. Employee inactive -> Unauthorized
-        employee.Status = EmployeeStatus.Inactive;
-        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
-            service.SelfCheckInAsync(schedId, new SelfCheckInRequest()));
-        employee.Status = EmployeeStatus.Active;
-
-        // 4. Employee has FaceDescriptor -> FACE_ID_REQUIRED
-        employee.FaceDescriptor = "registered_descriptor_data";
-        var exFace = await Assert.ThrowsAsync<BusinessException>(() =>
-            service.SelfCheckInAsync(schedId, new SelfCheckInRequest()));
-        Assert.Equal("FACE_ID_REQUIRED", exFace.ErrorCode);
-        employee.FaceDescriptor = null;
-
-        // 5. Work date not today -> INVALID_WORK_DATE
-        schedule.WorkDate = vnNow.Date.AddDays(-1);
-        var exDate = await Assert.ThrowsAsync<BusinessException>(() =>
-            service.SelfCheckInAsync(schedId, new SelfCheckInRequest()));
-        Assert.Equal("INVALID_WORK_DATE", exDate.ErrorCode);
-        schedule.WorkDate = vnNow.Date;
-
-        // 6. Outside window (e.g. shift 01:00 - 02:00 while vnNow is current time)
-        var earlyTime = new TimeSpan(1, 0, 0);
-        var earlyEndTime = new TimeSpan(2, 0, 0);
-        schedule.PlannedStartTime = earlyTime;
-        schedule.PlannedEndTime = earlyEndTime;
-        if (vnNow.TimeOfDay > new TimeSpan(2, 35, 0))
-        {
-            var exWin = await Assert.ThrowsAsync<BusinessException>(() =>
-                service.SelfCheckInAsync(schedId, new SelfCheckInRequest()));
-            Assert.Equal("OUTSIDE_CHECKIN_WINDOW", exWin.ErrorCode);
-        }
-
-        // 7. Success with all-time shift (00:00 to 23:59)
-        schedule.PlannedStartTime = TimeSpan.Zero;
-        schedule.PlannedEndTime = new TimeSpan(23, 59, 0);
-        var res = await service.SelfCheckInAsync(schedId, new SelfCheckInRequest());
-        Assert.NotNull(res);
-        Assert.Equal(ScheduleStatus.InProgress, res.Status);
     }
 
     [Fact]
@@ -2479,6 +2272,88 @@ public class ScheduleServiceTests
     }
 
     [Fact]
+    public async Task DeleteAsync_WithPendingApprovalRequest_ThrowsBusinessException()
+    {
+        var scheduleRepo = new FakeScheduleRepository();
+        var employeeRepo = new FakeEmployeeRepository();
+        var shiftConfigRepo = new FakeShiftConfigRepository();
+        var uow = new FakeUnitOfWork();
+        var tenantContext = new FakeTenantContext();
+
+        var sched = new EmployeeSchedule
+        {
+            Id = Guid.NewGuid(),
+            TenantId = "tenant_test_01",
+            EmployeeId = Guid.NewGuid(),
+            BranchId = Guid.NewGuid(),
+            WorkDate = DateTime.Today,
+            Status = ScheduleStatus.Published,
+            ApprovalRequests = new List<ScheduleApprovalRequest>
+            {
+                new ScheduleApprovalRequest
+                {
+                    Id = Guid.NewGuid(),
+                    Status = ScheduleApprovalStatus.Pending,
+                    IsDeleted = false
+                }
+            }
+        };
+        scheduleRepo.Schedules.Add(sched);
+
+        var service = new ScheduleService(scheduleRepo, employeeRepo, shiftConfigRepo, uow, tenantContext);
+
+        var ex = await Assert.ThrowsAsync<BusinessException>(() => service.DeleteAsync(sched.Id));
+        Assert.Equal("SCHEDULE_HAS_PENDING_REQUEST", ex.ErrorCode);
+        Assert.False(sched.IsDeleted);
+    }
+
+    [Fact]
+    public async Task DeleteAsync_LinkedToOpenPosShift_ThrowsBusinessException()
+    {
+        var scheduleRepo = new FakeScheduleRepository();
+        var employeeRepo = new FakeEmployeeRepository();
+        var shiftConfigRepo = new FakeShiftConfigRepository();
+        var uow = new FakeUnitOfWork();
+        var tenantContext = new FakeTenantContext();
+
+        var branchId = Guid.NewGuid();
+        var sched = new EmployeeSchedule
+        {
+            Id = Guid.NewGuid(),
+            TenantId = "tenant_test_01",
+            EmployeeId = Guid.NewGuid(),
+            BranchId = branchId,
+            WorkDate = DateTime.Today,
+            Status = ScheduleStatus.Published
+        };
+        scheduleRepo.Schedules.Add(sched);
+
+        var shiftRepoMock = new Moq.Mock<MT_GRMS.Application.PosShifts.IShiftRepository>();
+        shiftRepoMock
+            .Setup(r => r.GetActiveShiftAsync(branchId, null, Moq.It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new MT_GRMS.Domain.Entities.Finance.ShiftZReport
+            {
+                Id = Guid.NewGuid(),
+                BranchId = branchId,
+                ShiftCode = "CA-POS-001",
+                Status = ShiftState.Open,
+                OpenedScheduleId = sched.Id
+            });
+
+        var service = new ScheduleService(
+            scheduleRepo,
+            employeeRepo,
+            shiftConfigRepo,
+            uow,
+            tenantContext,
+            shiftRepository: shiftRepoMock.Object);
+
+        var ex = await Assert.ThrowsAsync<BusinessException>(() => service.DeleteAsync(sched.Id));
+        Assert.Equal("POS_SHIFT_STILL_OPEN", ex.ErrorCode);
+        Assert.False(sched.IsDeleted);
+    }
+
+    [Fact]
     public async Task RecordManualAttendanceAsync_InvalidAttendanceType_ThrowsBusinessException()
     {
         var scheduleRepo = new FakeScheduleRepository();
@@ -2508,6 +2383,59 @@ public class ScheduleServiceTests
 
         var ex = await Assert.ThrowsAsync<BusinessException>(() => service.RecordManualAttendanceAsync(sched.Id, request));
         Assert.Equal("INVALID_ATTENDANCE_TYPE", ex.ErrorCode);
+    }
+
+    [Fact]
+    public async Task RecordManualAttendanceAsync_WorkingWhenPosShiftStillOpen_ThrowsBusinessException()
+    {
+        var scheduleRepo = new FakeScheduleRepository();
+        var employeeRepo = new FakeEmployeeRepository();
+        var shiftConfigRepo = new FakeShiftConfigRepository();
+        var uow = new FakeUnitOfWork();
+        var tenantContext = new FakeTenantContext();
+
+        var branchId = Guid.NewGuid();
+        var sched = new EmployeeSchedule
+        {
+            Id = Guid.NewGuid(),
+            TenantId = "tenant_test_01",
+            EmployeeId = Guid.NewGuid(),
+            BranchId = branchId,
+            WorkDate = DateTime.Today,
+            Status = ScheduleStatus.InProgress,
+            PlannedStartTime = new TimeSpan(8, 0, 0),
+            PlannedEndTime = new TimeSpan(17, 0, 0)
+        };
+        scheduleRepo.Schedules.Add(sched);
+
+        var shiftRepoMock = new Moq.Mock<MT_GRMS.Application.PosShifts.IShiftRepository>();
+        shiftRepoMock
+            .Setup(r => r.GetActiveShiftAsync(branchId, null, Moq.It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new MT_GRMS.Domain.Entities.Finance.ShiftZReport
+            {
+                Id = Guid.NewGuid(),
+                BranchId = branchId,
+                ShiftCode = "CA-POS-002",
+                Status = ShiftState.Open,
+                OpenedScheduleId = sched.Id
+            });
+
+        var service = new ScheduleService(
+            scheduleRepo,
+            employeeRepo,
+            shiftConfigRepo,
+            uow,
+            tenantContext,
+            shiftRepository: shiftRepoMock.Object);
+
+        var request = new ManualAttendanceRequest(
+            AttendanceType: ManualAttendanceType.Working,
+            CheckInTime: new TimeSpan(8, 0, 0),
+            CheckOutTime: new TimeSpan(17, 0, 0)
+        );
+
+        var ex = await Assert.ThrowsAsync<BusinessException>(() => service.RecordManualAttendanceAsync(sched.Id, request));
+        Assert.Equal("POS_SHIFT_STILL_OPEN", ex.ErrorCode);
     }
 
     [Fact]
@@ -2750,6 +2678,148 @@ public class ScheduleServiceTests
             }
         )));
         Assert.Equal("PAYSLIP_LOCKED", exBatch.ErrorCode);
+    }
+
+    [Fact]
+    public async Task RecordManualAttendanceAsync_WithAdjustments_SavesBonusPenaltyAndResetClearsThem()
+    {
+        FakeScheduleRepository scheduleRepo = new FakeScheduleRepository();
+        FakeEmployeeRepository employeeRepo = new FakeEmployeeRepository();
+        FakeShiftConfigRepository shiftConfigRepo = new FakeShiftConfigRepository();
+        FakePayslipRepository payslipRepo = new FakePayslipRepository();
+        FakeUnitOfWork uow = new FakeUnitOfWork();
+        FakeTenantContext tenantContext = new FakeTenantContext { CurrentRole = "STORE_OWNER" };
+
+        Guid empId = Guid.NewGuid();
+        Guid branchId = Guid.NewGuid();
+        Employee employee = new Employee
+        {
+            Id = empId,
+            TenantId = tenantContext.CurrentTenantId,
+            EmployeeCode = "NV_ADJ01",
+            FullName = "Nguyen Van Thuong Phat",
+            Status = EmployeeStatus.Active,
+            BranchId = branchId
+        };
+        employeeRepo.Employees.Add(employee);
+
+        EmployeeSchedule schedule = new EmployeeSchedule
+        {
+            Id = Guid.NewGuid(),
+            TenantId = tenantContext.CurrentTenantId,
+            EmployeeId = empId,
+            BranchId = branchId,
+            WorkDate = new DateTime(2026, 11, 15),
+            ShiftCode = "CA_SANG",
+            ShiftName = "Ca Sáng",
+            PlannedStartTime = new TimeSpan(8, 0, 0),
+            PlannedEndTime = new TimeSpan(12, 0, 0),
+            DurationHours = 4m,
+            Status = ScheduleStatus.Published
+        };
+        scheduleRepo.Schedules.Add(schedule);
+
+        ScheduleService service = new ScheduleService(
+            scheduleRepo,
+            employeeRepo,
+            shiftConfigRepo,
+            uow,
+            tenantContext,
+            payslipRepository: payslipRepo);
+
+        List<ScheduleAdjustmentItemDto> adjustments = new List<ScheduleAdjustmentItemDto>
+        {
+            new ScheduleAdjustmentItemDto(ScheduleAdjustmentType.Bonus, "Thưởng doanh số", 2, 50_000m, 999_999m),
+            new ScheduleAdjustmentItemDto(ScheduleAdjustmentType.Penalty, "Đi trễ", 1, 30_000m, 0m)
+        };
+
+        ManualAttendanceRequest request = new ManualAttendanceRequest(
+            AttendanceType: ManualAttendanceType.Working,
+            CheckInTime: new TimeSpan(8, 0, 0),
+            CheckOutTime: new TimeSpan(12, 0, 0),
+            Note: "Chấm công kèm thưởng phạt",
+            Adjustments: adjustments);
+
+        ScheduleResponse response = await service.RecordManualAttendanceAsync(schedule.Id, request);
+
+        Assert.Equal(100_000m, response.BonusAmount);
+        Assert.Equal(30_000m, response.PenaltyAmount);
+        Assert.Equal(100_000m, schedule.BonusAmount);
+        Assert.Equal(30_000m, schedule.PenaltyAmount);
+        Assert.NotNull(response.AdjustmentsJson);
+        Assert.Contains("\"type\":\"Bonus\"", response.AdjustmentsJson);
+        Assert.Contains("\"totalAmount\":100000", response.AdjustmentsJson);
+        Assert.Contains("\"type\":\"Penalty\"", response.AdjustmentsJson);
+        Assert.Contains("\"totalAmount\":30000", response.AdjustmentsJson);
+
+        ResetAttendanceResponse resetResult = await service.ResetManualAttendanceAsync(
+            schedule.Id,
+            new ResetAttendanceRequest("Hủy chấm công kiểm tra"));
+
+        Assert.Equal(0m, resetResult.Schedule.BonusAmount);
+        Assert.Equal(0m, resetResult.Schedule.PenaltyAmount);
+        Assert.Null(resetResult.Schedule.AdjustmentsJson);
+        Assert.Equal(0m, schedule.BonusAmount);
+        Assert.Equal(0m, schedule.PenaltyAmount);
+        Assert.Null(schedule.AdjustmentsJson);
+    }
+
+    [Fact]
+    public async Task CreateAsync_WhenIsOvertimeShiftTrue_CountsAllWorkedMinutesAsOvertimeWithZeroBaseHours()
+    {
+        var scheduleRepo = new FakeScheduleRepository();
+        var employeeRepo = new FakeEmployeeRepository();
+        var shiftConfigRepo = new FakeShiftConfigRepository();
+        var uow = new FakeUnitOfWork();
+        var tenantContext = new FakeTenantContext();
+
+        Guid branchId = Guid.NewGuid();
+        Guid empId = Guid.NewGuid();
+        Guid shiftId = Guid.NewGuid();
+
+        employeeRepo.Employees.Add(new Employee
+        {
+            Id = empId,
+            TenantId = tenantContext.CurrentTenantId,
+            FullName = "Nguyen OT",
+            EmployeeCode = "NVOT",
+            Status = EmployeeStatus.Active,
+            BranchId = branchId
+        });
+
+        shiftConfigRepo.ShiftConfigs.Add(new ShiftConfig
+        {
+            Id = shiftId,
+            BranchId = branchId,
+            ShiftName = "Ca Chiều OT",
+            ShiftCode = "CA-CHIEU",
+            StartTime = new TimeSpan(14, 0, 0),
+            EndTime = new TimeSpan(18, 0, 0),
+            DurationHours = 4.0m
+        });
+
+        var service = new ScheduleService(scheduleRepo, employeeRepo, shiftConfigRepo, uow, tenantContext);
+
+        ScheduleResponse created = await service.CreateAsync(new CreateScheduleItemRequest(
+            EmployeeId: empId,
+            BranchId: branchId,
+            WorkDate: new DateTime(2026, 12, 6),
+            ShiftConfigId: shiftId,
+            IsOvertimeShift: true));
+
+        Assert.Equal("OVERTIME_SHIFT", created.ApprovalType);
+
+        ScheduleResponse attended = await service.RecordManualAttendanceAsync(
+            created.Id,
+            new ManualAttendanceRequest(
+                AttendanceType: ManualAttendanceType.Working,
+                CheckInTime: new TimeSpan(14, 0, 0),
+                CheckOutTime: new TimeSpan(18, 0, 0),
+                Note: "Hoàn thành ca OT"));
+
+        Assert.Equal("OVERTIME_SHIFT", attended.ApprovalType);
+        Assert.Equal(0m, attended.ActualWorkHours);
+        Assert.Equal(240, attended.OvertimeMinutes);
     }
 }
 

@@ -84,7 +84,6 @@ public class EmployeeLifecycleAndBusinessTests
     private class FakeEmployeeRepository : IEmployeeRepository
     {
         public List<EmployeeEntity> Employees { get; } = new();
-        public List<EmployeeAllowance> RemovedAllowances { get; } = new();
         public HashSet<Guid> EmployeesWithWorkHistory { get; } = new();
 
         public Task<IReadOnlyList<EmployeeEntity>> GetActiveEmployeesAsync(Guid? branchId, CancellationToken cancellationToken = default)
@@ -139,21 +138,6 @@ public class EmployeeLifecycleAndBusinessTests
 
         public void Update(EmployeeEntity employee) { }
         public void Delete(EmployeeEntity employee) => Employees.Remove(employee);
-
-        public void RemoveAllowances(IEnumerable<EmployeeAllowance> allowances) =>
-            RemovedAllowances.AddRange(allowances);
-
-        public void SyncAllowances(EmployeeEntity employee, IEnumerable<EmployeeAllowanceDto> newAllowances, string tenantId)
-        {
-            employee.Allowances = newAllowances.Select(a => new EmployeeAllowance
-            {
-                Id = a.Id ?? Guid.NewGuid(),
-                EmployeeId = employee.Id,
-                TenantId = tenantId,
-                Name = a.Name.Trim(),
-                Amount = a.Amount
-            }).ToList();
-        }
 
         public Task<bool> HasWorkOrPayrollHistoryAsync(Guid employeeId, CancellationToken cancellationToken = default) =>
             Task.FromResult(EmployeesWithWorkHistory.Contains(employeeId));
@@ -337,9 +321,7 @@ public class EmployeeLifecycleAndBusinessTests
             Allowances: new List<EmployeeAllowanceDto>
             {
                 new("Phụ cấp trách nhiệm", 500000m)
-            },
-            FaceDescriptor: "[0.12, -0.34, 0.56]",
-            FaceImageUrls: "[\"https://cdn.mtmart.vn/face1.jpg\"]"
+            }
         );
 
         var updated = await service.UpdateEmployeeAsync(empId, updateRequest);
@@ -350,7 +332,6 @@ public class EmployeeLifecycleAndBusinessTests
         Assert.Equal(250000m, updated.BaseRate);
         Assert.Single(updated.Allowances);
         Assert.Equal("Phụ cấp trách nhiệm", updated.Allowances[0].Name);
-        Assert.NotNull(updated.FaceRegisteredAt);
         Assert.True(uow.SaveChangesCalled);
     }
 
@@ -513,19 +494,19 @@ public class EmployeeLifecycleAndBusinessTests
             Phone = "0904446666",
             BranchId = Guid.NewGuid(),
             Status = EmployeeStatus.Active,
-            Allowances = new List<EmployeeAllowance>
+            AllowancesJson = EmployeeService.SerializeAllowancesJson(new List<EmployeeAllowanceDto>
             {
-                new() { Id = Guid.NewGuid(), EmployeeId = empId, Name = "Ăn trưa", Amount = 500000m }
-            }
+                new EmployeeAllowanceDto("Ăn trưa", 500000m, Guid.NewGuid())
+            })
         };
         empRepo.Employees.Add(entity);
 
-        var deleted = await service.DeleteEmployeeAsync(empId);
+        bool deleted = await service.DeleteEmployeeAsync(empId);
 
         Assert.True(deleted);
         Assert.True(entity.IsDeleted);
         Assert.Equal(EmployeeStatus.Inactive, entity.Status);
-        Assert.Single(empRepo.RemovedAllowances);
+        Assert.Null(entity.AllowancesJson);
         Assert.True(uow.SaveChangesCalled);
     }
 

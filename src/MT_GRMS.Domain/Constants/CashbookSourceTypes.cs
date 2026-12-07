@@ -17,6 +17,8 @@ public static class CashbookSourceTypes
     public const string PosSale = "POS_SALE";
     public const string ExchangeExtra = "EXCHANGE_EXTRA";
     public const string ReturnRefund = "RETURN_REFUND";
+    /// <summary>Phiếu chi từ Két sắt khi Chủ cửa hàng thối lại tiền khách chuyển khoản thừa VietQR.</summary>
+    public const string OverpaymentRefund = "OVERPAYMENT_REFUND";
 
     // --- Công nợ khách hàng & nhà cung cấp ---
     public const string Debt = "DEBT";

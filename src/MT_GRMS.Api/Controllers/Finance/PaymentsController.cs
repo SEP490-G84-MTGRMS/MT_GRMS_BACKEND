@@ -1777,15 +1777,15 @@ public class PaymentsController : BaseApiController
         if (_context.Database.ProviderName?.Contains("Npgsql", StringComparison.OrdinalIgnoreCase) == true)
         {
             account = await _context.FinanceAccounts
-                .IgnoreQueryFilters()
                 .FromSqlInterpolated($"SELECT * FROM \"FinanceAccounts\" WHERE \"Id\" = {accountId} AND \"TenantId\" = {tenantId} AND NOT \"IsDeleted\" FOR UPDATE")
+                .IgnoreQueryFilters()
                 .SingleOrDefaultAsync(ct);
         }
         else if (_context.Database.IsSqlServer())
         {
             account = await _context.FinanceAccounts
-                .IgnoreQueryFilters()
                 .FromSqlInterpolated($"SELECT * FROM FinanceAccounts WITH (UPDLOCK, ROWLOCK) WHERE Id = {accountId} AND TenantId = {tenantId} AND IsDeleted = 0")
+                .IgnoreQueryFilters()
                 .SingleOrDefaultAsync(ct);
         }
         else
@@ -1812,15 +1812,15 @@ public class PaymentsController : BaseApiController
         if (_context.Database.ProviderName?.Contains("Npgsql", StringComparison.OrdinalIgnoreCase) == true)
         {
             safeAccount = await _context.FinanceAccounts
-                .IgnoreQueryFilters()
                 .FromSqlInterpolated($"SELECT * FROM \"FinanceAccounts\" WHERE \"TenantId\" = {tenantId} AND \"BranchId\" = {branchId} AND \"AccountType\" = {(int)FinanceAccountType.Safe} AND NOT \"IsDeleted\" ORDER BY \"IsActive\" DESC, \"CreatedAt\" ASC LIMIT 1 FOR UPDATE")
+                .IgnoreQueryFilters()
                 .FirstOrDefaultAsync(ct);
         }
         else if (_context.Database.IsSqlServer())
         {
             safeAccount = await _context.FinanceAccounts
-                .IgnoreQueryFilters()
                 .FromSqlInterpolated($"SELECT TOP 1 * FROM FinanceAccounts WITH (UPDLOCK, ROWLOCK) WHERE TenantId = {tenantId} AND BranchId = {branchId} AND AccountType = {(int)FinanceAccountType.Safe} AND IsDeleted = 0 ORDER BY IsActive DESC, CreatedAt ASC")
+                .IgnoreQueryFilters()
                 .FirstOrDefaultAsync(ct);
         }
         else

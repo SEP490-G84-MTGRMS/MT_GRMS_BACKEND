@@ -534,6 +534,7 @@ public class CashbookServiceTests
     [InlineData("SALARY_ADVANCE")]
     [InlineData("EXCHANGE_EXTRA")]
     [InlineData("RETURN_REFUND")]
+    [InlineData("OVERPAYMENT_REFUND")]
     [InlineData("POS_SALE")]
     [InlineData("TAX_PAYMENT")]
     public async Task VoidTransactionAsync_NonManualSystemSources_ThrowsCannotVoidSystemEntry(string sourceType)
@@ -592,15 +593,16 @@ public class CashbookServiceTests
             till.Id, FinanceAccountType.Till, 300_000m, "POS_SALE", Guid.NewGuid(), "HD-01", "Thu bán hàng POS");
         var exchangeEntry = await _service.ReceiveCashAsync(
             till.Id, FinanceAccountType.Till, 1_000_000m, "EXCHANGE_EXTRA", Guid.NewGuid(), "EXC-01", "Thu chênh lệch đổi hàng");
+        var overpaymentEntry = await _service.DisburseCashAsync(
+            till.Id, FinanceAccountType.Till, 50_000m, "OVERPAYMENT_REFUND", Guid.NewGuid(), "OVP-01", "Thối tiền thừa VietQR");
 
         Assert.True(salaryEntry.IsTaxApplicable);
-
         Assert.True(advanceEntry.IsTaxApplicable);
-
         Assert.False(refundEntry.IsTaxApplicable);
-
         Assert.True(posEntry.IsTaxApplicable);
-
         Assert.True(exchangeEntry.IsTaxApplicable);
+        Assert.False(overpaymentEntry.IsTaxApplicable);
+        Assert.Equal("OVERPAYMENT_REFUND", overpaymentEntry.CategoryCode);
+        Assert.Equal("Hoàn tiền thối thừa VietQR", overpaymentEntry.Category);
     }
 }

@@ -30,7 +30,6 @@ public class EmployeeValidationTests
     private readonly CopyAttendancePolicyRequestValidator _copyAttendancePolicyValidator = new();
     private readonly GeneratePayrollBatchRequestValidator _generatePayrollValidator = new();
     private readonly PayPayslipRequestValidator _payPayslipValidator = new();
-    private readonly BatchPayPayslipsRequestValidator _batchPayValidator = new();
 
     // =========================================================================
     // PHÂN HỆ 1: EMPLOYEE MANAGEMENT VALIDATION (EMP-VAL-01 .. EMP-VAL-05)
@@ -721,19 +720,6 @@ public class EmployeeValidationTests
         var result = _payPayslipValidator.Validate(request);
 
         Assert.Equal(expectedValid, result.IsValid);
-    }
-
-    [Fact]
-    public void BatchPayPayslips_EmptyPayslipIds_FailsValidation()
-    {
-        var request = new BatchPayPayslipsRequest(
-            PayslipIds: new List<Guid>(),
-            PaymentMethod: "CASH"
-        );
-
-        var result = _batchPayValidator.Validate(request);
-
-        Assert.False(result.IsValid);
     }
 }
 

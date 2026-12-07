@@ -32,7 +32,7 @@ public class BranchAttendancePoliciesController : BaseApiController
     {
         try
         {
-            var result = await _policyService.GetByBranchIdAsync(branchId, cancellationToken);
+            AttendancePolicyResponse result = await _policyService.GetByBranchIdAsync(branchId, cancellationToken);
             return Ok(ApiResponse<AttendancePolicyResponse>.Ok(result));
         }
         catch (NotFoundException ex)
@@ -53,7 +53,7 @@ public class BranchAttendancePoliciesController : BaseApiController
     {
         try
         {
-            var result = await _policyService.UpsertPolicyAsync(branchId, request, cancellationToken);
+            AttendancePolicyResponse result = await _policyService.UpsertPolicyAsync(branchId, request, cancellationToken);
             return Ok(ApiResponse<AttendancePolicyResponse>.Ok(result, "Cập nhật chính sách chấm công chi nhánh thành công."));
         }
         catch (NotFoundException ex)
@@ -77,7 +77,7 @@ public class BranchAttendancePoliciesController : BaseApiController
     {
         try
         {
-            var result = await _policyService.CopyPolicyAsync(request, cancellationToken);
+            CopyAttendancePolicyResultDto result = await _policyService.CopyPolicyAsync(request, cancellationToken);
             return Ok(ApiResponse<CopyAttendancePolicyResultDto>.Ok(result, result.Message));
         }
         catch (NotFoundException ex)

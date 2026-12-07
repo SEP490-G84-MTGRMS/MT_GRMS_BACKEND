@@ -275,14 +275,14 @@ public class OrderAndInventoryBranchCoverageTests
         stRepoMock.Setup(r => r.GetByIdAsync(tenantContext.CurrentTenantId, otherBranchStocktake.Id, It.IsAny<CancellationToken>()))
             .ReturnsAsync(otherBranchStocktake);
         stRepoMock.Setup(r => r.GetDetailDtoByIdAsync(tenantContext.CurrentTenantId, otherBranchStocktake.Id, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new StocktakeDetailDto(otherBranchStocktake.Id, "KK-OTHER", otherBranchStocktake.BranchId, "BR-OTH", "Other", "ALL", "PERIODIC", "DRAFT", "Staff", DateTime.UtcNow, null, null, null, null, null, new List<StocktakeLineDto>()));
+            .ReturnsAsync(new StocktakeDetailDto(otherBranchStocktake.Id, "KK-OTHER", otherBranchStocktake.BranchId, "BR-OTH", "Other", "ALL", "PERIODIC", "DRAFT", "Staff", DateTime.UtcNow, null, null, new List<StocktakeLineDto>()));
 
         var exDiffBranch = await Assert.ThrowsAsync<BusinessException>(() => service.GetByIdAsync(otherBranchStocktake.Id));
         Assert.Contains("Bạn không có quyền xem hoặc chỉnh sửa", exDiffBranch.Message);
     }
 
     [Fact]
-    public async Task StocktakeService_ReviewSurplusFoundAndWriteOffFallback_UpdatesStocks()
+    public async Task StocktakeService_CompleteSurplus_UpdatesStocksDirectly()
     {
         var tenantContext = new FakeTenantContext { CurrentRole = "STORE_OWNER" };
         var stRepoMock = new Mock<IStocktakeRepository>();
@@ -308,7 +308,7 @@ public class OrderAndInventoryBranchCoverageTests
             Code = "KK-001",
             TenantId = tenantContext.CurrentTenantId,
             BranchId = branchId,
-            Status = "PENDING_APPROVAL",
+            Status = "DRAFT",
             Lines = new List<StocktakeDetail>
             {
                 new StocktakeDetail
@@ -320,9 +320,7 @@ public class OrderAndInventoryBranchCoverageTests
                     ProductId = prodId,
                     SystemQty = 10m,
                     ActualQty = 15m,
-                    VarianceQty = 5m, // Surplus of 5
-                    DamagedQty = 2m,
-                    ExpiredQty = 1m
+                    VarianceQty = 5m
                 }
             }
         };
@@ -332,22 +330,14 @@ public class OrderAndInventoryBranchCoverageTests
         stRepoMock.Setup(r => r.GetBranchStockByIdAsync(tenantContext.CurrentTenantId, stockId, It.IsAny<CancellationToken>()))
             .ReturnsAsync(stock);
         stRepoMock.Setup(r => r.GetDetailDtoByIdAsync(tenantContext.CurrentTenantId, stId, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new StocktakeDetailDto(stId, "KK-001", branchId, "BR01", "Branch 1", "FULL", "PERIODIC", "APPROVED", "Owner", DateTime.UtcNow, null, "Owner", DateTime.UtcNow, null, null, new List<StocktakeLineDto>()));
+            .ReturnsAsync(new StocktakeDetailDto(stId, "KK-001", branchId, "BR01", "Branch 1", "ALL", "PERIODIC", "COMPLETED", "Owner", DateTime.UtcNow, DateTime.UtcNow, null, new List<StocktakeLineDto>()));
 
         var service = new StocktakeService(stRepoMock.Object, tenantContext, uow);
 
-        // Review with Decision = "APPROVE", ConfirmSurplusFound = true
-        var reviewCmd = new ReviewStocktakeCommand(
-            "APPROVE",
-            "Duyet kiem ke va cong ton thua",
-            "Store Owner",
-            ConfirmSurplusFound: true
-        );
-
-        var res = await service.ReviewAsync(stId, reviewCmd);
+        var res = await service.CompleteAsync(stId);
         Assert.NotNull(res);
-        Assert.Equal("APPROVED", stocktake.Status);
-        Assert.Equal(12m, stock.QuantityOnHand); // 10 + 5 surplus - 2 damaged - 1 expired = 12!
+        Assert.Equal("COMPLETED", stocktake.Status);
+        Assert.Equal(15m, stock.QuantityOnHand);
         Assert.True(uow.SaveChangesCalled);
     }
 }

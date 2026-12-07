@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using MT_GRMS.Application.Auth;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Application.Common.Interfaces;
@@ -15,7 +16,14 @@ namespace MT_GRMS.Application.HR.Employees;
 
 public class EmployeeService : IEmployeeService
 {
-    private static DateTime VnNow => DateTime.UtcNow.AddHours(7);
+    private const string DefaultTenantId = "tenant_mt_mart_01";
+    private const string EmployeeMediaFolder = "mtgrms/employees";
+    private static readonly JsonSerializerOptions AllowanceJsonOptions = new JsonSerializerOptions
+    {
+        PropertyNameCaseInsensitive = true
+    };
+    private static DateTime VnNow => VietnamTime.Now;
+
     private readonly IEmployeeRepository _employeeRepository;
     private readonly IUserRepository _userRepository;
     private readonly IUnitOfWork _unitOfWork;
@@ -39,13 +47,17 @@ public class EmployeeService : IEmployeeService
         _passwordHasher = passwordHasher ?? new PasswordHasher();
     }
 
+    // ─── 1. Truy vấn danh sách & chi tiết nhân viên ───
+
     public async Task<PagedResult<EmployeeSummaryDto>> GetEmployeesPagedAsync(
         EmployeeQueryFilter filter,
         CancellationToken cancellationToken = default)
     {
-        var (items, totalCount) = await _employeeRepository.GetPagedListAsync(filter, cancellationToken);
+        (IReadOnlyList<Employee> Items, int TotalCount) pagedData = await _employeeRepository.GetPagedListAsync(filter, cancellationToken);
+        IReadOnlyList<Employee> items = pagedData.Items;
+        int totalCount = pagedData.TotalCount;
 
-        var dtos = items.Select(e => new EmployeeSummaryDto(
+        List<EmployeeSummaryDto> dtos = items.Select(e => new EmployeeSummaryDto(
             e.Id,
             e.EmployeeCode,
             e.FullName,
@@ -65,8 +77,7 @@ public class EmployeeService : IEmployeeService
             e.DebtAmount,
             e.UserId,
             e.User?.UserName,
-            e.CreatedAt,
-            !string.IsNullOrWhiteSpace(e.FaceDescriptor)
+            e.CreatedAt
         )).ToList();
 
         return new PagedResult<EmployeeSummaryDto>
@@ -82,7 +93,7 @@ public class EmployeeService : IEmployeeService
         Guid id,
         CancellationToken cancellationToken = default)
     {
-        var employee = await _employeeRepository.GetByIdAsync(id, cancellationToken);
+        Employee? employee = await _employeeRepository.GetByIdAsync(id, cancellationToken);
         if (employee == null)
         {
             throw new NotFoundException($"Không tìm thấy nhân viên với ID: {id}");
@@ -95,11 +106,12 @@ public class EmployeeService : IEmployeeService
         string userId,
         CancellationToken cancellationToken = default)
     {
-        var employee = await _employeeRepository.GetByUserIdAsync(userId, cancellationToken);
-        if (employee == null && Guid.TryParse(userId, out var empGuid))
+        Employee? employee = await _employeeRepository.GetByUserIdAsync(userId, cancellationToken);
+        if (employee == null && Guid.TryParse(userId, out Guid empGuid))
         {
             employee = await _employeeRepository.GetByIdAsync(empGuid, cancellationToken);
         }
+
         if (employee == null)
         {
             return null;
@@ -108,107 +120,57 @@ public class EmployeeService : IEmployeeService
         return MapToResponse(employee);
     }
 
+    // ─── 2. Tạo mới & cập nhật hồ sơ nhân viên ───
+
     public async Task<EmployeeResponse> CreateEmployeeAsync(
         CreateEmployeeRequest request,
         CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(request.FullName))
-        {
             throw new ArgumentException("Họ và tên nhân viên không được để trống.");
-        }
-
         if (string.IsNullOrWhiteSpace(request.CitizenId))
-        {
             throw new ArgumentException("Số CCCD không được để trống.");
-        }
-
         if (string.IsNullOrWhiteSpace(request.Phone))
-        {
             throw new ArgumentException("Số điện thoại không được để trống.");
-        }
-
         if (request.BranchId == Guid.Empty)
-        {
             throw new ArgumentException("Chi nhánh làm việc bắt buộc phải được chọn.");
-        }
-
         if (request.BaseRate < 0)
-        {
             throw new ArgumentException("Mức lương cơ bản không được nhỏ hơn 0.");
-        }
 
-        var normalizedCitizenId = NormalizeCitizenId(request.CitizenId);
-        var normalizedPhone = NormalizePhoneNumber(request.Phone);
-        var phoneVariants = BuildPhoneVariants(normalizedPhone);
-        var currentTenantId = _tenantContext.CurrentTenantId ?? "tenant_mt_mart_01";
+        string normalizedCitizenId = NormalizeCitizenId(request.CitizenId);
+        string normalizedPhone = NormalizePhoneNumber(request.Phone);
+        List<string> phoneVariants = BuildPhoneVariants(normalizedPhone);
+        string currentTenantId = _tenantContext.CurrentTenantId ?? DefaultTenantId;
 
-        // 1. Kiểm tra trùng CCCD trong cùng Tenant
-        var citizenExists = await _employeeRepository.ExistsAsync(
-            e => e.CitizenId == normalizedCitizenId,
-            cancellationToken);
-
-        if (citizenExists)
-        {
+        // 1. Kiểm tra trùng CCCD & SĐT (hỗ trợ cả 0xxx và +84xxx) trong cùng Tenant
+        bool citizenIdExists = await _employeeRepository.ExistsAsync(e => e.CitizenId == normalizedCitizenId, cancellationToken);
+        if (citizenIdExists)
             throw new BusinessException("DUPLICATE_CITIZEN_ID", $"Số CCCD '{normalizedCitizenId}' đã tồn tại trong hệ thống.");
-        }
 
-        // 2. Kiểm tra trùng SĐT trong cùng Tenant (hỗ trợ cả định dạng 0xxx và +84xxx)
-        var phoneExists = await _employeeRepository.ExistsAsync(
-            e => phoneVariants.Contains(e.Phone),
-            cancellationToken);
-
+        bool phoneExists = await _employeeRepository.ExistsAsync(e => phoneVariants.Contains(e.Phone), cancellationToken);
         if (phoneExists)
-        {
             throw new BusinessException("DUPLICATE_PHONE", $"Số điện thoại '{normalizedPhone}' đã được đăng ký cho nhân viên khác.");
-        }
 
-        // 3. Xác định mã nhân viên: nếu nhập tay thì chuẩn hóa & kiểm tra trùng, nếu trống thì tự sinh NV0001
-        string employeeCode;
-        if (!string.IsNullOrWhiteSpace(request.EmployeeCode))
-        {
-            employeeCode = request.EmployeeCode.Trim().ToUpperInvariant();
-            if (!System.Text.RegularExpressions.Regex.IsMatch(employeeCode, @"^[A-Z0-9_-]{1,30}$"))
-            {
-                throw new ArgumentException("Mã nhân viên chỉ gồm chữ cái không dấu, số, gạch ngang/dưới và tối đa 30 ký tự.");
-            }
+        // 2. Xác định mã nhân viên: chuẩn hóa mã nhập tay hoặc tự sinh mã tuần tự NV0001
+        string employeeCode = await ResolveOrGenerateEmployeeCodeAsync(request.EmployeeCode, cancellationToken);
 
-            var codeExists = await _employeeRepository.ExistsAsync(
-                e => e.EmployeeCode == employeeCode,
-                cancellationToken);
-            if (codeExists)
-            {
-                throw new BusinessException("EMPLOYEE_CODE_EXISTS", $"Mã nhân viên '{employeeCode}' đã tồn tại trong hệ thống.");
-            }
-        }
-        else
-        {
-            var maxCode = await _employeeRepository.GetMaxSequentialCodeAsync("NV", 6, cancellationToken);
-            var nextNumber = 1;
-            if (!string.IsNullOrEmpty(maxCode) && maxCode.StartsWith("NV", StringComparison.OrdinalIgnoreCase))
-            {
-                if (int.TryParse(maxCode.Substring(2), out var currentNumber))
-                {
-                    nextNumber = currentNumber + 1;
-                }
-            }
-            employeeCode = $"NV{nextNumber:D4}";
-            while (await _employeeRepository.ExistsIgnoringFiltersAsync(e => e.EmployeeCode == employeeCode, cancellationToken))
-            {
-                nextNumber++;
-                employeeCode = $"NV{nextNumber:D4}";
-            }
-        }
-
-        // Giải phóng CCCD/SĐT/EmployeeCode trên các bản ghi đã soft-delete (IsDeleted = true) nếu DB còn giữ unique index cũ
+        // 3. Giải phóng unique field trên bản ghi đã soft-delete (nếu có) & kiểm tra hệ số OT
         await ReleaseDeletedEmployeeUniqueFieldsAsync(currentTenantId, normalizedCitizenId, normalizedPhone, employeeCode, null, cancellationToken);
-
         ValidateOtRates(request.OtWeekday, request.OtSunday);
 
-        var (resolvedAvatarUrl, resolvedFaceImageUrls) = await ResolveEmployeeMediaAsync(
-            request.AvatarUrl,
-            request.FaceImageUrls,
-            employeeCode,
-            cancellationToken);
+        // 4. Upload/chuẩn hóa ảnh đại diện
+        Dictionary<string, string> uploadedCache = new Dictionary<string, string>(StringComparer.Ordinal);
+        string? resolvedAvatarUrl = await ResolveAvatarUrlAsync(
+            request.AvatarUrl, employeeCode, uploadedCache, cancellationToken);
+
+        SalaryType salaryType = ParseSalaryType(request.SalaryType);
+        bool isMonthlyContract = salaryType == SalaryType.Monthly && request.HasLaborContract;
+
+        decimal? insuranceBaseSalary = null;
+        if (isMonthlyContract)
+        {
+            insuranceBaseSalary = request.InsuranceBaseSalary ?? request.BaseRate;
+        }
 
         var employee = new Employee
         {
@@ -220,72 +182,34 @@ public class EmployeeService : IEmployeeService
             DateOfBirth = request.DateOfBirth,
             Gender = request.Gender,
             Phone = normalizedPhone,
-            Email = string.IsNullOrWhiteSpace(request.Email) ? null : request.Email.Trim(),
+            Email = TrimOrNull(request.Email),
             AvatarUrl = resolvedAvatarUrl,
-            FaceDescriptor = string.IsNullOrWhiteSpace(request.FaceDescriptor) ? null : request.FaceDescriptor.Trim(),
-            FaceImageUrls = resolvedFaceImageUrls,
-            FaceRegisteredAt = !string.IsNullOrWhiteSpace(request.FaceDescriptor) ? VnNow : null,
-            Address = string.IsNullOrWhiteSpace(request.Address) ? null : request.Address.Trim(),
+            Address = TrimOrNull(request.Address),
             StartDate = request.StartDate ?? VnNow.Date,
-            Note = string.IsNullOrWhiteSpace(request.Note) ? null : request.Note.Trim(),
-            OtWeekday = string.IsNullOrWhiteSpace(request.OtWeekday) ? null : request.OtWeekday.Trim(),
-            OtSunday = string.IsNullOrWhiteSpace(request.OtSunday) ? null : request.OtSunday.Trim(),
-            SalaryType = ParseSalaryType(request.SalaryType),
+            Note = TrimOrNull(request.Note),
+            OtWeekday = TrimOrNull(request.OtWeekday),
+            OtSunday = TrimOrNull(request.OtSunday),
+            SalaryType = salaryType,
             BaseRate = request.BaseRate,
-            HasLaborContract = ParseSalaryType(request.SalaryType) == SalaryType.Monthly && request.HasLaborContract,
-            InsuranceBaseSalary = ParseSalaryType(request.SalaryType) == SalaryType.Monthly && request.HasLaborContract
-                ? (request.InsuranceBaseSalary ?? request.BaseRate)
-                : null,
-            BankAccountNumber = string.IsNullOrWhiteSpace(request.BankAccountNumber) ? null : request.BankAccountNumber.Trim(),
-            BankName = string.IsNullOrWhiteSpace(request.BankName) ? null : request.BankName.Trim(),
-            BankAccountHolder = string.IsNullOrWhiteSpace(request.BankAccountHolder) ? null : request.BankAccountHolder.Trim().ToUpperInvariant(),
-            Status = EmployeeStatus.Active
+            HasLaborContract = isMonthlyContract,
+            InsuranceBaseSalary = insuranceBaseSalary,
+            BankAccountNumber = TrimOrNull(request.BankAccountNumber),
+            BankName = TrimOrNull(request.BankName),
+            BankAccountHolder = TrimOrNull(request.BankAccountHolder)?.ToUpperInvariant(),
+            Status = EmployeeStatus.Active,
+            CreatedAt = VnNow
         };
 
-        employee.Allowances = MapAllowances(request.Allowances, employee.Id, currentTenantId);
+        employee.AllowancesJson = SerializeAllowancesJson(request.Allowances);
 
-        // Tạo hoặc liên kết tài khoản Identity nếu có cung cấp UserName/UserId
+        // 5. Tạo mới hoặc liên kết tài khoản Identity (nếu có cung cấp UserName / UserId)
         if (!string.IsNullOrWhiteSpace(request.UserName))
         {
             if (!string.IsNullOrEmpty(request.Password) && !EmployeePasswordPolicy.IsValid(request.Password))
-            {
                 throw new ArgumentException(EmployeePasswordPolicy.ErrorMessage);
-            }
 
-            var normalizedUsername = request.UserName.Trim();
-            var existingUser = await _userRepository.GetByUsernameAsync(normalizedUsername, cancellationToken);
-            if (existingUser != null)
-            {
-                throw new BusinessException("DUPLICATE_USERNAME", $"Tên đăng nhập '{normalizedUsername}' đã tồn tại trong hệ thống.");
-            }
-
-            var role = !string.IsNullOrWhiteSpace(request.Role) ? request.Role.Trim().ToUpper() : SystemRoles.Staff;
-            if (role == "EMPLOYEE")
-            {
-                role = SystemRoles.Staff;
-            }
-
-            var newUser = await BuildSafeEmployeeIdentityUserAsync(
-                normalizedUsername,
-                request.Password,
-                employee.FullName,
-                employee.Email,
-                employee.Phone,
-                cancellationToken);
-
-            var tenantUser = new TenantUser
-            {
-                TenantId = currentTenantId,
-                UserId = newUser.Id,
-                Role = role,
-                IsActive = true,
-                AssignedAt = VnNow
-            };
-            newUser.TenantUsers.Add(tenantUser);
-
-            await _userRepository.AddAsync(newUser, cancellationToken);
-            employee.UserId = newUser.Id;
-            employee.User = newUser;
+            await CreateAndLinkIdentityUserAsync(
+                employee, currentTenantId, request.UserName, request.Password, request.Role, employee.FullName, cancellationToken);
         }
         else if (!string.IsNullOrWhiteSpace(request.UserId))
         {
@@ -295,8 +219,8 @@ public class EmployeeService : IEmployeeService
         await _employeeRepository.AddAsync(employee, cancellationToken);
         await _unitOfWork.SaveChangesAsync(cancellationToken);
 
-        // Nạp lại chi tiết để có Branch name
-        var created = await _employeeRepository.GetByIdAsync(employee.Id, cancellationToken);
+        // Nạp lại chi tiết để có đầy đủ thông tin Branch
+        Employee? created = await _employeeRepository.GetByIdAsync(employee.Id, cancellationToken);
         return MapToResponse(created ?? employee);
     }
 
@@ -305,38 +229,31 @@ public class EmployeeService : IEmployeeService
         UpdateEmployeeRequest request,
         CancellationToken cancellationToken = default)
     {
-        var employee = await _employeeRepository.GetByIdAsync(id, cancellationToken);
+        Employee? employee = await _employeeRepository.GetByIdAsync(id, cancellationToken);
         if (employee == null)
         {
             throw new NotFoundException($"Không tìm thấy nhân viên với ID: {id}");
         }
 
-        var normalizedCitizenId = NormalizeCitizenId(request.CitizenId);
-        var normalizedPhone = NormalizePhoneNumber(request.Phone);
-        var existingNormalizedCitizenId = NormalizeCitizenId(employee.CitizenId);
-        var existingNormalizedPhone = NormalizePhoneNumber(employee.Phone);
+        string normalizedCitizenId = NormalizeCitizenId(request.CitizenId);
+        string normalizedPhone = NormalizePhoneNumber(request.Phone);
 
-        // 1. Kiểm tra trùng CCCD chỉ khi thực sự thay đổi sang CCCD khác
-        if (!string.Equals(existingNormalizedCitizenId, normalizedCitizenId, StringComparison.OrdinalIgnoreCase))
+        // 1. Chỉ kiểm tra trùng CCCD / SĐT khi giá trị thực sự thay đổi so với hồ sơ hiện tại
+        bool isCitizenIdChanged = !string.Equals(NormalizeCitizenId(employee.CitizenId), normalizedCitizenId, StringComparison.OrdinalIgnoreCase);
+        if (isCitizenIdChanged)
         {
-            var citizenExists = await _employeeRepository.ExistsAsync(
-                e => e.Id != id && e.CitizenId == normalizedCitizenId,
-                cancellationToken);
-
-            if (citizenExists)
+            bool citizenIdExists = await _employeeRepository.ExistsAsync(e => e.Id != id && e.CitizenId == normalizedCitizenId, cancellationToken);
+            if (citizenIdExists)
             {
                 throw new BusinessException("DUPLICATE_CITIZEN_ID", $"Số CCCD '{normalizedCitizenId}' đã tồn tại trong hệ thống.");
             }
         }
 
-        // 2. Kiểm tra trùng SĐT chỉ khi thực sự thay đổi sang SĐT khác (bỏ qua khác biệt định dạng +84/0/khoảng trắng của chính nhân viên đang sửa)
-        if (!string.Equals(existingNormalizedPhone, normalizedPhone, StringComparison.OrdinalIgnoreCase))
+        bool isPhoneChanged = !string.Equals(NormalizePhoneNumber(employee.Phone), normalizedPhone, StringComparison.OrdinalIgnoreCase);
+        if (isPhoneChanged)
         {
-            var phoneVariants = BuildPhoneVariants(normalizedPhone);
-            var phoneExists = await _employeeRepository.ExistsAsync(
-                e => e.Id != id && phoneVariants.Contains(e.Phone),
-                cancellationToken);
-
+            List<string> phoneVariants = BuildPhoneVariants(normalizedPhone);
+            bool phoneExists = await _employeeRepository.ExistsAsync(e => e.Id != id && phoneVariants.Contains(e.Phone), cancellationToken);
             if (phoneExists)
             {
                 throw new BusinessException("DUPLICATE_PHONE", $"Số điện thoại '{normalizedPhone}' đã được đăng ký cho nhân viên khác.");
@@ -344,165 +261,80 @@ public class EmployeeService : IEmployeeService
         }
 
         await ReleaseDeletedEmployeeUniqueFieldsAsync(employee.TenantId, normalizedCitizenId, normalizedPhone, null, id, cancellationToken);
-
         ValidateOtRates(request.OtWeekday, request.OtSunday);
+
+        // 2. Cập nhật thông tin hồ sơ, lương & phụ cấp
+        SalaryType salaryType = ParseSalaryType(request.SalaryType);
+        bool isMonthlyContract = salaryType == SalaryType.Monthly && request.HasLaborContract;
 
         employee.FullName = request.FullName.Trim();
         employee.CitizenId = normalizedCitizenId;
         employee.Phone = normalizedPhone;
         employee.BranchId = request.BranchId;
-        employee.Email = string.IsNullOrWhiteSpace(request.Email) ? null : request.Email.Trim();
-        employee.Address = string.IsNullOrWhiteSpace(request.Address) ? null : request.Address.Trim();
+        employee.Email = TrimOrNull(request.Email);
+        employee.Address = TrimOrNull(request.Address);
         employee.StartDate = request.StartDate;
-        employee.Note = string.IsNullOrWhiteSpace(request.Note) ? null : request.Note.Trim();
-        employee.OtWeekday = string.IsNullOrWhiteSpace(request.OtWeekday) ? null : request.OtWeekday.Trim();
-        employee.OtSunday = string.IsNullOrWhiteSpace(request.OtSunday) ? null : request.OtSunday.Trim();
+        employee.Note = TrimOrNull(request.Note);
+        employee.OtWeekday = TrimOrNull(request.OtWeekday);
+        employee.OtSunday = TrimOrNull(request.OtSunday);
         employee.DateOfBirth = request.DateOfBirth;
         employee.Gender = request.Gender;
-        employee.SalaryType = ParseSalaryType(request.SalaryType);
+        employee.SalaryType = salaryType;
         employee.BaseRate = request.BaseRate;
-        var isMonthlyContract = employee.SalaryType == SalaryType.Monthly && request.HasLaborContract;
         employee.HasLaborContract = isMonthlyContract;
-        employee.InsuranceBaseSalary = isMonthlyContract ? (request.InsuranceBaseSalary ?? request.BaseRate) : null;
+        if (isMonthlyContract)
+        {
+            employee.InsuranceBaseSalary = request.InsuranceBaseSalary ?? request.BaseRate;
+        }
+        else
+        {
+            employee.InsuranceBaseSalary = null;
+        }
+        employee.BankAccountNumber = TrimOrNull(request.BankAccountNumber);
+        employee.BankName = TrimOrNull(request.BankName);
+        employee.BankAccountHolder = TrimOrNull(request.BankAccountHolder)?.ToUpperInvariant();
+
         if (request.Allowances != null)
         {
-            _employeeRepository.SyncAllowances(employee, request.Allowances, employee.TenantId);
+            employee.AllowancesJson = SerializeAllowancesJson(request.Allowances);
         }
-        employee.BankAccountNumber = string.IsNullOrWhiteSpace(request.BankAccountNumber) ? null : request.BankAccountNumber.Trim();
-        employee.BankName = string.IsNullOrWhiteSpace(request.BankName) ? null : request.BankName.Trim();
-        employee.BankAccountHolder = string.IsNullOrWhiteSpace(request.BankAccountHolder) ? null : request.BankAccountHolder.Trim().ToUpperInvariant();
-        if (request.AvatarUrl != null || request.FaceImageUrls != null)
-        {
-            var (resolvedAvatarUrl, resolvedFaceImageUrls) = await ResolveEmployeeMediaAsync(
-                request.AvatarUrl,
-                request.FaceImageUrls,
-                employee.EmployeeCode,
-                cancellationToken);
 
-            if (request.AvatarUrl != null)
-            {
-                employee.AvatarUrl = resolvedAvatarUrl;
-            }
-            if (request.FaceImageUrls != null)
-            {
-                employee.FaceImageUrls = resolvedFaceImageUrls;
-            }
-        }
-        if (request.FaceDescriptor != null)
+        if (request.AvatarUrl != null)
         {
-            employee.FaceDescriptor = string.IsNullOrWhiteSpace(request.FaceDescriptor) ? null : request.FaceDescriptor.Trim();
-            employee.FaceRegisteredAt = !string.IsNullOrWhiteSpace(request.FaceDescriptor) ? VnNow : null;
+            Dictionary<string, string> uploadedCache = new Dictionary<string, string>(StringComparer.Ordinal);
+            employee.AvatarUrl = await ResolveAvatarUrlAsync(
+                request.AvatarUrl, employee.EmployeeCode, uploadedCache, cancellationToken);
         }
+
         employee.UpdatedAt = VnNow;
 
-        // Tạo hoặc cập nhật tài khoản Identity nếu có cung cấp UserName/UserId
+        // 3. Tạo mới hoặc cập nhật tài khoản Identity liên kết (nếu có cung cấp UserName / UserId)
         if (!string.IsNullOrWhiteSpace(request.UserName))
         {
             if (!string.IsNullOrEmpty(request.Password) && !EmployeePasswordPolicy.IsValid(request.Password))
-            {
                 throw new ArgumentException(EmployeePasswordPolicy.ErrorMessage);
-            }
 
-            var normalizedUsername = request.UserName.Trim();
             if (string.IsNullOrEmpty(employee.UserId))
             {
                 if (employee.Status == EmployeeStatus.Inactive)
-                {
                     throw new BusinessException("EMPLOYEE_INACTIVE", "Không thể cấp tài khoản đăng nhập cho nhân viên đã ngừng làm việc.");
-                }
-                var existingUser = await _userRepository.GetByUsernameAsync(normalizedUsername, cancellationToken);
-                if (existingUser != null)
-                {
-                    throw new BusinessException("DUPLICATE_USERNAME", $"Tên đăng nhập '{normalizedUsername}' đã tồn tại trong hệ thống.");
-                }
 
-                var role = !string.IsNullOrWhiteSpace(request.Role) ? request.Role.Trim().ToUpper() : SystemRoles.Staff;
-                if (role == "EMPLOYEE")
-                {
-                    role = SystemRoles.Staff;
-                }
-
-                var newUser = await BuildSafeEmployeeIdentityUserAsync(
-                    normalizedUsername,
-                    request.Password,
-                    employee.FullName,
-                    employee.Email,
-                    employee.Phone,
-                    cancellationToken);
-
-                var tenantUser = new TenantUser
-                {
-                    TenantId = employee.TenantId,
-                    UserId = newUser.Id,
-                    Role = role,
-                    IsActive = true,
-                    AssignedAt = VnNow
-                };
-                newUser.TenantUsers.Add(tenantUser);
-
-                await _userRepository.AddAsync(newUser, cancellationToken);
-                employee.UserId = newUser.Id;
-                employee.User = newUser;
+                await CreateAndLinkIdentityUserAsync(
+                    employee, employee.TenantId, request.UserName, request.Password, request.Role, employee.FullName, cancellationToken);
             }
             else
             {
-                var user = await _userRepository.GetByIdAsync(employee.UserId, cancellationToken);
-                if (user != null)
+                User? existingLinkedUser = await _userRepository.GetByIdAsync(employee.UserId, cancellationToken);
+                if (existingLinkedUser != null)
                 {
-                    if (!string.Equals(user.UserName, normalizedUsername, StringComparison.OrdinalIgnoreCase))
-                    {
-                        var existingUser = await _userRepository.GetByUsernameAsync(normalizedUsername, cancellationToken);
-                        if (existingUser != null && existingUser.Id != user.Id)
-                        {
-                            throw new BusinessException("DUPLICATE_USERNAME", $"Tên đăng nhập '{normalizedUsername}' đã tồn tại trong hệ thống.");
-                        }
-                        user.UserName = normalizedUsername;
-                    }
-                    if (!string.IsNullOrWhiteSpace(request.Password))
-                    {
-                        user.PasswordHash = _passwordHasher.HashPassword(request.Password);
-                        user.SecurityStamp = Guid.NewGuid().ToString("N");
-                        user.RefreshToken = null;
-                    }
-                    user.FullName = employee.FullName;
-                    _userRepository.Update(user);
-                    employee.User = user;
+                    await ApplyIdentityUserUpdateAsync(
+                        existingLinkedUser, request.UserName, request.Password, employee.FullName, ignoreWhitespacePassword: true, cancellationToken);
+                    employee.User = existingLinkedUser;
                 }
                 else
                 {
-                    var existingUser = await _userRepository.GetByUsernameAsync(normalizedUsername, cancellationToken);
-                    if (existingUser != null)
-                    {
-                        throw new BusinessException("DUPLICATE_USERNAME", $"Tên đăng nhập '{normalizedUsername}' đã tồn tại trong hệ thống.");
-                    }
-
-                    var role = !string.IsNullOrWhiteSpace(request.Role) ? request.Role.Trim().ToUpper() : "STAFF";
-                    if (role == "EMPLOYEE")
-                    {
-                        role = "STAFF";
-                    }
-
-                    var newUser = await BuildSafeEmployeeIdentityUserAsync(
-                        normalizedUsername,
-                        request.Password,
-                        employee.FullName,
-                        employee.Email,
-                        employee.Phone,
-                        cancellationToken);
-
-                    var tenantUser = new TenantUser
-                    {
-                        TenantId = employee.TenantId,
-                        UserId = newUser.Id,
-                        Role = role,
-                        IsActive = true,
-                        AssignedAt = VnNow
-                    };
-                    newUser.TenantUsers.Add(tenantUser);
-
-                    await _userRepository.AddAsync(newUser, cancellationToken);
-                    employee.UserId = newUser.Id;
-                    employee.User = newUser;
+                    await CreateAndLinkIdentityUserAsync(
+                        employee, employee.TenantId, request.UserName, request.Password, request.Role, employee.FullName, cancellationToken);
                 }
             }
         }
@@ -514,29 +346,38 @@ public class EmployeeService : IEmployeeService
         _employeeRepository.Update(employee);
         await _unitOfWork.SaveChangesAsync(cancellationToken);
 
-        var updated = await _employeeRepository.GetByIdAsync(id, cancellationToken);
+        Employee? updated = await _employeeRepository.GetByIdAsync(id, cancellationToken);
         return MapToResponse(updated ?? employee);
     }
+
+    // ─── 3. Đổi trạng thái & xóa bảo toàn lịch sử ───
 
     public async Task<bool> UpdateStatusAsync(
         Guid id,
         string status,
         CancellationToken cancellationToken = default)
     {
-        var employee = await _employeeRepository.GetByIdAsync(id, cancellationToken);
+        Employee? employee = await _employeeRepository.GetByIdAsync(id, cancellationToken);
         if (employee == null)
         {
             throw new NotFoundException($"Không tìm thấy nhân viên với ID: {id}");
         }
 
-        var normalizedStatus = status.Trim().ToLower();
-        if (normalizedStatus is not ("active" or "inactive"))
+        string normalizedStatus = status.Trim().ToLower();
+        if (normalizedStatus != "active" && normalizedStatus != "inactive")
         {
             throw new ArgumentException("Trạng thái nhân viên chỉ chấp nhận 'active' hoặc 'inactive'.");
         }
 
-        var isActivating = normalizedStatus == "active";
-        employee.Status = isActivating ? EmployeeStatus.Active : EmployeeStatus.Inactive;
+        bool isActivating = normalizedStatus == "active";
+        if (isActivating)
+        {
+            employee.Status = EmployeeStatus.Active;
+        }
+        else
+        {
+            employee.Status = EmployeeStatus.Inactive;
+        }
         employee.UpdatedAt = VnNow;
 
         await SyncLinkedUserLockAsync(employee, isActivating, cancellationToken);
@@ -550,16 +391,16 @@ public class EmployeeService : IEmployeeService
         Guid id,
         CancellationToken cancellationToken = default)
     {
-        var employee = await _employeeRepository.GetByIdAsync(id, cancellationToken);
+        Employee? employee = await _employeeRepository.GetByIdAsync(id, cancellationToken);
         if (employee == null)
         {
             throw new NotFoundException($"Không tìm thấy nhân viên với ID: {id}");
         }
 
-        // Business Rule: Khi nhân viên đã có lịch làm việc hoặc phiếu lương, hệ thống không được phép xóa cứng/xóa khỏi danh sách,
-        // mà chuyển sang trạng thái ngừng làm việc (Inactive) và giữ lại trong danh sách nhân viên (IsDeleted = false).
-        var hasWorkHistory = await _employeeRepository.HasWorkOrPayrollHistoryAsync(id, cancellationToken);
-        if (hasWorkHistory)
+        // Business Rule: Nhân viên đã có lịch làm việc / phiếu lương không được xóa khỏi danh sách,
+        // chỉ chuyển sang trạng thái Inactive và khóa tài khoản liên kết để bảo toàn lịch sử.
+        bool hasWorkOrPayrollHistory = await _employeeRepository.HasWorkOrPayrollHistoryAsync(id, cancellationToken);
+        if (hasWorkOrPayrollHistory)
         {
             await SyncLinkedUserLockAsync(employee, false, cancellationToken);
 
@@ -575,16 +416,11 @@ public class EmployeeService : IEmployeeService
                 $"Nhân viên \"{employee.FullName}\" ({employee.EmployeeCode}) đã có lịch làm việc hoặc phiếu lương nên hệ thống không được phép xóa cứng. Trạng thái nhân viên đã được chuyển sang \"Ngừng làm việc\" (Đã nghỉ) và tài khoản đăng nhập liên kết đã bị khóa.");
         }
 
-        // 1. Xóa toàn bộ các khoản phụ cấp (EmployeeAllowances) của nhân viên chưa có lịch sử công/lương
-        if (employee.Allowances != null && employee.Allowances.Count > 0)
-        {
-            _employeeRepository.RemoveAllowances(employee.Allowances.ToList());
-        }
+        // Nhân viên chưa có lịch sử công/lương: xóa phụ cấp, khóa tài khoản liên kết và soft-delete
+        employee.AllowancesJson = null;
 
-        // 2. Vô hiệu hóa tài khoản đăng nhập liên kết nếu có (BR-EMP-05)
         await SyncLinkedUserLockAsync(employee, false, cancellationToken);
 
-        // 3. Soft delete hồ sơ nhân viên chưa có lịch sử công/lương
         employee.IsDeleted = true;
         employee.Status = EmployeeStatus.Inactive;
         employee.UpdatedAt = VnNow;
@@ -594,39 +430,7 @@ public class EmployeeService : IEmployeeService
         return true;
     }
 
-    private async Task SyncLinkedUserLockAsync(Employee employee, bool isActive, CancellationToken cancellationToken)
-    {
-        if (string.IsNullOrEmpty(employee.UserId))
-        {
-            return;
-        }
-
-        var user = await _userRepository.GetByIdAsync(employee.UserId, cancellationToken);
-        if (user == null)
-        {
-            return;
-        }
-
-        user.IsActive = isActive;
-        if (!isActive)
-        {
-            user.RefreshToken = null;
-            user.RefreshTokenExpiryTime = null;
-        }
-
-        if (user.TenantUsers != null)
-        {
-            foreach (var tenantUser in user.TenantUsers)
-            {
-                if (string.IsNullOrEmpty(employee.TenantId) || tenantUser.TenantId == employee.TenantId)
-                {
-                    tenantUser.IsActive = isActive;
-                }
-            }
-        }
-
-        _userRepository.Update(user);
-    }
+    // ─── 4. Cấp & cập nhật tài khoản đăng nhập (Identity) ───
 
     public async Task<string> CreateIdentityAccountAsync(
         Guid employeeId,
@@ -634,79 +438,31 @@ public class EmployeeService : IEmployeeService
         CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(request.Username))
-        {
             throw new ArgumentException("Tên đăng nhập không được để trống.");
-        }
-
         if (string.IsNullOrWhiteSpace(request.Password))
-        {
             throw new ArgumentException("Mật khẩu không được để trống.");
-        }
-
         if (!EmployeePasswordPolicy.IsValid(request.Password))
-        {
             throw new ArgumentException(EmployeePasswordPolicy.ErrorMessage);
-        }
 
-        var employee = await _employeeRepository.GetByIdAsync(employeeId, cancellationToken);
+        Employee? employee = await _employeeRepository.GetByIdAsync(employeeId, cancellationToken);
         if (employee == null)
         {
             throw new NotFoundException($"Không tìm thấy nhân viên với ID: {employeeId}");
         }
 
         if (employee.Status == EmployeeStatus.Inactive)
-        {
             throw new BusinessException("EMPLOYEE_INACTIVE", "Không thể cấp tài khoản đăng nhập cho nhân viên đã ngừng làm việc.");
-        }
-
         if (!string.IsNullOrEmpty(employee.UserId))
-        {
             throw new BusinessException("CONFLICT", "Nhân viên này đã được cấp tài khoản đăng nhập trước đó.");
-        }
 
-        var normalizedUsername = request.Username.Trim();
-        var existingUser = await _userRepository.GetByUsernameAsync(normalizedUsername, cancellationToken);
-        if (existingUser != null)
-        {
-            throw new BusinessException("DUPLICATE_USERNAME", $"Tên đăng nhập '{normalizedUsername}' đã tồn tại trong hệ thống.");
-        }
+        string currentTenantId = _tenantContext.CurrentTenantId ?? DefaultTenantId;
+        string displayName = TrimOrNull(request.DisplayName) ?? employee.FullName;
 
-        var currentTenantId = _tenantContext.CurrentTenantId ?? "tenant_mt_mart_01";
-        var role = !string.IsNullOrWhiteSpace(request.Role) ? request.Role.Trim().ToUpper() : SystemRoles.Staff;
-        if (role == "EMPLOYEE")
-        {
-            role = SystemRoles.Staff;
-        }
+        User newUser = await CreateAndLinkIdentityUserAsync(
+            employee, currentTenantId, request.Username, request.Password, request.Role, displayName, cancellationToken);
 
-        var displayName = !string.IsNullOrWhiteSpace(request.DisplayName)
-            ? request.DisplayName.Trim()
-            : employee.FullName;
-
-        var newUser = await BuildSafeEmployeeIdentityUserAsync(
-            normalizedUsername,
-            request.Password,
-            displayName,
-            employee.Email,
-            employee.Phone,
-            cancellationToken);
-
-        var tenantUser = new TenantUser
-        {
-            TenantId = currentTenantId,
-            UserId = newUser.Id,
-            Role = role,
-            IsActive = true,
-            AssignedAt = VnNow
-        };
-
-        newUser.TenantUsers.Add(tenantUser);
-
-        await _userRepository.AddAsync(newUser, cancellationToken);
-
-        employee.UserId = newUser.Id;
         employee.UpdatedAt = VnNow;
         _employeeRepository.Update(employee);
-
         await _unitOfWork.SaveChangesAsync(cancellationToken);
 
         return newUser.Id;
@@ -718,70 +474,287 @@ public class EmployeeService : IEmployeeService
         CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(request.Username))
-        {
             throw new ArgumentException("Tên đăng nhập không được để trống.");
-        }
-
         if (!string.IsNullOrEmpty(request.Password) && !EmployeePasswordPolicy.IsValid(request.Password))
-        {
             throw new ArgumentException(EmployeePasswordPolicy.ErrorMessage);
-        }
 
-        var employee = await _employeeRepository.GetByIdAsync(employeeId, cancellationToken);
+        Employee? employee = await _employeeRepository.GetByIdAsync(employeeId, cancellationToken);
         if (employee == null)
         {
             throw new NotFoundException($"Không tìm thấy nhân viên với ID: {employeeId}");
         }
 
         if (employee.Status == EmployeeStatus.Inactive)
-        {
             throw new BusinessException("EMPLOYEE_INACTIVE", "Không thể cập nhật tài khoản cho nhân viên đã ngừng làm việc (tài khoản đang bị khóa).");
-        }
-
         if (string.IsNullOrEmpty(employee.UserId))
-        {
             throw new NotFoundException("Nhân viên này chưa được cấp tài khoản để cập nhật.");
-        }
 
-        var user = await _userRepository.GetByIdAsync(employee.UserId, cancellationToken);
+        User? user = await _userRepository.GetByIdAsync(employee.UserId, cancellationToken);
         if (user == null)
         {
             throw new NotFoundException("Không tìm thấy tài khoản người dùng tương ứng.");
         }
 
-        var normalizedUsername = request.Username.Trim();
+        await ApplyIdentityUserUpdateAsync(
+            user, request.Username, request.Password, TrimOrNull(request.DisplayName), ignoreWhitespacePassword: false, cancellationToken);
+
+        await _unitOfWork.SaveChangesAsync(cancellationToken);
+        return user.Id;
+    }
+
+    // ─── 5. Private Helpers: Quy tắc nghiệp vụ, chuẩn hóa & ánh xạ DTO ───
+
+    /// <summary>Chuẩn hóa mã nhân viên nhập tay hoặc tự sinh mã tuần tự dạng NV0001 tránh trùng cả bản ghi xóa mềm.</summary>
+    private async Task<string> ResolveOrGenerateEmployeeCodeAsync(string? requestedCode, CancellationToken cancellationToken)
+    {
+        if (!string.IsNullOrWhiteSpace(requestedCode))
+        {
+            string code = requestedCode.Trim().ToUpperInvariant();
+            if (!Regex.IsMatch(code, @"^[A-Z0-9_-]{1,30}$"))
+                throw new ArgumentException("Mã nhân viên chỉ gồm chữ cái không dấu, số, gạch ngang/dưới và tối đa 30 ký tự.");
+
+            bool codeExists = await _employeeRepository.ExistsAsync(e => e.EmployeeCode == code, cancellationToken);
+            if (codeExists)
+                throw new BusinessException("EMPLOYEE_CODE_EXISTS", $"Mã nhân viên '{code}' đã tồn tại trong hệ thống.");
+
+            return code;
+        }
+
+        string? maxCode = await _employeeRepository.GetMaxSequentialCodeAsync("NV", 6, cancellationToken);
+        int nextNumber = 1;
+        if (!string.IsNullOrEmpty(maxCode)
+            && maxCode.StartsWith("NV", StringComparison.OrdinalIgnoreCase)
+            && int.TryParse(maxCode[2..], out int currentNumber))
+        {
+            nextNumber = currentNumber + 1;
+        }
+
+        string generated = $"NV{nextNumber:D4}";
+        while (await _employeeRepository.ExistsIgnoringFiltersAsync(e => e.EmployeeCode == generated, cancellationToken))
+        {
+            nextNumber++;
+            generated = $"NV{nextNumber:D4}";
+        }
+
+        return generated;
+    }
+
+    /// <summary>Tạo mới tài khoản Identity + gán TenantUser và liên kết vào hồ sơ nhân viên (dùng chung cho Create/Update/CreateIdentityAccount).</summary>
+    private async Task<User> CreateAndLinkIdentityUserAsync(
+        Employee employee,
+        string tenantId,
+        string rawUsername,
+        string? rawPassword,
+        string? rawRole,
+        string displayName,
+        CancellationToken cancellationToken)
+    {
+        string normalizedUsername = rawUsername.Trim();
+        User? existingUser = await _userRepository.GetByUsernameAsync(normalizedUsername, cancellationToken);
+        if (existingUser != null)
+            throw new BusinessException("DUPLICATE_USERNAME", $"Tên đăng nhập '{normalizedUsername}' đã tồn tại trong hệ thống.");
+
+        User newUser = await BuildSafeEmployeeIdentityUserAsync(
+            normalizedUsername, rawPassword, displayName, employee.Email, employee.Phone, cancellationToken);
+
+        newUser.TenantUsers.Add(new TenantUser
+        {
+            TenantId = tenantId,
+            UserId = newUser.Id,
+            Role = NormalizeStaffRole(rawRole),
+            IsActive = true,
+            AssignedAt = VnNow
+        });
+
+        await _userRepository.AddAsync(newUser, cancellationToken);
+        employee.UserId = newUser.Id;
+        employee.User = newUser;
+        return newUser;
+    }
+
+    /// <summary>Cập nhật username, mật khẩu (thu hồi RefreshToken) và tên hiển thị cho tài khoản Identity đã liên kết.</summary>
+    private async Task ApplyIdentityUserUpdateAsync(
+        User user,
+        string rawUsername,
+        string? rawPassword,
+        string? displayName,
+        bool ignoreWhitespacePassword,
+        CancellationToken cancellationToken)
+    {
+        string normalizedUsername = rawUsername.Trim();
         if (!string.Equals(user.UserName, normalizedUsername, StringComparison.OrdinalIgnoreCase))
         {
-            var existingUser = await _userRepository.GetByUsernameAsync(normalizedUsername, cancellationToken);
+            User? existingUser = await _userRepository.GetByUsernameAsync(normalizedUsername, cancellationToken);
             if (existingUser != null && existingUser.Id != user.Id)
-            {
                 throw new BusinessException("DUPLICATE_USERNAME", $"Tên đăng nhập '{normalizedUsername}' đã tồn tại trong hệ thống.");
-            }
+
             user.UserName = normalizedUsername;
         }
 
-        if (!string.IsNullOrEmpty(request.Password))
+        bool hasNewPassword;
+        if (ignoreWhitespacePassword)
         {
-            user.PasswordHash = _passwordHasher.HashPassword(request.Password);
+            hasNewPassword = !string.IsNullOrWhiteSpace(rawPassword);
+        }
+        else
+        {
+            hasNewPassword = !string.IsNullOrEmpty(rawPassword);
+        }
+
+        if (hasNewPassword)
+        {
+            user.PasswordHash = _passwordHasher.HashPassword(rawPassword!);
             user.SecurityStamp = Guid.NewGuid().ToString("N");
             user.RefreshToken = null;
         }
 
-        if (!string.IsNullOrWhiteSpace(request.DisplayName))
+        if (!string.IsNullOrWhiteSpace(displayName))
         {
-            user.FullName = request.DisplayName.Trim();
+            user.FullName = displayName;
         }
 
         _userRepository.Update(user);
-        await _unitOfWork.SaveChangesAsync(cancellationToken);
+    }
 
-        return user.Id;
+    /// <summary>Khóa hoặc mở khóa đồng bộ User.IsActive, TenantUsers.IsActive và thu hồi RefreshToken khi khóa.</summary>
+    private async Task SyncLinkedUserLockAsync(Employee employee, bool isActive, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrEmpty(employee.UserId)) return;
+
+        User? user = await _userRepository.GetByIdAsync(employee.UserId, cancellationToken);
+        if (user == null) return;
+
+        user.IsActive = isActive;
+        if (!isActive)
+        {
+            user.RefreshToken = null;
+            user.RefreshTokenExpiryTime = null;
+        }
+
+        if (user.TenantUsers != null)
+        {
+            foreach (TenantUser tenantUser in user.TenantUsers)
+            {
+                if (string.IsNullOrEmpty(employee.TenantId) || tenantUser.TenantId == employee.TenantId)
+                {
+                    tenantUser.IsActive = isActive;
+                }
+            }
+        }
+
+        _userRepository.Update(user);
+    }
+
+    /// <summary>Gắn hậu tố `_del_{6kýtựId}` lên bản ghi đã soft-delete để giải phóng Unique Index (CCCD, SĐT, Mã NV) cho hồ sơ mới.</summary>
+    private async Task ReleaseDeletedEmployeeUniqueFieldsAsync(
+        string tenantId,
+        string citizenId,
+        string phone,
+        string? employeeCode,
+        Guid? excludeId,
+        CancellationToken cancellationToken)
+    {
+        Employee? deletedMatch = await _employeeRepository.GetDeletedDuplicateAsync(
+            tenantId, citizenId, phone, employeeCode, excludeId, cancellationToken);
+
+        while (deletedMatch != null)
+        {
+            string suffix = $"_del_{deletedMatch.Id.ToString("N")[..6]}";
+            if (deletedMatch.CitizenId == citizenId)
+                deletedMatch.CitizenId = Truncate(deletedMatch.CitizenId + suffix, 20);
+            if (deletedMatch.Phone == phone)
+                deletedMatch.Phone = Truncate(deletedMatch.Phone + suffix, 20);
+            if (!string.IsNullOrEmpty(employeeCode) && deletedMatch.EmployeeCode == employeeCode)
+                deletedMatch.EmployeeCode = Truncate(deletedMatch.EmployeeCode + suffix, 30);
+
+            _employeeRepository.Update(deletedMatch);
+
+            deletedMatch = await _employeeRepository.GetDeletedDuplicateAsync(
+                tenantId, citizenId, phone, employeeCode, deletedMatch.Id, cancellationToken);
+        }
+    }
+
+    /// <summary>Khởi tạo thực thể User mới (Uuid7), tự xử lý tránh đụng Unique Index Email/Phone của User khác.</summary>
+    private async Task<User> BuildSafeEmployeeIdentityUserAsync(
+        string normalizedUsername,
+        string? password,
+        string fullName,
+        string? employeeEmail,
+        string? employeePhone,
+        CancellationToken cancellationToken)
+    {
+        string newUserId = Uuid7.NewString();
+        string candidateEmail = TrimOrNull(employeeEmail) ?? $"{normalizedUsername}@mtgrms.vn";
+        string normalizedEmail = candidateEmail.ToLowerInvariant();
+
+        // Tránh vi phạm Unique Index IX_Users_Email / IX_Users_Phone nếu trùng với StoreOwner hoặc tài khoản cũ
+        IReadOnlyList<User> emailConflict = await _userRepository.FindAsync(
+            u => u.NormalizedEmail == normalizedEmail || u.Email.ToLower() == normalizedEmail,
+            cancellationToken);
+        if (emailConflict.Count > 0)
+        {
+            candidateEmail = $"{normalizedUsername}.{newUserId[..6]}@mtgrms.vn";
+            normalizedEmail = candidateEmail.ToLowerInvariant();
+        }
+
+        string? candidatePhone = null;
+        if (!string.IsNullOrWhiteSpace(employeePhone))
+        {
+            candidatePhone = NormalizePhoneNumber(employeePhone);
+        }
+
+        if (!string.IsNullOrEmpty(candidatePhone))
+        {
+            List<string> phoneVariants = BuildPhoneVariants(candidatePhone);
+            IReadOnlyList<User> phoneConflict = await _userRepository.FindAsync(
+                u => u.Phone != null && phoneVariants.Contains(u.Phone),
+                cancellationToken);
+            if (phoneConflict.Count > 0)
+            {
+                candidatePhone = null;
+            }
+        }
+
+        string rawPassword = "Staff@123456";
+        if (!string.IsNullOrWhiteSpace(password))
+        {
+            rawPassword = password;
+        }
+
+        return new User
+        {
+            Id = newUserId,
+            UserName = normalizedUsername,
+            PasswordHash = _passwordHasher.HashPassword(rawPassword),
+            FullName = fullName,
+            Email = candidateEmail,
+            NormalizedEmail = normalizedEmail,
+            Phone = candidatePhone,
+            NormalizedPhone = candidatePhone,
+            IsActive = true
+        };
+    }
+
+    /// <summary>Upload ảnh đại diện dạng DataURL lên Cloudinary (nếu cần) và trả về URL chuẩn.</summary>
+    private async Task<string?> ResolveAvatarUrlAsync(
+        string? rawAvatarUrl,
+        string employeeCode,
+        Dictionary<string, string> uploadedCache,
+        CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(rawAvatarUrl))
+        {
+            return null;
+        }
+
+        return await CloudinaryDataUrlHelper.ResolveImageUrlAsync(
+            _cloudinaryService, rawAvatarUrl, EmployeeMediaFolder, employeeCode, cancellationToken, uploadedCache);
     }
 
     private static EmployeeResponse MapToResponse(Employee e)
     {
-        var tenantUser = e.User?.TenantUsers?.FirstOrDefault();
-        var role = tenantUser?.Role;
+        string? role = e.User?.TenantUsers?.FirstOrDefault()?.Role;
+        List<EmployeeAllowanceDto> allowanceDtos = ParseAllowancesJson(e.AllowancesJson);
 
         return new EmployeeResponse(
             e.Id,
@@ -805,7 +778,7 @@ public class EmployeeService : IEmployeeService
             e.BaseRate,
             e.OtWeekday,
             e.OtSunday,
-            e.Allowances.Select(a => new EmployeeAllowanceDto(a.Name, a.Amount, a.Id)).ToList(),
+            allowanceDtos,
             e.DebtAmount,
             e.Status.ToString().ToLower(),
             e.BankAccountNumber,
@@ -813,56 +786,111 @@ public class EmployeeService : IEmployeeService
             e.BankAccountHolder,
             e.CreatedAt,
             e.UpdatedAt,
-            e.FaceDescriptor,
-            e.FaceImageUrls,
-            e.FaceRegisteredAt,
             e.HasLaborContract,
             e.InsuranceBaseSalary
         );
     }
 
-    public async Task<bool> RegisterFaceDescriptorAsync(
-        Guid employeeId,
-        string faceDescriptor,
-        string? faceImageUrls = null,
-        CancellationToken cancellationToken = default)
-    {
-        var employee = await _employeeRepository.GetByIdAsync(employeeId, cancellationToken);
-        if (employee == null)
-        {
-            throw new NotFoundException($"Không tìm thấy nhân viên với ID '{employeeId}'.");
-        }
-
-        employee.FaceDescriptor = string.IsNullOrWhiteSpace(faceDescriptor) ? null : faceDescriptor.Trim();
-        if (faceImageUrls != null)
-        {
-            employee.FaceImageUrls = string.IsNullOrWhiteSpace(faceImageUrls) ? null : faceImageUrls.Trim();
-        }
-        employee.FaceRegisteredAt = !string.IsNullOrWhiteSpace(faceDescriptor) ? VnNow : null;
-        employee.UpdatedAt = VnNow;
-
-        _employeeRepository.Update(employee);
-        await _unitOfWork.SaveChangesAsync(cancellationToken);
-        return true;
-    }
-
-    private static List<EmployeeAllowance> MapAllowances(List<EmployeeAllowanceDto>? allowances, Guid employeeId = default, string tenantId = "")
+    public static string? SerializeAllowancesJson(List<EmployeeAllowanceDto>? allowances)
     {
         if (allowances == null || allowances.Count == 0)
         {
-            return new List<EmployeeAllowance>();
+            return null;
         }
 
-        return allowances
-            .Where(a => !string.IsNullOrWhiteSpace(a.Name))
-            .Select(a => new EmployeeAllowance
+        List<Dictionary<string, object>> serializedItems = new List<Dictionary<string, object>>();
+        foreach (EmployeeAllowanceDto allowance in allowances)
+        {
+            if (string.IsNullOrWhiteSpace(allowance.Name))
             {
-                EmployeeId = employeeId,
-                TenantId = tenantId,
-                Name = a.Name.Trim(),
-                Amount = Math.Max(0, a.Amount)
-            })
-            .ToList();
+                continue;
+            }
+
+            Guid allowanceId;
+            if (allowance.Id.HasValue && allowance.Id.Value != Guid.Empty)
+            {
+                allowanceId = allowance.Id.Value;
+            }
+            else
+            {
+                allowanceId = Uuid7.NewGuid();
+            }
+
+            Dictionary<string, object> item = new Dictionary<string, object>
+            {
+                ["id"] = allowanceId,
+                ["name"] = allowance.Name.Trim(),
+                ["amount"] = Math.Max(0m, allowance.Amount)
+            };
+            serializedItems.Add(item);
+        }
+
+        if (serializedItems.Count == 0)
+        {
+            return null;
+        }
+
+        return JsonSerializer.Serialize(serializedItems);
+    }
+
+    public static List<EmployeeAllowanceDto> ParseAllowancesJson(string? allowancesJson)
+    {
+        List<EmployeeAllowanceDto> result = new List<EmployeeAllowanceDto>();
+        if (string.IsNullOrWhiteSpace(allowancesJson))
+        {
+            return result;
+        }
+
+        try
+        {
+            List<EmployeeAllowanceDto>? parsedItems = JsonSerializer.Deserialize<List<EmployeeAllowanceDto>>(
+                allowancesJson,
+                AllowanceJsonOptions);
+
+            if (parsedItems == null || parsedItems.Count == 0)
+            {
+                return result;
+            }
+
+            foreach (EmployeeAllowanceDto item in parsedItems)
+            {
+                if (item == null || string.IsNullOrWhiteSpace(item.Name))
+                {
+                    continue;
+                }
+
+                Guid? normalizedId = null;
+                if (item.Id.HasValue && item.Id.Value != Guid.Empty)
+                {
+                    normalizedId = item.Id.Value;
+                }
+
+                result.Add(new EmployeeAllowanceDto(
+                    item.Name.Trim(),
+                    Math.Max(0m, item.Amount),
+                    normalizedId));
+            }
+        }
+        catch (JsonException)
+        {
+            return new List<EmployeeAllowanceDto>();
+        }
+
+        return result;
+    }
+
+    private static void ValidateOtRates(string? otWeekday, string? otSunday)
+    {
+        ValidateSingleOtRate(otWeekday, "Hệ số làm thêm giờ (OT) ngày thường không được nhỏ hơn 100%.");
+        ValidateSingleOtRate(otSunday, "Hệ số làm thêm giờ (OT) Chủ nhật / Nghỉ tuần không được nhỏ hơn 100%.");
+    }
+
+    private static void ValidateSingleOtRate(string? rawRate, string errorMessage)
+    {
+        if (string.IsNullOrWhiteSpace(rawRate)) return;
+        string numeric = rawRate.Trim().TrimEnd('%');
+        if (!decimal.TryParse(numeric, out decimal val) || val < 100m)
+            throw new BusinessException("INVALID_OT_RATE", errorMessage);
     }
 
     private static SalaryType ParseSalaryType(string? salaryType)
@@ -870,23 +898,37 @@ public class EmployeeService : IEmployeeService
         if (string.IsNullOrWhiteSpace(salaryType))
             return SalaryType.Monthly;
 
-        if (Enum.TryParse<SalaryType>(salaryType, true, out var result))
+        if (Enum.TryParse<SalaryType>(salaryType, true, out SalaryType result))
             return result;
 
-        return salaryType.Trim().ToLower() switch
+        string normalized = salaryType.Trim().ToLower();
+        switch (normalized)
         {
-            "theothang" or "thang" or "monthly" => SalaryType.Monthly,
-            "theogio" or "gio" or "hourly" => SalaryType.Hourly,
-            "theoca" or "ca" or "shift" => SalaryType.Shift,
-            _ => SalaryType.Monthly
-        };
+            case "theothang":
+            case "thang":
+            case "monthly":
+                return SalaryType.Monthly;
+            case "theogio":
+            case "gio":
+            case "hourly":
+                return SalaryType.Hourly;
+            case "theoca":
+            case "ca":
+            case "shift":
+                return SalaryType.Shift;
+            default:
+                return SalaryType.Monthly;
+        }
     }
 
     private static string NormalizeCitizenId(string? citizenId)
     {
         if (string.IsNullOrWhiteSpace(citizenId))
+        {
             return string.Empty;
-        return System.Text.RegularExpressions.Regex.Replace(citizenId.Trim(), @"\s+", "");
+        }
+
+        return Regex.Replace(citizenId.Trim(), @"\s+", "");
     }
 
     private static string NormalizePhoneNumber(string? phone)
@@ -894,19 +936,11 @@ public class EmployeeService : IEmployeeService
         if (string.IsNullOrWhiteSpace(phone))
             return string.Empty;
 
-        var cleaned = phone.Trim()
-            .Replace(" ", "")
-            .Replace(".", "")
-            .Replace("-", "");
-
+        string cleaned = phone.Trim().Replace(" ", "").Replace(".", "").Replace("-", "");
         if (cleaned.StartsWith("+84", StringComparison.OrdinalIgnoreCase))
-        {
-            cleaned = "0" + cleaned.Substring(3);
-        }
-        else if (cleaned.StartsWith("84") && cleaned.Length == 11)
-        {
-            cleaned = "0" + cleaned.Substring(2);
-        }
+            return "0" + cleaned[3..];
+        if (cleaned.StartsWith("84") && cleaned.Length == 11)
+            return "0" + cleaned[2..];
 
         return cleaned;
     }
@@ -916,188 +950,41 @@ public class EmployeeService : IEmployeeService
         var variants = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { normalizedPhone };
         if (normalizedPhone.StartsWith("0") && normalizedPhone.Length == 10)
         {
-            variants.Add("+84" + normalizedPhone.Substring(1));
-            variants.Add("84" + normalizedPhone.Substring(1));
+            variants.Add("+84" + normalizedPhone[1..]);
+            variants.Add("84" + normalizedPhone[1..]);
         }
         return variants.ToList();
     }
 
-    private async Task ReleaseDeletedEmployeeUniqueFieldsAsync(
-        string tenantId,
-        string citizenId,
-        string phone,
-        string? employeeCode,
-        Guid? excludeId,
-        CancellationToken cancellationToken)
+    private static string NormalizeStaffRole(string? role)
     {
-        var deletedMatch = await _employeeRepository.GetDeletedDuplicateAsync(
-            tenantId,
-            citizenId,
-            phone,
-            employeeCode,
-            excludeId,
-            cancellationToken);
-
-        while (deletedMatch != null)
+        if (string.IsNullOrWhiteSpace(role)) return SystemRoles.Staff;
+        string upper = role.Trim().ToUpper();
+        if (upper == "EMPLOYEE")
         {
-            var suffix = $"_del_{deletedMatch.Id.ToString("N")[..6]}";
-            if (deletedMatch.CitizenId == citizenId)
-            {
-                var raw = deletedMatch.CitizenId + suffix;
-                deletedMatch.CitizenId = raw.Length <= 20 ? raw : raw[..20];
-            }
-            if (deletedMatch.Phone == phone)
-            {
-                var raw = deletedMatch.Phone + suffix;
-                deletedMatch.Phone = raw.Length <= 20 ? raw : raw[..20];
-            }
-            if (!string.IsNullOrEmpty(employeeCode) && deletedMatch.EmployeeCode == employeeCode)
-            {
-                var raw = deletedMatch.EmployeeCode + suffix;
-                deletedMatch.EmployeeCode = raw.Length <= 30 ? raw : raw[..30];
-            }
-
-            _employeeRepository.Update(deletedMatch);
-
-            deletedMatch = await _employeeRepository.GetDeletedDuplicateAsync(
-                tenantId,
-                citizenId,
-                phone,
-                employeeCode,
-                deletedMatch.Id,
-                cancellationToken);
+            return SystemRoles.Staff;
         }
+
+        return upper;
     }
 
-    private async Task<User> BuildSafeEmployeeIdentityUserAsync(
-        string normalizedUsername,
-        string? password,
-        string fullName,
-        string? employeeEmail,
-        string? employeePhone,
-        CancellationToken cancellationToken)
+    private static string? TrimOrNull(string? value)
     {
-        var newUserId = Uuid7.NewString();
-        var candidateEmail = string.IsNullOrWhiteSpace(employeeEmail)
-            ? $"{normalizedUsername}@mtgrms.vn"
-            : employeeEmail.Trim();
-        var normalizedEmail = candidateEmail.Trim().ToLowerInvariant();
-
-        // Tránh vi phạm Unique Index IX_Users_Email, IX_Users_NormalizedEmail và IX_Users_Phone nếu SĐT/Email đã thuộc về một User khác (ví dụ StoreOwner hoặc tài khoản cũ)
-        var emailConflict = await _userRepository.FindAsync(
-            u => u.NormalizedEmail == normalizedEmail || u.Email.ToLower() == normalizedEmail,
-            cancellationToken);
-        if (emailConflict.Count > 0)
+        if (string.IsNullOrWhiteSpace(value))
         {
-            candidateEmail = $"{normalizedUsername}.{newUserId[..6]}@mtgrms.vn";
-            normalizedEmail = candidateEmail.ToLowerInvariant();
+            return null;
         }
 
-        string? candidatePhone = string.IsNullOrWhiteSpace(employeePhone) ? null : NormalizePhoneNumber(employeePhone);
-        if (!string.IsNullOrEmpty(candidatePhone))
-        {
-            var phoneVariants = BuildPhoneVariants(candidatePhone);
-            var phoneConflict = await _userRepository.FindAsync(
-                u => u.Phone != null && phoneVariants.Contains(u.Phone),
-                cancellationToken);
-            if (phoneConflict.Count > 0)
-            {
-                candidatePhone = null;
-            }
-        }
-
-        var rawPassword = !string.IsNullOrWhiteSpace(password) ? password : "Staff@123456";
-        return new User
-        {
-            Id = newUserId,
-            UserName = normalizedUsername,
-            PasswordHash = _passwordHasher.HashPassword(rawPassword),
-            FullName = fullName,
-            Email = candidateEmail,
-            NormalizedEmail = normalizedEmail,
-            Phone = candidatePhone,
-            NormalizedPhone = candidatePhone,
-            IsActive = true
-        };
+        return value.Trim();
     }
 
-    private static void ValidateOtRates(string? otWeekday, string? otSunday)
+    private static string Truncate(string value, int maxLength)
     {
-        if (!string.IsNullOrWhiteSpace(otWeekday))
+        if (value.Length <= maxLength)
         {
-            var raw = otWeekday.Trim().TrimEnd('%');
-            if (!decimal.TryParse(raw, out var val) || val < 100m)
-            {
-                throw new BusinessException("INVALID_OT_RATE", "Hệ số làm thêm giờ (OT) ngày thường không được nhỏ hơn 100%.");
-            }
+            return value;
         }
 
-        if (!string.IsNullOrWhiteSpace(otSunday))
-        {
-            var raw = otSunday.Trim().TrimEnd('%');
-            if (!decimal.TryParse(raw, out var val) || val < 100m)
-            {
-                throw new BusinessException("INVALID_OT_RATE", "Hệ số làm thêm giờ (OT) Chủ nhật / Nghỉ tuần không được nhỏ hơn 100%.");
-            }
-        }
-    }
-
-    private async Task<(string? AvatarUrl, string? FaceImageUrlsJson)> ResolveEmployeeMediaAsync(
-        string? rawAvatarUrl,
-        string? rawFaceImageUrlsJson,
-        string employeeCode,
-        CancellationToken cancellationToken)
-    {
-        var uploadedCache = new Dictionary<string, string>(StringComparer.Ordinal);
-        const string folder = "mtgrms/employees";
-
-        var resolvedAvatar = string.IsNullOrWhiteSpace(rawAvatarUrl)
-            ? null
-            : await CloudinaryDataUrlHelper.ResolveImageUrlAsync(
-                _cloudinaryService,
-                rawAvatarUrl,
-                folder,
-                employeeCode,
-                cancellationToken,
-                uploadedCache);
-
-        string? resolvedFaceUrlsJson = string.IsNullOrWhiteSpace(rawFaceImageUrlsJson) ? null : rawFaceImageUrlsJson.Trim();
-        if (resolvedFaceUrlsJson != null)
-        {
-            if (resolvedFaceUrlsJson.StartsWith('['))
-            {
-                try
-                {
-                    var items = JsonSerializer.Deserialize<List<string>>(resolvedFaceUrlsJson);
-                    if (items != null)
-                    {
-                        var resolvedItems = await CloudinaryDataUrlHelper.ResolveImageUrlsAsync(
-                            _cloudinaryService,
-                            items,
-                            folder,
-                            employeeCode,
-                            cancellationToken,
-                            uploadedCache);
-                        resolvedFaceUrlsJson = resolvedItems.Count > 0 ? JsonSerializer.Serialize(resolvedItems) : null;
-                    }
-                }
-                catch (JsonException)
-                {
-                    // Giữ nguyên nếu chuỗi không phải JSON array hợp lệ
-                }
-            }
-            else if (CloudinaryDataUrlHelper.IsDataImageUrl(resolvedFaceUrlsJson))
-            {
-                resolvedFaceUrlsJson = await CloudinaryDataUrlHelper.ResolveImageUrlAsync(
-                    _cloudinaryService,
-                    resolvedFaceUrlsJson,
-                    folder,
-                    employeeCode,
-                    cancellationToken,
-                    uploadedCache);
-            }
-        }
-
-        return (resolvedAvatar, resolvedFaceUrlsJson);
+        return value[..maxLength];
     }
 }

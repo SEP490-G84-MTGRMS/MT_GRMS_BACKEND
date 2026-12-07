@@ -184,3 +184,101 @@ public class PhoneSuggestionItemDto
     public Guid SupplierId { get; set; } // ID nhà cung cấp có liên quan đến dữ liệu hoặc giao dịch này.
     public string SupplierName { get; set; } = string.Empty; // Tên nhà cung cấp liên quan đến gợi ý.
 }
+
+/// <summary>Phân nhóm tuổi nợ phải trả Nhà cung cấp (FIFO theo ngày phát sinh chứng từ).</summary>
+public class SupplierApAgingDto
+{
+    public decimal Current { get; set; }
+    public decimal Days1To30 { get; set; }
+    public decimal Days31To60 { get; set; }
+    public decimal Days61To90 { get; set; }
+    public decimal Over90Days { get; set; }
+    public decimal TotalOverdue { get; set; }
+    public decimal TotalDebt { get; set; }
+}
+
+/// <summary>Tổng hợp công nợ phải trả Nhà cung cấp (dùng cho tab Công nợ & KPI).</summary>
+public class SupplierApSummaryDto
+{
+    public Guid SupplierId { get; set; }
+    public decimal CurrentDebt { get; set; }
+    public decimal OverdueDebt { get; set; }
+    public int OpenPurchaseOrderCount { get; set; }
+    public SupplierApAgingDto Aging { get; set; } = new();
+}
+
+/// <summary>Một dòng lịch sử biến động công nợ Nhà cung cấp trên sổ cái SupplierDebtHistories.</summary>
+public class SupplierAPLedgerDto
+{
+    public Guid Id { get; set; }
+    public Guid SupplierId { get; set; }
+    public Guid? BranchId { get; set; }
+    public Guid? GoodsReceiptId { get; set; }
+    public DateTime TransactionDate { get; set; }
+    public string DocType { get; set; } = string.Empty;
+    public string DocTypeName { get; set; } = string.Empty;
+    public string DocNo { get; set; } = string.Empty;
+    public string Description { get; set; } = string.Empty;
+    public decimal Amount { get; set; }
+    public int Direction { get; set; }
+    public decimal BalanceAfter { get; set; }
+    public string CreatedByName { get; set; } = string.Empty;
+    public string? IdempotencyKey { get; set; }
+    public string? PaymentMethod { get; set; }
+    public string? ReferenceNo { get; set; }
+    public DateTime CreatedAt { get; set; }
+}
+
+/// <summary>Một dòng phân bổ tiền thanh toán công nợ vào phiếu nhập hàng cụ thể.</summary>
+public class SupplierPaymentAllocationItemDto
+{
+    public Guid GoodsReceiptId { get; set; }
+    public decimal Amount { get; set; }
+}
+
+/// <summary>Thông tin một phiếu nhập hàng còn dư nợ chưa thanh toán hết của Nhà cung cấp.</summary>
+public class SupplierOpenBillDto
+{
+    public Guid GoodsReceiptId { get; set; }
+    public string DocNo { get; set; } = string.Empty;
+    public DateTime TransactionDate { get; set; }
+    public decimal TotalAmount { get; set; }
+    public decimal PreviouslyPaid { get; set; }
+    public decimal RemainingDue { get; set; }
+}
+
+/// <summary>Yêu cầu ghi nhận biến động công nợ thủ công (thanh toán trả nợ, chiết khấu, điều chỉnh công nợ).</summary>
+public class RecordAPTransactionCommand
+{
+    public Guid SupplierId { get; set; }
+    public Guid? BranchId { get; set; }
+    public DateTime? TransactionDate { get; set; }
+    public string DocType { get; set; } = "PaymentVoucher";
+    public string? DocNo { get; set; }
+    public string Description { get; set; } = string.Empty;
+    public decimal Amount { get; set; }
+    public int Direction { get; set; } = -1;
+    public string? CreatedByName { get; set; }
+    public string? IdempotencyKey { get; set; }
+    public string? PaymentMethod { get; set; }
+    public string? ReferenceNo { get; set; }
+    public Guid? PaymentSourceAccountId { get; set; }
+    public int? PaymentSourceType { get; set; }
+    public List<SupplierPaymentAllocationItemDto>? Allocations { get; set; }
+}
+
+/// <summary>Tóm tắt một chứng từ nhập hàng trong tab Lịch sử giao dịch của Nhà cung cấp.</summary>
+public class SupplierTransactionDto
+{
+    public Guid Id { get; set; }
+    public string Code { get; set; } = string.Empty;
+    public Guid BranchId { get; set; }
+    public string BranchName { get; set; } = string.Empty;
+    public string Status { get; set; } = string.Empty;
+    public decimal GrandTotal { get; set; }
+    public decimal PaidAmount { get; set; }
+    public decimal DebtAmount => Math.Max(0m, GrandTotal - PaidAmount);
+    public string? PaymentMethod { get; set; }
+    public string? Note { get; set; }
+    public DateTime CreatedAt { get; set; }
+}

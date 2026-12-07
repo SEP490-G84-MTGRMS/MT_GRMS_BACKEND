@@ -12,7 +12,10 @@ using Microsoft.EntityFrameworkCore;
 using MT_GRMS.Application.Catalog;
 using MT_GRMS.Application.Catalog.Dtos;
 using MT_GRMS.Application.Common;
+using MT_GRMS.Application.Inventory;
+using MT_GRMS.Domain.Common;
 using MT_GRMS.Domain.Entities.Catalog;
+using MT_GRMS.Domain.Entities.Inventory;
 using MT_GRMS.Domain.Enums;
 using MT_GRMS.Domain.Exceptions;
 using MT_GRMS.Infrastructure.Persistence;
@@ -23,33 +26,85 @@ public class ProductExcelService : IProductExcelService
 {
     public const string ProductSheetName = "DanhMucHangHoa";
     public const string CategorySheetName = "NhomHang";
-    public const string GuideSheetName = "HuongDan";
 
-    private static readonly string[] Headers =
+    private const int MaxImportRows = 5000;
+    private const int HeaderRowNumber = 1;
+    private const int FirstDataRowNumber = 2;
+
+    // Định dạng Excel & Ngày tháng dùng chung
+    private const string FormatText = "@";
+    private const string DateFormatIso = "yyyy-MM-dd";
+    private const string DateFormatDisplay = "dd/MM/yyyy";
+    private const string FileTimestampFormat = "yyyyMMdd_HHmm";
+    private const string FileDateFormat = "yyyyMMdd";
+
+    // Chỉ số cột cố định (1-based) dùng chung cho Export, Template và Import
+    private const int ColProductCode = 1;
+    private const int ColProductName = 2;
+    private const int ColCategory = 3;
+    private const int ColBarcode = 4;
+    private const int ColUnitName = 5;
+    private const int ColBaseUnitCode = 6;
+    private const int ColConversionRate = 7;
+    private const int ColSellingPrice = 8;
+    private const int ColCostPrice = 9;
+    private const int ColStockQuantity = 10;
+    private const int ColHasBatches = 11;
+    private const int ColExpiryDate = 12;
+    private const int ColIsActive = 13;
+    private const int ColDescription = 14;
+
+    // Chỉ số cột cho sheet NhomHang
+    private const int CategoryColCode = 1;
+    private const int CategoryColName = 2;
+
+    private static readonly string[] ProductColumnHeaders =
     [
-        "Mã hàng",                                    // 1 A
-        "Tên hàng (*)",                               // 2 B
-        "Mã nhóm hàng (*)",                           // 3 C
-        "Tên nhóm hàng",                              // 4 D
-        "Mã vạch",                                    // 5 E
-        "ĐVT cơ bản (*)",                             // 6 F
-        "Đơn vị quy đổi (Tên:HệSố:GiáBán:MãVạch)",    // 7 G
-        "Đơn vị nhập",                                // 8 H
-        "Giá bán (*)",                                // 9 I
-        "Giá vốn",                                    // 10 J
-        "Quản lý lô & HSD",                           // 11 K
-        "Cận hạn (ngày)",                             // 12 L
-        "Trạng thái",                                 // 13 M
-        "Mô tả / Ghi chú",                            // 14 N
+        "Mã hàng",                          // ColProductCode = 1
+        "Tên hàng (*)",                     // ColProductName = 2
+        "Nhóm hàng (*)",                    // ColCategory = 3
+        "Mã vạch",                          // ColBarcode = 4
+        "ĐVT (*)",                          // ColUnitName = 5
+        "Mã ĐVT Cơ bản",                    // ColBaseUnitCode = 6
+        "Quy đổi",                          // ColConversionRate = 7
+        "Giá bán (*)",                      // ColSellingPrice = 8
+        "Giá vốn",                          // ColCostPrice = 9
+        "Tồn kho",                          // ColStockQuantity = 10
+        "Quản lý lô-hạn sử dụng (1/0)",     // ColHasBatches = 11
+        "Hạn sử dụng (yyyy-MM-dd)",         // ColExpiryDate = 12
+        "Đang kinh doanh (1/0)",            // ColIsActive = 13
+        "Mô tả",                            // ColDescription = 14
     ];
 
-    private static readonly XLColor HeaderBg = XLColor.FromHtml("#0F766E");
-    private static readonly XLColor EvenRowBg = XLColor.FromHtml("#F0FDFA");
-    private static readonly XLColor OddRowBg = XLColor.FromHtml("#FFFFFF");
-    private static readonly XLColor BorderColor = XLColor.FromHtml("#CBD5E1");
-    private static readonly XLColor TextColor = XLColor.FromHtml("#0F172A");
-    private static readonly XLColor GuideBg = XLColor.FromHtml("#F8FAFC");
+    private static readonly double[] ProductColumnWidths =
+    [
+        18, // ColProductCode
+        34, // ColProductName
+        20, // ColCategory
+        18, // ColBarcode
+        12, // ColUnitName
+        18, // ColBaseUnitCode
+        12, // ColConversionRate
+        14, // ColSellingPrice
+        14, // ColCostPrice
+        14, // ColStockQuantity
+        24, // ColHasBatches
+        22, // ColExpiryDate
+        20, // ColIsActive
+        28, // ColDescription
+    ];
+
+    private static readonly int[] TextFormattedColumns =
+    [
+        ColProductCode,
+        ColCategory,
+        ColBarcode,
+        ColBaseUnitCode,
+        ColExpiryDate,
+    ];
+
     private static readonly CultureInfo ViCulture = new("vi-VN");
+    private static readonly Regex ScientificNotationRegex = new(@"^\d+[.,]?\d*[eE][+\-]?\d+$", RegexOptions.Compiled);
 
     private readonly AppDbContext _db;
     private readonly ICatalogService _catalogService;
@@ -68,159 +123,290 @@ public class ProductExcelService : IProductExcelService
         _tenantContext = tenantContext;
     }
 
+    // =========================================================================
+    // EXPORT EXCEL — Xuất danh mục hàng hóa cùng chuẩn 14 cột với Import
+    // =========================================================================
+
     public async Task<ProductExcelFileDto> ExportAsync(
         ProductQueryFilter? filter = null,
         CancellationToken cancellationToken = default)
     {
-        var tenantId = RequireTenantId();
-        var canViewCost = CanViewCostPrice();
+        string tenantId = RequireTenantId();
+        string currentRole = _tenantContext.CurrentRole ?? string.Empty;
+        bool canViewCost = currentRole.Equals("STORE_OWNER", StringComparison.OrdinalIgnoreCase)
+            || currentRole.Equals("ADMIN", StringComparison.OrdinalIgnoreCase);
 
-        var products = await FetchAllFilteredProductsAsync(filter, cancellationToken);
-        var categories = await _db.Categories
-            .AsNoTracking()
-            .Where(c => c.TenantId == tenantId && !c.IsDeleted)
-            .OrderBy(c => c.CategoryCode)
-            .ThenBy(c => c.Name)
-            .ToListAsync(cancellationToken);
+        List<ProductResponse> products = await FetchAllFilteredProductsAsync(filter, cancellationToken);
+        List<Category> categories = await LoadActiveCategoriesAsync(tenantId, cancellationToken);
+        Dictionary<Guid, Category> categoryById = categories.ToDictionary(c => c.Id);
 
-        var categoryById = categories.ToDictionary(c => c.Id);
+        List<Guid> productIds = products.Select(p => p.Id).ToList();
+        Dictionary<Guid, List<ProductUnit>> unitsByProductId = await LoadProductUnitsByProductIdAsync(tenantId, productIds, cancellationToken);
+        Dictionary<Guid, List<BranchStock>> stocksByProductId = await LoadBranchStocksByProductIdAsync(tenantId, productIds, cancellationToken);
 
-        var productIds = products.Select(p => p.Id).ToList();
-        var unitsByProductId = (await _db.ProductUnits
-                .AsNoTracking()
-                .Where(u => u.TenantId == tenantId && !u.IsDeleted && productIds.Contains(u.ProductId))
-                .OrderByDescending(u => u.IsBaseUnit)
-                .ThenBy(u => u.ConversionRate)
-                .ThenBy(u => u.UnitName)
-                .ToListAsync(cancellationToken))
-            .GroupBy(u => u.ProductId)
-            .ToDictionary(g => g.Key, g => g.ToList());
+        using XLWorkbook workbook = CreateWorkbook("Danh mục hàng hóa", "MT-GRMS Product Catalog Export");
+        IXLWorksheet productSheet = WriteProductTableHeaders(workbook);
 
-        using var workbook = CreateStyledWorkbook("Danh mục hàng hóa", "MT-GRMS Product Catalog Export");
-        var ws = BuildProductSheetHeader(workbook);
-        var catSheet = BuildCategoryReferenceSheet(workbook, categories);
+        int currentRow = FirstDataRowNumber;
+        List<ProductResponse> orderedProducts = products
+            .OrderBy(p => p.ProductCode, StringComparer.OrdinalIgnoreCase)
+            .ToList();
 
-        var rowIdx = 2;
-        foreach (var p in products.OrderBy(x => x.ProductCode, StringComparer.OrdinalIgnoreCase))
+        foreach (ProductResponse product in orderedProducts)
         {
-            categoryById.TryGetValue(p.CategoryId, out var cat);
-            var units = unitsByProductId.GetValueOrDefault(p.Id) ?? new List<ProductUnit>();
-            var conversionUnits = units.Where(u => !u.IsBaseUnit).ToList();
-            var purchaseUnitRow = units.FirstOrDefault(u => u.IsPurchaseUnit);
-            var purchaseUnitName = purchaseUnitRow?.UnitName
-                ?? (!string.IsNullOrWhiteSpace(p.PurchaseUnit) ? p.PurchaseUnit : p.BaseUnit);
+            string categoryName = categoryById.TryGetValue(product.CategoryId, out Category? category)
+                ? category.Name
+                : product.CategoryName;
+            List<ProductUnit> productUnits = unitsByProductId.GetValueOrDefault(product.Id) ?? new List<ProductUnit>();
+            List<BranchStock> productStocks = stocksByProductId.GetValueOrDefault(product.Id) ?? new List<BranchStock>();
 
-            var conversionSpec = FormatConversionSpec(conversionUnits);
-            var isActive = string.Equals(p.Status, "Active", StringComparison.OrdinalIgnoreCase);
+            WriteExportBaseProductRow(productSheet, currentRow, product, categoryName, productStocks, canViewCost);
+            currentRow++;
 
-            WriteProductRow(
-                ws,
-                rowIdx,
-                productCode: p.ProductCode,
-                name: p.Name,
-                categoryCode: cat?.CategoryCode ?? p.CategoryId.ToString(),
-                categoryName: cat?.Name ?? p.CategoryName,
-                barcode: p.Barcode ?? string.Empty,
-                baseUnit: string.IsNullOrWhiteSpace(p.BaseUnit) ? "Cái" : p.BaseUnit,
-                conversionSpec: conversionSpec,
-                purchaseUnit: string.IsNullOrWhiteSpace(purchaseUnitName) ? "Cái" : purchaseUnitName,
-                sellingPrice: p.SellingPrice,
-                costPrice: canViewCost ? p.CostPrice : null,
-                hasBatches: p.HasBatches,
-                nearExpiryDays: p.HasBatches ? p.NearExpiryThresholdDays : null,
-                isActive: isActive,
-                description: p.Description ?? string.Empty);
-
-            rowIdx++;
+            List<ProductUnit> conversionUnits = productUnits.Where(u => !u.IsBaseUnit).ToList();
+            foreach (ProductUnit unit in conversionUnits)
+            {
+                WriteExportConversionUnitRow(productSheet, currentRow, product, categoryName, unit);
+                currentRow++;
+            }
         }
 
-        var lastDataRow = Math.Max(rowIdx - 1, 2);
-        FinalizeProductSheet(ws, lastDataRow, categories.Count, hasRows: products.Count > 0);
-        BuildGuideSheet(workbook);
-
-        using var ms = new MemoryStream();
-        workbook.SaveAs(ms);
-        var fileName = $"DanhMucHangHoa_{DateTime.UtcNow.AddHours(7):yyyyMMdd_HHmm}.xlsx";
-        return new ProductExcelFileDto(ms.ToArray(), fileName);
-    }
-
-    public async Task<ProductExcelFileDto> GenerateTemplateAsync(
-        CancellationToken cancellationToken = default)
-    {
-        var tenantId = RequireTenantId();
-        var categories = await _db.Categories
-            .AsNoTracking()
-            .Where(c => c.TenantId == tenantId && !c.IsDeleted)
-            .OrderBy(c => c.CategoryCode)
-            .ThenBy(c => c.Name)
-            .ToListAsync(cancellationToken);
-
-        var sampleCat1 = categories.FirstOrDefault();
-        var sampleCat2 = categories.Skip(1).FirstOrDefault() ?? sampleCat1;
-
-        using var workbook = CreateStyledWorkbook("File mẫu nhập hàng hóa", "MT-GRMS Product Catalog Template");
-        var ws = BuildProductSheetHeader(workbook);
+        ApplyProductSheetFormatting(productSheet);
         BuildCategoryReferenceSheet(workbook, categories);
 
-        // 2 dòng ví dụ sát thực tế cửa hàng tạp hóa
-        WriteProductRow(
-            ws,
-            2,
-            productCode: string.Empty,
-            name: "Nước ngọt Coca-Cola lon 320ml (Ví dụ)",
-            categoryCode: sampleCat1?.CategoryCode ?? "DM001",
-            categoryName: sampleCat1?.Name ?? "Nước giải khát",
-            barcode: "8935049500544",
-            baseUnit: "Lon",
-            conversionSpec: "Lốc:6:58000:8935049500551; Thùng:24:225000:8935049500568",
-            purchaseUnit: "Thùng",
-            sellingPrice: 10000m,
-            costPrice: 8200m,
-            hasBatches: true,
-            nearExpiryDays: 30,
-            isActive: true,
-            description: "Để trống Mã hàng để hệ thống tự sinh mã SP mới; xóa 2 dòng ví dụ trước khi nhập thật.");
-
-        WriteProductRow(
-            ws,
-            3,
-            productCode: string.Empty,
-            name: "Thịt ba rọi heo tươi (Ví dụ hàng cân kg)",
-            categoryCode: sampleCat2?.CategoryCode ?? "DM002",
-            categoryName: sampleCat2?.Name ?? "Thực phẩm tươi sống",
-            barcode: string.Empty,
-            baseUnit: "Kg",
-            conversionSpec: string.Empty,
-            purchaseUnit: "Kg",
-            sellingPrice: 145000m,
-            costPrice: 118000m,
-            hasBatches: true,
-            nearExpiryDays: 3,
-            isActive: true,
-            description: "Hàng cân theo Kg có quản lý lô & HSD.");
-
-        FinalizeProductSheet(ws, 3, categories.Count, hasRows: true);
-        BuildGuideSheet(workbook);
-
-        using var ms = new MemoryStream();
-        workbook.SaveAs(ms);
-        return new ProductExcelFileDto(ms.ToArray(), $"Mau_NhapHangHoa_{DateTime.UtcNow.AddHours(7):yyyyMMdd}.xlsx");
+        using MemoryStream memoryStream = new MemoryStream();
+        workbook.SaveAs(memoryStream);
+        string fileName = $"DanhMucHangHoa_{DateTime.UtcNow.AddHours(7).ToString(FileTimestampFormat, CultureInfo.InvariantCulture)}.xlsx";
+        return new ProductExcelFileDto(memoryStream.ToArray(), fileName);
     }
 
-    public async Task<ProductExcelImportResultDto> ImportAsync(
-        Stream fileStream,
-        string fileName,
-        bool previewOnly = false,
+    private async Task<List<ProductResponse>> FetchAllFilteredProductsAsync(
+        ProductQueryFilter? filter,
+        CancellationToken cancellationToken)
+    {
+        List<ProductResponse> allProducts = new List<ProductResponse>();
+        int pageIndex = 1;
+        const int pageSize = 200;
+
+        while (true)
+        {
+            ProductQueryFilter pageFilter = new ProductQueryFilter
+            {
+                BranchId = filter?.BranchId,
+                SearchTerm = filter?.SearchTerm,
+                Skus = filter?.Skus,
+                Names = filter?.Names,
+                Barcodes = filter?.Barcodes,
+                CategoryId = filter?.CategoryId,
+                CategoryIds = filter?.CategoryIds,
+                Status = filter?.Status,
+                PageIndex = pageIndex,
+                PageSize = pageSize,
+            };
+
+            PagedResult<ProductResponse> page = await _catalogService.GetProductsPagedAsync(pageFilter, cancellationToken);
+            if (page.Items.Count == 0)
+            {
+                break;
+            }
+
+            allProducts.AddRange(page.Items);
+            if (allProducts.Count >= page.TotalItems || page.Items.Count < pageSize)
+            {
+                break;
+            }
+
+            pageIndex++;
+        }
+
+        return allProducts;
+    }
+
+    private static void WriteExportBaseProductRow(
+        IXLWorksheet sheet,
+        int rowNumber,
+        ProductResponse product,
+        string categoryName,
+        List<BranchStock> productStocks,
+        bool canViewCost)
+    {
+        bool isActive = string.Equals(product.Status, "Active", StringComparison.OrdinalIgnoreCase);
+        decimal totalOnHand = productStocks.Sum(s => s.QuantityOnHand);
+        string nearestExpiry = ResolveNearestExpiryString(product.HasBatches, productStocks);
+        string baseUnit = string.IsNullOrWhiteSpace(product.BaseUnit) ? "Cái" : product.BaseUnit;
+
+        sheet.Cell(rowNumber, ColProductCode).Value = SanitizeExcelText(product.ProductCode);
+        sheet.Cell(rowNumber, ColProductName).Value = SanitizeExcelText(product.Name);
+        sheet.Cell(rowNumber, ColCategory).Value = SanitizeExcelText(categoryName);
+        sheet.Cell(rowNumber, ColBarcode).Value = SanitizeExcelText(product.Barcode ?? string.Empty);
+        sheet.Cell(rowNumber, ColUnitName).Value = SanitizeExcelText(baseUnit);
+        sheet.Cell(rowNumber, ColBaseUnitCode).Value = string.Empty;
+        sheet.Cell(rowNumber, ColConversionRate).Value = 1;
+        sheet.Cell(rowNumber, ColSellingPrice).Value = product.SellingPrice;
+        if (canViewCost && product.CostPrice.HasValue)
+        {
+            sheet.Cell(rowNumber, ColCostPrice).Value = product.CostPrice.Value;
+        }
+        sheet.Cell(rowNumber, ColStockQuantity).Value = totalOnHand;
+        sheet.Cell(rowNumber, ColHasBatches).Value = product.HasBatches ? 1 : 0;
+        sheet.Cell(rowNumber, ColExpiryDate).Value = nearestExpiry;
+        sheet.Cell(rowNumber, ColIsActive).Value = isActive ? 1 : 0;
+        sheet.Cell(rowNumber, ColDescription).Value = SanitizeExcelText(product.Description ?? string.Empty);
+    }
+
+    private static void WriteExportConversionUnitRow(
+        IXLWorksheet sheet,
+        int rowNumber,
+        ProductResponse parentProduct,
+        string categoryName,
+        ProductUnit conversionUnit)
+    {
+        bool isActive = string.Equals(parentProduct.Status, "Active", StringComparison.OrdinalIgnoreCase);
+
+        sheet.Cell(rowNumber, ColProductCode).Value = string.Empty;
+        sheet.Cell(rowNumber, ColProductName).Value = SanitizeExcelText($"{parentProduct.Name} ({conversionUnit.UnitName})");
+        sheet.Cell(rowNumber, ColCategory).Value = SanitizeExcelText(categoryName);
+        sheet.Cell(rowNumber, ColBarcode).Value = SanitizeExcelText(conversionUnit.Barcode ?? string.Empty);
+        sheet.Cell(rowNumber, ColUnitName).Value = SanitizeExcelText(conversionUnit.UnitName);
+        sheet.Cell(rowNumber, ColBaseUnitCode).Value = SanitizeExcelText(parentProduct.ProductCode);
+        sheet.Cell(rowNumber, ColConversionRate).Value = conversionUnit.ConversionRate;
+        sheet.Cell(rowNumber, ColSellingPrice).Value = conversionUnit.Price;
+        sheet.Cell(rowNumber, ColHasBatches).Value = parentProduct.HasBatches ? 1 : 0;
+        sheet.Cell(rowNumber, ColIsActive).Value = isActive ? 1 : 0;
+    }
+
+    private static string ResolveNearestExpiryString(bool hasBatches, List<BranchStock> stocks)
+    {
+        if (!hasBatches)
+        {
+            return string.Empty;
+        }
+
+        DateTime? earliestExpiry = stocks
+            .Where(s => s.QuantityOnHand > 0m && s.ExpiryDate.HasValue)
+            .OrderBy(s => s.ExpiryDate)
+            .Select(s => s.ExpiryDate)
+            .FirstOrDefault();
+
+        if (!earliestExpiry.HasValue)
+        {
+            return string.Empty;
+        }
+
+        return earliestExpiry.Value.ToString(DateFormatIso, CultureInfo.InvariantCulture);
+    }
+
+    // =========================================================================
+    // IMPORT TỒN KHO BAN ĐẦU — File mẫu 14 cột + Preview / Ghi sổ (CREATE & UPDATE)
+    // =========================================================================
+
+    public async Task<ProductExcelFileDto> GenerateInitialImportTemplateAsync(
         CancellationToken cancellationToken = default)
     {
-        var tenantId = RequireTenantId();
+        string tenantId = RequireTenantId();
+        List<Category> categories = await LoadActiveCategoriesAsync(tenantId, cancellationToken);
+        string sampleCategoryName = categories.FirstOrDefault()?.Name ?? "Nước giải khát";
+        string sampleExpiry = DateTime.UtcNow.AddHours(7).Date.AddMonths(6).ToString(DateFormatIso, CultureInfo.InvariantCulture);
+
+        using XLWorkbook workbook = CreateWorkbook("Mẫu nhập danh mục & tồn kho ban đầu", "MT-GRMS Initial Inventory Import Template");
+        IXLWorksheet sheet = WriteProductTableHeaders(workbook);
+
+        WriteTemplateSampleRows(sheet, sampleCategoryName, sampleExpiry);
+        ApplyProductSheetFormatting(sheet);
+        BuildCategoryReferenceSheet(workbook, categories);
+
+        using MemoryStream memoryStream = new MemoryStream();
+        workbook.SaveAs(memoryStream);
+        string fileName = $"Mau_NhapTonKhoBanDau_{DateTime.UtcNow.AddHours(7).ToString(FileDateFormat, CultureInfo.InvariantCulture)}.xlsx";
+        return new ProductExcelFileDto(memoryStream.ToArray(), fileName);
+    }
+
+    private static void WriteTemplateSampleRows(
+        IXLWorksheet sheet,
+        string sampleCategoryName,
+        string sampleExpiry)
+    {
+        // Dòng 2: Sản phẩm gốc có nhiều ĐVT (Lon) + quản lý lô & HSD
+        int row = FirstDataRowNumber;
+        sheet.Cell(row, ColProductCode).Value = "COCA320";
+        sheet.Cell(row, ColProductName).Value = "Coca-Cola 320ml";
+        sheet.Cell(row, ColCategory).Value = sampleCategoryName;
+        sheet.Cell(row, ColBarcode).Value = "8935049500544";
+        sheet.Cell(row, ColUnitName).Value = "Lon";
+        sheet.Cell(row, ColBaseUnitCode).Value = string.Empty;
+        sheet.Cell(row, ColConversionRate).Value = 1;
+        sheet.Cell(row, ColSellingPrice).Value = 10000m;
+        sheet.Cell(row, ColCostPrice).Value = 8200m;
+        sheet.Cell(row, ColStockQuantity).Value = 100m;
+        sheet.Cell(row, ColHasBatches).Value = 1;
+        sheet.Cell(row, ColExpiryDate).Value = sampleExpiry;
+        sheet.Cell(row, ColIsActive).Value = 1;
+        sheet.Cell(row, ColDescription).Value = "Nước giải khát có gas";
+
+        // Dòng 3: ĐVT quy đổi Lốc (6 Lon) gắn vào COCA320
+        row++;
+        sheet.Cell(row, ColProductCode).Value = "COCA320-LOC";
+        sheet.Cell(row, ColProductName).Value = "Coca-Cola 320ml (Lốc)";
+        sheet.Cell(row, ColCategory).Value = sampleCategoryName;
+        sheet.Cell(row, ColBarcode).Value = "8935049500551";
+        sheet.Cell(row, ColUnitName).Value = "Lốc";
+        sheet.Cell(row, ColBaseUnitCode).Value = "COCA320";
+        sheet.Cell(row, ColConversionRate).Value = 6;
+        sheet.Cell(row, ColSellingPrice).Value = 58000m;
+        sheet.Cell(row, ColHasBatches).Value = 1;
+        sheet.Cell(row, ColIsActive).Value = 1;
+
+        // Dòng 4: ĐVT quy đổi Thùng (24 Lon) gắn vào COCA320
+        row++;
+        sheet.Cell(row, ColProductCode).Value = "COCA320-THUNG";
+        sheet.Cell(row, ColProductName).Value = "Coca-Cola 320ml (Thùng)";
+        sheet.Cell(row, ColCategory).Value = sampleCategoryName;
+        sheet.Cell(row, ColBarcode).Value = "8935049500568";
+        sheet.Cell(row, ColUnitName).Value = "Thùng";
+        sheet.Cell(row, ColBaseUnitCode).Value = "COCA320";
+        sheet.Cell(row, ColConversionRate).Value = 24;
+        sheet.Cell(row, ColSellingPrice).Value = 225000m;
+        sheet.Cell(row, ColHasBatches).Value = 1;
+        sheet.Cell(row, ColIsActive).Value = 1;
+
+        // Dòng 5: Sản phẩm không quản lý lô & để trống Mã hàng (hệ thống tự sinh SP...)
+        row++;
+        sheet.Cell(row, ColProductCode).Value = string.Empty;
+        sheet.Cell(row, ColProductName).Value = "Khăn giấy rút hộp (Ví dụ không theo lô)";
+        sheet.Cell(row, ColCategory).Value = sampleCategoryName;
+        sheet.Cell(row, ColBarcode).Value = string.Empty;
+        sheet.Cell(row, ColUnitName).Value = "Hộp";
+        sheet.Cell(row, ColBaseUnitCode).Value = string.Empty;
+        sheet.Cell(row, ColConversionRate).Value = 1;
+        sheet.Cell(row, ColSellingPrice).Value = 22000m;
+        sheet.Cell(row, ColCostPrice).Value = 16500m;
+        sheet.Cell(row, ColStockQuantity).Value = 50m;
+        sheet.Cell(row, ColHasBatches).Value = 0;
+        sheet.Cell(row, ColExpiryDate).Value = string.Empty;
+        sheet.Cell(row, ColIsActive).Value = 1;
+        sheet.Cell(row, ColDescription).Value = string.Empty;
+    }
+
+    public async Task<InitialImportResultDto> ImportInitialInventoryAsync(
+        Stream fileStream,
+        string fileName,
+        Guid branchId,
+        bool previewOnly = false,
+        InitialImportOptions? options = null,
+        CancellationToken cancellationToken = default)
+    {
+        InitialImportOptions effectiveOptions = options ?? new InitialImportOptions();
+        string tenantId = RequireTenantId();
+        string safeFileName = string.IsNullOrWhiteSpace(fileName) ? "import.xlsx" : fileName;
+
+        await ValidateBranchExistsAsync(tenantId, branchId, cancellationToken);
+
         if (fileStream == null || !fileStream.CanRead)
         {
             throw new BusinessException("INVALID_FILE", "File Excel không hợp lệ hoặc rỗng.");
         }
-
-        var ext = Path.GetExtension(fileName ?? string.Empty).ToLowerInvariant();
-        if (ext is not (".xlsx" or ".xlsm"))
+        string extension = Path.GetExtension(safeFileName).ToLowerInvariant();
+        if (extension is not (".xlsx" or ".xlsm"))
         {
             throw new BusinessException("INVALID_FORMAT", "Chỉ hỗ trợ file Excel định dạng .xlsx.");
         }
@@ -237,1074 +423,1242 @@ public class ProductExcelService : IProductExcelService
 
         using (workbook)
         {
-            var ws = workbook.Worksheets.FirstOrDefault(w =>
-                         string.Equals(w.Name, ProductSheetName, StringComparison.OrdinalIgnoreCase))
-                     ?? workbook.Worksheets.FirstOrDefault(w =>
-                         !string.Equals(w.Name, CategorySheetName, StringComparison.OrdinalIgnoreCase)
-                         && !string.Equals(w.Name, GuideSheetName, StringComparison.OrdinalIgnoreCase))
-                     ?? throw new BusinessException("INVALID_SHEET", "File Excel không có trang tính dữ liệu hợp lệ.");
+            IXLWorksheet? dataSheet = workbook.Worksheets.FirstOrDefault(w =>
+                    string.Equals(w.Name, ProductSheetName, StringComparison.OrdinalIgnoreCase))
+                ?? workbook.Worksheets.FirstOrDefault(w =>
+                    !string.Equals(w.Name, CategorySheetName, StringComparison.OrdinalIgnoreCase));
 
-            var headerMap = BuildHeaderMap(ws);
-            if (!headerMap.ContainsKey("Name"))
+            if (dataSheet == null)
             {
-                throw new BusinessException(
-                    "MISSING_REQUIRED_COLUMNS",
-                    "Thiếu cột bắt buộc \"Tên hàng (*)\". Vui lòng tải file mẫu Excel từ hệ thống.");
-            }
-            if (!headerMap.ContainsKey("CategoryCode") && !headerMap.ContainsKey("CategoryName"))
-            {
-                throw new BusinessException(
-                    "MISSING_REQUIRED_COLUMNS",
-                    "Thiếu cột bắt buộc \"Mã nhóm hàng (*)\" hoặc \"Tên nhóm hàng\". Vui lòng tải file mẫu Excel từ hệ thống.");
+                throw new BusinessException("INVALID_SHEET", "File Excel không có sheet dữ liệu hợp lệ.");
             }
 
-            var categories = await _db.Categories
-                .AsNoTracking()
-                .Where(c => c.TenantId == tenantId && !c.IsDeleted)
-                .ToListAsync(cancellationToken);
+            // Bước 1 & 2: Đọc từng dòng Excel và Validate toàn bộ dữ liệu
+            ParsedInitialImportBatch parsedBatch = await ReadAndValidateImportBatchAsync(
+                dataSheet, tenantId, branchId, effectiveOptions, cancellationToken);
 
-            var categoryByKey = new Dictionary<string, Category>(StringComparer.OrdinalIgnoreCase);
-            foreach (var c in categories)
+            // Bước 3: Lưu DB trong 1 Transaction khi previewOnly == false
+            if (!previewOnly && (parsedBatch.ProductOperations.Count > 0 || parsedBatch.ConversionUnitOperations.Count > 0))
             {
-                categoryByKey[c.Id.ToString()] = c;
-                if (!string.IsNullOrWhiteSpace(c.CategoryCode))
-                    categoryByKey[c.CategoryCode.Trim()] = c;
-                var normalizedName = RemoveVietnameseTones(c.Name);
-                if (!string.IsNullOrWhiteSpace(normalizedName))
-                    categoryByKey.TryAdd(normalizedName, c);
+                await SaveImportedBatchAsync(tenantId, branchId, effectiveOptions, parsedBatch, cancellationToken);
             }
 
-            var existingProducts = await _db.Products
-                .Include(p => p.Units)
-                .Where(p => p.TenantId == tenantId && !p.IsDeleted)
-                .ToListAsync(cancellationToken);
+            return new InitialImportResultDto(
+                FileName: safeFileName,
+                IsPreview: previewOnly,
+                CreateCount: parsedBatch.CreateCount,
+                UpdateCount: parsedBatch.UpdateCount,
+                ErrorCount: parsedBatch.ErrorCount,
+                TotalInitialStockQty: parsedBatch.TotalInitialStockQty,
+                TotalInitialStockValue: Math.Round(parsedBatch.TotalInitialStockValue, 2),
+                Rows: parsedBatch.RowResults);
+        }
+    }
 
-            var existingByCode = existingProducts
-                .Where(p => !string.IsNullOrWhiteSpace(p.ProductCode))
-                .GroupBy(p => p.ProductCode.Trim(), StringComparer.OrdinalIgnoreCase)
-                .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+    private async Task ValidateBranchExistsAsync(string tenantId, Guid branchId, CancellationToken ct)
+    {
+        if (branchId == Guid.Empty)
+        {
+            throw new BusinessException("BRANCH_REQUIRED", "Vui lòng chọn chi nhánh trước khi nhập Excel.");
+        }
 
-            // Map Barcode -> ProductId (bao gồm cả barcode sản phẩm và barcode các ĐVT quy đổi)
-            var dbBarcodeOwner = new Dictionary<string, Guid>(StringComparer.OrdinalIgnoreCase);
-            foreach (var p in existingProducts)
+        bool branchExists = await _db.Branches
+            .AsNoTracking()
+            .AnyAsync(b => b.Id == branchId && b.TenantId == tenantId && !b.IsDeleted, ct);
+
+        if (!branchExists)
+        {
+            throw new BusinessException("BRANCH_NOT_FOUND", "Chi nhánh không tồn tại hoặc đã bị xóa.");
+        }
+    }
+
+    private async Task<ParsedInitialImportBatch> ReadAndValidateImportBatchAsync(
+        IXLWorksheet sheet,
+        string tenantId,
+        Guid branchId,
+        InitialImportOptions options,
+        CancellationToken ct)
+    {
+        Dictionary<string, int> headerMap = BuildImportHeaderMap(sheet);
+        if (!headerMap.ContainsKey("Name"))
+        {
+            throw new BusinessException("MISSING_REQUIRED_COLUMNS", "Thiếu cột bắt buộc \"Tên hàng (*)\".");
+        }
+        if (!headerMap.ContainsKey("CategoryCode"))
+        {
+            throw new BusinessException("MISSING_REQUIRED_COLUMNS", "Thiếu cột bắt buộc \"Nhóm hàng (*)\".");
+        }
+
+        int lastRowNumber = sheet.LastRowUsed()?.RowNumber() ?? HeaderRowNumber;
+        if (lastRowNumber - HeaderRowNumber > MaxImportRows)
+        {
+            throw new BusinessException("TOO_MANY_ROWS", $"File Excel vượt quá giới hạn tối đa {MaxImportRows:N0} dòng.");
+        }
+
+        ImportLookupContext lookup = await LoadImportLookupContextAsync(tenantId, branchId, ct);
+        ParsedInitialImportBatch batch = new ParsedInitialImportBatch(lookup.ExistingByCode);
+
+        for (int rowNumber = FirstDataRowNumber; rowNumber <= lastRowNumber; rowNumber++)
+        {
+            RawExcelProductRow rawRow = ParseRawExcelRow(sheet, rowNumber, headerMap);
+            if (rawRow.IsCompletelyEmpty)
             {
-                if (!string.IsNullOrWhiteSpace(p.Barcode))
-                    dbBarcodeOwner.TryAdd(p.Barcode.Trim(), p.Id);
-                foreach (var u in p.Units.Where(u => !u.IsDeleted && !string.IsNullOrWhiteSpace(u.Barcode)))
-                {
-                    dbBarcodeOwner.TryAdd(u.Barcode!.Trim(), p.Id);
-                }
+                continue;
             }
 
-            var seenCodesInFile = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            var seenBarcodesInFile = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            bool isConversionUnitRow = !string.IsNullOrWhiteSpace(rawRow.BaseUnitCode)
+                && TryParseDecimal(rawRow.ConversionRate, out decimal parsedRate)
+                && parsedRate > 1m;
 
-            var lastRow = ws.LastRowUsed()?.RowNumber() ?? 1;
-            var parsedOperations = new List<ParsedRowOperation>();
-            var rowDtos = new List<ProductExcelImportRowDto>();
-
-            var createCount = 0;
-            var updateCount = 0;
-            var unchangedCount = 0;
-            var errorCount = 0;
-
-            for (var r = 2; r <= lastRow; r++)
+            if (isConversionUnitRow)
             {
-                var rawCode = GetCellString(ws, r, headerMap, "ProductCode");
-                var rawName = GetCellString(ws, r, headerMap, "Name");
-                var rawCatCode = GetCellString(ws, r, headerMap, "CategoryCode");
-                var rawCatName = GetCellString(ws, r, headerMap, "CategoryName");
-                var rawBarcode = GetCellString(ws, r, headerMap, "Barcode");
-                var rawBaseUnit = GetCellString(ws, r, headerMap, "BaseUnit");
-                var rawConversions = GetCellString(ws, r, headerMap, "Conversions");
-                var rawPurchaseUnit = GetCellString(ws, r, headerMap, "PurchaseUnit");
-                var rawSellingPrice = GetCellString(ws, r, headerMap, "SellingPrice");
-                var rawCostPrice = GetCellString(ws, r, headerMap, "CostPrice");
-                var rawHasBatches = GetCellString(ws, r, headerMap, "HasBatches");
-                var rawNearExpiry = GetCellString(ws, r, headerMap, "NearExpiryDays");
-                var rawStatus = GetCellString(ws, r, headerMap, "Status");
-                var rawDescription = GetCellString(ws, r, headerMap, "Description");
+                ValidateAndAddConversionUnitRow(rawRow, lookup, batch);
+            }
+            else
+            {
+                ValidateAndAddProductRow(rawRow, headerMap, tenantId, options, lookup, batch);
+            }
+        }
 
-                // Bỏ qua dòng hoàn toàn trống
-                if (string.IsNullOrWhiteSpace(rawCode)
-                    && string.IsNullOrWhiteSpace(rawName)
-                    && string.IsNullOrWhiteSpace(rawCatCode)
-                    && string.IsNullOrWhiteSpace(rawCatName)
-                    && string.IsNullOrWhiteSpace(rawBarcode)
-                    && string.IsNullOrWhiteSpace(rawSellingPrice))
+        if (batch.RowResults.Count == 0)
+        {
+            throw new BusinessException("EMPTY_FILE", "File Excel không có dòng dữ liệu nào để nhập.");
+        }
+
+        batch.NewCategories.AddRange(lookup.PendingCategories.Values);
+        return batch;
+    }
+
+    private async Task<ImportLookupContext> LoadImportLookupContextAsync(
+        string tenantId,
+        Guid branchId,
+        CancellationToken ct)
+    {
+        List<Category> categories = await LoadActiveCategoriesAsync(tenantId, ct);
+        Dictionary<string, Category> categoryByKey = new Dictionary<string, Category>(StringComparer.OrdinalIgnoreCase);
+        foreach (Category category in categories)
+        {
+            if (!string.IsNullOrWhiteSpace(category.CategoryCode))
+            {
+                categoryByKey.TryAdd(category.CategoryCode.Trim(), category);
+            }
+            string normalizedName = RemoveVietnameseTones(category.Name);
+            if (!string.IsNullOrWhiteSpace(normalizedName))
+            {
+                categoryByKey.TryAdd(normalizedName, category);
+            }
+        }
+
+        List<Product> existingProducts = await _db.Products
+            .Include(p => p.Units)
+            .Where(p => p.TenantId == tenantId && p.BranchId == branchId && !p.IsDeleted)
+            .ToListAsync(ct);
+
+        Dictionary<string, Product> existingByCode = existingProducts
+            .Where(p => !string.IsNullOrWhiteSpace(p.ProductCode))
+            .GroupBy(p => p.ProductCode.Trim(), StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+
+        Dictionary<Guid, Product> existingById = existingProducts.ToDictionary(p => p.Id);
+
+        Dictionary<string, Guid> barcodeOwnerByValue = new Dictionary<string, Guid>(StringComparer.OrdinalIgnoreCase);
+        foreach (Product product in existingProducts)
+        {
+            if (!string.IsNullOrWhiteSpace(product.Barcode))
+            {
+                barcodeOwnerByValue.TryAdd(product.Barcode.Trim(), product.Id);
+            }
+            foreach (ProductUnit unit in product.Units.Where(u => !u.IsDeleted && !string.IsNullOrWhiteSpace(u.Barcode)))
+            {
+                barcodeOwnerByValue.TryAdd(unit.Barcode!.Trim(), product.Id);
+            }
+        }
+
+        int nextCategoryNumber = ResolveNextCategoryNumber(categories);
+        return new ImportLookupContext(
+            categoryByKey,
+            existingByCode,
+            existingById,
+            barcodeOwnerByValue,
+            nextCategoryNumber);
+    }
+
+    private static RawExcelProductRow ParseRawExcelRow(
+        IXLWorksheet sheet,
+        int rowNumber,
+        Dictionary<string, int> headerMap)
+    {
+        return new RawExcelProductRow(
+            RowNumber: rowNumber,
+            ProductCode: GetCellString(sheet, rowNumber, headerMap, "ProductCode"),
+            ProductName: GetCellString(sheet, rowNumber, headerMap, "Name"),
+            CategoryInput: GetCellString(sheet, rowNumber, headerMap, "CategoryCode"),
+            Barcode: GetCellString(sheet, rowNumber, headerMap, "Barcode"),
+            UnitName: GetCellString(sheet, rowNumber, headerMap, "BaseUnit"),
+            BaseUnitCode: GetCellString(sheet, rowNumber, headerMap, "BaseUnitCode"),
+            ConversionRate: GetCellString(sheet, rowNumber, headerMap, "ConversionRate"),
+            SellingPrice: GetCellString(sheet, rowNumber, headerMap, "SellingPrice"),
+            CostPrice: GetCellString(sheet, rowNumber, headerMap, "CostPrice"),
+            HasBatches: GetCellString(sheet, rowNumber, headerMap, "HasBatches"),
+            InitialStock: GetCellString(sheet, rowNumber, headerMap, "InitialStock"),
+            ExpiryDate: GetCellDateOrString(sheet, rowNumber, headerMap, "ExpiryDate"),
+            IsActive: GetCellString(sheet, rowNumber, headerMap, "IsActive"),
+            Description: GetCellString(sheet, rowNumber, headerMap, "Description"));
+    }
+
+    private static void ValidateAndAddConversionUnitRow(
+        RawExcelProductRow rawRow,
+        ImportLookupContext lookup,
+        ParsedInitialImportBatch batch)
+    {
+        List<string> errors = new List<string>();
+        string parentCode = rawRow.BaseUnitCode.Trim();
+        string unitName = string.IsNullOrWhiteSpace(rawRow.UnitName) ? "Thùng" : rawRow.UnitName.Trim();
+
+        TryParseDecimal(rawRow.ConversionRate, out decimal conversionRate);
+        decimal unitPrice = 0m;
+        if (!TryParseDecimal(rawRow.SellingPrice, out unitPrice) || unitPrice < 0m)
+        {
+            errors.Add($"Giá bán ĐVT '{rawRow.SellingPrice}' phải là số ≥ 0.");
+        }
+
+        string? unitBarcode = string.IsNullOrWhiteSpace(rawRow.Barcode) ? null : rawRow.Barcode.Trim();
+        if (!string.IsNullOrWhiteSpace(unitBarcode) && ScientificNotationRegex.IsMatch(unitBarcode))
+        {
+            errors.Add($"Mã vạch '{unitBarcode}' đang ở dạng khoa học (E+).");
+        }
+
+        bool parentExists = lookup.ExistingByCode.ContainsKey(parentCode)
+            || lookup.SeenCodesInFile.Contains(parentCode);
+        if (!parentExists)
+        {
+            errors.Add($"Không tìm thấy sản phẩm gốc '{parentCode}' cho ĐVT quy đổi '{unitName}'.");
+        }
+
+        string displayName = string.IsNullOrWhiteSpace(rawRow.ProductName)
+            ? $"{parentCode} ({unitName})"
+            : rawRow.ProductName.Trim();
+
+        if (errors.Count > 0)
+        {
+            string displayCode = string.IsNullOrWhiteSpace(rawRow.ProductCode) ? parentCode : rawRow.ProductCode.Trim();
+            batch.ErrorCount++;
+            batch.RowResults.Add(new InitialImportRowDto(
+                rawRow.RowNumber, "ERROR", displayCode, displayName, unitName,
+                null, unitPrice, 0m, null, 0m, string.Join(" ", errors)));
+            return;
+        }
+
+        batch.UpdateCount++;
+        batch.ConversionUnitOperations.Add(new ParsedConversionUnitRowOp(
+            rawRow.RowNumber, parentCode, unitName, Math.Round(conversionRate, 2), unitPrice, unitBarcode));
+        batch.RowResults.Add(new InitialImportRowDto(
+            rawRow.RowNumber, "UPDATE", parentCode, displayName, unitName,
+            null, unitPrice, 0m, null, 0m,
+            $"ĐVT quy đổi: {unitName} × {conversionRate:0.###} ({parentCode})"));
+    }
+
+    private static void ValidateAndAddProductRow(
+        RawExcelProductRow rawRow,
+        Dictionary<string, int> headerMap,
+        string tenantId,
+        InitialImportOptions options,
+        ImportLookupContext lookup,
+        ParsedInitialImportBatch batch)
+    {
+        List<string> errors = new List<string>();
+        List<string> warnings = new List<string>();
+
+        string code = rawRow.ProductCode.Trim();
+        string name = rawRow.ProductName.Trim();
+
+        // 1. Mã hàng & đối chiếu sản phẩm đã có
+        Product? existingProduct = ResolveExistingProductByCode(code, lookup, errors);
+
+        // 2. Tên hàng hóa
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            errors.Add("Thiếu Tên hàng (*).");
+        }
+        else if (name.Length > 200)
+        {
+            errors.Add("Tên hàng tối đa 200 ký tự.");
+        }
+
+        // 3. Nhóm hàng (tự động tạo mới Category nếu tên chưa tồn tại)
+        Category? category = ResolveOrCreatePendingCategory(rawRow.CategoryInput, tenantId, lookup, errors, warnings);
+
+        // 4. Mã vạch & tùy chọn xử lý trùng mã vạch khác mã hàng
+        BarcodeResolutionResult barcodeResolution = ResolveBarcodeAndOwner(
+            rawRow.Barcode, code, existingProduct, options, lookup, errors);
+        existingProduct = barcodeResolution.MatchedExistingProduct;
+
+        // 5. Tùy chọn xử lý trùng mã hàng/mã vạch nhưng khác tên hàng
+        if (existingProduct != null
+            && !string.IsNullOrWhiteSpace(name)
+            && !string.Equals(existingProduct.Name.Trim(), name, StringComparison.OrdinalIgnoreCase)
+            && !options.ReplaceDuplicateName)
+        {
+            errors.Add($"Trùng mã '{existingProduct.ProductCode}' nhưng khác tên.");
+        }
+
+        // 6. ĐVT cơ bản, Giá bán, Giá vốn
+        string baseUnit = ResolveBaseUnit(rawRow.UnitName, existingProduct, errors);
+        decimal sellingPrice = ParseSellingPrice(rawRow.SellingPrice, existingProduct, errors);
+        decimal? costPrice = ParseCostPrice(rawRow.CostPrice, existingProduct, errors);
+
+        // 7. Các trường bool (1 / 0) & Mô tả
+        bool defaultHasBatches = existingProduct?.HasBatches ?? false;
+        if (!TryParseBool(rawRow.HasBatches, defaultHasBatches, out bool hasBatches))
+        {
+            errors.Add($"Quản lý lô-HSD '{rawRow.HasBatches}' không hợp lệ (nhập 1 hoặc 0).");
+        }
+
+        bool defaultIsActive = (existingProduct?.Status ?? ProductStatus.Active) == ProductStatus.Active;
+        if (!TryParseBool(rawRow.IsActive, defaultIsActive, out bool isActive))
+        {
+            errors.Add($"Đang kinh doanh '{rawRow.IsActive}' không hợp lệ (nhập 1 hoặc 0).");
+        }
+
+        string? description = string.IsNullOrWhiteSpace(rawRow.Description)
+            ? existingProduct?.Description
+            : rawRow.Description.Trim();
+        if (!string.IsNullOrWhiteSpace(description) && description.Length > 2000)
+        {
+            errors.Add("Mô tả tối đa 2000 ký tự.");
+        }
+
+        // 8. Tồn kho ban đầu & Hạn sử dụng (chỉ khởi tạo tồn cho sản phẩm mới; sản phẩm đã có luôn giữ nguyên tồn kho)
+        StockValidationResult stockValidation = ValidateStockAndExpiry(
+            rawRow.InitialStock, rawRow.ExpiryDate, hasBatches, existingProduct != null,
+            headerMap.ContainsKey("ExpiryDate"), errors, warnings);
+
+        // 9. Cảnh báo giá vốn & tùy chọn bỏ qua mô tả
+        if (existingProduct == null && stockValidation.WillWriteStock && stockValidation.EffectiveStockQty > 0m && (!costPrice.HasValue || costPrice.Value <= 0m))
+        {
+            warnings.Add("Chưa có Giá vốn (> 0).");
+        }
+        if (existingProduct == null && costPrice.HasValue && costPrice.Value > 0m && sellingPrice > 0m && costPrice.Value > sellingPrice)
+        {
+            warnings.Add("Giá vốn cao hơn Giá bán.");
+        }
+        if (existingProduct != null
+            && !options.UpdateDescription
+            && !string.IsNullOrWhiteSpace(rawRow.Description)
+            && !string.Equals(existingProduct.Description ?? string.Empty, rawRow.Description.Trim(), StringComparison.Ordinal))
+        {
+            warnings.Add("Không cập nhật Mô tả (đang chọn Không).");
+        }
+
+        decimal stockValue = Math.Round(stockValidation.EffectiveStockQty * (costPrice ?? 0m), 2);
+        string? expiryDisplay = stockValidation.ExpiryDate?.ToString(DateFormatDisplay, CultureInfo.InvariantCulture);
+        string? warningMessage = warnings.Count > 0 ? string.Join(" ", warnings) : null;
+
+        if (errors.Count > 0)
+        {
+            string errorCodeLabel = string.IsNullOrWhiteSpace(code) ? "(Tự sinh)" : code;
+            string errorNameLabel = string.IsNullOrWhiteSpace(name) ? "—" : name;
+            batch.ErrorCount++;
+            batch.RowResults.Add(new InitialImportRowDto(
+                rawRow.RowNumber, "ERROR", errorCodeLabel, errorNameLabel, baseUnit,
+                costPrice, sellingPrice, stockValidation.EffectiveStockQty, expiryDisplay, stockValue,
+                string.Join(" ", errors), warningMessage));
+            return;
+        }
+
+        bool isUpdate = existingProduct != null;
+        if (isUpdate)
+        {
+            batch.UpdateCount++;
+        }
+        else
+        {
+            batch.CreateCount++;
+        }
+
+        if (stockValidation.WillWriteStock && stockValidation.EffectiveStockQty > 0m)
+        {
+            batch.TotalInitialStockQty += stockValidation.EffectiveStockQty;
+            batch.TotalInitialStockValue += stockValue;
+        }
+
+        ParsedInitialImportOp productOp = new ParsedInitialImportOp(
+            RowNumber: rawRow.RowNumber,
+            ExistingProduct: existingProduct,
+            RequestedCode: string.IsNullOrWhiteSpace(code) ? null : code,
+            ReplaceProductCode: barcodeResolution.ShouldReplaceProductCode,
+            Name: name,
+            CategoryId: category!.Id,
+            Barcode: barcodeResolution.ResolvedBarcode,
+            BaseUnit: baseUnit,
+            SellingPrice: sellingPrice,
+            CostPrice: costPrice,
+            HasBatches: hasBatches,
+            Status: isActive ? ProductStatus.Active : ProductStatus.Inactive,
+            Description: description,
+            HasInitialStockInput: stockValidation.WillWriteStock,
+            InitialStock: stockValidation.EffectiveStockQty,
+            ExpiryDate: stockValidation.ExpiryDate);
+        batch.ProductOperations.Add(productOp);
+
+        string actionLabel = isUpdate ? "UPDATE" : "CREATE";
+        string displayCode;
+        if (existingProduct != null)
+        {
+            displayCode = existingProduct.ProductCode;
+        }
+        else if (string.IsNullOrWhiteSpace(code))
+        {
+            displayCode = "(Tự sinh SP...)";
+        }
+        else
+        {
+            displayCode = code.ToUpperInvariant();
+        }
+        string rowMessage = BuildPreviewRowMessage(productOp, options);
+
+        batch.RowResults.Add(new InitialImportRowDto(
+            rawRow.RowNumber, actionLabel, displayCode, name, baseUnit,
+            costPrice, sellingPrice, stockValidation.EffectiveStockQty, expiryDisplay, stockValue,
+            rowMessage, warningMessage));
+    }
+
+    private static Product? ResolveExistingProductByCode(
+        string code,
+        ImportLookupContext lookup,
+        List<string> errors)
+    {
+        if (string.IsNullOrWhiteSpace(code))
+        {
+            return null;
+        }
+
+        if (code.Length > 50)
+        {
+            errors.Add("Mã hàng tối đa 50 ký tự.");
+        }
+        else if (!lookup.SeenCodesInFile.Add(code))
+        {
+            errors.Add($"Mã hàng '{code}' bị trùng lặp trong file Excel.");
+        }
+
+        lookup.ExistingByCode.TryGetValue(code, out Product? existingProduct);
+        return existingProduct;
+    }
+
+    private static Category? ResolveOrCreatePendingCategory(
+        string rawCategoryInput,
+        string tenantId,
+        ImportLookupContext lookup,
+        List<string> errors,
+        List<string> warnings)
+    {
+        string cleanCategoryName = NormalizeCategoryInput(rawCategoryInput);
+        if (string.IsNullOrWhiteSpace(cleanCategoryName))
+        {
+            errors.Add("Thiếu Nhóm hàng (*).");
+            return null;
+        }
+
+        string normalizedKey = RemoveVietnameseTones(cleanCategoryName);
+        if (lookup.CategoryByKey.TryGetValue(cleanCategoryName, out Category? existingCategory))
+        {
+            return existingCategory;
+        }
+        if (lookup.CategoryByKey.TryGetValue(normalizedKey, out Category? existingByName))
+        {
+            return existingByName;
+        }
+
+        if (!lookup.PendingCategories.TryGetValue(normalizedKey, out Category? pendingCategory))
+        {
+            string truncatedName = cleanCategoryName.Length > 100
+                ? cleanCategoryName[..100]
+                : cleanCategoryName;
+
+            pendingCategory = new Category
+            {
+                Id = Uuid7.NewGuid(),
+                TenantId = tenantId,
+                CategoryCode = $"DM{lookup.NextCategoryNumber:D3}",
+                Name = truncatedName,
+                CreatedAt = DateTime.UtcNow,
+            };
+            lookup.NextCategoryNumber++;
+            lookup.PendingCategories[normalizedKey] = pendingCategory;
+            lookup.CategoryByKey.TryAdd(normalizedKey, pendingCategory);
+            lookup.CategoryByKey.TryAdd(pendingCategory.CategoryCode, pendingCategory);
+        }
+
+        warnings.Add($"Tạo nhóm mới: {pendingCategory.Name} ({pendingCategory.CategoryCode}).");
+        return pendingCategory;
+    }
+
+    private static BarcodeResolutionResult ResolveBarcodeAndOwner(
+        string rawBarcode,
+        string requestedCode,
+        Product? existingProduct,
+        InitialImportOptions options,
+        ImportLookupContext lookup,
+        List<string> errors)
+    {
+        if (string.IsNullOrWhiteSpace(rawBarcode))
+        {
+            return new BarcodeResolutionResult(existingProduct?.Barcode, existingProduct, false);
+        }
+
+        string trimmedBarcode = rawBarcode.Trim();
+        if (ScientificNotationRegex.IsMatch(trimmedBarcode))
+        {
+            errors.Add($"Mã vạch '{rawBarcode}' đang ở dạng khoa học (E+). Vui lòng định dạng kiểu Text.");
+            return new BarcodeResolutionResult(trimmedBarcode, existingProduct, false);
+        }
+        if (trimmedBarcode.Length > 50)
+        {
+            errors.Add("Mã vạch tối đa 50 ký tự.");
+            return new BarcodeResolutionResult(trimmedBarcode, existingProduct, false);
+        }
+        if (!lookup.SeenBarcodesInFile.Add(trimmedBarcode))
+        {
+            errors.Add($"Mã vạch '{trimmedBarcode}' bị trùng trong file Excel.");
+            return new BarcodeResolutionResult(trimmedBarcode, existingProduct, false);
+        }
+
+        if (lookup.BarcodeOwnerByValue.TryGetValue(trimmedBarcode, out Guid ownerId) && ownerId != existingProduct?.Id)
+        {
+            lookup.ExistingById.TryGetValue(ownerId, out Product? barcodeOwner);
+            if (options.ReplaceDuplicateBarcode
+                && existingProduct == null
+                && barcodeOwner != null)
+            {
+                bool shouldReplaceCode = !string.IsNullOrWhiteSpace(requestedCode);
+                return new BarcodeResolutionResult(trimmedBarcode, barcodeOwner, shouldReplaceCode);
+            }
+
+            if (existingProduct == null && barcodeOwner != null)
+            {
+                errors.Add($"Mã vạch '{trimmedBarcode}' đã được dùng cho '{barcodeOwner.ProductCode}'.");
+            }
+            else
+            {
+                string ownerCode = barcodeOwner?.ProductCode ?? "SP khác";
+                errors.Add($"Mã vạch '{trimmedBarcode}' đã được dùng cho '{ownerCode}'.");
+            }
+        }
+
+        return new BarcodeResolutionResult(trimmedBarcode, existingProduct, false);
+    }
+
+    private static string ResolveBaseUnit(string rawBaseUnit, Product? existingProduct, List<string> errors)
+    {
+        string baseUnit;
+        if (!string.IsNullOrWhiteSpace(rawBaseUnit))
+        {
+            baseUnit = rawBaseUnit.Trim();
+        }
+        else if (existingProduct != null)
+        {
+            baseUnit = existingProduct.BaseUnit;
+        }
+        else
+        {
+            baseUnit = "Cái";
+        }
+
+        if (baseUnit.Length > 50)
+        {
+            errors.Add("ĐVT cơ bản tối đa 50 ký tự.");
+        }
+        return baseUnit;
+    }
+
+    private static decimal ParseSellingPrice(string rawSellingPrice, Product? existingProduct, List<string> errors)
+    {
+        if (!string.IsNullOrWhiteSpace(rawSellingPrice))
+        {
+            if (!TryParseDecimal(rawSellingPrice, out decimal parsedPrice) || parsedPrice < 0m)
+            {
+                errors.Add($"Giá bán '{rawSellingPrice}' phải là số ≥ 0.");
+                return 0m;
+            }
+            return parsedPrice;
+        }
+
+        if (existingProduct == null)
+        {
+            errors.Add("Thiếu Giá bán (*) cho sản phẩm mới.");
+            return 0m;
+        }
+
+        return existingProduct.GetBaseSellingPrice();
+    }
+
+    private static decimal? ParseCostPrice(string rawCostPrice, Product? existingProduct, List<string> errors)
+    {
+        if (string.IsNullOrWhiteSpace(rawCostPrice))
+        {
+            return existingProduct?.CostPrice;
+        }
+
+        if (!TryParseDecimal(rawCostPrice, out decimal parsedCost) || parsedCost < 0m)
+        {
+            errors.Add($"Giá vốn '{rawCostPrice}' phải là số ≥ 0.");
+            return existingProduct?.CostPrice;
+        }
+
+        return parsedCost;
+    }
+
+    private static StockValidationResult ValidateStockAndExpiry(
+        string rawInitialStock,
+        string rawExpiry,
+        bool hasBatches,
+        bool isExistingProduct,
+        bool fileHasExpiryColumn,
+        List<string> errors,
+        List<string> warnings)
+    {
+        bool hasStockInput = !string.IsNullOrWhiteSpace(rawInitialStock);
+        decimal stockQty = 0m;
+
+        if (hasStockInput)
+        {
+            if (!TryParseDecimal(rawInitialStock, out stockQty) || stockQty < 0m)
+            {
+                errors.Add($"Tồn kho '{rawInitialStock}' phải là số ≥ 0.");
+                stockQty = 0m;
+            }
+            else
+            {
+                stockQty = Math.Round(stockQty, 3);
+            }
+        }
+
+        bool willWriteStock = !isExistingProduct && hasStockInput;
+        DateTime? expiryDate = null;
+
+        if (!string.IsNullOrWhiteSpace(rawExpiry))
+        {
+            if (!hasBatches)
+            {
+                errors.Add("Sản phẩm không quản lý theo lô & HSD nên không nhập cột Hạn sử dụng.");
+            }
+            else if (!TryParseExpiryDate(rawExpiry, out DateTime parsedExpiry))
+            {
+                errors.Add($"Hạn sử dụng '{rawExpiry}' không hợp lệ (dùng yyyy-MM-dd hoặc dd/MM/yyyy).");
+            }
+            else
+            {
+                expiryDate = parsedExpiry;
+            }
+        }
+        else if (hasBatches && willWriteStock && stockQty > 0m)
+        {
+            if (fileHasExpiryColumn)
+            {
+                errors.Add("Sản phẩm quản lý theo lô & HSD phải nhập Hạn sử dụng khi thiết lập tồn kho ban đầu.");
+            }
+            else
+            {
+                willWriteStock = false;
+                warnings.Add("File không có cột Hạn sử dụng: sẽ tạo SP quản lý lô nhưng chưa ghi tồn kho ban đầu.");
+            }
+        }
+
+        decimal effectiveStockQty = willWriteStock ? stockQty : 0m;
+        return new StockValidationResult(willWriteStock, effectiveStockQty, expiryDate);
+    }
+
+    private static List<string> CollectOverwrittenFields(ParsedInitialImportOp op, InitialImportOptions options)
+    {
+        List<string> fields = new List<string>();
+        Product? existing = op.ExistingProduct;
+        if (existing == null)
+        {
+            return fields;
+        }
+
+        if (op.ReplaceProductCode && !string.IsNullOrWhiteSpace(op.RequestedCode))
+        {
+            string newCode = op.RequestedCode.Trim().ToUpperInvariant();
+            if (!string.Equals(existing.ProductCode, newCode, StringComparison.OrdinalIgnoreCase))
+            {
+                fields.Add($"Mã hàng ({existing.ProductCode} → {newCode})");
+            }
+        }
+        if (options.ReplaceDuplicateName && !string.Equals(existing.Name.Trim(), op.Name, StringComparison.OrdinalIgnoreCase))
+        {
+            fields.Add("Tên hàng");
+        }
+        if (existing.CategoryId != op.CategoryId)
+        {
+            fields.Add("Nhóm hàng");
+        }
+        if (!string.Equals(existing.Barcode ?? string.Empty, op.Barcode ?? string.Empty, StringComparison.OrdinalIgnoreCase))
+        {
+            fields.Add("Mã vạch");
+        }
+        if (!string.Equals(existing.BaseUnit, op.BaseUnit, StringComparison.OrdinalIgnoreCase))
+        {
+            fields.Add("ĐVT");
+        }
+        if (existing.GetBaseSellingPrice() != op.SellingPrice)
+        {
+            fields.Add("Giá bán");
+        }
+        if (existing.HasBatches != op.HasBatches)
+        {
+            fields.Add("Quản lý lô-HSD");
+        }
+        if (existing.Status != op.Status)
+        {
+            fields.Add("Trạng thái");
+        }
+        if (options.UpdateDescription && !string.Equals(existing.Description ?? string.Empty, op.Description ?? string.Empty, StringComparison.Ordinal))
+        {
+            fields.Add("Mô tả");
+        }
+
+        return fields;
+    }
+
+    private static string BuildPreviewRowMessage(ParsedInitialImportOp op, InitialImportOptions options)
+    {
+        if (op.ExistingProduct != null)
+        {
+            List<string> overwrittenFields = CollectOverwrittenFields(op, options);
+            if (overwrittenFields.Count > 0)
+            {
+                return $"Ghi đè: {string.Join(", ", overwrittenFields)}";
+            }
+            return "Không có thay đổi";
+        }
+
+        if (op.InitialStock > 0m)
+        {
+            return $"Tạo mới · Tồn đầu: {op.InitialStock:0.###} {op.BaseUnit}";
+        }
+        return "Tạo mới";
+    }
+
+    private async Task SaveImportedBatchAsync(
+        string tenantId,
+        Guid branchId,
+        InitialImportOptions options,
+        ParsedInitialImportBatch batch,
+        CancellationToken ct)
+    {
+        await _unitOfWork.ExecuteInTransactionAsync(async innerCt =>
+        {
+            DateTime nowUtc = DateTime.UtcNow;
+            Guid? actorId = _tenantContext.CurrentUserId == Guid.Empty ? null : _tenantContext.CurrentUserId;
+
+            foreach (Category newCategory in batch.NewCategories)
+            {
+                newCategory.CreatedBy = actorId;
+                newCategory.CreatedAt = nowUtc;
+                await _db.Categories.AddAsync(newCategory, innerCt);
+            }
+
+            await SaveImportedProductsAsync(tenantId, branchId, options, batch, actorId, nowUtc, innerCt);
+            await SaveImportedConversionUnitsAsync(tenantId, batch, nowUtc, innerCt);
+
+            await _unitOfWork.SaveChangesAsync(innerCt);
+            return true;
+        }, ct);
+    }
+
+    private async Task SaveImportedProductsAsync(
+        string tenantId,
+        Guid branchId,
+        InitialImportOptions options,
+        ParsedInitialImportBatch batch,
+        Guid? actorId,
+        DateTime nowUtc,
+        CancellationToken ct)
+    {
+        int nextCodeNumber = await ResolveNextProductCodeNumberAsync(tenantId, branchId, ct);
+        Dictionary<Guid, List<BranchStock>> existingStocksByProduct = (await _db.BranchStocks
+                .Where(s => s.TenantId == tenantId && s.BranchId == branchId && !s.IsDeleted)
+                .ToListAsync(ct))
+            .GroupBy(s => s.ProductId)
+            .ToDictionary(g => g.Key, g => g.ToList());
+
+        foreach (ParsedInitialImportOp op in batch.ProductOperations)
+        {
+            List<string> overwrittenFields = CollectOverwrittenFields(op, options);
+            SavedProductResult savedProduct;
+            if (op.ExistingProduct == null)
+            {
+                string finalCode = string.IsNullOrWhiteSpace(op.RequestedCode)
+                    ? GenerateUniqueCode(ref nextCodeNumber, batch.ExistingByCode)
+                    : op.RequestedCode.Trim().ToUpperInvariant();
+                savedProduct = await CreateProductWithBaseUnitAsync(
+                    tenantId, branchId, finalCode, op, batch.ExistingByCode, actorId, nowUtc, ct);
+            }
+            else
+            {
+                savedProduct = await UpdateExistingProductAsync(
+                    tenantId, op, options, batch.ExistingByCode, nowUtc, ct);
+            }
+
+            if (op.HasInitialStockInput)
+            {
+                await UpsertInitialBranchStockAsync(
+                    tenantId, branchId, savedProduct.ProductId, op.HasBatches, op.ExpiryDate,
+                    op.InitialStock, existingStocksByProduct, actorId, nowUtc, ct);
+            }
+
+            int rowIndex = batch.RowResults.FindIndex(r => r.RowNumber == op.RowNumber);
+            if (rowIndex >= 0)
+            {
+                string finalMessage;
+                if (op.ExistingProduct == null)
                 {
-                    continue;
+                    finalMessage = op.InitialStock > 0m
+                        ? $"Đã tạo ({savedProduct.ProductCode}) · Tồn: {op.InitialStock:0.###} {op.BaseUnit}"
+                        : $"Đã tạo ({savedProduct.ProductCode})";
                 }
-
-                var errors = new List<string>();
-                var trimmedCode = rawCode.Trim();
-                var trimmedName = rawName.Trim();
-
-                Product? existing = null;
-                if (!string.IsNullOrWhiteSpace(trimmedCode))
+                else if (overwrittenFields.Count > 0)
                 {
-                    if (trimmedCode.Length > 50)
-                        errors.Add("Mã hàng tối đa 50 ký tự.");
-                    else if (!seenCodesInFile.Add(trimmedCode))
-                        errors.Add($"Mã hàng '{trimmedCode}' bị trùng lặp trong file Excel.");
-
-                    existingByCode.TryGetValue(trimmedCode, out existing);
-                }
-
-                if (string.IsNullOrWhiteSpace(trimmedName))
-                    errors.Add("Thiếu Tên hàng (*).");
-                else if (trimmedName.Length > 200)
-                    errors.Add("Tên hàng tối đa 200 ký tự.");
-
-                // Nhóm hàng
-                Category? category = null;
-                var catInput = !string.IsNullOrWhiteSpace(rawCatCode) ? rawCatCode.Trim() : rawCatName.Trim();
-                if (!string.IsNullOrWhiteSpace(catInput))
-                {
-                    categoryByKey.TryGetValue(catInput, out category);
-                    if (category == null)
-                        categoryByKey.TryGetValue(RemoveVietnameseTones(catInput), out category);
-                }
-                if (category == null && !string.IsNullOrWhiteSpace(rawCatName))
-                {
-                    categoryByKey.TryGetValue(rawCatName.Trim(), out category);
-                    if (category == null)
-                        categoryByKey.TryGetValue(RemoveVietnameseTones(rawCatName), out category);
-                }
-                if (category == null)
-                {
-                    errors.Add($"Nhóm hàng '{(string.IsNullOrWhiteSpace(catInput) ? "(trống)" : catInput)}' không tồn tại (xem sheet NhomHang).");
-                }
-
-                // Barcode sản phẩm
-                string? barcode = string.IsNullOrWhiteSpace(rawBarcode)
-                    ? (existing?.Barcode)
-                    : rawBarcode.Trim();
-                if (!string.IsNullOrWhiteSpace(rawBarcode))
-                {
-                    if (Regex.IsMatch(rawBarcode.Trim(), @"^\d+[.,]?\d*[eE][+\-]?\d+$"))
-                    {
-                        errors.Add($"Mã vạch '{rawBarcode}' đang bị Excel đổi sang dạng khoa học (E+). Vui lòng định dạng cột Mã vạch kiểu Text.");
-                    }
-                    else if (barcode!.Length > 50)
-                    {
-                        errors.Add("Mã vạch tối đa 50 ký tự.");
-                    }
-                    else
-                    {
-                        if (!seenBarcodesInFile.Add(barcode))
-                            errors.Add($"Mã vạch '{barcode}' bị trùng lặp trong file Excel.");
-                        else if (dbBarcodeOwner.TryGetValue(barcode, out var ownerId) && ownerId != existing?.Id)
-                            errors.Add($"Mã vạch '{barcode}' đã được dùng cho sản phẩm khác trong hệ thống.");
-                    }
-                }
-
-                // ĐVT cơ bản
-                var baseUnit = !string.IsNullOrWhiteSpace(rawBaseUnit)
-                    ? rawBaseUnit.Trim()
-                    : (existing?.BaseUnit ?? "Cái");
-                if (baseUnit.Length > 30)
-                    errors.Add("ĐVT cơ bản tối đa 30 ký tự.");
-
-                // Giá bán & Giá vốn
-                decimal sellingPrice = existing?.GetBaseSellingPrice() ?? 0m;
-                if (!string.IsNullOrWhiteSpace(rawSellingPrice))
-                {
-                    if (!TryParseDecimal(rawSellingPrice, out sellingPrice) || sellingPrice < 0m)
-                        errors.Add($"Giá bán '{rawSellingPrice}' không hợp lệ (phải là số ≥ 0).");
-                }
-                else if (existing == null)
-                {
-                    errors.Add("Thiếu Giá bán (*) cho sản phẩm mới.");
-                }
-
-                decimal? costPrice = existing?.CostPrice;
-                if (!string.IsNullOrWhiteSpace(rawCostPrice))
-                {
-                    if (!TryParseDecimal(rawCostPrice, out var parsedCost) || parsedCost < 0m)
-                        errors.Add($"Giá vốn '{rawCostPrice}' không hợp lệ (phải là số ≥ 0).");
-                    else
-                        costPrice = parsedCost;
-                }
-
-                // Đơn vị quy đổi (chỉ đồng bộ lại nếu cột có giá trị hoặc đang tạo mới)
-                var hasConversionColumn = headerMap.ContainsKey("Conversions");
-                var parsedUnits = new List<ParsedConversionUnit>();
-                if (!string.IsNullOrWhiteSpace(rawConversions))
-                {
-                    ParseConversionUnits(
-                        rawConversions,
-                        baseUnit,
-                        sellingPrice,
-                        existing?.Id,
-                        dbBarcodeOwner,
-                        seenBarcodesInFile,
-                        parsedUnits,
-                        errors);
-                }
-
-                // Đơn vị nhập
-                var existingPurchaseUnitName = existing?.Units
-                    .FirstOrDefault(u => !u.IsDeleted && u.IsPurchaseUnit)?.UnitName;
-                var effectivePurchaseUnit = !string.IsNullOrWhiteSpace(rawPurchaseUnit)
-                    ? rawPurchaseUnit.Trim()
-                    : (existingPurchaseUnitName ?? baseUnit);
-
-                var knownUnitNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { baseUnit };
-                if (parsedUnits.Count > 0)
-                {
-                    foreach (var u in parsedUnits) knownUnitNames.Add(u.UnitName);
-                }
-                else if (existing != null)
-                {
-                    foreach (var u in existing.Units.Where(u => !u.IsDeleted && !u.IsBaseUnit))
-                        knownUnitNames.Add(u.UnitName);
-                }
-
-                if (!knownUnitNames.Contains(effectivePurchaseUnit))
-                {
-                    errors.Add($"Đơn vị nhập '{effectivePurchaseUnit}' không khớp ĐVT cơ bản ('{baseUnit}') hay ĐVT quy đổi nào.");
-                }
-
-                var isBaseUnitPurchaseUnit = string.Equals(effectivePurchaseUnit, baseUnit, StringComparison.OrdinalIgnoreCase);
-
-                // Lô/HSD
-                var hasBatches = ParseBoolean(rawHasBatches, existing?.HasBatches ?? false);
-
-                int? nearExpiryDays = existing?.NearExpiryThresholdDays;
-                if (!hasBatches)
-                {
-                    nearExpiryDays = null;
-                }
-                else if (!string.IsNullOrWhiteSpace(rawNearExpiry))
-                {
-                    if (!TryParseDecimal(rawNearExpiry, out var parsedDays) || parsedDays <= 0m || parsedDays != Math.Truncate(parsedDays))
-                        errors.Add($"Cận hạn (ngày) '{rawNearExpiry}' phải là số nguyên dương (> 0).");
-                    else
-                        nearExpiryDays = (int)parsedDays;
-                }
-
-                // Trạng thái
-                var status = ParseStatus(rawStatus, existing?.Status ?? ProductStatus.Active);
-
-                // Mô tả
-                var description = !string.IsNullOrWhiteSpace(rawDescription)
-                    ? rawDescription.Trim()
-                    : existing?.Description;
-                if (!string.IsNullOrWhiteSpace(description) && description.Length > 1000)
-                    errors.Add("Mô tả / Ghi chú tối đa 1000 ký tự.");
-
-                var unitsSummary = parsedUnits.Count > 0
-                    ? $"{baseUnit} (+{string.Join(", ", parsedUnits.Select(u => $"{u.UnitName}×{u.ConversionRate:0.###}"))})"
-                    : baseUnit;
-                var catDisplay = category != null
-                    ? $"{category.CategoryCode} - {category.Name}"
-                    : (string.IsNullOrWhiteSpace(catInput) ? "—" : catInput);
-                var statusDisplay = status == ProductStatus.Active ? "Đang kinh doanh" : "Ngừng kinh doanh";
-
-                if (errors.Count > 0)
-                {
-                    errorCount++;
-                    rowDtos.Add(new ProductExcelImportRowDto(
-                        r,
-                        "ERROR",
-                        string.IsNullOrWhiteSpace(trimmedCode) ? "(Tự sinh)" : trimmedCode,
-                        string.IsNullOrWhiteSpace(trimmedName) ? "—" : trimmedName,
-                        catDisplay,
-                        baseUnit,
-                        unitsSummary,
-                        sellingPrice,
-                        statusDisplay,
-                        string.Join(" ", errors)));
-                    continue;
-                }
-
-                var shouldSyncUnits = hasConversionColumn && !string.IsNullOrWhiteSpace(rawConversions);
-                var op = new ParsedRowOperation(
-                    RowNumber: r,
-                    ExistingProduct: existing,
-                    RequestedCode: string.IsNullOrWhiteSpace(trimmedCode) ? null : trimmedCode,
-                    Name: trimmedName,
-                    Category: category!,
-                    Barcode: barcode,
-                    BaseUnit: baseUnit,
-                    PurchaseUnit: effectivePurchaseUnit,
-                    IsBaseUnitPurchaseUnit: isBaseUnitPurchaseUnit,
-                    SellingPrice: sellingPrice,
-                    CostPrice: costPrice,
-                    HasBatches: hasBatches,
-                    NearExpiryThresholdDays: nearExpiryDays,
-                    Status: status,
-                    Description: description,
-                    ConversionUnits: parsedUnits,
-                    ShouldSyncConversionUnits: shouldSyncUnits);
-
-                if (existing == null)
-                {
-                    createCount++;
-                    parsedOperations.Add(op);
-                    rowDtos.Add(new ProductExcelImportRowDto(
-                        r,
-                        "CREATE",
-                        op.RequestedCode ?? "(Tự sinh SP...)",
-                        op.Name,
-                        catDisplay,
-                        op.BaseUnit,
-                        unitsSummary,
-                        op.SellingPrice,
-                        statusDisplay,
-                        "Tạo sản phẩm mới"));
-                }
-                else if (!HasAnyChange(existing, op))
-                {
-                    unchangedCount++;
-                    rowDtos.Add(new ProductExcelImportRowDto(
-                        r,
-                        "UNCHANGED",
-                        existing.ProductCode,
-                        op.Name,
-                        catDisplay,
-                        op.BaseUnit,
-                        unitsSummary,
-                        op.SellingPrice,
-                        statusDisplay,
-                        "Không có thay đổi"));
+                    finalMessage = $"Đã ghi đè: {string.Join(", ", overwrittenFields)}";
                 }
                 else
                 {
-                    updateCount++;
-                    parsedOperations.Add(op);
-                    rowDtos.Add(new ProductExcelImportRowDto(
-                        r,
-                        "UPDATE",
-                        existing.ProductCode,
-                        op.Name,
-                        catDisplay,
-                        op.BaseUnit,
-                        unitsSummary,
-                        op.SellingPrice,
-                        statusDisplay,
-                        "Cập nhật thông tin sản phẩm"));
+                    finalMessage = "Không có thay đổi";
                 }
-            }
 
-            if (rowDtos.Count == 0)
-            {
-                throw new BusinessException("EMPTY_FILE", "File Excel không có dòng sản phẩm nào để nhập.");
-            }
-
-            // Thực thi lưu DB trong 1 transaction khi previewOnly == false
-            if (!previewOnly && parsedOperations.Count > 0)
-            {
-                await _unitOfWork.ExecuteInTransactionAsync(async ct =>
+                batch.RowResults[rowIndex] = batch.RowResults[rowIndex] with
                 {
-                    var nextCodeNumber = await ResolveNextProductCodeNumberAsync(tenantId, ct);
-                    var nowUtc = DateTime.UtcNow;
+                    ProductCode = savedProduct.ProductCode,
+                    Message = finalMessage
+                };
+            }
+        }
+    }
 
-                    foreach (var op in parsedOperations)
-                    {
-                        if (op.ExistingProduct == null)
-                        {
-                            var code = string.IsNullOrWhiteSpace(op.RequestedCode)
-                                ? null
-                                : op.RequestedCode.Trim().ToUpperInvariant();
-                            if (string.IsNullOrWhiteSpace(code))
-                            {
-                                code = $"SP{nextCodeNumber:D6}";
-                                while (existingByCode.ContainsKey(code))
-                                {
-                                    nextCodeNumber++;
-                                    code = $"SP{nextCodeNumber:D6}";
-                                }
-                                nextCodeNumber++;
-                            }
+    private async Task<SavedProductResult> CreateProductWithBaseUnitAsync(
+        string tenantId,
+        Guid branchId,
+        string finalCode,
+        ParsedInitialImportOp op,
+        Dictionary<string, Product> existingByCode,
+        Guid? actorId,
+        DateTime nowUtc,
+        CancellationToken ct)
+    {
+        Product newProduct = new Product
+        {
+            Id = Uuid7.NewGuid(),
+            TenantId = tenantId,
+            BranchId = branchId,
+            ProductCode = finalCode,
+            Barcode = op.Barcode,
+            Name = op.Name,
+            CategoryId = op.CategoryId,
+            BaseUnit = op.BaseUnit,
+            CostPrice = op.CostPrice,
+            Status = op.Status,
+            Description = op.Description,
+            HasBatches = op.HasBatches,
+            CreatedBy = actorId,
+            CreatedAt = nowUtc,
+            UpdatedAt = nowUtc,
+        };
 
-                            var newProd = new Product
-                            {
-                                Id = Guid.NewGuid(),
-                                TenantId = tenantId,
-                                ProductCode = code,
-                                Barcode = op.Barcode,
-                                Name = op.Name,
-                                CategoryId = op.Category.Id,
-                                BaseUnit = op.BaseUnit,
-                                CostPrice = op.CostPrice,
-                                MinStock = 0m,
-                                MaxStock = 1000m,
-                                VatRate = 0m,
-                                TaxCategory = "STANDARD_1PCT",
-                                ProductType = "STANDARD",
-                                Status = op.Status,
-                                Description = op.Description,
-                                HasBatches = op.HasBatches,
-                                NearExpiryThresholdDays = op.NearExpiryThresholdDays,
-                                SellRawByWeight = true,
-                                IsFavorite = false,
-                                EligibleForVatReduction = false,
-                                CreatedAt = nowUtc,
-                                UpdatedAt = nowUtc,
-                            };
+        await _db.Products.AddAsync(newProduct, ct);
+        existingByCode[finalCode] = newProduct;
 
-                            await _db.Products.AddAsync(newProd, ct);
-                            existingByCode[code] = newProd;
+        ProductUnit baseUnit = CreateBaseProductUnit(tenantId, newProduct.Id, op, nowUtc);
+        await _db.ProductUnits.AddAsync(baseUnit, ct);
 
-                            // ĐVT cơ bản
-                            await _db.ProductUnits.AddAsync(new ProductUnit
-                            {
-                                Id = Guid.NewGuid(),
-                                TenantId = tenantId,
-                                ProductId = newProd.Id,
-                                UnitName = op.BaseUnit,
-                                ConversionRate = 1m,
-                                Price = op.SellingPrice,
-                                Barcode = op.Barcode,
-                                IsBaseUnit = true,
-                                IsPurchaseUnit = op.IsBaseUnitPurchaseUnit,
-                                CreatedAt = nowUtc,
-                                UpdatedAt = nowUtc,
-                            }, ct);
+        return new SavedProductResult(newProduct.Id, finalCode);
+    }
 
-                            // ĐVT quy đổi
-                            foreach (var u in op.ConversionUnits)
-                            {
-                                await _db.ProductUnits.AddAsync(new ProductUnit
-                                {
-                                    Id = Guid.NewGuid(),
-                                    TenantId = tenantId,
-                                    ProductId = newProd.Id,
-                                    UnitName = u.UnitName,
-                                    ConversionRate = u.ConversionRate,
-                                    Price = u.Price,
-                                    Barcode = u.Barcode,
-                                    IsBaseUnit = false,
-                                    IsPurchaseUnit = !op.IsBaseUnitPurchaseUnit
-                                        && string.Equals(u.UnitName, op.PurchaseUnit, StringComparison.OrdinalIgnoreCase),
-                                    CreatedAt = nowUtc,
-                                    UpdatedAt = nowUtc,
-                                }, ct);
-                            }
+    private async Task<SavedProductResult> UpdateExistingProductAsync(
+        string tenantId,
+        ParsedInitialImportOp op,
+        InitialImportOptions options,
+        Dictionary<string, Product> existingByCode,
+        DateTime nowUtc,
+        CancellationToken ct)
+    {
+        Product product = op.ExistingProduct!;
+        if (op.ReplaceProductCode && !string.IsNullOrWhiteSpace(op.RequestedCode))
+        {
+            string newCode = op.RequestedCode.Trim().ToUpperInvariant();
+            existingByCode.Remove(product.ProductCode);
+            product.ProductCode = newCode;
+            existingByCode[newCode] = product;
+        }
 
-                            // Cập nhật mã SP thực tế vừa sinh vào kết quả hiển thị
-                            var idx = rowDtos.FindIndex(x => x.RowNumber == op.RowNumber);
-                            if (idx >= 0)
-                            {
-                                rowDtos[idx] = rowDtos[idx] with
-                                {
-                                    ProductCode = code,
-                                    Message = $"Đã tạo mới ({code})"
-                                };
-                            }
-                        }
-                        else
-                        {
-                            var prod = op.ExistingProduct;
-                            prod.Name = op.Name;
-                            prod.CategoryId = op.Category.Id;
-                            prod.Barcode = op.Barcode;
-                            prod.BaseUnit = op.BaseUnit;
-                            prod.CostPrice = op.CostPrice;
-                            prod.Status = op.Status;
-                            prod.Description = op.Description;
-                            prod.HasBatches = op.HasBatches;
-                            prod.NearExpiryThresholdDays = op.NearExpiryThresholdDays;
-                            prod.UpdatedAt = nowUtc;
+        if (options.ReplaceDuplicateName)
+        {
+            product.Name = op.Name;
+        }
+        product.CategoryId = op.CategoryId;
+        product.Barcode = op.Barcode;
+        product.BaseUnit = op.BaseUnit;
+        product.Status = op.Status;
+        if (options.UpdateDescription)
+        {
+            product.Description = op.Description;
+        }
+        product.HasBatches = op.HasBatches;
+        product.UpdatedAt = nowUtc;
 
-                            // Đồng bộ ĐVT cơ bản
-                            var activeUnits = prod.Units.Where(u => !u.IsDeleted).ToList();
-                            var baseUnitEntity = activeUnits.FirstOrDefault(u => u.IsBaseUnit);
-                            if (baseUnitEntity == null)
-                            {
-                                baseUnitEntity = new ProductUnit
-                                {
-                                    Id = Guid.NewGuid(),
-                                    TenantId = tenantId,
-                                    ProductId = prod.Id,
-                                    UnitName = op.BaseUnit,
-                                    ConversionRate = 1m,
-                                    Price = op.SellingPrice,
-                                    Barcode = op.Barcode,
-                                    IsBaseUnit = true,
-                                    IsPurchaseUnit = op.IsBaseUnitPurchaseUnit,
-                                    CreatedAt = nowUtc,
-                                    UpdatedAt = nowUtc,
-                                };
-                                await _db.ProductUnits.AddAsync(baseUnitEntity, ct);
-                            }
-                            else
-                            {
-                                baseUnitEntity.UnitName = op.BaseUnit;
-                                baseUnitEntity.Price = op.SellingPrice;
-                                baseUnitEntity.Barcode = op.Barcode;
-                                baseUnitEntity.IsPurchaseUnit = op.IsBaseUnitPurchaseUnit;
-                                baseUnitEntity.UpdatedAt = nowUtc;
-                            }
+        ProductUnit? existingBaseUnit = product.Units.FirstOrDefault(u => !u.IsDeleted && u.IsBaseUnit);
+        if (existingBaseUnit == null)
+        {
+            ProductUnit newBaseUnit = CreateBaseProductUnit(tenantId, product.Id, op, nowUtc);
+            await _db.ProductUnits.AddAsync(newBaseUnit, ct);
+        }
+        else
+        {
+            existingBaseUnit.UnitName = op.BaseUnit;
+            existingBaseUnit.Price = op.SellingPrice;
+            existingBaseUnit.Barcode = op.Barcode;
+            existingBaseUnit.UpdatedAt = nowUtc;
+        }
 
-                            // Đồng bộ ĐVT quy đổi nếu cột có khai báo
-                            if (op.ShouldSyncConversionUnits)
-                            {
-                                var existingConvByName = activeUnits
-                                    .Where(u => !u.IsBaseUnit)
-                                    .GroupBy(u => u.UnitName.Trim(), StringComparer.OrdinalIgnoreCase)
-                                    .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+        return new SavedProductResult(product.Id, product.ProductCode);
+    }
 
-                                var incomingNames = new HashSet<string>(
-                                    op.ConversionUnits.Select(u => u.UnitName),
-                                    StringComparer.OrdinalIgnoreCase);
+    private static ProductUnit CreateBaseProductUnit(
+        string tenantId,
+        Guid productId,
+        ParsedInitialImportOp op,
+        DateTime nowUtc)
+    {
+        return new ProductUnit
+        {
+            Id = Uuid7.NewGuid(),
+            TenantId = tenantId,
+            ProductId = productId,
+            UnitName = op.BaseUnit,
+            ConversionRate = 1m,
+            Price = op.SellingPrice,
+            Barcode = op.Barcode,
+            IsBaseUnit = true,
+            IsPurchaseUnit = true,
+            CreatedAt = nowUtc,
+            UpdatedAt = nowUtc,
+        };
+    }
 
-                                foreach (var u in op.ConversionUnits)
-                                {
-                                    var isPurch = !op.IsBaseUnitPurchaseUnit
-                                        && string.Equals(u.UnitName, op.PurchaseUnit, StringComparison.OrdinalIgnoreCase);
-                                    if (existingConvByName.TryGetValue(u.UnitName, out var existUnit))
-                                    {
-                                        existUnit.ConversionRate = u.ConversionRate;
-                                        existUnit.Price = u.Price;
-                                        if (!string.IsNullOrWhiteSpace(u.Barcode)) existUnit.Barcode = u.Barcode;
-                                        existUnit.IsPurchaseUnit = isPurch;
-                                        existUnit.UpdatedAt = nowUtc;
-                                    }
-                                    else
-                                    {
-                                        await _db.ProductUnits.AddAsync(new ProductUnit
-                                        {
-                                            Id = Guid.NewGuid(),
-                                            TenantId = tenantId,
-                                            ProductId = prod.Id,
-                                            UnitName = u.UnitName,
-                                            ConversionRate = u.ConversionRate,
-                                            Price = u.Price,
-                                            Barcode = u.Barcode,
-                                            IsBaseUnit = false,
-                                            IsPurchaseUnit = isPurch,
-                                            CreatedAt = nowUtc,
-                                            UpdatedAt = nowUtc,
-                                        }, ct);
-                                    }
-                                }
-
-                                foreach (var oldUnit in activeUnits.Where(u => !u.IsBaseUnit && !incomingNames.Contains(u.UnitName.Trim())))
-                                {
-                                    oldUnit.IsPurchaseUnit = false;
-                                }
-                            }
-                            else
-                            {
-                                foreach (var u in activeUnits.Where(u => !u.IsBaseUnit))
-                                {
-                                    u.IsPurchaseUnit = !op.IsBaseUnitPurchaseUnit
-                                        && string.Equals(u.UnitName.Trim(), op.PurchaseUnit, StringComparison.OrdinalIgnoreCase);
-                                    u.UpdatedAt = nowUtc;
-                                }
-                            }
-
-                            var idx = rowDtos.FindIndex(x => x.RowNumber == op.RowNumber);
-                            if (idx >= 0)
-                            {
-                                rowDtos[idx] = rowDtos[idx] with { Message = "Đã cập nhật thành công" };
-                            }
-                        }
-                    }
-
-                    await _unitOfWork.SaveChangesAsync(ct);
-                    return true;
-                }, cancellationToken);
+    private async Task SaveImportedConversionUnitsAsync(
+        string tenantId,
+        ParsedInitialImportBatch batch,
+        DateTime nowUtc,
+        CancellationToken ct)
+    {
+        foreach (ParsedConversionUnitRowOp unitOp in batch.ConversionUnitOperations)
+        {
+            if (!batch.ExistingByCode.TryGetValue(unitOp.ParentCode, out Product? parentProduct))
+            {
+                continue;
             }
 
-            var summary = new ProductExcelImportSummaryDto(
-                TotalRows: rowDtos.Count,
-                CreateCount: createCount,
-                UpdateCount: updateCount,
-                UnchangedCount: unchangedCount,
-                ErrorCount: errorCount);
+            ProductUnit? existingUnit = parentProduct.Units.FirstOrDefault(u =>
+                !u.IsDeleted
+                && !u.IsBaseUnit
+                && string.Equals(u.UnitName, unitOp.UnitName, StringComparison.OrdinalIgnoreCase));
 
-            return new ProductExcelImportResultDto(
-                FileName: string.IsNullOrWhiteSpace(fileName) ? "import.xlsx" : fileName,
-                IsPreview: previewOnly,
-                Summary: summary,
-                Rows: rowDtos);
-        }
-    }
-
-    private async Task<List<ProductResponse>> FetchAllFilteredProductsAsync(
-        ProductQueryFilter? filter,
-        CancellationToken cancellationToken)
-    {
-        var result = new List<ProductResponse>();
-        var pageIndex = 1;
-        const int pageSize = 200;
-
-        while (true)
-        {
-            var pageFilter = new ProductQueryFilter
+            if (existingUnit != null)
             {
-                SearchTerm = filter?.SearchTerm,
-                Skus = filter?.Skus,
-                Names = filter?.Names,
-                Barcodes = filter?.Barcodes,
-                CategoryId = filter?.CategoryId,
-                CategoryIds = filter?.CategoryIds,
-                Status = filter?.Status,
-                PageIndex = pageIndex,
-                PageSize = pageSize,
-            };
-
-            var page = await _catalogService.GetProductsPagedAsync(pageFilter, cancellationToken);
-            if (page.Items.Count == 0) break;
-            result.AddRange(page.Items);
-            if (result.Count >= page.TotalItems || page.Items.Count < pageSize) break;
-            pageIndex++;
+                existingUnit.ConversionRate = unitOp.ConversionRate;
+                existingUnit.Price = unitOp.Price;
+                if (!string.IsNullOrWhiteSpace(unitOp.Barcode))
+                {
+                    existingUnit.Barcode = unitOp.Barcode;
+                }
+                existingUnit.UpdatedAt = nowUtc;
+            }
+            else
+            {
+                ProductUnit newUnit = new ProductUnit
+                {
+                    Id = Uuid7.NewGuid(),
+                    TenantId = tenantId,
+                    ProductId = parentProduct.Id,
+                    UnitName = unitOp.UnitName,
+                    ConversionRate = unitOp.ConversionRate,
+                    Price = unitOp.Price,
+                    Barcode = unitOp.Barcode,
+                    IsBaseUnit = false,
+                    IsPurchaseUnit = false,
+                    CreatedAt = nowUtc,
+                    UpdatedAt = nowUtc,
+                };
+                await _db.ProductUnits.AddAsync(newUnit, ct);
+            }
         }
-
-        return result;
     }
 
-    private async Task<int> ResolveNextProductCodeNumberAsync(string tenantId, CancellationToken ct)
+    private async Task UpsertInitialBranchStockAsync(
+        string tenantId,
+        Guid branchId,
+        Guid productId,
+        bool hasBatches,
+        DateTime? expiryDate,
+        decimal quantity,
+        Dictionary<Guid, List<BranchStock>> existingStocksByProduct,
+        Guid? actorId,
+        DateTime nowUtc,
+        CancellationToken ct)
     {
-        var existingCodes = await _db.Products
+        Guid stockId = Uuid7.NewGuid();
+        ValueTuple<DateTime?, string> lotIdentity = BranchStockAvailability.ResolveLotIdentity(hasBatches, expiryDate, stockId);
+        DateTime? resolvedExpiryDate = lotIdentity.Item1;
+        string resolvedBatchCode = lotIdentity.Item2;
+
+        existingStocksByProduct.TryGetValue(productId, out List<BranchStock>? productStocks);
+        BranchStock? matchedStock = hasBatches
+            ? productStocks?.FirstOrDefault(s => string.Equals(s.BatchCode, resolvedBatchCode, StringComparison.OrdinalIgnoreCase))
+            : productStocks?.FirstOrDefault();
+
+        if (matchedStock != null)
+        {
+            matchedStock.QuantityOnHand = quantity;
+            matchedStock.UpdatedAt = nowUtc;
+            return;
+        }
+
+        if (quantity <= 0m)
+        {
+            return;
+        }
+
+        BranchStock createdStock = new BranchStock
+        {
+            Id = stockId,
+            TenantId = tenantId,
+            BranchId = branchId,
+            ProductId = productId,
+            BatchCode = resolvedBatchCode,
+            ExpiryDate = resolvedExpiryDate,
+            QuantityOnHand = quantity,
+            CreatedBy = actorId,
+            CreatedAt = nowUtc,
+        };
+        await _db.BranchStocks.AddAsync(createdStock, ct);
+
+        if (productStocks == null)
+        {
+            existingStocksByProduct[productId] = new List<BranchStock> { createdStock };
+        }
+        else
+        {
+            productStocks.Add(createdStock);
+        }
+    }
+
+    // =========================================================================
+    // SHARED HELPERS — Tiện ích đọc/ghi Excel & truy vấn dùng chung
+    // =========================================================================
+
+    private async Task<List<Category>> LoadActiveCategoriesAsync(string tenantId, CancellationToken ct)
+    {
+        return await _db.Categories
             .AsNoTracking()
-            .Where(p => p.TenantId == tenantId && p.ProductCode.StartsWith("SP"))
+            .Where(c => c.TenantId == tenantId && !c.IsDeleted)
+            .OrderBy(c => c.CategoryCode)
+            .ThenBy(c => c.Name)
+            .ToListAsync(ct);
+    }
+
+    private async Task<Dictionary<Guid, List<ProductUnit>>> LoadProductUnitsByProductIdAsync(
+        string tenantId,
+        List<Guid> productIds,
+        CancellationToken ct)
+    {
+        List<ProductUnit> units = await _db.ProductUnits
+            .AsNoTracking()
+            .Where(u => u.TenantId == tenantId && !u.IsDeleted && productIds.Contains(u.ProductId))
+            .OrderByDescending(u => u.IsBaseUnit)
+            .ThenBy(u => u.ConversionRate)
+            .ThenBy(u => u.UnitName)
+            .ToListAsync(ct);
+
+        return units.GroupBy(u => u.ProductId).ToDictionary(g => g.Key, g => g.ToList());
+    }
+
+    private async Task<Dictionary<Guid, List<BranchStock>>> LoadBranchStocksByProductIdAsync(
+        string tenantId,
+        List<Guid> productIds,
+        CancellationToken ct)
+    {
+        List<BranchStock> stocks = await _db.BranchStocks
+            .AsNoTracking()
+            .Where(s => s.TenantId == tenantId && !s.IsDeleted && productIds.Contains(s.ProductId))
+            .ToListAsync(ct);
+
+        return stocks.GroupBy(s => s.ProductId).ToDictionary(g => g.Key, g => g.ToList());
+    }
+
+    private async Task<int> ResolveNextProductCodeNumberAsync(string tenantId, Guid branchId, CancellationToken ct)
+    {
+        List<string> codes = await _db.Products
+            .AsNoTracking()
+            .Where(p => p.TenantId == tenantId && p.BranchId == branchId && p.ProductCode.StartsWith("SP"))
             .Select(p => p.ProductCode)
             .ToListAsync(ct);
 
-        var maxNum = 0;
-        foreach (var code in existingCodes)
+        int maxNum = 0;
+        foreach (string code in codes)
         {
-            if (code.Length > 2 && int.TryParse(code.AsSpan(2), out var n) && n > maxNum)
-                maxNum = n;
+            if (code.Length > 2 && int.TryParse(code.AsSpan(2), out int parsedNumber) && parsedNumber > maxNum)
+            {
+                maxNum = parsedNumber;
+            }
         }
         return maxNum + 1;
     }
 
-    private static XLWorkbook CreateStyledWorkbook(string title, string subject)
+    private static string GenerateUniqueCode(ref int nextNumber, Dictionary<string, Product> existingByCode)
     {
-        var wb = new XLWorkbook();
-        wb.Properties.Title = title;
-        wb.Properties.Subject = subject;
-        wb.Properties.Author = "MT-GRMS";
-        return wb;
+        string code = $"SP{nextNumber:D6}";
+        while (existingByCode.ContainsKey(code))
+        {
+            nextNumber++;
+            code = $"SP{nextNumber:D6}";
+        }
+        nextNumber++;
+        return code;
     }
 
-    private static IXLWorksheet BuildProductSheetHeader(XLWorkbook workbook)
+    private static XLWorkbook CreateWorkbook(string title, string subject)
     {
-        var ws = workbook.Worksheets.Add(ProductSheetName);
-        for (var i = 0; i < Headers.Length; i++)
-        {
-            var cell = ws.Cell(1, i + 1);
-            cell.Value = Headers[i];
-            cell.Style.Font.FontName = "Aptos";
-            cell.Style.Font.FontSize = 11;
-            cell.Style.Font.Bold = true;
-            cell.Style.Font.FontColor = XLColor.White;
-            cell.Style.Fill.BackgroundColor = HeaderBg;
-            cell.Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Center;
-            cell.Style.Alignment.Vertical = XLAlignmentVerticalValues.Center;
-            cell.Style.Alignment.WrapText = true;
-            ApplyThinBorder(cell);
-        }
-        ws.Row(1).Height = 36;
-        return ws;
+        XLWorkbook workbook = new XLWorkbook();
+        workbook.Properties.Title = title;
+        workbook.Properties.Subject = subject;
+        workbook.Properties.Author = "MT-GRMS";
+        return workbook;
     }
 
-    private static void WriteProductRow(
-        IXLWorksheet ws,
-        int rowIdx,
-        string productCode,
-        string name,
-        string categoryCode,
-        string categoryName,
-        string barcode,
-        string baseUnit,
-        string conversionSpec,
-        string purchaseUnit,
-        decimal sellingPrice,
-        decimal? costPrice,
-        bool hasBatches,
-        int? nearExpiryDays,
-        bool isActive,
-        string description)
+    private static IXLWorksheet WriteProductTableHeaders(XLWorkbook workbook)
     {
-        var bg = rowIdx % 2 == 0 ? EvenRowBg : OddRowBg;
-
-        ws.Cell(rowIdx, 1).Value = productCode;
-        ws.Cell(rowIdx, 2).Value = name;
-        ws.Cell(rowIdx, 3).Value = categoryCode;
-        ws.Cell(rowIdx, 4).Value = categoryName;
-        ws.Cell(rowIdx, 5).Value = barcode;
-        ws.Cell(rowIdx, 6).Value = baseUnit;
-        ws.Cell(rowIdx, 7).Value = conversionSpec;
-        ws.Cell(rowIdx, 8).Value = purchaseUnit;
-        ws.Cell(rowIdx, 9).Value = sellingPrice;
-        if (costPrice.HasValue) ws.Cell(rowIdx, 10).Value = costPrice.Value;
-        else ws.Cell(rowIdx, 10).Value = string.Empty;
-        ws.Cell(rowIdx, 11).Value = hasBatches ? "Có" : "Không";
-        if (nearExpiryDays.HasValue && nearExpiryDays.Value > 0) ws.Cell(rowIdx, 12).Value = nearExpiryDays.Value;
-        else ws.Cell(rowIdx, 12).Value = string.Empty;
-        ws.Cell(rowIdx, 13).Value = isActive ? "Đang kinh doanh" : "Ngừng kinh doanh";
-        ws.Cell(rowIdx, 14).Value = description;
-
-        for (var c = 1; c <= Headers.Length; c++)
+        IXLWorksheet sheet = workbook.Worksheets.Add(ProductSheetName);
+        for (int index = 0; index < ProductColumnHeaders.Length; index++)
         {
-            var cell = ws.Cell(rowIdx, c);
-            cell.Style.Font.FontName = "Aptos";
-            cell.Style.Font.FontSize = 10;
-            cell.Style.Font.FontColor = TextColor;
-            cell.Style.Fill.BackgroundColor = bg;
-            cell.Style.Alignment.Vertical = XLAlignmentVerticalValues.Center;
-            ApplyThinBorder(cell);
-
-            if (c is 1 or 3 or 5)
-            {
-                cell.Style.NumberFormat.Format = "@";
-                cell.Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Left;
-            }
-            else if (c is 9 or 10 or 12)
-            {
-                cell.Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Right;
-                cell.Style.NumberFormat.Format = "#,##0";
-            }
-            else if (c is 11 or 13)
-            {
-                cell.Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Center;
-            }
-            else
-            {
-                cell.Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Left;
-            }
-
-            if (c is 2 or 4 or 7 or 14)
-            {
-                cell.Style.Alignment.WrapText = true;
-            }
+            IXLCell headerCell = sheet.Cell(HeaderRowNumber, index + 1);
+            headerCell.Value = ProductColumnHeaders[index];
+            headerCell.Style.Font.Bold = true;
         }
-
-        ws.Cell(rowIdx, 13).Style.Font.Bold = true;
-        ws.Cell(rowIdx, 13).Style.Font.FontColor = isActive
-            ? XLColor.FromHtml("#047857")
-            : XLColor.FromHtml("#B91C1C");
-
-        ws.Row(rowIdx).Height = 24;
+        return sheet;
     }
 
-    private static void FinalizeProductSheet(IXLWorksheet ws, int lastDataRow, int categoryCount, bool hasRows)
+    private static void ApplyProductSheetFormatting(IXLWorksheet sheet)
     {
-        double[] widths = [16, 34, 18, 22, 18, 14, 34, 14, 15, 15, 16, 15, 18, 32];
-        for (var i = 0; i < widths.Length; i++)
+        for (int index = 0; index < ProductColumnWidths.Length; index++)
         {
-            ws.Column(i + 1).Width = widths[i];
+            sheet.Column(index + 1).Width = ProductColumnWidths[index];
         }
 
-        // Giữ định dạng Text cho cột Mã hàng, Mã nhóm hàng, Mã vạch trên vùng nhập mở rộng (500 dòng)
-        var validationEndRow = Math.Max(lastDataRow + 200, 300);
-        ws.Range(2, 1, validationEndRow, 1).Style.NumberFormat.Format = "@";
-        ws.Range(2, 3, validationEndRow, 3).Style.NumberFormat.Format = "@";
-        ws.Range(2, 5, validationEndRow, 5).Style.NumberFormat.Format = "@";
-
-        // Dropdown DataValidation tiện nhập liệu
-        if (categoryCount > 0)
+        foreach (int textColIndex in TextFormattedColumns)
         {
-            var catRange = ws.Range(2, 3, validationEndRow, 3).CreateDataValidation();
-            catRange.List($"'{CategorySheetName}'!$A$2:$A${categoryCount + 1}", true);
-            catRange.IgnoreBlanks = true;
-        }
-
-        var yesNo1 = ws.Range(2, 11, validationEndRow, 11).CreateDataValidation();
-        yesNo1.List("\"Có,Không\"", true);
-        var statusDv = ws.Range(2, 13, validationEndRow, 13).CreateDataValidation();
-        statusDv.List("\"Đang kinh doanh,Ngừng kinh doanh\"", true);
-
-        ws.SheetView.FreezeRows(1);
-        if (hasRows)
-        {
-            ws.Range(1, 1, lastDataRow, Headers.Length).SetAutoFilter();
+            sheet.Column(textColIndex).Style.NumberFormat.Format = FormatText;
         }
     }
 
-    private static IXLWorksheet BuildCategoryReferenceSheet(XLWorkbook workbook, List<Category> categories)
+    private static void BuildCategoryReferenceSheet(XLWorkbook workbook, List<Category> categories)
     {
-        var ws = workbook.Worksheets.Add(CategorySheetName);
-        string[] headers = ["Mã nhóm hàng", "Tên nhóm hàng", "Mô tả"];
-        for (var i = 0; i < headers.Length; i++)
-        {
-            var cell = ws.Cell(1, i + 1);
-            cell.Value = headers[i];
-            cell.Style.Font.FontName = "Aptos";
-            cell.Style.Font.FontSize = 11;
-            cell.Style.Font.Bold = true;
-            cell.Style.Font.FontColor = XLColor.White;
-            cell.Style.Fill.BackgroundColor = HeaderBg;
-            cell.Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Center;
-            cell.Style.Alignment.Vertical = XLAlignmentVerticalValues.Center;
-            ApplyThinBorder(cell);
-        }
-        ws.Row(1).Height = 30;
+        IXLWorksheet sheet = workbook.Worksheets.Add(CategorySheetName);
+        sheet.Cell(HeaderRowNumber, CategoryColCode).Value = "Mã nhóm hàng";
+        sheet.Cell(HeaderRowNumber, CategoryColName).Value = "Tên nhóm hàng";
+        sheet.Range(HeaderRowNumber, CategoryColCode, HeaderRowNumber, CategoryColName).Style.Font.Bold = true;
 
-        var r = 2;
-        foreach (var cat in categories)
+        int rowNumber = FirstDataRowNumber;
+        foreach (Category category in categories)
         {
-            ws.Cell(r, 1).Value = cat.CategoryCode;
-            ws.Cell(r, 1).Style.NumberFormat.Format = "@";
-            ws.Cell(r, 2).Value = cat.Name;
-            ws.Cell(r, 3).Value = cat.Description ?? string.Empty;
-            for (var c = 1; c <= 3; c++)
-            {
-                var cell = ws.Cell(r, c);
-                cell.Style.Font.FontName = "Aptos";
-                cell.Style.Font.FontSize = 10;
-                cell.Style.Fill.BackgroundColor = r % 2 == 0 ? EvenRowBg : OddRowBg;
-                ApplyThinBorder(cell);
-            }
-            ws.Row(r).Height = 22;
-            r++;
+            sheet.Cell(rowNumber, CategoryColCode).Value = category.CategoryCode;
+            sheet.Cell(rowNumber, CategoryColCode).Style.NumberFormat.Format = FormatText;
+            sheet.Cell(rowNumber, CategoryColName).Value = category.Name;
+            rowNumber++;
         }
 
-        ws.Column(1).Width = 20;
-        ws.Column(2).Width = 30;
-        ws.Column(3).Width = 42;
-        ws.SheetView.FreezeRows(1);
-        return ws;
+        sheet.Column(CategoryColCode).Width = 20;
+        sheet.Column(CategoryColName).Width = 32;
     }
 
-    private static void BuildGuideSheet(XLWorkbook workbook)
+    private static Dictionary<string, int> BuildImportHeaderMap(IXLWorksheet sheet)
     {
-        var ws = workbook.Worksheets.Add(GuideSheetName);
-        ws.Cell(1, 1).Value = "HƯỚNG DẪN NHẬP / XUẤT EXCEL DANH MỤC HÀNG HÓA (MT-GRMS)";
-        ws.Range(1, 1, 1, 2).Merge();
-        ws.Cell(1, 1).Style.Font.Bold = true;
-        ws.Cell(1, 1).Style.Font.FontSize = 13;
-        ws.Cell(1, 1).Style.Font.FontColor = XLColor.White;
-        ws.Cell(1, 1).Style.Fill.BackgroundColor = HeaderBg;
-        ws.Row(1).Height = 32;
+        Dictionary<string, int> map = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        int lastColumn = sheet.Row(HeaderRowNumber).LastCellUsed()?.Address.ColumnNumber ?? 0;
 
-        (string Title, string Detail)[] guides =
-        [
-            ("1. Tạo mới vs Cập nhật", "Để TRỐNG cột [Mã hàng] → hệ thống tự sinh mã SP mới (VD: SP000012). Điền [Mã hàng] đã có → hệ thống tự động CẬP NHẬT sản phẩm đó mà không làm mất lịch sử hay ảnh."),
-            ("2. Các cột bắt buộc (*)", "Bắt buộc có: [Tên hàng (*)], [Mã nhóm hàng (*)] (chọn từ dropdown hoặc xem sheet NhomHang), [ĐVT cơ bản (*)], và [Giá bán (*)]."),
-            ("3. Cú pháp Đơn vị quy đổi", "Định dạng: TênĐVT:HệSố:GiáBán:MãVạch, cách nhau bằng dấu chấm phẩy (;), dấu gạch đứng (|) hoặc xuống dòng (Alt+Enter). GiáBán và MãVạch có thể bỏ trống (tự nhân theo giá cơ bản). VD: Lốc:6:58000; Thùng:24:225000:8935049500568"),
-            ("4. Đơn vị nhập", "Để trống sẽ mặc định là ĐVT cơ bản. Có thể điền tên 1 ĐVT quy đổi (VD: Thùng) để chọn làm đơn vị nhập mặc định khi đặt hàng NCC."),
-            ("5. Quản lý lô & Cận hạn (ngày)", "Chọn 'Có' ở [Quản lý lô & HSD] để theo dõi hạn sử dụng FEFO. [Cận hạn (ngày)] là số ngày trước HSD được cảnh báo cận hạn (để trống = 30 ngày)."),
-            ("6. Chia khay / Chế biến", "Chỉ bật 'Có' khi [Đơn vị nhập] là Kg (tự động bật Quản lý lô). [Giá đóng khay (đ/kg)] để trống nếu bán bằng giá nguyên quả."),
-            ("7. Chống lỗi Mã vạch", "Cột [Mã vạch] đã định dạng sẵn kiểu Text (@) để không bị Excel đổi thành 8.93E+12. Không đổi format cột này sang Number/General."),
-        ];
-
-        var r = 2;
-        foreach (var (title, detail) in guides)
+        for (int col = 1; col <= lastColumn; col++)
         {
-            ws.Cell(r, 1).Value = title;
-            ws.Cell(r, 1).Style.Font.Bold = true;
-            ws.Cell(r, 2).Value = detail;
-            for (var c = 1; c <= 2; c++)
+            string rawHeader = sheet.Cell(HeaderRowNumber, col).GetString()?.Trim() ?? string.Empty;
+            if (string.IsNullOrWhiteSpace(rawHeader))
             {
-                var cell = ws.Cell(r, c);
-                cell.Style.Font.FontName = "Aptos";
-                cell.Style.Font.FontSize = 10.5;
-                cell.Style.Fill.BackgroundColor = r % 2 == 0 ? GuideBg : OddRowBg;
-                cell.Style.Alignment.WrapText = true;
-                cell.Style.Alignment.Vertical = XLAlignmentVerticalValues.Center;
-                ApplyThinBorder(cell);
-            }
-            ws.Row(r).Height = 36;
-            r++;
-        }
-
-        ws.Column(1).Width = 28;
-        ws.Column(2).Width = 92;
-    }
-
-    private static string FormatConversionSpec(List<ProductUnit> conversionUnits)
-    {
-        if (conversionUnits.Count == 0) return string.Empty;
-        return string.Join("; ", conversionUnits.Select(u =>
-        {
-            var rateStr = u.ConversionRate.ToString("0.###", CultureInfo.InvariantCulture);
-            var priceStr = Math.Round(u.Price, 0).ToString("0", CultureInfo.InvariantCulture);
-            return string.IsNullOrWhiteSpace(u.Barcode)
-                ? $"{u.UnitName}:{rateStr}:{priceStr}"
-                : $"{u.UnitName}:{rateStr}:{priceStr}:{u.Barcode.Trim()}";
-        }));
-    }
-
-    private static void ParseConversionUnits(
-        string rawSpec,
-        string baseUnit,
-        decimal baseSellingPrice,
-        Guid? existingProductId,
-        Dictionary<string, Guid> dbBarcodeOwner,
-        HashSet<string> seenBarcodesInFile,
-        List<ParsedConversionUnit> output,
-        List<string> errors)
-    {
-        var seenNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var segments = rawSpec.Split([';', '\n', '\r', '|'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        foreach (var segment in segments)
-        {
-            var parts = segment.Split(':', StringSplitOptions.TrimEntries);
-            if (parts.Length < 2 || parts.Length > 4)
-            {
-                errors.Add($"Đơn vị quy đổi '{segment}' sai cú pháp (chuẩn: Tên:HệSố[:GiáBán[:MãVạch]]).");
                 continue;
             }
 
-            var unitName = parts[0].Trim();
-            if (string.IsNullOrWhiteSpace(unitName))
-            {
-                errors.Add($"Thiếu tên đơn vị quy đổi trong '{segment}'.");
-                continue;
-            }
-            if (unitName.Length > 50)
-            {
-                errors.Add($"Tên đơn vị quy đổi '{unitName}' tối đa 50 ký tự.");
-                continue;
-            }
-            if (string.Equals(unitName, baseUnit, StringComparison.OrdinalIgnoreCase))
-            {
-                errors.Add($"Đơn vị quy đổi '{unitName}' không được trùng với ĐVT cơ bản.");
-                continue;
-            }
-            if (!seenNames.Add(unitName))
-            {
-                errors.Add($"Đơn vị quy đổi '{unitName}' bị lặp lại trên cùng sản phẩm.");
-                continue;
-            }
-
-            if (!TryParseDecimal(parts[1], out var rate) || rate <= 1m || rate > 99999999m)
-            {
-                errors.Add($"Hệ số quy đổi của '{unitName}' phải là số > 1.");
-                continue;
-            }
-
-            var unitPrice = Math.Round(baseSellingPrice * rate, 0);
-            if (parts.Length >= 3 && !string.IsNullOrWhiteSpace(parts[2]))
-            {
-                if (!TryParseDecimal(parts[2], out var parsedUnitPrice) || parsedUnitPrice < 0m)
-                {
-                    errors.Add($"Giá bán của đơn vị '{unitName}' không hợp lệ.");
-                    continue;
-                }
-                unitPrice = parsedUnitPrice;
-            }
-
-            string? unitBarcode = null;
-            if (parts.Length == 4 && !string.IsNullOrWhiteSpace(parts[3]))
-            {
-                unitBarcode = parts[3].Trim();
-                if (Regex.IsMatch(unitBarcode, @"^\d+[.,]?\d*[eE][+\-]?\d+$"))
-                {
-                    errors.Add($"Mã vạch '{unitBarcode}' của ĐVT '{unitName}' đang bị đổi sang dạng khoa học (E+).");
-                    continue;
-                }
-                if (unitBarcode.Length > 50)
-                {
-                    errors.Add($"Mã vạch của ĐVT '{unitName}' tối đa 50 ký tự.");
-                    continue;
-                }
-                if (!seenBarcodesInFile.Add(unitBarcode))
-                {
-                    errors.Add($"Mã vạch '{unitBarcode}' của ĐVT '{unitName}' bị trùng lặp trong file.");
-                    continue;
-                }
-                if (dbBarcodeOwner.TryGetValue(unitBarcode, out var ownerId) && ownerId != existingProductId)
-                {
-                    errors.Add($"Mã vạch '{unitBarcode}' của ĐVT '{unitName}' đã tồn tại ở sản phẩm khác.");
-                    continue;
-                }
-            }
-
-            output.Add(new ParsedConversionUnit(unitName, Math.Round(rate, 2), unitPrice, unitBarcode));
-        }
-    }
-
-    private static bool HasAnyChange(Product existing, ParsedRowOperation op)
-    {
-        if (!string.Equals(existing.Name, op.Name, StringComparison.Ordinal)) return true;
-        if (existing.CategoryId != op.Category.Id) return true;
-        if (!string.Equals(existing.Barcode ?? string.Empty, op.Barcode ?? string.Empty, StringComparison.Ordinal)) return true;
-        if (!string.Equals(existing.BaseUnit, op.BaseUnit, StringComparison.Ordinal)) return true;
-        if (existing.GetBaseSellingPrice() != op.SellingPrice) return true;
-        if (existing.CostPrice != op.CostPrice) return true;
-        if (existing.Status != op.Status) return true;
-        if (!string.Equals(existing.Description ?? string.Empty, op.Description ?? string.Empty, StringComparison.Ordinal)) return true;
-        if (existing.HasBatches != op.HasBatches) return true;
-        if (existing.NearExpiryThresholdDays != op.NearExpiryThresholdDays) return true;
-
-        var existingPurchaseUnit = existing.Units.FirstOrDefault(u => !u.IsDeleted && u.IsPurchaseUnit)?.UnitName ?? existing.BaseUnit;
-        if (!string.Equals(existingPurchaseUnit, op.PurchaseUnit, StringComparison.OrdinalIgnoreCase)) return true;
-
-        if (op.ShouldSyncConversionUnits)
-        {
-            var existingConvs = existing.Units
-                .Where(u => !u.IsDeleted && !u.IsBaseUnit)
-                .OrderBy(u => u.UnitName, StringComparer.OrdinalIgnoreCase)
-                .ToList();
-            var incomingConvs = op.ConversionUnits
-                .OrderBy(u => u.UnitName, StringComparer.OrdinalIgnoreCase)
-                .ToList();
-
-            if (existingConvs.Count != incomingConvs.Count) return true;
-            for (var i = 0; i < existingConvs.Count; i++)
-            {
-                if (!string.Equals(existingConvs[i].UnitName, incomingConvs[i].UnitName, StringComparison.OrdinalIgnoreCase)
-                    || existingConvs[i].ConversionRate != incomingConvs[i].ConversionRate
-                    || existingConvs[i].Price != incomingConvs[i].Price
-                    || (!string.IsNullOrWhiteSpace(incomingConvs[i].Barcode)
-                        && !string.Equals(existingConvs[i].Barcode ?? string.Empty, incomingConvs[i].Barcode, StringComparison.Ordinal)))
-                {
-                    return true;
-                }
-            }
-        }
-
-        return false;
-    }
-
-    private static Dictionary<string, int> BuildHeaderMap(IXLWorksheet ws)
-    {
-        var map = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-        var lastCol = ws.Row(1).LastCellUsed()?.Address.ColumnNumber ?? 0;
-
-        for (var c = 1; c <= lastCol; c++)
-        {
-            var raw = ws.Cell(1, c).GetString()?.Trim() ?? string.Empty;
-            if (string.IsNullOrWhiteSpace(raw)) continue;
-            var norm = NormalizeHeader(raw);
-
-            if (norm is "ma hang" or "mahang" or "productcode" or "sku")
-                map.TryAdd("ProductCode", c);
-            else if (norm is "ten hang" or "tenhang" or "ten san pham" or "name" or "productname")
-                map.TryAdd("Name", c);
-            else if (norm is "ma nhom hang" or "manhomhang" or "categorycode" or "categoryid")
-                map.TryAdd("CategoryCode", c);
-            else if (norm is "ten nhom hang" or "tennhomhang" or "nhom hang" or "category" or "categoryname")
-                map.TryAdd("CategoryName", c);
-            else if (norm is "ma vach" or "mavach" or "barcode")
-                map.TryAdd("Barcode", c);
-            else if (norm is "dvt co ban" or "dvt" or "don vi co ban" or "baseunit" or "unitname")
-                map.TryAdd("BaseUnit", c);
-            else if (norm.StartsWith("don vi quy doi") || norm.StartsWith("quy cach") || norm is "conversions" or "units")
-                map.TryAdd("Conversions", c);
-            else if (norm is "don vi nhap" or "donvinhap" or "dvn" or "purchaseunit")
-                map.TryAdd("PurchaseUnit", c);
-            else if (norm is "gia ban" or "giaban" or "sellingprice" or "baseprice")
-                map.TryAdd("SellingPrice", c);
-            else if (norm is "gia von" or "giavon" or "costprice")
-                map.TryAdd("CostPrice", c);
-            else if (norm.StartsWith("quan ly lo") || norm is "hasbatches" or "lo hsd")
-                map.TryAdd("HasBatches", c);
-            else if (norm.StartsWith("can han") || norm.StartsWith("thoi gian can han") || norm is "nearexpirythresholddays" or "nearexpirydays")
-                map.TryAdd("NearExpiryDays", c);
-            else if (norm is "trang thai" or "trangthai" or "status")
-                map.TryAdd("Status", c);
-            else if (norm.StartsWith("mo ta") || norm is "description" or "ghi chu")
-                map.TryAdd("Description", c);
+            string normalized = NormalizeHeader(rawHeader);
+            if (normalized is "ma hang" or "mahang" or "productcode" or "sku") map.TryAdd("ProductCode", col);
+            else if (normalized is "ten hang" or "tenhang" or "ten san pham" or "name" or "productname") map.TryAdd("Name", col);
+            else if (normalized is "ma nhom hang" or "manhomhang" or "nhom hang" or "categorycode" or "category") map.TryAdd("CategoryCode", col);
+            else if (normalized is "ma vach" or "mavach" or "barcode") map.TryAdd("Barcode", col);
+            else if (normalized is "ma dvt co ban" or "madvtcoban" or "baseunitcode") map.TryAdd("BaseUnitCode", col);
+            else if (normalized is "quy doi" or "quydoi" or "he so quy doi" or "conversionrate") map.TryAdd("ConversionRate", col);
+            else if (normalized is "dvt co ban" or "dvt" or "don vi co ban" or "baseunit") map.TryAdd("BaseUnit", col);
+            else if (normalized is "gia ban" or "giaban" or "sellingprice") map.TryAdd("SellingPrice", col);
+            else if (normalized is "gia von" or "giavon" or "costprice") map.TryAdd("CostPrice", col);
+            else if (normalized.StartsWith("quan ly lo") || normalized is "hasbatches" or "lo hsd") map.TryAdd("HasBatches", col);
+            else if (normalized.StartsWith("ton kho ban dau") || normalized.StartsWith("ton ban dau") || normalized.StartsWith("ton dau ky") || normalized is "ton kho" or "initialstock") map.TryAdd("InitialStock", col);
+            else if (normalized.StartsWith("han su dung") || normalized.StartsWith("hsd") || normalized is "expirydate") map.TryAdd("ExpiryDate", col);
+            else if (normalized.StartsWith("dang kinh doanh") || normalized is "isactive" or "trang thai") map.TryAdd("IsActive", col);
+            else if (normalized.StartsWith("mo ta") || normalized is "description" or "ghi chu") map.TryAdd("Description", col);
         }
 
         return map;
     }
 
-    private static string GetCellString(IXLWorksheet ws, int row, Dictionary<string, int> map, string key)
+    private static int ResolveNextCategoryNumber(List<Category> categories)
     {
-        if (!map.TryGetValue(key, out var col)) return string.Empty;
-        var cell = ws.Cell(row, col);
-        if (cell.IsEmpty()) return string.Empty;
+        int maxNum = 0;
+        foreach (Category category in categories)
+        {
+            if (category.CategoryCode.StartsWith("DM", StringComparison.OrdinalIgnoreCase)
+                && int.TryParse(category.CategoryCode.AsSpan(2), out int parsed)
+                && parsed > maxNum)
+            {
+                maxNum = parsed;
+            }
+        }
+        return maxNum + 1;
+    }
+
+    private static string NormalizeCategoryInput(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return string.Empty;
+        }
+
+        string trimmed = raw.Trim();
+        if (trimmed.Contains(">>"))
+        {
+            string? leafName = trimmed
+                .Split(">>", StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .LastOrDefault();
+            return string.IsNullOrWhiteSpace(leafName) ? trimmed : leafName;
+        }
+        return trimmed;
+    }
+
+    private static string GetCellString(IXLWorksheet sheet, int row, Dictionary<string, int> headerMap, string key)
+    {
+        if (!headerMap.TryGetValue(key, out int col))
+        {
+            return string.Empty;
+        }
+
+        IXLCell cell = sheet.Cell(row, col);
+        if (cell.IsEmpty())
+        {
+            return string.Empty;
+        }
         if (cell.DataType == XLDataType.Number)
         {
             return cell.GetDouble().ToString("0.####", CultureInfo.InvariantCulture);
@@ -1312,135 +1666,268 @@ public class ProductExcelService : IProductExcelService
         return cell.GetString()?.Trim() ?? string.Empty;
     }
 
+    private static string GetCellDateOrString(IXLWorksheet sheet, int row, Dictionary<string, int> headerMap, string key)
+    {
+        if (!headerMap.TryGetValue(key, out int col))
+        {
+            return string.Empty;
+        }
+
+        IXLCell cell = sheet.Cell(row, col);
+        if (cell.IsEmpty())
+        {
+            return string.Empty;
+        }
+        if (cell.DataType == XLDataType.DateTime)
+        {
+            return cell.GetDateTime().ToString(DateFormatIso, CultureInfo.InvariantCulture);
+        }
+        if (cell.DataType == XLDataType.Number)
+        {
+            double numericValue = cell.GetDouble();
+            if (numericValue >= 30000 && numericValue <= 80000)
+            {
+                try
+                {
+                    return DateTime.FromOADate(numericValue).ToString(DateFormatIso, CultureInfo.InvariantCulture);
+                }
+                catch
+                {
+                    // Fallback to numeric string
+                }
+            }
+            return numericValue.ToString("0.####", CultureInfo.InvariantCulture);
+        }
+        return cell.GetString()?.Trim() ?? string.Empty;
+    }
+
     private static bool TryParseDecimal(string raw, out decimal value)
     {
         value = 0m;
-        if (string.IsNullOrWhiteSpace(raw)) return false;
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return false;
+        }
 
-        var cleaned = Regex.Replace(raw.Trim(), @"[^0-9,.\-]", string.Empty);
-        if (string.IsNullOrWhiteSpace(cleaned)) return false;
+        string cleaned = Regex.Replace(raw.Trim(), @"[^0-9,.\-]", string.Empty);
+        if (string.IsNullOrWhiteSpace(cleaned))
+        {
+            return false;
+        }
 
-        var lastComma = cleaned.LastIndexOf(',');
-        var lastDot = cleaned.LastIndexOf('.');
-        var normalized = cleaned;
+        int lastComma = cleaned.LastIndexOf(',');
+        int lastDot = cleaned.LastIndexOf('.');
+        string normalized = cleaned;
 
         if (lastComma >= 0 && lastDot >= 0)
         {
-            var decSep = lastComma > lastDot ? ',' : '.';
-            var thouSep = decSep == ',' ? '.' : ',';
-            normalized = cleaned.Replace(thouSep.ToString(), string.Empty).Replace(decSep, '.');
+            char decimalSep = lastComma > lastDot ? ',' : '.';
+            char thousandSep = decimalSep == ',' ? '.' : ',';
+            normalized = cleaned.Replace(thousandSep.ToString(), string.Empty).Replace(decimalSep, '.');
         }
         else if (lastComma >= 0 || lastDot >= 0)
         {
-            var sep = lastComma >= 0 ? ',' : '.';
-            var idx = cleaned.LastIndexOf(sep);
-            var afterDigits = cleaned.Length - idx - 1;
-            var looksLikeThousands = afterDigits == 3 && Regex.IsMatch(cleaned, @"^-?\d{1,3}([.,]\d{3})+$");
+            char separator = lastComma >= 0 ? ',' : '.';
+            int afterDigits = cleaned.Length - cleaned.LastIndexOf(separator) - 1;
+            bool looksLikeThousands = afterDigits == 3 && Regex.IsMatch(cleaned, @"^-?\d{1,3}([.,]\d{3})+$");
             normalized = looksLikeThousands
-                ? cleaned.Replace(sep.ToString(), string.Empty)
-                : cleaned.Replace(sep, '.');
+                ? cleaned.Replace(separator.ToString(), string.Empty)
+                : cleaned.Replace(separator, '.');
         }
 
         return decimal.TryParse(normalized, NumberStyles.Number | NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out value)
                || decimal.TryParse(raw.Trim(), NumberStyles.Number, ViCulture, out value);
     }
 
-    private static bool ParseBoolean(string raw, bool fallback)
+    private static bool TryParseExpiryDate(string raw, out DateTime date)
     {
-        if (string.IsNullOrWhiteSpace(raw)) return fallback;
-        var norm = RemoveVietnameseTones(raw);
-        if (norm is "co" or "yes" or "true" or "1" or "x" or "bat") return true;
-        if (norm is "khong" or "no" or "false" or "0" or "tat") return false;
-        return fallback;
+        date = default;
+        string[] supportedFormats = [DateFormatIso, DateFormatDisplay, "d/M/yyyy", "dd-MM-yyyy", "yyyy/MM/dd"];
+        if (DateTime.TryParseExact(raw.Trim(), supportedFormats, CultureInfo.InvariantCulture, DateTimeStyles.None, out DateTime parsed))
+        {
+            date = parsed.Date;
+            return true;
+        }
+        return false;
     }
 
-    private static ProductStatus ParseStatus(string raw, ProductStatus fallback)
+    private static bool TryParseBool(string raw, bool fallback, out bool value)
     {
-        if (string.IsNullOrWhiteSpace(raw)) return fallback;
-        var norm = RemoveVietnameseTones(raw);
-        if (norm is "inactive" or "discontinued" or "ngung kinh doanh" or "ngung ban" or "tam ngung" or "ngung kd")
-            return ProductStatus.Inactive;
-        if (norm is "active" or "dang kinh doanh" or "dang ban" or "hoat dong")
-            return ProductStatus.Active;
-        return fallback;
-    }
+        value = fallback;
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return true;
+        }
 
-    private static bool IsKgUnit(string unitName)
-    {
-        var norm = RemoveVietnameseTones(unitName);
-        return norm is "kg" or "kilogram" or "kilogam" or "ki lo gam" or "ky";
+        string normalized = RemoveVietnameseTones(raw);
+        if (normalized is "1" or "co" or "yes" or "true" or "x")
+        {
+            value = true;
+            return true;
+        }
+        if (normalized is "0" or "khong" or "no" or "false")
+        {
+            value = false;
+            return true;
+        }
+        return false;
     }
 
     private static string NormalizeHeader(string raw)
     {
-        var noAccents = RemoveVietnameseTones(raw);
-        noAccents = noAccents.Replace("(*)", string.Empty).Replace("*", string.Empty);
-        noAccents = Regex.Replace(noAccents, @"[&/\-_]", " ");
-        noAccents = Regex.Replace(noAccents, @"\s+", " ").Trim();
-        return noAccents;
+        string noAccents = RemoveVietnameseTones(raw).Replace("(*)", string.Empty).Replace("*", string.Empty);
+        noAccents = Regex.Replace(noAccents, @"[&/\-_()]", " ");
+        return Regex.Replace(noAccents, @"\s+", " ").Trim();
     }
 
     private static string RemoveVietnameseTones(string? input)
     {
-        if (string.IsNullOrWhiteSpace(input)) return string.Empty;
-        var normalized = input.Normalize(NormalizationForm.FormD);
-        var sb = new StringBuilder(normalized.Length);
-        foreach (var ch in normalized)
+        if (string.IsNullOrWhiteSpace(input))
+        {
+            return string.Empty;
+        }
+
+        string normalized = input.Normalize(NormalizationForm.FormD);
+        StringBuilder builder = new StringBuilder(normalized.Length);
+        foreach (char ch in normalized)
         {
             if (CharUnicodeInfo.GetUnicodeCategory(ch) != UnicodeCategory.NonSpacingMark)
-                sb.Append(ch);
+            {
+                builder.Append(ch);
+            }
         }
-        return sb.ToString()
-            .Normalize(NormalizationForm.FormC)
-            .Replace('đ', 'd')
-            .Replace('Đ', 'd')
-            .ToLowerInvariant()
-            .Trim();
+        return builder.ToString().Normalize(NormalizationForm.FormC).Replace('đ', 'd').Replace('Đ', 'd').ToLowerInvariant().Trim();
     }
 
-    private static void ApplyThinBorder(IXLCell cell)
+    private static string SanitizeExcelText(string? value)
     {
-        cell.Style.Border.OutsideBorder = XLBorderStyleValues.Thin;
-        cell.Style.Border.OutsideBorderColor = BorderColor;
+        if (string.IsNullOrEmpty(value))
+        {
+            return string.Empty;
+        }
+        bool startsWithFormulaChar = value[0] is '=' or '+' or '-' or '@';
+        return startsWithFormulaChar ? "'" + value : value;
     }
 
     private string RequireTenantId()
     {
-        var tenantId = _tenantContext.CurrentTenantId;
+        string tenantId = _tenantContext.CurrentTenantId;
         if (string.IsNullOrWhiteSpace(tenantId))
+        {
             throw new BusinessException("TENANT_REQUIRED", "Không xác định được cửa hàng hiện tại.");
+        }
         return tenantId;
     }
 
-    private bool CanViewCostPrice()
+    // =========================================================================
+    // INTERNAL MODELS — Tránh dùng Tuple, đặt tên property tường minh
+    // =========================================================================
+
+    private sealed record BarcodeResolutionResult(
+        string? ResolvedBarcode,
+        Product? MatchedExistingProduct,
+        bool ShouldReplaceProductCode);
+
+    private sealed record StockValidationResult(
+        bool WillWriteStock,
+        decimal EffectiveStockQty,
+        DateTime? ExpiryDate);
+
+    private sealed record SavedProductResult(Guid ProductId, string ProductCode);
+
+    private sealed record RawExcelProductRow(
+        int RowNumber,
+        string ProductCode,
+        string ProductName,
+        string CategoryInput,
+        string Barcode,
+        string UnitName,
+        string BaseUnitCode,
+        string ConversionRate,
+        string SellingPrice,
+        string CostPrice,
+        string HasBatches,
+        string InitialStock,
+        string ExpiryDate,
+        string IsActive,
+        string Description)
     {
-        var role = _tenantContext.CurrentRole ?? string.Empty;
-        return role.Equals("STORE_OWNER", StringComparison.OrdinalIgnoreCase)
-            || role.Equals("ADMIN", StringComparison.OrdinalIgnoreCase);
+        public bool IsCompletelyEmpty =>
+            string.IsNullOrWhiteSpace(ProductCode)
+            && string.IsNullOrWhiteSpace(ProductName)
+            && string.IsNullOrWhiteSpace(CategoryInput)
+            && string.IsNullOrWhiteSpace(SellingPrice)
+            && string.IsNullOrWhiteSpace(InitialStock);
     }
 
-    private sealed record ParsedConversionUnit(
+    private sealed class ImportLookupContext
+    {
+        public Dictionary<string, Category> CategoryByKey { get; }
+        public Dictionary<string, Product> ExistingByCode { get; }
+        public Dictionary<Guid, Product> ExistingById { get; }
+        public Dictionary<string, Guid> BarcodeOwnerByValue { get; }
+        public HashSet<string> SeenCodesInFile { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public HashSet<string> SeenBarcodesInFile { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public Dictionary<string, Category> PendingCategories { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public int NextCategoryNumber { get; set; }
+
+        public ImportLookupContext(
+            Dictionary<string, Category> categoryByKey,
+            Dictionary<string, Product> existingByCode,
+            Dictionary<Guid, Product> existingById,
+            Dictionary<string, Guid> barcodeOwnerByValue,
+            int nextCategoryNumber)
+        {
+            CategoryByKey = categoryByKey;
+            ExistingByCode = existingByCode;
+            ExistingById = existingById;
+            BarcodeOwnerByValue = barcodeOwnerByValue;
+            NextCategoryNumber = nextCategoryNumber;
+        }
+    }
+
+    private sealed record ParsedInitialImportOp(
+        int RowNumber,
+        Product? ExistingProduct,
+        string? RequestedCode,
+        bool ReplaceProductCode,
+        string Name,
+        Guid CategoryId,
+        string? Barcode,
+        string BaseUnit,
+        decimal SellingPrice,
+        decimal? CostPrice,
+        bool HasBatches,
+        ProductStatus Status,
+        string? Description,
+        bool HasInitialStockInput,
+        decimal InitialStock,
+        DateTime? ExpiryDate);
+
+    private sealed record ParsedConversionUnitRowOp(
+        int RowNumber,
+        string ParentCode,
         string UnitName,
         decimal ConversionRate,
         decimal Price,
         string? Barcode);
 
-    private sealed record ParsedRowOperation(
-        int RowNumber,
-        Product? ExistingProduct,
-        string? RequestedCode,
-        string Name,
-        Category Category,
-        string? Barcode,
-        string BaseUnit,
-        string PurchaseUnit,
-        bool IsBaseUnitPurchaseUnit,
-        decimal SellingPrice,
-        decimal? CostPrice,
-        bool HasBatches,
-        int? NearExpiryThresholdDays,
-        ProductStatus Status,
-        string? Description,
-        List<ParsedConversionUnit> ConversionUnits,
-        bool ShouldSyncConversionUnits);
+    private sealed class ParsedInitialImportBatch
+    {
+        public Dictionary<string, Product> ExistingByCode { get; }
+        public List<Category> NewCategories { get; } = new();
+        public List<InitialImportRowDto> RowResults { get; } = new();
+        public List<ParsedInitialImportOp> ProductOperations { get; } = new();
+        public List<ParsedConversionUnitRowOp> ConversionUnitOperations { get; } = new();
+        public int CreateCount { get; set; }
+        public int UpdateCount { get; set; }
+        public int ErrorCount { get; set; }
+        public decimal TotalInitialStockQty { get; set; }
+        public decimal TotalInitialStockValue { get; set; }
+
+        public ParsedInitialImportBatch(Dictionary<string, Product> existingByCode)
+        {
+            ExistingByCode = existingByCode;
+        }
+    }
 }

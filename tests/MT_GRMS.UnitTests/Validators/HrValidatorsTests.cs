@@ -224,19 +224,24 @@ public class HrValidatorsTests
         var validPay = new PayPayslipRequest("CASH", "Paid");
         payValidator.TestValidate(validPay).ShouldNotHaveAnyValidationErrors();
 
-        var invalidPay = new PayPayslipRequest("CRYPTO", new string('N', 501));
+        var invalidPay = new PayPayslipRequest("CRYPTO", new string('N', 501), Guid.Empty, DateTime.UtcNow.AddDays(5));
         var payRes = payValidator.TestValidate(invalidPay);
         payRes.ShouldHaveValidationErrorFor(x => x.PaymentMethod);
         payRes.ShouldHaveValidationErrorFor(x => x.Note);
+        payRes.ShouldHaveValidationErrorFor(x => x.CashbookAccountId);
+        payRes.ShouldHaveValidationErrorFor(x => x.PaidAt);
 
-        var batchValidator = new BatchPayPayslipsRequestValidator();
-        var validBatch = new BatchPayPayslipsRequest(new List<Guid> { Guid.NewGuid() }, "VIETQR", null);
-        batchValidator.TestValidate(validBatch).ShouldNotHaveAnyValidationErrors();
+        var advanceValidator = new SalaryAdvanceRequestValidator();
+        var validAdvance = new SalaryAdvanceRequest(500_000m, "CASH", "Tam ung giua thang", Guid.NewGuid(), DateTime.UtcNow);
+        advanceValidator.TestValidate(validAdvance).ShouldNotHaveAnyValidationErrors();
 
-        var invalidBatch = new BatchPayPayslipsRequest(new List<Guid>(), "UNKNOWN", null);
-        var batchRes = batchValidator.TestValidate(invalidBatch);
-        batchRes.ShouldHaveValidationErrorFor(x => x.PayslipIds);
-        batchRes.ShouldHaveValidationErrorFor(x => x.PaymentMethod);
+        var invalidAdvance = new SalaryAdvanceRequest(0m, "CRYPTO", new string('A', 501), Guid.Empty, DateTime.UtcNow.AddDays(3));
+        var advRes = advanceValidator.TestValidate(invalidAdvance);
+        advRes.ShouldHaveValidationErrorFor(x => x.Amount);
+        advRes.ShouldHaveValidationErrorFor(x => x.PaymentMethod);
+        advRes.ShouldHaveValidationErrorFor(x => x.Note);
+        advRes.ShouldHaveValidationErrorFor(x => x.CashbookAccountId);
+        advRes.ShouldHaveValidationErrorFor(x => x.PaidAt);
     }
 
     [Fact]

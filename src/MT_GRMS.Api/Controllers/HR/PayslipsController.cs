@@ -1,13 +1,14 @@
-using MT_GRMS.Api.Middlewares;
 using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using MT_GRMS.Api.Middlewares;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Application.HR.Employees;
 using MT_GRMS.Application.HR.Payslips;
 using MT_GRMS.Application.HR.Payslips.Dtos;
 using MT_GRMS.Domain.Constants;
+using MT_GRMS.Domain.Entities.HR;
 using MT_GRMS.Domain.Enums;
 
 namespace MT_GRMS.Api.Controllers;
@@ -31,6 +32,8 @@ public class PayslipsController : BaseApiController
         _tenantContext = tenantContext;
     }
 
+    // ==================== Query Endpoints ====================
+
     /// <summary>
     /// GET /api/v1/payslips
     /// Lấy danh sách phiếu lương có phân trang và bộ lọc (kỳ tháng, chi nhánh, trạng thái, từ khóa).
@@ -46,43 +49,40 @@ public class PayslipsController : BaseApiController
         [FromQuery] int pageSize = 20,
         CancellationToken ct = default)
     {
-        var currentRole = User.FindFirst(ClaimTypes.Role)?.Value
-                       ?? User.FindFirst("role")?.Value
-                       ?? _tenantContext?.CurrentRole;
-
-        var isOwnerOrAdmin = User.IsInRole(SystemRoles.StoreOwner)
-                          || string.Equals(currentRole, SystemRoles.StoreOwner, StringComparison.OrdinalIgnoreCase);
-
+        bool isOwnerOrAdmin = IsStoreOwner();
         Guid? employeeId = null;
+
         if (!isOwnerOrAdmin)
         {
-            var currentUserId = User.FindFirst(ClaimTypes.NameIdentifier)?.Value
-                             ?? User.FindFirst("sub")?.Value
-                             ?? (_tenantContext != null && _tenantContext.CurrentUserId != Guid.Empty ? _tenantContext.CurrentUserId.ToString() : null);
-
-            if (string.IsNullOrWhiteSpace(currentUserId) || _employeeRepository is null)
-                return Forbid();
-
-            var emp = await _employeeRepository.GetByUserIdAsync(currentUserId, ct);
-            if (emp is null)
+            string? currentUserId = GetCurrentUserId();
+            if (string.IsNullOrWhiteSpace(currentUserId) || _employeeRepository == null)
             {
-                return Ok(ApiResponse<PagedResult<PayslipSummaryDto>>.Ok(new PagedResult<PayslipSummaryDto>
+                return Forbid();
+            }
+
+            Employee? employee = await _employeeRepository.GetByUserIdAsync(currentUserId, ct);
+            if (employee == null)
+            {
+                var emptyPage = new PagedResult<PayslipSummaryDto>
                 {
                     Items = Array.Empty<PayslipSummaryDto>(),
                     Page = page,
                     PageSize = pageSize,
                     TotalItems = 0
-                }));
+                };
+                return Ok(ApiResponse<PagedResult<PayslipSummaryDto>>.Ok(emptyPage));
             }
 
-            if (branchId.HasValue && branchId.Value != Guid.Empty && emp.BranchId != branchId.Value)
+            if (branchId.HasValue && branchId.Value != Guid.Empty && employee.BranchId != branchId.Value)
             {
                 return StatusCode(
                     StatusCodes.Status403Forbidden,
-                    ApiResponse<object>.Fail(ErrorCodes.Forbidden, "Bạn không có quyền truy cập phiếu lương của chi nhánh khác."));
+                    ApiResponse<object>.Fail(
+                        ErrorCodes.Forbidden,
+                        "Bạn không có quyền truy cập phiếu lương của chi nhánh khác."));
             }
 
-            employeeId = emp.Id;
+            employeeId = employee.Id;
         }
 
         var filter = new PayslipQueryFilter(
@@ -95,7 +95,7 @@ public class PayslipsController : BaseApiController
             EmployeeId: employeeId
         );
 
-        var result = await _payslipService.GetPayslipsPagedAsync(filter, ct);
+        PagedResult<PayslipSummaryDto> result = await _payslipService.GetPayslipsPagedAsync(filter, ct);
         return Ok(ApiResponse<PagedResult<PayslipSummaryDto>>.Ok(result));
     }
 
@@ -109,29 +109,26 @@ public class PayslipsController : BaseApiController
         Guid id,
         CancellationToken ct = default)
     {
-        var result = await _payslipService.GetPayslipByIdAsync(id, ct);
+        PayslipResponse result = await _payslipService.GetPayslipByIdAsync(id, ct);
 
-        var currentUserId = User.FindFirst(ClaimTypes.NameIdentifier)?.Value
-                         ?? User.FindFirst("sub")?.Value
-                         ?? (_tenantContext != null && _tenantContext.CurrentUserId != Guid.Empty ? _tenantContext.CurrentUserId.ToString() : null);
-
-        var currentRole = User.FindFirst(ClaimTypes.Role)?.Value
-                       ?? User.FindFirst("role")?.Value
-                       ?? _tenantContext?.CurrentRole;
-
-        var isOwnerOrAdmin = User.IsInRole(SystemRoles.StoreOwner)
-                          || string.Equals(currentRole, SystemRoles.StoreOwner, StringComparison.OrdinalIgnoreCase);
-
+        bool isOwnerOrAdmin = IsStoreOwner();
         if (!isOwnerOrAdmin)
         {
+            string? currentUserId = GetCurrentUserId();
             if (string.IsNullOrWhiteSpace(currentUserId) || result.UserId != currentUserId)
             {
-                return StatusCode(StatusCodes.Status403Forbidden, ApiResponse<object>.Fail(ErrorCodes.Forbidden, "Bạn không có quyền truy cập phiếu lương của nhân sự khác."));
+                return StatusCode(
+                    StatusCodes.Status403Forbidden,
+                    ApiResponse<object>.Fail(
+                        ErrorCodes.Forbidden,
+                        "Bạn không có quyền truy cập phiếu lương của nhân sự khác."));
             }
         }
 
         return Ok(ApiResponse<PayslipResponse>.Ok(result));
     }
+
+    // ==================== Payroll Generation & Payment Endpoints ====================
 
     /// <summary>
     /// POST /api/v1/payslips/generate-batch
@@ -143,7 +140,7 @@ public class PayslipsController : BaseApiController
         [FromBody] GeneratePayrollBatchRequest request,
         CancellationToken ct = default)
     {
-        var result = await _payslipService.GenerateMonthlyPayrollAsync(request, ct);
+        IReadOnlyList<PayslipResponse> result = await _payslipService.GenerateMonthlyPayrollAsync(request, ct);
         return Ok(ApiResponse<IReadOnlyList<PayslipResponse>>.Ok(result, "Khởi tạo bảng lương thành công."));
     }
 
@@ -157,7 +154,7 @@ public class PayslipsController : BaseApiController
         [FromBody] GeneratePayrollBatchRequest request,
         CancellationToken ct = default)
     {
-        var result = await _payslipService.GenerateMonthlyPayrollAsync(request, ct);
+        IReadOnlyList<PayslipResponse> result = await _payslipService.GenerateMonthlyPayrollAsync(request, ct);
         return Ok(ApiResponse<IReadOnlyList<PayslipResponse>>.Ok(result, "Tính toán lại bảng lương thành công."));
     }
 
@@ -172,7 +169,7 @@ public class PayslipsController : BaseApiController
         [FromBody] SalaryAdvanceRequest request,
         CancellationToken ct = default)
     {
-        var result = await _payslipService.AdvanceSalaryAsync(id, request, ct);
+        PayslipResponse result = await _payslipService.AdvanceSalaryAsync(id, request, ct);
         return Ok(ApiResponse<PayslipResponse>.Ok(result, "Tạm ứng lương thành công."));
     }
 
@@ -187,22 +184,8 @@ public class PayslipsController : BaseApiController
         [FromBody] PayPayslipRequest request,
         CancellationToken ct = default)
     {
-        var result = await _payslipService.PayPayslipAsync(id, request, ct);
+        PayslipResponse result = await _payslipService.PayPayslipAsync(id, request, ct);
         return Ok(ApiResponse<PayslipResponse>.Ok(result, "Thanh toán phiếu lương thành công."));
-    }
-
-    /// <summary>
-    /// POST /api/v1/payslips/batch-pay
-    /// Chi trả lương hàng loạt cho danh sách phiếu lương chưa thanh toán.
-    /// </summary>
-    [Authorize(Roles = SystemRoles.StoreOwner)]
-    [HttpPost("batch-pay")]
-    public async Task<ActionResult<ApiResponse<BatchPayResultDto>>> BatchPayPayslips(
-        [FromBody] BatchPayPayslipsRequest request,
-        CancellationToken ct = default)
-    {
-        var result = await _payslipService.BatchPayPayslipsAsync(request, ct);
-        return Ok(ApiResponse<BatchPayResultDto>.Ok(result, "Xử lý chi trả hàng loạt thành công."));
     }
 
     /// <summary>
@@ -215,7 +198,37 @@ public class PayslipsController : BaseApiController
         Guid id,
         CancellationToken ct = default)
     {
-        var result = await _payslipService.DeletePayslipAsync(id, ct);
+        bool result = await _payslipService.DeletePayslipAsync(id, ct);
         return Ok(ApiResponse<bool>.Ok(result, "Xóa phiếu lương thành công."));
+    }
+
+    // ==================== Private Helpers ====================
+
+    private bool IsStoreOwner()
+    {
+        string? currentRole = User.FindFirst(ClaimTypes.Role)?.Value
+            ?? User.FindFirst("role")?.Value
+            ?? _tenantContext?.CurrentRole;
+
+        return User.IsInRole(SystemRoles.StoreOwner)
+            || string.Equals(currentRole, SystemRoles.StoreOwner, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private string? GetCurrentUserId()
+    {
+        string? claimUserId = User.FindFirst(ClaimTypes.NameIdentifier)?.Value
+            ?? User.FindFirst("sub")?.Value;
+
+        if (claimUserId != null)
+        {
+            return claimUserId;
+        }
+
+        if (_tenantContext != null && _tenantContext.CurrentUserId != Guid.Empty)
+        {
+            return _tenantContext.CurrentUserId.ToString();
+        }
+
+        return null;
     }
 }

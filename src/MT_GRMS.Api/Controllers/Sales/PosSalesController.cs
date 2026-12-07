@@ -110,13 +110,7 @@ public class PosSalesController : BaseApiController
         [FromBody] ConfirmOrderPaymentRequest? request,
         CancellationToken cancellationToken)
     {
-        var existingOrder = await _orderService.GetOrderByIdAsync(id, cancellationToken);
-        if (existingOrder == null)
-        {
-            throw new NotFoundException($"Không tìm thấy đơn hàng với ID '{id}'.");
-        }
-
-        BranchScopeGuard.EnsureCanAccessBranch(_tenantContext, existingOrder.BranchId);
+        await EnsureOrderBranchAccessAsync(id, cancellationToken);
 
         var response = await _orderService.ConfirmOrderPaymentAsync(id, request, cancellationToken);
         return Ok(ApiResponse<OrderResponse>.Ok(response, "Đã xác nhận thanh toán đơn hàng thành công."));
@@ -130,13 +124,7 @@ public class PosSalesController : BaseApiController
         [FromBody] RefundOverpaymentRequest? request,
         CancellationToken cancellationToken)
     {
-        var existingOrder = await _orderService.GetOrderByIdAsync(id, cancellationToken);
-        if (existingOrder == null)
-        {
-            throw new NotFoundException($"Không tìm thấy đơn hàng với ID '{id}'.");
-        }
-
-        BranchScopeGuard.EnsureCanAccessBranch(_tenantContext, existingOrder.BranchId);
+        await EnsureOrderBranchAccessAsync(id, cancellationToken);
 
         var response = await _orderService.RefundOverpaymentAsync(id, request, cancellationToken);
         return Ok(ApiResponse<OrderResponse>.Ok(response, "Đã ghi nhận thối lại tiền thừa chuyển khoản cho khách."));
@@ -149,13 +137,7 @@ public class PosSalesController : BaseApiController
         [FromBody] CancelOrderRequest request,
         CancellationToken cancellationToken)
     {
-        var existingOrder = await _orderService.GetOrderByIdAsync(id, cancellationToken);
-        if (existingOrder == null)
-        {
-            throw new NotFoundException($"Không tìm thấy đơn hàng với ID '{id}'.");
-        }
-
-        BranchScopeGuard.EnsureCanAccessBranch(_tenantContext, existingOrder.BranchId);
+        await EnsureOrderBranchAccessAsync(id, cancellationToken);
 
         var effectiveRequest = request with { UserRole = _tenantContext.CurrentRole };
         var response = await _orderService.CancelOrderAsync(id, effectiveRequest, cancellationToken);
@@ -169,13 +151,7 @@ public class PosSalesController : BaseApiController
         [FromBody] PrintOrderRequest? printRequest,
         CancellationToken cancellationToken)
     {
-        var existingOrder = await _orderService.GetOrderByIdAsync(id, cancellationToken);
-        if (existingOrder == null)
-        {
-            throw new NotFoundException($"Không tìm thấy đơn hàng với ID '{id}'.");
-        }
-
-        BranchScopeGuard.EnsureCanAccessBranch(_tenantContext, existingOrder.BranchId);
+        await EnsureOrderBranchAccessAsync(id, cancellationToken);
 
         var printed = await _orderService.PrintOrderInvoiceAsync(id, printRequest, cancellationToken);
         string message;
@@ -216,5 +192,17 @@ public class PosSalesController : BaseApiController
     {
         var result = await _posPaymentService.CheckOrderPaymentStatusAsync(orderCode, cancellationToken);
         return Ok(ApiResponse<OrderPaymentStatusResponse>.Ok(result));
+    }
+
+    /// <summary>Kiểm tra hóa đơn tồn tại và người thao tác có quyền truy cập chi nhánh của hóa đơn đó.</summary>
+    private async Task EnsureOrderBranchAccessAsync(Guid orderId, CancellationToken cancellationToken)
+    {
+        var existingOrder = await _orderService.GetOrderByIdAsync(orderId, cancellationToken);
+        if (existingOrder == null)
+        {
+            throw new NotFoundException($"Không tìm thấy đơn hàng với ID '{orderId}'.");
+        }
+
+        BranchScopeGuard.EnsureCanAccessBranch(_tenantContext, existingOrder.BranchId);
     }
 }

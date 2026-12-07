@@ -524,12 +524,12 @@ public class AdvancedOperationsBranchCoverageTests
         var cmdEmptyBranch = new CreateStocktakeCommand(Guid.Empty, "LOT", "PERIODIC", null, null, null, null);
         await Assert.ThrowsAsync<BusinessException>(() => service.CreateAsync(cmdEmptyBranch));
 
-        // 3. SubmitAsync: not found -> NotFoundException
+        // 3. CompleteAsync: not found -> NotFoundException
         stRepoMock.Setup(r => r.GetByIdAsync("tenant-stk-cov", stId, It.IsAny<CancellationToken>()))
             .ReturnsAsync((Stocktake?)null);
-        await Assert.ThrowsAsync<NotFoundException>(() => service.SubmitAsync(stId));
+        await Assert.ThrowsAsync<NotFoundException>(() => service.CompleteAsync(stId));
 
-        // 4. SubmitAsync: status not DRAFT or NEEDS_RECOUNT (e.g. COMPLETED) -> BusinessException
+        // 4. CompleteAsync: status not DRAFT (e.g. COMPLETED) -> BusinessException
         var completedStk = new Stocktake
         {
             Id = stId,
@@ -539,71 +539,38 @@ public class AdvancedOperationsBranchCoverageTests
         };
         stRepoMock.Setup(r => r.GetByIdAsync("tenant-stk-cov", stId, It.IsAny<CancellationToken>()))
             .ReturnsAsync(completedStk);
-        await Assert.ThrowsAsync<BusinessException>(() => service.SubmitAsync(stId));
+        await Assert.ThrowsAsync<BusinessException>(() => service.CompleteAsync(stId));
 
-        // 5. ReviewAsync: employee role -> BusinessException
-        var empTenant = new FakeTenantContext
-        {
-            CurrentTenantId = "tenant-stk-cov",
-            CurrentRole = "EMPLOYEE"
-        };
-        var empService = new StocktakeService(
-            stRepoMock.Object,
-            empTenant,
-            uow.Object
-        );
-        var reviewCmd = new ReviewStocktakeCommand("APPROVE", null);
-        await Assert.ThrowsAsync<BusinessException>(() => empService.ReviewAsync(stId, reviewCmd));
-
-        // 6. ReviewAsync: status not PENDING_APPROVAL -> BusinessException
+        // 5. CompleteAsync: employee from another branch -> BusinessException
+        var branchId = Guid.NewGuid();
         var draftStk = new Stocktake
         {
             Id = stId,
             TenantId = "tenant-stk-cov",
-            BranchId = Guid.NewGuid(),
-            Status = "DRAFT"
-        };
-        stRepoMock.Setup(r => r.GetByIdAsync("tenant-stk-cov", stId, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(draftStk);
-        await Assert.ThrowsAsync<BusinessException>(() => service.ReviewAsync(stId, reviewCmd));
-
-        // 7. ReviewAsync: decision REJECT -> sets status REJECTED
-        var pendingStk = new Stocktake
-        {
-            Id = stId,
-            TenantId = "tenant-stk-cov",
-            BranchId = Guid.NewGuid(),
-            Status = "PENDING_APPROVAL",
+            BranchId = branchId,
+            Status = "DRAFT",
             Lines = new List<StocktakeDetail>()
         };
         stRepoMock.Setup(r => r.GetByIdAsync("tenant-stk-cov", stId, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(pendingStk);
-        var branchId = pendingStk.BranchId;
-        stRepoMock.Setup(r => r.GetDetailDtoByIdAsync("tenant-stk-cov", stId, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new StocktakeDetailDto(stId, "KK-001", branchId, "BR01", "Branch 1", "FULL", "PERIODIC", "REJECTED", "Owner", DateTime.UtcNow, null, "Owner", DateTime.UtcNow, null, null, new List<StocktakeLineDto>()));
+            .ReturnsAsync(draftStk);
 
-        var rejectRes = await service.ReviewAsync(stId, new ReviewStocktakeCommand("REJECT", null));
-        Assert.NotNull(rejectRes);
-        Assert.Equal("REJECTED", pendingStk.Status);
-
-        // 8. ReviewAsync: decision NEEDS_RECOUNT -> sets status NEEDS_RECOUNT
-        pendingStk.Status = "PENDING_APPROVAL";
-        stRepoMock.Setup(r => r.GetDetailDtoByIdAsync("tenant-stk-cov", stId, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new StocktakeDetailDto(stId, "KK-001", branchId, "BR01", "Branch 1", "FULL", "PERIODIC", "NEEDS_RECOUNT", "Owner", DateTime.UtcNow, null, "Owner", DateTime.UtcNow, null, null, new List<StocktakeLineDto>()));
-
-        var recountRes = await service.ReviewAsync(stId, new ReviewStocktakeCommand("NEEDS_RECOUNT", null));
-        Assert.NotNull(recountRes);
-        Assert.Equal("NEEDS_RECOUNT", pendingStk.Status);
-
-        // 9. ReviewAsync: decision APPROVE with surplus and ConfirmSurplusFound = false -> SURPLUS_CONFIRM_REQUIRED
-        pendingStk.Status = "PENDING_APPROVAL";
-        pendingStk.Lines = new List<StocktakeDetail>
+        var otherEmpTenant = new FakeTenantContext
         {
-            new() { Id = Guid.NewGuid(), SystemQty = 10m, GoodQty = 15m, VarianceQty = 5m }
+            CurrentTenantId = "tenant-stk-cov",
+            CurrentRole = "EMPLOYEE",
+            CurrentBranchId = Guid.NewGuid()
         };
-        var exSurplus = await Assert.ThrowsAsync<BusinessException>(() =>
-            service.ReviewAsync(stId, new ReviewStocktakeCommand("APPROVE", null, ConfirmSurplusFound: false)));
-        Assert.Equal("SURPLUS_CONFIRM_REQUIRED", exSurplus.ErrorCode);
+        var otherEmpService = new StocktakeService(stRepoMock.Object, otherEmpTenant, uow.Object);
+        await Assert.ThrowsAsync<BusinessException>(() => otherEmpService.CompleteAsync(stId));
+
+        // 6. CompleteAsync: valid DRAFT -> transitions to COMPLETED
+        stRepoMock.Setup(r => r.GetDetailDtoByIdAsync("tenant-stk-cov", stId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new StocktakeDetailDto(stId, "KK-001", branchId, "BR01", "Branch 1", "ALL", "PERIODIC", "COMPLETED", "Owner", DateTime.UtcNow, DateTime.UtcNow, null, new List<StocktakeLineDto>()));
+
+        var completeRes = await service.CompleteAsync(stId);
+        Assert.NotNull(completeRes);
+        Assert.Equal("COMPLETED", draftStk.Status);
+        Assert.NotNull(draftStk.CompletedAt);
     }
 
     // =========================================================================

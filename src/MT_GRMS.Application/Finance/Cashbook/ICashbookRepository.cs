@@ -1,6 +1,4 @@
 using System.Linq.Expressions;
-using System.Linq.Expressions;
-using System.Linq.Expressions;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Domain.Entities.Finance;
 using MT_GRMS.Domain.Enums;
@@ -42,26 +40,6 @@ public interface ICashbookRepository : IRepository<CashbookEntry>
         Task.FromResult<FinanceAccount?>(null);
 
     /// <summary>Truy vấn danh sách tài khoản quỹ không tracking để tránh làm cũ ChangeTracker trước khi khóa FOR UPDATE.</summary>
-    Task<IReadOnlyList<FinanceAccount>?> FindAccountsAsNoTrackingAsync(
-        Expression<Func<FinanceAccount, bool>> predicate,
-        CancellationToken ct = default) =>
-        Task.FromResult<IReadOnlyList<FinanceAccount>?>(null);
-
-    /// <summary>Đọc tài khoản không theo dõi ChangeTracker trước khi khóa FOR UPDATE để tránh dữ liệu cũ.</summary>
-    Task<FinanceAccount?> GetAccountAsNoTrackingAsync(Guid accountId, CancellationToken ct = default) =>
-        Task.FromResult<FinanceAccount?>(null);
-
-    /// <summary>Truy vấn danh sách tài khoản không theo dõi ChangeTracker để tránh stale entity trước FOR UPDATE.</summary>
-    Task<IReadOnlyList<FinanceAccount>?> FindAccountsAsNoTrackingAsync(
-        Expression<Func<FinanceAccount, bool>> predicate,
-        CancellationToken ct = default) =>
-        Task.FromResult<IReadOnlyList<FinanceAccount>?>(null);
-
-    /// <summary>Đọc 1 tài khoản quỹ ở chế độ AsNoTracking để tránh làm bẩn ChangeTracker trước FOR UPDATE.</summary>
-    Task<FinanceAccount?> GetAccountAsNoTrackingAsync(Guid accountId, CancellationToken ct = default) =>
-        Task.FromResult<FinanceAccount?>(null);
-
-    /// <summary>Tìm danh sách tài khoản quỹ ở chế độ AsNoTracking để tránh làm bẩn ChangeTracker trước FOR UPDATE.</summary>
     Task<IReadOnlyList<FinanceAccount>?> FindAccountsAsNoTrackingAsync(
         Expression<Func<FinanceAccount, bool>> predicate,
         CancellationToken ct = default) =>
