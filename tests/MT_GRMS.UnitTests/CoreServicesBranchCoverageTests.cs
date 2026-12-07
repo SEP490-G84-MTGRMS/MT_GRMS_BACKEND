@@ -33,7 +33,6 @@ using MT_GRMS.Domain.Entities.Sales;
 using MT_GRMS.Domain.Entities.Supplier;
 using MT_GRMS.Domain.Enums;
 using MT_GRMS.Domain.Exceptions;
-using MT_GRMS.Infrastructure.Services.Printer;
 
 namespace MT_GRMS.UnitTests;
 

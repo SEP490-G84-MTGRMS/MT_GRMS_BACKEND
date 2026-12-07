@@ -1,5 +1,3 @@
-using System.Text.Json.Serialization;
-
 namespace MT_GRMS.Application.Promotions.Dtos;
 
 public record CartItemDto

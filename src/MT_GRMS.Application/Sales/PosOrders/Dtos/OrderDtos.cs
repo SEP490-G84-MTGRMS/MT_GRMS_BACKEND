@@ -57,12 +57,6 @@ public record PosProductDto(
     string? NearestBatchCode = null
 );
 
-/// <summary>Kết quả gửi lệnh in hóa đơn nhiệt POS-58.</summary>
-public record PosPrintOrderResponse(
-    bool Printed,
-    string Message
-);
-
 /// <summary>Một phần thanh toán độc lập trong đơn hàng kết hợp hoặc trả trước ghi nợ (CASH / BANK / CREDIT).</summary>
 public record OrderPaymentSplitDto(
     [Required(ErrorMessage = "Phương thức thanh toán thành phần là bắt buộc.")]
@@ -172,7 +166,8 @@ public record OrderCreateRequest(
     [Range(0, double.MaxValue)]
     decimal? PointsDiscountAmount = null,
     bool IsPendingPayment = false,
-    List<OrderPaymentSplitDto>? PaymentSplits = null
+    List<OrderPaymentSplitDto>? PaymentSplits = null,
+    Guid? HoldOrderId = null
 )
 {
     // Hỗ trợ tương thích ngược cho StoreId
@@ -239,7 +234,9 @@ public record OrderResponse(
     List<OrderPaymentSplitDto>? PaymentSplits = null,
     decimal DebtAmount = 0m,
     decimal OverpaidAmount = 0m,
-    bool OverpaidRefunded = false
+    bool OverpaidRefunded = false,
+    string? CustomerAddress = null,
+    int CustomerLoyaltyPoints = 0
 )
 {
     public Guid StoreId => BranchId;
@@ -294,16 +291,6 @@ public record OrderFilterRequest(
     int PageSize = 20
 );
 
-/// <summary>Yêu cầu in hóa đơn nhiệt POS-58.</summary>
-public record PrintOrderRequest(
-    [MaxLength(100)]
-    string? PrinterName = "POS-58",
-    [Range(0, double.MaxValue)]
-    decimal? CashTendered = null,
-    [MaxLength(150)]
-    string? CashierName = null
-);
-
 /// <summary>Yêu cầu hủy đơn hàng hoặc đơn chờ chuyển khoản VietQR.</summary>
 public record CancelOrderRequest(
     [Required(ErrorMessage = "Lý do hủy đơn là bắt buộc.")]
@@ -355,5 +342,33 @@ public record OrderSummaryResponse(
     int CancelledOrdersCount
 );
 
+/// <summary>Yêu cầu tạo mới hoặc cập nhật tab giữ hàng (Status=Draft trên bảng Orders) để đồng bộ tồn kho giữa nhiều máy POS.</summary>
+public record SavePosHoldOrderRequest(
+    Guid BranchId,
+    [MaxLength(150)]
+    string TabName,
+    List<OrderItemCreateDto> Items,
+    Guid? HoldOrderId = null,
+    Guid? CustomerId = null,
+    [MaxLength(30)]
+    string? PaymentMethod = null,
+    [MaxLength(100)]
+    string? CouponCode = null,
+    [MaxLength(1000)]
+    string? Note = null
+);
 
-
+/// <summary>Thông tin một tab giữ hàng đang hoạt động (Status=Draft) trả về cho màn POS khi mở lại hoặc đổi máy.</summary>
+public record PosHoldOrderResponse(
+    Guid Id,
+    string OrderCode,
+    Guid BranchId,
+    string TabName,
+    Guid? CustomerId,
+    string? CustomerName,
+    string PaymentMethod,
+    string? AppliedVoucherCode,
+    string? Note,
+    DateTime UpdatedAt,
+    List<OrderItemResponse> Items
+);

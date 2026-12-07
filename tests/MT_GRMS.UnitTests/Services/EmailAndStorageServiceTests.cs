@@ -13,7 +13,6 @@ using MT_GRMS.Application.Common;
 using MT_GRMS.Application.Common.DTOs;
 using MT_GRMS.Application.Common.Interfaces;
 using MT_GRMS.Infrastructure.Services;
-using MT_GRMS.Infrastructure.Services.Printer;
 using Xunit;
 
 namespace MT_GRMS.UnitTests.Services;
@@ -197,13 +196,5 @@ public class EmailAndStorageServiceTests
         Assert.Equal(2, resolvedList.Count);
         Assert.Contains("https://cloud.com/uploaded.png", resolvedList);
         Assert.Contains("https://raw.jpg", resolvedList);
-    }
-
-    [Fact]
-    public void RawPrinterHelper_NonExistentPrinter_ReturnsFalse()
-    {
-        var dummyBytes = Encoding.UTF8.GetBytes("ESC @ TEST PRINT");
-        var result = RawPrinterHelper.SendBytesToPrinter("NON_EXISTENT_PRINTER_9999", dummyBytes);
-        Assert.False(result);
     }
 }

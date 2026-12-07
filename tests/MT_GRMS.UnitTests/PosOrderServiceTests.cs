@@ -26,7 +26,6 @@ using MT_GRMS.Domain.Entities.Sales;
 using MT_GRMS.Domain.Entities.Supplier;
 using MT_GRMS.Domain.Enums;
 using MT_GRMS.Domain.Exceptions;
-using MT_GRMS.Infrastructure.Services.Printer;
 using Moq;
 using Xunit;
 
@@ -54,7 +53,6 @@ public class PosOrderServiceTests
     private readonly FakeTenantContext _tenantContext;
     private readonly FakeOrderRepository _orderRepo;
     private readonly FakeUnitOfWork _uow;
-    private readonly ThermalPrintService _printService;
     private readonly OrderService _orderService;
 
     private readonly Guid _branchId = Guid.Parse("11111111-aaaa-bbbb-cccc-111111111111");
@@ -77,8 +75,7 @@ public class PosOrderServiceTests
         _tenantContext = new FakeTenantContext();
         _orderRepo = new FakeOrderRepository();
         _uow = new FakeUnitOfWork();
-        _printService = new ThermalPrintService();
-        _orderService = new OrderService(_orderRepo, _uow, _printService, validator: new OrderCreateRequestValidator(), tenantContext: _tenantContext, stocktakeRepository: CreateStocktakeRepository());
+        _orderService = new OrderService(_orderRepo, _uow, validator: new OrderCreateRequestValidator(), tenantContext: _tenantContext, stocktakeRepository: CreateStocktakeRepository());
 
         // Seed Branch
         _orderRepo.Branches.Add(new Branch
@@ -205,7 +202,7 @@ public class PosOrderServiceTests
         tenant.SetupGet(t => t.CurrentTenantId).Returns("tenant-01");
         tenant.SetupGet(t => t.CurrentRole).Returns("STORE_OWNER");
         tenant.SetupGet(t => t.CurrentBranchId).Returns(_branchId);
-        return new OrderService(_orderRepo, _uow, _printService, validator: new OrderCreateRequestValidator(), tenantContext: tenant.Object);
+        return new OrderService(_orderRepo, _uow, validator: new OrderCreateRequestValidator(), tenantContext: tenant.Object);
     }
 
     [Fact]
@@ -427,7 +424,7 @@ public class PosOrderServiceTests
         tenant.SetupGet(t => t.CurrentTenantId).Returns("tenant-01");
         tenant.SetupGet(t => t.CurrentRole).Returns("STAFF");
         tenant.SetupGet(t => t.CurrentBranchId).Returns(_branchId);
-        var service = new OrderService(_orderRepo, _uow, _printService, validator: new OrderCreateRequestValidator(), tenantContext: tenant.Object);
+        var service = new OrderService(_orderRepo, _uow, validator: new OrderCreateRequestValidator(), tenantContext: tenant.Object);
         // Arrange: Thu ngân gửi yêu cầu thanh toán ghi nợ -> Phải bị chặn với mã lỗi 403 / UnauthorizedAccessException
         var request = new OrderCreateRequest(
             BranchId: _branchId,
@@ -452,7 +449,7 @@ public class PosOrderServiceTests
         tenant.SetupGet(t => t.CurrentTenantId).Returns("tenant-01");
         tenant.SetupGet(t => t.CurrentRole).Returns("STORE_OWNER");
         tenant.SetupGet(t => t.CurrentBranchId).Returns(_branchId);
-        var service = new OrderService(_orderRepo, _uow, _printService, validator: new OrderCreateRequestValidator(), tenantContext: tenant.Object);
+        var service = new OrderService(_orderRepo, _uow, validator: new OrderCreateRequestValidator(), tenantContext: tenant.Object);
         // Arrange: Chủ cửa hàng duyệt đơn ghi nợ -> Thành công
         var ownerApprovedCustomer = _orderRepo.Customers.First(c => c.Id == _customerId);
         var initialDebt = ownerApprovedCustomer.TotalDebt;
@@ -555,7 +552,6 @@ public class PosOrderServiceTests
         var orderService = new OrderService(
             _orderRepo,
             _uow,
-            _printService,
             cashbookService: null,
             validator: new OrderCreateRequestValidator(),
             shiftRepository: null,
@@ -582,75 +578,6 @@ public class PosOrderServiceTests
         Assert.NotNull(result);
         var cust = _orderRepo.Customers.First(c => c.Id == _customerId);
         Assert.Equal(initPoints, cust.RewardPoints);
-    }
-
-    [Fact]
-    public void REQ_POS_04_ThermalPrintService_BuildEscPosReceipt_GeneratesValid43mmMiniSupermarketStream()
-    {
-        // Arrange: Tạo đơn hàng test khổ 43mm siêu thị mini
-        var order = new Order
-        {
-            Id = Guid.NewGuid(),
-            OrderCode = "HD20261031001",
-            OrderDate = DateTime.Now,
-            TotalAmount = 50000m,
-            DiscountAmount = 5000m,
-            FinalAmount = 45000m,
-            PaymentMethod = "CASH",
-            Branch = new Branch
-            {
-                Name = "Sieu Thi Mini MT-Grocery",
-                Address = "123 Xuan Thuy, Cau Giay, Ha Noi",
-                Phone = "0987654321"
-            },
-            Customer = new Customer
-            {
-                Name = "Nguyen Van A",
-                RewardPoints = 120
-            },
-            Details = new List<OrderDetail>
-            {
-                new OrderDetail
-                {
-                    ProductName = "Banh Mi Sandwich",
-                    Qty = 2,
-                    UnitPrice = 25000m,
-                    ActualPrice = 22500m,
-                    VatAmount = 450m
-                }
-            }
-        };
-
-        // Act
-        byte[] bytes = _printService.BuildEscPosReceipt(order, cashReceived: 50000m, changeAmount: 5000m);
-
-        // Assert
-        Assert.NotNull(bytes);
-        Assert.True(bytes.Length > 100);
-
-        // 1. Kiểm tra mã khởi tạo ESC @ (0x1B, 0x40)
-        Assert.Equal(0x1B, bytes[0]);
-        Assert.Equal(0x40, bytes[1]);
-
-        // 2. Kiểm tra lệnh chọn font Font B nhỏ gọn (~7.5pt) cho khổ in 43mm (0x1B, 0x4D, 0x01)
-        Assert.Equal(0x1B, bytes[2]);
-        Assert.Equal(0x4D, bytes[3]);
-        Assert.Equal(0x01, bytes[4]);
-
-        // 3. Kiểm tra chứa tên siêu thị mini và lời cảm ơn
-        string receiptText = Encoding.ASCII.GetString(bytes);
-        Assert.Contains("SIEU THI MINI", receiptText);
-        Assert.Contains("HOA DON BAN LE", receiptText);
-        Assert.Contains("Banh Mi Sandwich", receiptText);
-        Assert.Contains("TONG PHAI TRA", receiptText);
-        Assert.Contains("CAM ON QUY KHACH", receiptText);
-
-        // 4. Kiểm tra lệnh cắt giấy tự động ở cuối (0x1D, 0x56, 0x42, 0x00)
-        int len = bytes.Length;
-        Assert.Equal(0x1D, bytes[len - 4]);
-        Assert.Equal(0x56, bytes[len - 3]);
-        Assert.Equal(0x42, bytes[len - 2]);
-        Assert.Equal(0x00, bytes[len - 1]);
     }
 
 
@@ -1238,7 +1165,6 @@ public class PosOrderServiceTests
         var orderService = new OrderService(
             _orderRepo,
             _uow,
-            _printService,
             null,
             new OrderCreateRequestValidator(),
             mockShiftRepo.Object,
@@ -1291,7 +1217,6 @@ public class PosOrderServiceTests
         var orderService = new OrderService(
             _orderRepo,
             _uow,
-            _printService,
             null,
             new OrderCreateRequestValidator(),
             mockShiftRepo.Object,
@@ -1451,7 +1376,6 @@ public class PosOrderServiceTests
         var orderService = new OrderService(
             _orderRepo,
             _uow,
-            _printService,
             cashbookService: null,
             validator: new OrderCreateRequestValidator(),
             shiftRepository: null,
@@ -1500,7 +1424,6 @@ public class PosOrderServiceTests
         var orderService = new OrderService(
             _orderRepo,
             _uow,
-            _printService,
             cashbookService: null,
             validator: new OrderCreateRequestValidator(),
             shiftRepository: null,
@@ -1730,7 +1653,6 @@ public class PosOrderServiceTests
         var orderService = new OrderService(
             _orderRepo,
             _uow,
-            _printService,
             cashbookService: null,
             validator: new OrderCreateRequestValidator(),
             shiftRepository: null,
@@ -2326,7 +2248,6 @@ public class PosOrderServiceTests
         var cashierOrderService = new OrderService(
             _orderRepo,
             _uow,
-            _printService,
             null,
             new OrderCreateRequestValidator(),
             mockShiftRepo.Object,
@@ -2379,7 +2300,6 @@ public class PosOrderServiceTests
         var cashierOrderService = new OrderService(
             _orderRepo,
             _uow,
-            _printService,
             null,
             new OrderCreateRequestValidator(),
             mockShiftRepo.Object,
@@ -2426,43 +2346,6 @@ public class PosOrderServiceTests
             Reason: "DEFECTIVE"
         ));
         Assert.Equal(5000m, defectiveRefundRes.ChangeAmount);
-    }
-
-
-    [Fact]
-    public async Task PrintOrderInvoice_And_GetOrderReceiptEscPosBytes_ShouldWork()
-    {
-        // 1. Not found
-        await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            _orderService.PrintOrderInvoiceAsync(Guid.NewGuid()));
-        await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            _orderService.GetOrderReceiptEscPosBytesAsync(Guid.NewGuid()));
-
-        // 2. Found
-        var order = new Order
-        {
-            Id = Guid.NewGuid(),
-            TenantId = "tenant-01",
-            BranchId = _branchId,
-            OrderCode = "HDPRINT01",
-            FinalAmount = 100000m,
-            PaymentMethod = "CASH",
-            DepositAmount = 100000m,
-            Status = "Completed",
-            OrderDate = DateTime.UtcNow
-        };
-        _orderRepo.Orders.Add(order);
-
-        await Assert.ThrowsAsync<InvalidOperationException>(() => _orderService.PrintOrderInvoiceAsync(Guid.NewGuid()));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => _orderService.GetOrderReceiptEscPosBytesAsync(Guid.NewGuid()));
-
-        var printResult = await _orderService.PrintOrderInvoiceAsync(order.Id, new PrintOrderRequest(PrinterName: "__NON_EXISTENT_TEST_PRINTER__"));
-        // PrintOrderInvoice returns false when the target printer does not exist
-        Assert.False(printResult);
-
-        var bytes = await _orderService.GetOrderReceiptEscPosBytesAsync(order.Id);
-        Assert.NotNull(bytes);
-        Assert.NotEmpty(bytes);
     }
 
     [Fact]
@@ -2681,7 +2564,7 @@ public class PosOrderServiceTests
         var ownerContext = new FakeTenantContext();
         ownerContext.SetRole("STORE_OWNER");
         var serviceOwner = new OrderService(
-            _orderRepo, _uow, _printService,
+            _orderRepo, _uow,
             cashbookService: mockCashbook.Object,
             shiftRepository: mockShiftRepo.Object,
             tenantContext: ownerContext,
@@ -2741,7 +2624,7 @@ public class PosOrderServiceTests
         var staffContext = new FakeTenantContext();
         staffContext.SetRole("STAFF");
         var serviceStaff = new OrderService(
-            _orderRepo, _uow, _printService,
+            _orderRepo, _uow,
             cashbookService: mockCashbook.Object,
             shiftRepository: mockShiftRepo.Object,
             tenantContext: staffContext,
@@ -2796,7 +2679,7 @@ public class PosOrderServiceTests
     {
         var mockCashbook = new Mock<ICashbookService>();
         var bankAccountId = Guid.NewGuid();
-        var service = new OrderService(_orderRepo, _uow, _printService, cashbookService: mockCashbook.Object, tenantContext: _tenantContext);
+        var service = new OrderService(_orderRepo, _uow, cashbookService: mockCashbook.Object, tenantContext: _tenantContext);
 
         var pendingBankOrder = new Order
         {
@@ -2864,7 +2747,7 @@ public class PosOrderServiceTests
         staffContext.SetRole("STAFF");
 
         var service = new OrderService(
-            _orderRepo, _uow, _printService,
+            _orderRepo, _uow,
             shiftRepository: mockShiftRepo.Object,
             tenantContext: staffContext
         );
@@ -3066,6 +2949,95 @@ public class PosOrderServiceTests
             _orderService.ProcessReturnExchangeAsync(dummyOrderId, reqNegativeReturnPrice));
     }
 
+    [Fact]
+    public async Task SaveHoldOrderAsync_DeductsAndAdjustsStockFefo_AndNotifiesRealtime()
+    {
+        _orderRepo.Branches.Single(b => b.Id == _branchId).TenantId = "tenant-01";
+        var mockNotifier = new Mock<IPosStockRealtimeNotifier>();
+        var service = new OrderService(_orderRepo, _uow, posStockNotifier: mockNotifier.Object);
+        var cocaStock = _orderRepo.BranchStocks.Single(s => s.ProductId == _prodCocaId);
+        Assert.Equal(3m, cocaStock.QuantityOnHand);
+
+        // 1. Tạo Hold Tab giữ hết 3 lon Coca -> tồn về 0
+        var saved1 = await service.SaveHoldOrderAsync(new SavePosHoldOrderRequest(
+            HoldOrderId: null,
+            BranchId: _branchId,
+            TabName: "Hóa đơn 1",
+            Items: new List<OrderItemCreateDto> { new(_prodCocaId, 3m, 10000m) }
+        ));
+        Assert.NotNull(saved1);
+        Assert.Equal(0m, cocaStock.QuantityOnHand);
+
+        // 2. Giảm số lượng trên Hold Tab từ 3 xuống 2 -> hoàn lại 1 lon (tồn thành 1)
+        var saved2 = await service.SaveHoldOrderAsync(new SavePosHoldOrderRequest(
+            HoldOrderId: saved1!.Id,
+            BranchId: _branchId,
+            TabName: "Hóa đơn 1",
+            Items: new List<OrderItemCreateDto> { new(_prodCocaId, 2m, 10000m) }
+        ));
+        Assert.NotNull(saved2);
+        Assert.Equal(saved1.Id, saved2!.Id);
+        Assert.Equal(1m, cocaStock.QuantityOnHand);
+
+        // 3. GetHoldOrdersAsync trả về đúng tab đang giữ
+        var holds = await service.GetHoldOrdersAsync(_branchId);
+        var activeHold = Assert.Single(holds);
+        Assert.Equal(saved1.Id, activeHold.Id);
+        Assert.Equal(2m, Assert.Single(activeHold.Items).Quantity);
+        mockNotifier.Verify(n => n.NotifyBranchStockChangedAsync(It.IsAny<string>(), _branchId, It.IsAny<CancellationToken>()), Times.Exactly(2));
+    }
+
+    [Fact]
+    public async Task CreateOrderAsync_WithHoldOrderId_ReleasesDraftWithoutDoubleDeducting()
+    {
+        var cocaStock = _orderRepo.BranchStocks.Single(s => s.ProductId == _prodCocaId);
+        Assert.Equal(3m, cocaStock.QuantityOnHand);
+
+        // Giữ toàn bộ 3 lon Coca -> DB còn 0
+        var hold = await _orderService.SaveHoldOrderAsync(new SavePosHoldOrderRequest(
+            HoldOrderId: null,
+            BranchId: _branchId,
+            TabName: "Hóa đơn 1",
+            Items: new List<OrderItemCreateDto> { new(_prodCocaId, 3m, 10000m) }
+        ));
+        Assert.NotNull(hold);
+        Assert.Equal(0m, cocaStock.QuantityOnHand);
+
+        // Thanh toán đơn truyền HoldOrderId -> không bị lỗi hết tồn và không bị trừ kép
+        var completed = await _orderService.CreateOrderAsync(new OrderCreateRequest(
+            BranchId: _branchId,
+            CustomerId: null,
+            PaymentMethod: "CASH",
+            CashTendered: 30000m,
+            Items: new List<OrderItemCreateDto> { new(_prodCocaId, 3m, 10000m) },
+            HoldOrderId: hold!.Id
+        ));
+
+        Assert.Equal("Completed", completed.Status);
+        Assert.Equal(0m, cocaStock.QuantityOnHand);
+        var draftEntity = _orderRepo.Orders.Single(o => o.Id == hold.Id);
+        Assert.True(draftEntity.IsDeleted);
+        Assert.Equal("Cancelled", draftEntity.Status);
+    }
+
+    [Fact]
+    public async Task ReleaseHoldOrderAsync_RestoresFullStockAndMarksDraftDeleted()
+    {
+        var cocaStock = _orderRepo.BranchStocks.Single(s => s.ProductId == _prodCocaId);
+        var hold = await _orderService.SaveHoldOrderAsync(new SavePosHoldOrderRequest(
+            HoldOrderId: null,
+            BranchId: _branchId,
+            TabName: "Hóa đơn 2",
+            Items: new List<OrderItemCreateDto> { new(_prodCocaId, 2m, 10000m) }
+        ));
+        Assert.NotNull(hold);
+        Assert.Equal(1m, cocaStock.QuantityOnHand);
+
+        var released = await _orderService.ReleaseHoldOrderAsync(hold!.Id);
+        Assert.True(released);
+        Assert.Equal(3m, cocaStock.QuantityOnHand);
+        Assert.Empty(await _orderService.GetHoldOrdersAsync(_branchId));
+    }
 
 }
 
@@ -3138,6 +3110,25 @@ public class FakeOrderRepository : IOrderRepository
     public Task<Order?> GetOrderWithDetailsForUpdateAsync(Guid id, CancellationToken cancellationToken = default)
     {
         return GetOrderWithDetailsAsync(id, cancellationToken);
+    }
+
+    public Task<IReadOnlyList<Order>> GetActiveHoldOrdersAsync(
+        Guid branchId,
+        Guid? ownerUserId,
+        CancellationToken cancellationToken = default)
+    {
+        var query = Orders.Where(o =>
+            !o.IsDeleted
+            && o.BranchId == branchId
+            && o.Status == "Draft"
+            && o.PaymentStatus == "DRAFT");
+        if (ownerUserId.HasValue && ownerUserId.Value != Guid.Empty)
+            query = query.Where(o => o.CreatedBy == ownerUserId.Value);
+        return Task.FromResult<IReadOnlyList<Order>>(query.OrderBy(o => o.CreatedAt).ToList());
+    }
+
+    public void RemoveOrderDetails(IEnumerable<OrderDetail> details)
+    {
     }
 
     public Task<(IReadOnlyList<Product> Products, IReadOnlyList<BranchStock> Stocks, int TotalCount)> GetPosProductsPagedAsync(

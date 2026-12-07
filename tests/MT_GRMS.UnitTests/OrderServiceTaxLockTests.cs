@@ -38,7 +38,6 @@ public class OrderServiceTaxLockTests
 
     private readonly FakeOrderRepository _orderRepo = new();
     private readonly FakeUnitOfWork _uow = new();
-    private readonly Mock<IThermalPrintService> _printServiceMock = new();
     private readonly FakeTenantContext _tenantContext = new();
     private readonly Mock<ITaxPeriodLockGuard> _taxLockGuardMock = new();
 
@@ -49,7 +48,6 @@ public class OrderServiceTaxLockTests
         _orderService = new OrderService(
             _orderRepo,
             _uow,
-            _printServiceMock.Object,
             cashbookService: null,
             validator: null,
             shiftRepository: null,

@@ -207,8 +207,8 @@ public class PosPaymentService : IPosPaymentService
         return string.Empty;
     }
 
-    /// <summary>Sinh tiền tố 4 ký tự đại diện gian hàng gắn vào nội dung chuyển khoản VietQR.</summary>
-    private static string GetTenantPrefix(string tenantId)
+    /// <summary>Sinh tiền tố 4 ký tự đại diện gian hàng gắn vào nội dung chuyển khoản VietQR (dùng chung cho POS và Webhook SePay).</summary>
+    public static string GetTenantPrefix(string tenantId)
     {
         if (string.IsNullOrWhiteSpace(tenantId))
         {

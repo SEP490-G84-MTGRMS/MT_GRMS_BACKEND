@@ -29,6 +29,7 @@ public class PromotionRepository : GenericRepository<Promotion>, IPromotionRepos
     public async Task<(IReadOnlyList<Promotion> Items, int TotalCount)> GetPagedListAsync(PromotionFilterQuery query, CancellationToken cancellationToken = default)
     {
         var dbQuery = _context.Promotions
+            .AsNoTracking()
             .Include(p => p.Conditions)
                 .ThenInclude(c => c.Product)
             .Where(p => !p.IsDeleted && p.Type != "VOUCHER");
@@ -83,6 +84,7 @@ public class PromotionRepository : GenericRepository<Promotion>, IPromotionRepos
         var startThreshold = localToday.AddDays(1).AddTicks(-1);
         var endThreshold = localToday;
         var query = _context.Promotions
+            .AsNoTracking()
             .Include(p => p.Conditions)
                 .ThenInclude(c => c.Product)
             .Where(p => !p.IsDeleted && p.IsActive && p.StartDate <= startThreshold && p.EndDate >= endThreshold && p.Type != "VOUCHER");
@@ -96,7 +98,7 @@ public class PromotionRepository : GenericRepository<Promotion>, IPromotionRepos
             string? branchName = null;
             if (Guid.TryParse(cleanBranchId, out var parsedBranchGuid))
             {
-                var br = await _context.Branches.FirstOrDefaultAsync(b => b.Id == parsedBranchGuid && !b.IsDeleted, cancellationToken);
+                var br = await _context.Branches.AsNoTracking().FirstOrDefaultAsync(b => b.Id == parsedBranchGuid && !b.IsDeleted, cancellationToken);
                 if (br != null)
                 {
                     branchCode = br.BranchCode;
@@ -105,7 +107,7 @@ public class PromotionRepository : GenericRepository<Promotion>, IPromotionRepos
             }
             else
             {
-                var br = await _context.Branches.FirstOrDefaultAsync(b => (b.BranchCode == cleanBranchId || b.Name == cleanBranchId) && !b.IsDeleted, cancellationToken);
+                var br = await _context.Branches.AsNoTracking().FirstOrDefaultAsync(b => (b.BranchCode == cleanBranchId || b.Name == cleanBranchId) && !b.IsDeleted, cancellationToken);
                 if (br != null)
                 {
                     branchCode = br.BranchCode;
@@ -147,6 +149,7 @@ public class PromotionRepository : GenericRepository<Promotion>, IPromotionRepos
     public async Task<(IReadOnlyList<Promotion> Batches, int TotalCount)> GetPagedVoucherBatchesAsync(int pageIndex, int pageSize, string? searchTerm = null, string? status = null, CancellationToken cancellationToken = default)
     {
         var query = _context.Promotions
+            .AsNoTracking()
             .Where(p => !p.IsDeleted && p.Type == "VOUCHER");
 
         if (!string.IsNullOrWhiteSpace(searchTerm))
@@ -199,6 +202,23 @@ public class PromotionRepository : GenericRepository<Promotion>, IPromotionRepos
             .AnyAsync(v => v.Code == code && !v.IsDeleted, cancellationToken);
     }
 
+    public async Task<HashSet<string>> GetExistingVoucherCodesAsync(IEnumerable<string> codes, CancellationToken cancellationToken = default)
+    {
+        var codeList = codes.Where(c => !string.IsNullOrWhiteSpace(c)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        if (codeList.Count == 0)
+        {
+            return new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        }
+
+        var existing = await _context.VoucherCodes
+            .AsNoTracking()
+            .Where(v => !v.IsDeleted && codeList.Contains(v.Code))
+            .Select(v => v.Code)
+            .ToListAsync(cancellationToken);
+
+        return new HashSet<string>(existing, StringComparer.OrdinalIgnoreCase);
+    }
+
     public async Task<VoucherCode?> GetVoucherCodeAsync(string code, CancellationToken cancellationToken = default)
     {
         return await _context.VoucherCodes
@@ -209,6 +229,7 @@ public class PromotionRepository : GenericRepository<Promotion>, IPromotionRepos
     public async Task<(IReadOnlyList<VoucherCode> Codes, int TotalCount)> GetPagedVoucherCodesAsync(Guid promotionId, int pageIndex, int pageSize, string? status = null, CancellationToken cancellationToken = default)
     {
         var query = _context.VoucherCodes
+            .AsNoTracking()
             .Where(v => v.PromotionId == promotionId && !v.IsDeleted);
 
         if (!string.IsNullOrWhiteSpace(status) && !string.Equals(status, "ALL", StringComparison.OrdinalIgnoreCase))

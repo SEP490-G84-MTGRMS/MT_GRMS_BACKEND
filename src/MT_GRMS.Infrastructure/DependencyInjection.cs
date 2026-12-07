@@ -20,7 +20,6 @@ using MT_GRMS.Application.Suppliers;
 using MT_GRMS.Infrastructure.Persistence;
 using MT_GRMS.Infrastructure.Repositories;
 using MT_GRMS.Infrastructure.Services;
-using MT_GRMS.Infrastructure.Services.Printer;
 using MT_GRMS.Infrastructure.Workers;
 
 namespace MT_GRMS.Infrastructure;
@@ -121,9 +120,6 @@ public static class DependencyInjection
         services.AddScoped<TenantSubscriptionService>();
         services.AddScoped<ITenantRepository, TenantRepository>();
         services.AddScoped<Application.Admin.Services.IPlatformSettingService, Services.PlatformSettingService>();
-
-        // Đăng ký dịch vụ máy in nhiệt hóa đơn POS-58 (khổ in 43mm siêu thị mini)
-        services.AddScoped<IThermalPrintService, ThermalPrintService>();
 
         // Cấu hình & Đăng ký dịch vụ lưu trữ đám mây Cloudinary
         services.Configure<CloudinarySettings>(configuration.GetSection(CloudinarySettings.SectionName));
