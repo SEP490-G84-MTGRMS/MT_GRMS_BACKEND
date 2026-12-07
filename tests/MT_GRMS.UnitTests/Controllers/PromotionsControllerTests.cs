@@ -182,19 +182,4 @@ public class PromotionsControllerTests
         Assert.True(apiRes.Success);
         Assert.Equal(90_000m, apiRes.Data?.FinalAmount);
     }
-
-    [Fact]
-    public async Task SeedSampleData_ShouldReturnOk()
-    {
-        _mockService
-            .Setup(s => s.SeedSampleDataAsync(It.IsAny<CancellationToken>()))
-            .ReturnsAsync(5);
-
-        var result = await _controller.SeedSampleData(CancellationToken.None);
-
-        var okResult = Assert.IsType<OkObjectResult>(result);
-        var apiRes = Assert.IsType<ApiResponse<int>>(okResult.Value);
-        Assert.True(apiRes.Success);
-        Assert.Equal(5, apiRes.Data);
-    }
 }

@@ -173,41 +173,6 @@ public class OrdersController : BaseApiController
         return Ok(summary);
     }
 
-    /// <summary>In hóa đơn nhiệt POS-58 (khổ in 43mm) trực tiếp qua Windows Spooler RAW.</summary>
-    [HttpPost("{id:guid}/print")]
-    public async Task<IActionResult> PrintOrder(
-        [FromRoute] Guid id,
-        [FromBody] PrintOrderRequest? printRequest,
-        CancellationToken cancellationToken)
-    {
-        var order = await _orderService.GetOrderByIdAsync(id, cancellationToken);
-        if (order == null)
-        {
-            return NotFound(new { message = $"Không tìm thấy đơn hàng với ID '{id}'." });
-        }
-
-        if (!await AuthorizeBranchScopeAsync(order.BranchId))
-        {
-            return Forbid();
-        }
-
-        bool printed = await _orderService.PrintOrderInvoiceAsync(id, printRequest, cancellationToken);
-        if (!printed)
-        {
-            return Ok(new
-            {
-                success = false,
-                message = "Lệnh in đã được gửi nhưng máy in POS-58 chưa sẵn sàng hoặc không kết nối cổng USB. Vui lòng kiểm tra cáp in!"
-            });
-        }
-
-        return Ok(new
-        {
-            success = true,
-            message = "Đã gửi lệnh in hóa đơn siêu thị mini POS-58 thành công!"
-        });
-    }
-
     /// <summary>Xác nhận đơn hàng chờ thanh toán (PendingPayment -> Completed / PAID) khi thanh toán VietQR thành công.</summary>
     [HttpPost("{id:guid}/confirm-payment")]
     public async Task<IActionResult> ConfirmOrderPayment(
@@ -227,29 +192,6 @@ public class OrdersController : BaseApiController
 
         var response = await _orderService.ConfirmOrderPaymentAsync(id, null, cancellationToken);
         return Ok(ApiResponse<OrderResponse>.Ok(response, "Đã xác nhận thanh toán đơn hàng thành công."));
-    }
-
-    /// <summary>Lấy mảng byte ESC/POS nhị phân (khổ in 43mm) của hóa đơn để kiểm thử hoặc in client-side.</summary>
-    [HttpGet("{id:guid}/receipt-bytes")]
-    public async Task<IActionResult> GetReceiptBytes(
-        [FromRoute] Guid id,
-        [FromQuery] decimal? cashReceived,
-        [FromQuery] string? cashierName,
-        CancellationToken cancellationToken)
-    {
-        var order = await _orderService.GetOrderByIdAsync(id, cancellationToken);
-        if (order == null)
-        {
-            return NotFound(new { message = $"Không tìm thấy đơn hàng với ID '{id}'." });
-        }
-
-        if (!await AuthorizeBranchScopeAsync(order.BranchId))
-        {
-            return Forbid();
-        }
-
-        byte[] bytes = await _orderService.GetOrderReceiptEscPosBytesAsync(id, cashReceived, cashierName, cancellationToken);
-        return File(bytes, "application/octet-stream", $"invoice_{id}.bin");
     }
 
     /// <summary>Kiểm tra quyền truy cập của người dùng hiện tại đối với phạm vi tenant và chi nhánh.</summary>

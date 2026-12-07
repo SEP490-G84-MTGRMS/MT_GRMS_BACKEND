@@ -81,7 +81,6 @@ public class PosSalesApiV1Tests
             .ReturnsAsync((new List<Product> { product }, stocks, 1));
 
         var uow = new Mock<IUnitOfWork>();
-        var printer = new Mock<IThermalPrintService>();
         var tenant = new Mock<ITenantContext>();
         tenant.SetupGet(t => t.CurrentTenantId).Returns("tenant-1");
         tenant.SetupGet(t => t.CurrentRole).Returns("STORE_OWNER");
@@ -89,7 +88,6 @@ public class PosSalesApiV1Tests
         var service = new OrderService(
             orderRepo.Object,
             uow.Object,
-            printer.Object,
             cashbookService: null,
             validator: null,
             shiftRepository: null,
@@ -150,7 +148,6 @@ public class PosSalesApiV1Tests
         var service = new OrderService(
             orderRepo.Object,
             new Mock<IUnitOfWork>().Object,
-            new Mock<IThermalPrintService>().Object,
             tenantContext: tenant.Object);
 
         var dto = await service.GetPosProductByBarcodeAsync(branchId, "8930002-PACK4");
@@ -299,7 +296,6 @@ public class PosSalesApiV1Tests
         var service = new OrderService(
             orderRepo.Object,
             new Mock<IUnitOfWork>().Object,
-            new Mock<IThermalPrintService>().Object,
             tenantContext: tenant.Object);
 
         // 1. Nguyên liệu chế biến (IsRawMaterial = true) phải bị chặn bán tại POS
@@ -361,7 +357,6 @@ public class PosSalesApiV1Tests
         var service = new OrderService(
             repo,
             new Mock<IUnitOfWork>().Object,
-            new Mock<IThermalPrintService>().Object,
             tenantContext: tenant.Object,
             cashbookService: cashbook.Object);
 
@@ -448,7 +443,6 @@ public class PosSalesApiV1Tests
         var service = new OrderService(
             repo,
             new Mock<IUnitOfWork>().Object,
-            new Mock<IThermalPrintService>().Object,
             tenantContext: tenant.Object,
             cashbookService: cashbook.Object);
 
@@ -503,7 +497,6 @@ public class PosSalesApiV1Tests
         var service = new OrderService(
             repo,
             new Mock<IUnitOfWork>().Object,
-            new Mock<IThermalPrintService>().Object,
             tenantContext: tenant.Object);
 
         // 1. Gợi ý thông tin hàng hóa theo mã vạch từ dữ liệu mẫu
@@ -589,7 +582,6 @@ public class PosSalesApiV1Tests
         var service = new OrderService(
             repo,
             new Mock<IUnitOfWork>().Object,
-            new Mock<IThermalPrintService>().Object,
             tenantContext: tenant.Object,
             shiftRepository: shiftRepo.Object);
 
@@ -669,7 +661,6 @@ public class PosSalesApiV1Tests
         var staffService = new OrderService(
             repo,
             new Mock<IUnitOfWork>().Object,
-            new Mock<IThermalPrintService>().Object,
             cashbookService: cashbook.Object,
             tenantContext: staffTenant.Object,
             shiftRepository: shiftRepo.Object);
@@ -685,7 +676,6 @@ public class PosSalesApiV1Tests
         var ownerService = new OrderService(
             repo,
             new Mock<IUnitOfWork>().Object,
-            new Mock<IThermalPrintService>().Object,
             cashbookService: cashbook.Object,
             tenantContext: ownerTenant.Object,
             shiftRepository: shiftRepo.Object);
@@ -768,7 +758,6 @@ public class PosSalesApiV1Tests
         var staffService = new OrderService(
             repo,
             new Mock<IUnitOfWork>().Object,
-            new Mock<IThermalPrintService>().Object,
             tenantContext: staffTenant.Object,
             shiftRepository: shiftRepo.Object);
 
@@ -822,7 +811,6 @@ public class PosSalesApiV1Tests
         var service = new OrderService(
             repo,
             new Mock<IUnitOfWork>().Object,
-            new Mock<IThermalPrintService>().Object,
             cashbookService: new Mock<ICashbookService>().Object,
             tenantContext: staffTenant.Object);
 
@@ -873,7 +861,6 @@ public class PosSalesApiV1Tests
         var service = new OrderService(
             repo,
             new Mock<IUnitOfWork>().Object,
-            new Mock<IThermalPrintService>().Object,
             tenantContext: tenant.Object);
 
         // 1. Bán 1 Lốc 4 (ConversionRate = 4) -> CostPriceAtSale ưu tiên lấy Products.CostPrice (7.500 * 4 = 30.000đ)
@@ -918,7 +905,6 @@ public class PosSalesApiV1Tests
             typeof(RefundOverpaymentRequest),
             typeof(QuickStockInPosProductRequest),
             typeof(QuickCreatePosProductRequest),
-            typeof(PrintOrderRequest),
             typeof(CancelOrderRequest),
             typeof(ReturnExchangeRequest)
         };
@@ -987,7 +973,6 @@ public class PosSalesApiV1Tests
         var service = new OrderService(
             repo,
             new Mock<IUnitOfWork>().Object,
-            new Mock<IThermalPrintService>().Object,
             shiftRepository: shiftRepo.Object,
             tenantContext: tenant.Object,
             shiftService: shiftService.Object);

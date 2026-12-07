@@ -52,15 +52,18 @@ public class PromotionService : IPromotionService
     {
         await ValidateRequestAsync(new PromotionCreateRequestValidator(), request, cancellationToken);
 
-        if (await _promotionRepository.ExistsByCodeAsync(request.PromotionCode, cancellationToken))
-            throw new BusinessException("DUPLICATE_CODE", $"Mã khuyến mại '{request.PromotionCode}' đã tồn tại trong hệ thống.");
+        var normalizedCode = request.PromotionCode.Trim().ToUpperInvariant();
+        if (await _promotionRepository.ExistsByCodeAsync(normalizedCode, cancellationToken))
+        {
+            throw new BusinessException("DUPLICATE_CODE", $"Mã khuyến mại '{normalizedCode}' đã tồn tại trong hệ thống.");
+        }
 
         var promo = new Promotion
         {
             TenantId = _tenantContext.CurrentTenantId,
-            PromotionCode = request.PromotionCode.Trim().ToUpper(),
+            PromotionCode = normalizedCode,
             PromotionName = request.PromotionName.Trim(),
-            Type = request.Type.Trim().ToUpper(),
+            Type = request.Type.Trim().ToUpperInvariant(),
             DiscountValue = request.DiscountValue,
             MinOrderValue = request.MinOrderValue,
             MaxDiscountAmount = request.MaxDiscountAmount,
@@ -73,24 +76,9 @@ public class PromotionService : IPromotionService
             BudgetLimit = request.BudgetLimit,
         };
 
-        if (request.Conditions != null && request.Conditions.Count > 0)
+        foreach (var condition in BuildPromotionConditions(promo.Id, request.Conditions))
         {
-            foreach (var cond in request.Conditions)
-            {
-                if (cond.ProductId != Guid.Empty)
-                {
-                    promo.Conditions.Add(new PromotionCondition
-                    {
-                        TenantId = _tenantContext.CurrentTenantId,
-                        PromotionId = promo.Id,
-                        ProductId = cond.ProductId,
-                        ProductRole = string.IsNullOrWhiteSpace(cond.ProductRole) ? "BUY" : cond.ProductRole.ToUpper(),
-                        MinQty = cond.MinQty <= 0 ? 1 : cond.MinQty,
-                        DiscountValue = cond.DiscountValue,
-                        Note = cond.Note
-                    });
-                }
-            }
+            promo.Conditions.Add(condition);
         }
 
         await _promotionRepository.AddAsync(promo, cancellationToken);
@@ -105,10 +93,12 @@ public class PromotionService : IPromotionService
 
         var promo = await _promotionRepository.GetByIdWithConditionsAsync(id, cancellationToken);
         if (promo == null)
+        {
             throw new NotFoundException("Chương trình khuyến mại", id);
+        }
 
         promo.PromotionName = request.PromotionName.Trim();
-        promo.Type = request.Type.Trim().ToUpper();
+        promo.Type = request.Type.Trim().ToUpperInvariant();
         promo.DiscountValue = request.DiscountValue;
         promo.MinOrderValue = request.MinOrderValue;
         promo.MaxDiscountAmount = request.MaxDiscountAmount;
@@ -120,27 +110,7 @@ public class PromotionService : IPromotionService
         promo.TargetBranches = string.IsNullOrWhiteSpace(request.TargetBranches) ? "ALL" : request.TargetBranches;
         promo.BudgetLimit = request.BudgetLimit;
 
-        // Cập nhật Conditions
-        var newConditions = new List<PromotionCondition>();
-        if (request.Conditions != null && request.Conditions.Count > 0)
-        {
-            foreach (var cond in request.Conditions)
-            {
-                if (cond.ProductId != Guid.Empty)
-                {
-                    newConditions.Add(new PromotionCondition
-                    {
-                        TenantId = _tenantContext.CurrentTenantId,
-                        PromotionId = promo.Id,
-                        ProductId = cond.ProductId,
-                        ProductRole = string.IsNullOrWhiteSpace(cond.ProductRole) ? "BUY" : cond.ProductRole.ToUpper(),
-                        MinQty = cond.MinQty <= 0 ? 1 : cond.MinQty,
-                        DiscountValue = cond.DiscountValue,
-                        Note = cond.Note
-                    });
-                }
-            }
-        }
+        var newConditions = BuildPromotionConditions(promo.Id, request.Conditions);
         await _promotionRepository.ReplaceConditionsAsync(promo.Id, newConditions, cancellationToken);
 
         _promotionRepository.Update(promo);
@@ -148,6 +118,36 @@ public class PromotionService : IPromotionService
 
         var updated = await _promotionRepository.GetByIdWithConditionsAsync(id, cancellationToken);
         return MapToResponse(updated ?? promo);
+    }
+
+    /// <summary>Dựng danh sách điều kiện sản phẩm hợp lệ cho CTKM (dùng chung khi tạo mới và cập nhật).</summary>
+    private List<PromotionCondition> BuildPromotionConditions(Guid promotionId, IReadOnlyList<PromotionConditionDto>? inputs)
+    {
+        var list = new List<PromotionCondition>();
+        if (inputs == null || inputs.Count == 0)
+        {
+            return list;
+        }
+
+        foreach (var cond in inputs)
+        {
+            if (cond.ProductId == Guid.Empty)
+            {
+                continue;
+            }
+            list.Add(new PromotionCondition
+            {
+                TenantId = _tenantContext.CurrentTenantId,
+                PromotionId = promotionId,
+                ProductId = cond.ProductId,
+                ProductRole = string.IsNullOrWhiteSpace(cond.ProductRole) ? "BUY" : cond.ProductRole.ToUpperInvariant(),
+                MinQty = cond.MinQty <= 0 ? 1 : cond.MinQty,
+                DiscountValue = cond.DiscountValue,
+                Note = cond.Note
+            });
+        }
+
+        return list;
     }
 
     public async Task<bool> TogglePromotionStatusAsync(Guid id, CancellationToken cancellationToken = default)
@@ -176,6 +176,7 @@ public class PromotionService : IPromotionService
             throw new BusinessException("PROMOTION_IS_RUNNING", "Không thể xóa voucher/khuyến mãi đang kích hoạt hoặc trong thời gian áp dụng. Hãy tạm dừng chương trình trước khi xóa.");
 
         promo.IsDeleted = true;
+        NormalizeTimestampsForSave(promo);
         _promotionRepository.Update(promo);
         await _unitOfWork.SaveChangesAsync(cancellationToken);
         return true;
@@ -665,48 +666,34 @@ public class PromotionService : IPromotionService
 
     private static decimal EvaluateOrderDiscountPromotion(Promotion promo, decimal subTotal)
     {
-        if (!string.IsNullOrWhiteSpace(promo.Description) && promo.Description.Contains("[TIERS_JSON]", StringComparison.Ordinal))
+        var tiers = ParseTiersFromDescription(promo.Description);
+        if (tiers.Count > 0)
         {
-            var match = TiersJsonRegex.Match(promo.Description);
-            if (match.Success && !string.IsNullOrWhiteSpace(match.Groups[1].Value))
-            {
-                try
+            var qualifyingTiers = tiers
+                .Where(t => (t.MinOrderValue ?? 0m) <= subTotal && t.DiscountValue > 0m)
+                .Select(t =>
                 {
-                    var tiers = JsonSerializer.Deserialize<List<PromotionTierMetadata>>(match.Groups[1].Value, TiersJsonOptions);
-                    if (tiers != null && tiers.Count > 0)
+                    bool isPercent = string.Equals(t.DiscountType, "PERCENT", StringComparison.OrdinalIgnoreCase)
+                        || (string.IsNullOrWhiteSpace(t.DiscountType) && t.DiscountValue <= 100m);
+                    decimal disc = isPercent
+                        ? Math.Round(subTotal * (t.DiscountValue / 100.00m), 2)
+                        : t.DiscountValue;
+                    var maxCap = t.MaxDiscount ?? promo.MaxDiscountAmount;
+                    if (maxCap.HasValue && maxCap.Value > 0m && disc > maxCap.Value)
                     {
-                        var qualifyingTiers = tiers
-                            .Where(t => (t.MinOrderValue ?? 0m) <= subTotal && t.DiscountValue > 0m)
-                            .Select(t =>
-                            {
-                                bool isPercent = string.Equals(t.DiscountType, "PERCENT", StringComparison.OrdinalIgnoreCase)
-                                    || (string.IsNullOrWhiteSpace(t.DiscountType) && t.DiscountValue <= 100m);
-                                decimal disc = isPercent
-                                    ? Math.Round(subTotal * (t.DiscountValue / 100.00m), 2)
-                                    : t.DiscountValue;
-                                var maxCap = t.MaxDiscount ?? promo.MaxDiscountAmount;
-                                if (maxCap.HasValue && maxCap.Value > 0m && disc > maxCap.Value)
-                                {
-                                    disc = maxCap.Value;
-                                }
-                                return (MinOrder: t.MinOrderValue ?? 0m, Discount: disc);
-                            })
-                            .OrderByDescending(x => x.MinOrder)
-                            .ThenByDescending(x => x.Discount)
-                            .ToList();
-
-                        if (qualifyingTiers.Count > 0)
-                        {
-                            return qualifyingTiers[0].Discount;
-                        }
-                        return 0m;
+                        disc = maxCap.Value;
                     }
-                }
-                catch
-                {
-                    // Fallback sang thông số gốc của Promotion nếu JSON lỗi
-                }
+                    return (MinOrder: t.MinOrderValue ?? 0m, Discount: disc);
+                })
+                .OrderByDescending(x => x.MinOrder)
+                .ThenByDescending(x => x.Discount)
+                .ToList();
+
+            if (qualifyingTiers.Count > 0)
+            {
+                return qualifyingTiers[0].Discount;
             }
+            return 0m;
         }
 
         if (subTotal < promo.MinOrderValue)
@@ -747,8 +734,11 @@ public class PromotionService : IPromotionService
     {
         await ValidateRequestAsync(new VoucherBatchCreateRequestValidator(), request, cancellationToken);
 
-        if (await _promotionRepository.ExistsByCodeAsync(request.BatchCode, cancellationToken))
-            throw new BusinessException("DUPLICATE_CODE", $"Mã đợt voucher '{request.BatchCode}' đã tồn tại.");
+        var normalizedBatchCode = request.BatchCode.Trim().ToUpperInvariant();
+        if (await _promotionRepository.ExistsByCodeAsync(normalizedBatchCode, cancellationToken))
+        {
+            throw new BusinessException("DUPLICATE_CODE", $"Mã đợt voucher '{normalizedBatchCode}' đã tồn tại.");
+        }
 
         string normalizedDiscountType = string.Equals(request.DiscountType?.Trim(), "PERCENT", StringComparison.OrdinalIgnoreCase)
             ? "PERCENT"
@@ -758,7 +748,7 @@ public class PromotionService : IPromotionService
         var batch = new Promotion
         {
             TenantId = _tenantContext.CurrentTenantId,
-            PromotionCode = request.BatchCode.Trim().ToUpper(),
+            PromotionCode = normalizedBatchCode,
             PromotionName = request.Name.Trim(),
             Type = "VOUCHER",
             DiscountValue = request.DiscountValue,
@@ -826,28 +816,51 @@ public class PromotionService : IPromotionService
             ? (string.IsNullOrWhiteSpace(batch.VoucherPrefix) ? "VC" : batch.VoucherPrefix)
             : request.Prefix.Trim().ToUpper();
 
-        var newCodes = new List<VoucherCode>();
-        var generatedStrings = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var newCodes = new List<VoucherCode>(request.Quantity);
+        var seenCandidates = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         int targetQuantity = request.Quantity;
-        int attempts = 0;
-        int maxAttempts = targetQuantity * 10;
+        int round = 0;
+        const int maxRounds = 5;
 
-        while (newCodes.Count < targetQuantity && attempts < maxAttempts)
+        // Sinh theo lô và kiểm tra trùng trong 1 truy vấn SQL mỗi vòng thay vì N+1 query từng mã
+        while (newCodes.Count < targetQuantity && round < maxRounds)
         {
-            attempts++;
-            var randomSuffix = GenerateRandomAlphanumeric(6);
-            var fullCode = $"{prefix}-{randomSuffix}";
+            round++;
+            int needed = targetQuantity - newCodes.Count;
+            int batchCandidateCount = Math.Min(needed + Math.Max(10, needed / 5), needed * 3);
+            var roundCandidates = new List<string>(batchCandidateCount);
 
-            if (generatedStrings.Add(fullCode))
+            int guard = 0;
+            while (roundCandidates.Count < batchCandidateCount && guard < batchCandidateCount * 4)
             {
-                if (!await _promotionRepository.VoucherCodeExistsAsync(fullCode, cancellationToken))
+                guard++;
+                var fullCode = $"{prefix}-{GenerateRandomAlphanumeric(6)}";
+                if (seenCandidates.Add(fullCode))
+                {
+                    roundCandidates.Add(fullCode);
+                }
+            }
+
+            if (roundCandidates.Count == 0)
+            {
+                break;
+            }
+
+            var existingInDb = await _promotionRepository.GetExistingVoucherCodesAsync(roundCandidates, cancellationToken);
+            foreach (var candidate in roundCandidates)
+            {
+                if (newCodes.Count >= targetQuantity)
+                {
+                    break;
+                }
+                if (!existingInDb.Contains(candidate))
                 {
                     newCodes.Add(new VoucherCode
                     {
                         TenantId = _tenantContext.CurrentTenantId,
                         PromotionId = batch.Id,
-                        Code = fullCode,
+                        Code = candidate,
                         Status = "UNUSED",
                     });
                 }
@@ -858,6 +871,11 @@ public class PromotionService : IPromotionService
         {
             await _promotionRepository.AddVoucherCodesAsync(newCodes, cancellationToken);
             batch.TotalVoucherQuantity += newCodes.Count;
+            // Khi sinh bổ sung thêm mã vượt hạn mức cũ, đồng bộ tăng UsageLimit để đợt không bị kẹt trạng thái hết lượt
+            if (batch.UsageLimit.HasValue && batch.TotalVoucherQuantity > batch.UsageLimit.Value)
+            {
+                batch.UsageLimit = batch.TotalVoucherQuantity;
+            }
             NormalizeTimestampsForSave(batch);
             _promotionRepository.Update(batch);
             await _unitOfWork.SaveChangesAsync(cancellationToken);
@@ -990,294 +1008,45 @@ public class PromotionService : IPromotionService
         );
 
         if (!success)
-            return new RedeemVoucherResponse(false, "Không thể đổi mã voucher (mã không tồn tại hoặc đã được sử dụng bởi giao dịch khác)", request.Code);
-
-        var voucher = await _promotionRepository.GetVoucherCodeAsync(request.Code.Trim().ToUpper(), cancellationToken);
-        if (voucher?.Promotion != null)
         {
-            voucher.Promotion.UsedCount += 1;
-            _promotionRepository.Update(voucher.Promotion);
-            await _unitOfWork.SaveChangesAsync(cancellationToken);
+            return new RedeemVoucherResponse(false, "Không thể đổi mã voucher (mã không tồn tại hoặc đã được sử dụng bởi giao dịch khác)", request.Code);
+        }
 
-            // Kiểm tra hạn mức Voucher: nếu sắp hết lượt dùng (còn <= 5 lượt hoặc = 0)
-            if (voucher.Promotion.UsageLimit.HasValue && _notificationService != null)
+        // Lưu ý: RedeemVoucherCodeAtomicAsync đã tăng voucher.Promotion.UsedCount nguyên tử trong DB, không cộng lặp tại đây
+        var voucher = await _promotionRepository.GetVoucherCodeAsync(request.Code.Trim().ToUpperInvariant(), cancellationToken);
+        if (voucher?.Promotion != null && voucher.Promotion.UsageLimit.HasValue && _notificationService != null)
+        {
+            var remainingUses = voucher.Promotion.UsageLimit.Value - voucher.Promotion.UsedCount;
+            if (remainingUses <= 5)
             {
-                var remainingUses = voucher.Promotion.UsageLimit.Value - voucher.Promotion.UsedCount;
-                if (remainingUses <= 5)
+                try
                 {
-                    try
+                    string statusMsg;
+                    if (remainingUses <= 0)
                     {
-                        var statusMsg = remainingUses <= 0
-                            ? $"đã HẾT LƯỢT sử dụng (0/{voucher.Promotion.UsageLimit.Value})"
-                            : $"sắp hết lượt sử dụng (chỉ còn {remainingUses}/{voucher.Promotion.UsageLimit.Value} lượt)";
-                        await _notificationService.NotifyTenantOwnersAsync(
-                            voucher.Promotion.TenantId,
-                            "VOUCHER_DEPLETED",
-                            $"🟡 Cảnh báo: Voucher sắp hết lượt dùng ({voucher.Promotion.PromotionCode})",
-                            $"Chương trình '{voucher.Promotion.PromotionName}' ({voucher.Promotion.PromotionCode}) {statusMsg}. Vui lòng kiểm tra và bổ sung hạn mức nếu cần.",
-                            $"/promotions/{voucher.Promotion.Id}",
-                            cancellationToken);
+                        statusMsg = $"đã HẾT LƯỢT sử dụng (0/{voucher.Promotion.UsageLimit.Value})";
                     }
-                    catch
+                    else
                     {
-                        // Không làm gián đoạn luồng đổi voucher
+                        statusMsg = $"sắp hết lượt sử dụng (chỉ còn {remainingUses}/{voucher.Promotion.UsageLimit.Value} lượt)";
                     }
+
+                    await _notificationService.NotifyTenantOwnersAsync(
+                        voucher.Promotion.TenantId,
+                        "VOUCHER_DEPLETED",
+                        $"🟡 Cảnh báo: Voucher sắp hết lượt dùng ({voucher.Promotion.PromotionCode})",
+                        $"Chương trình '{voucher.Promotion.PromotionName}' ({voucher.Promotion.PromotionCode}) {statusMsg}. Vui lòng kiểm tra và bổ sung hạn mức nếu cần.",
+                        "/promotions/vouchers",
+                        cancellationToken);
+                }
+                catch
+                {
+                    // Không làm gián đoạn luồng đổi voucher
                 }
             }
         }
 
         return new RedeemVoucherResponse(true, "Đổi mã voucher thành công", request.Code, DateTime.UtcNow);
-    }
-    #endregion
-
-    #region 3. Seeder Dữ Liệu Mẫu Cho Kiểm Thử API
-    public async Task<int> SeedSampleDataAsync(CancellationToken cancellationToken = default)
-    {
-        var tenantId = string.IsNullOrWhiteSpace(_tenantContext.CurrentTenantId) ? "tenant-grocery-001" : _tenantContext.CurrentTenantId;
-        var addedCount = 0;
-        var now = DateTime.UtcNow;
-
-        // 1. Giảm 10% đơn từ 200k, tối đa 50k
-        if (!await _promotionRepository.ExistsByCodeAsync("KM-GIAM10-TOIDA50K", cancellationToken))
-        {
-            var p1 = new Promotion
-            {
-                TenantId = tenantId,
-                PromotionCode = "KM-GIAM10-TOIDA50K",
-                PromotionName = "Giảm 10% cho đơn từ 200.000đ (Tối đa 50.000đ)",
-                Type = "ORDER_DISCOUNT",
-                DiscountValue = 10.00m,
-                MinOrderValue = 200000.00m,
-                MaxDiscountAmount = 50000.00m,
-                UsageLimit = 500,
-                UsedCount = 15,
-                BudgetLimit = 10000000.00m,
-                TotalDiscountGiven = 750000.00m,
-                StartDate = now.AddDays(-30),
-                EndDate = now.AddDays(180),
-                IsActive = true,
-                Description = "Chương trình tri ân khách hàng: Giảm 10% cho hóa đơn từ 200.000đ, trần chiết khấu 50.000đ.",
-                TargetBranches = "ALL"
-            };
-            await _promotionRepository.AddAsync(p1, cancellationToken);
-            addedCount++;
-        }
-
-        // 2. Giảm 30.000đ đơn từ 150k
-        if (!await _promotionRepository.ExistsByCodeAsync("KM-GIAM30K-DON150K", cancellationToken))
-        {
-            var p2 = new Promotion
-            {
-                TenantId = tenantId,
-                PromotionCode = "KM-GIAM30K-DON150K",
-                PromotionName = "Giảm thẳng 30.000đ cho đơn từ 150.000đ",
-                Type = "FIXED_AMOUNT",
-                DiscountValue = 30000.00m,
-                MinOrderValue = 150000.00m,
-                MaxDiscountAmount = null,
-                UsageLimit = 200,
-                UsedCount = 28,
-                BudgetLimit = 6000000.00m,
-                TotalDiscountGiven = 840000.00m,
-                StartDate = now.AddDays(-15),
-                EndDate = now.AddDays(90),
-                IsActive = true,
-                Description = "Ưu đãi trực tiếp: Trừ ngay 30.000 VNĐ cho hóa đơn mua sắm từ 150.000 VNĐ.",
-                TargetBranches = "ALL"
-            };
-            await _promotionRepository.AddAsync(p2, cancellationToken);
-            addedCount++;
-        }
-
-        // 3. Mua 3 bánh Chocopie tặng 1 Coca-Cola
-        if (!await _promotionRepository.ExistsByCodeAsync("KM-MUA3TANG1-COCA", cancellationToken))
-        {
-            var p3 = new Promotion
-            {
-                TenantId = tenantId,
-                PromotionCode = "KM-MUA3TANG1-COCA",
-                PromotionName = "Mua 3 Bánh Chocopie tặng 1 Coca-Cola lon",
-                Type = "BUY_X_GET_Y",
-                DiscountValue = 0.00m,
-                MinOrderValue = 0.00m,
-                UsageLimit = 100,
-                UsedCount = 8,
-                StartDate = now.AddDays(-10),
-                EndDate = now.AddDays(60),
-                IsActive = true,
-                Description = "Ưu đãi giải khát: Khi mua đủ 3 hộp Bánh Chocopie Orion, tặng ngay 1 lốc Coca-Cola lon 320ml.",
-                TargetBranches = "ALL"
-            };
-
-            p3.Conditions.Add(new PromotionCondition
-            {
-                TenantId = tenantId,
-                PromotionId = p3.Id,
-                ProductId = Guid.Parse("aaaaaaaa-1111-1111-1111-111111111111"),
-                ProductRole = "BUY",
-                MinQty = 3.00m,
-                Note = "Mua tối thiểu 3 hộp Bánh Chocopie Orion"
-            });
-
-            p3.Conditions.Add(new PromotionCondition
-            {
-                TenantId = tenantId,
-                PromotionId = p3.Id,
-                ProductId = Guid.Parse("aaaaaaaa-3333-3333-3333-333333333333"),
-                ProductRole = "GIFT",
-                MinQty = 1.00m,
-                Note = "Tặng 1 lốc nước ngọt Coca-Cola 320ml"
-            });
-
-            await _promotionRepository.AddAsync(p3, cancellationToken);
-            addedCount++;
-        }
-
-        // 4. Đợt phát hành Voucher VIP 50k
-        if (!await _promotionRepository.ExistsByCodeAsync("VOUCHER-VIP50K", cancellationToken))
-        {
-            var p4 = new Promotion
-            {
-                TenantId = tenantId,
-                PromotionCode = "VOUCHER-VIP50K",
-                PromotionName = "Chiến dịch Voucher VIP Giảm 50.000đ",
-                Type = "VOUCHER",
-                DiscountValue = 50000.00m,
-                MinOrderValue = 250000.00m,
-                MaxDiscountAmount = null,
-                UsageLimit = 10,
-                UsedCount = 1,
-                BudgetLimit = 500000.00m,
-                TotalDiscountGiven = 50000.00m,
-                StartDate = now.AddDays(-20),
-                EndDate = now.AddDays(120),
-                IsActive = true,
-                Description = "Mã voucher tri ân giảm 50.000đ cho khách hàng VIP đạt cấp độ Vàng/Kim Cương.",
-                TargetBranches = "ALL",
-                VoucherPrefix = "VIP50K",
-                TotalVoucherQuantity = 4
-            };
-
-            p4.VoucherCodes.Add(new VoucherCode
-            {
-                TenantId = tenantId,
-                PromotionId = p4.Id,
-                Code = "VIP50K-TEST01",
-                Status = "UNUSED"
-            });
-
-            p4.VoucherCodes.Add(new VoucherCode
-            {
-                TenantId = tenantId,
-                PromotionId = p4.Id,
-                Code = "VIP50K-TEST02",
-                Status = "UNUSED"
-            });
-
-            p4.VoucherCodes.Add(new VoucherCode
-            {
-                TenantId = tenantId,
-                PromotionId = p4.Id,
-                Code = "VIP50K-TEST03",
-                Status = "UNUSED"
-            });
-
-            p4.VoucherCodes.Add(new VoucherCode
-            {
-                TenantId = tenantId,
-                PromotionId = p4.Id,
-                Code = "VIP50K-DA-DUNG",
-                Status = "USED",
-                OrderCode = "ORD-20261015-001",
-                OrderId = Guid.Parse("f0000001-1111-1111-1111-111111111111"),
-                UsedAt = now.AddDays(-2)
-            });
-
-            await _promotionRepository.AddAsync(p4, cancellationToken);
-            addedCount++;
-        }
-
-        // 5. Đợt phát hành Voucher Giảm 20% Cuối Tuần
-        if (!await _promotionRepository.ExistsByCodeAsync("VOUCHER-CUOITUAN20", cancellationToken))
-        {
-            var p5 = new Promotion
-            {
-                TenantId = tenantId,
-                PromotionCode = "VOUCHER-CUOITUAN20",
-                PromotionName = "Voucher Giảm 20% Mua Sắm Cuối Tuần (Tối đa 40.000đ)",
-                Type = "VOUCHER",
-                DiscountValue = 20.00m,
-                MinOrderValue = 100000.00m,
-                MaxDiscountAmount = 40000.00m,
-                UsageLimit = 20,
-                UsedCount = 0,
-                StartDate = now.AddDays(-5),
-                EndDate = now.AddDays(90),
-                IsActive = true,
-                Description = "Mã voucher giảm 20% áp dụng cho khách hàng thanh toán tại quầy POS vào cuối tuần.",
-                TargetBranches = "ALL",
-                VoucherPrefix = "WEEKEND",
-                TotalVoucherQuantity = 3
-            };
-
-            p5.VoucherCodes.Add(new VoucherCode
-            {
-                TenantId = tenantId,
-                PromotionId = p5.Id,
-                Code = "WEEKEND-20PCT01",
-                Status = "UNUSED"
-            });
-
-            p5.VoucherCodes.Add(new VoucherCode
-            {
-                TenantId = tenantId,
-                PromotionId = p5.Id,
-                Code = "WEEKEND-20PCT02",
-                Status = "UNUSED"
-            });
-
-            p5.VoucherCodes.Add(new VoucherCode
-            {
-                TenantId = tenantId,
-                PromotionId = p5.Id,
-                Code = "WEEKEND-20PCT03",
-                Status = "UNUSED"
-            });
-
-            await _promotionRepository.AddAsync(p5, cancellationToken);
-            addedCount++;
-        }
-
-        // 6. Khuyến mãi đã hết hạn (Phục vụ test lọc trạng thái EXPIRED)
-        if (!await _promotionRepository.ExistsByCodeAsync("KM-TET2025-HETHAN", cancellationToken))
-        {
-            var p6 = new Promotion
-            {
-                TenantId = tenantId,
-                PromotionCode = "KM-TET2025-HETHAN",
-                PromotionName = "Khuyến mãi Tết 2025 (Đã hết hạn)",
-                Type = "ORDER_DISCOUNT",
-                DiscountValue = 15.00m,
-                MinOrderValue = 100000.00m,
-                MaxDiscountAmount = 30000.00m,
-                UsageLimit = 100,
-                UsedCount = 100,
-                StartDate = now.AddDays(-400),
-                EndDate = now.AddDays(-340),
-                IsActive = false,
-                Description = "Chương trình khuyến mãi mùa Tết năm cũ, đã hết hạn để test bộ lọc trạng thái.",
-                TargetBranches = "ALL"
-            };
-            await _promotionRepository.AddAsync(p6, cancellationToken);
-            addedCount++;
-        }
-
-        if (addedCount > 0)
-        {
-            await _unitOfWork.SaveChangesAsync(cancellationToken);
-        }
-
-        return addedCount;
     }
     #endregion
 
@@ -1321,20 +1090,24 @@ public class PromotionService : IPromotionService
     {
         if (!string.IsNullOrWhiteSpace(p.Description))
         {
-            var match = System.Text.RegularExpressions.Regex.Match(
-                p.Description,
-                @"\[CONFIG_JSON\]([\s\S]*?)\[/CONFIG_JSON\]",
-                System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            var match = ConfigJsonRegex.Match(p.Description);
             if (match.Success)
             {
-                var json = match.Groups[1].Value;
-                var typeMatch = System.Text.RegularExpressions.Regex.Match(
-                    json,
-                    @"""discountType""\s*:\s*""(PERCENT|FIXED_AMOUNT)""",
-                    System.Text.RegularExpressions.RegexOptions.IgnoreCase);
-                if (typeMatch.Success)
+                try
                 {
-                    return typeMatch.Groups[1].Value.ToUpperInvariant();
+                    using var doc = JsonDocument.Parse(match.Groups[1].Value);
+                    if (doc.RootElement.TryGetProperty("discountType", out var prop))
+                    {
+                        var val = (prop.GetString() ?? string.Empty).Trim().ToUpperInvariant();
+                        if (val is "PERCENT" or "FIXED_AMOUNT")
+                        {
+                            return val;
+                        }
+                    }
+                }
+                catch
+                {
+                    // Fallback về heuristic theo DiscountValue nếu JSON cấu hình lỗi
                 }
             }
         }

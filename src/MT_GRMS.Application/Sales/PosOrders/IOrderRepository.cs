@@ -127,4 +127,11 @@ public interface IOrderRepository : IRepository<Order>
 
     /// <summary>Lấy danh sách hóa đơn trong khoảng thời gian phục vụ thống kê tổng hợp doanh thu.</summary>
     Task<IReadOnlyList<Order>> GetAllOrdersForSummaryAsync(Guid? branchId, DateTime? fromDate, DateTime? toDate, CancellationToken cancellationToken = default);
+
+    /// <summary>Lấy các đơn giữ hàng (Status=Draft) đang hoạt động của một chi nhánh (lọc theo người tạo nếu có).</summary>
+    Task<IReadOnlyList<Order>> GetActiveHoldOrdersAsync(Guid branchId, Guid? ownerUserId, CancellationToken cancellationToken = default)
+        => Task.FromResult<IReadOnlyList<Order>>(Array.Empty<Order>());
+
+    /// <summary>Xóa cứng các dòng OrderDetails cũ khi đồng bộ lại giỏ hàng của một đơn giữ hàng (Draft).</summary>
+    void RemoveOrderDetails(IEnumerable<OrderDetail> details) { }
 }

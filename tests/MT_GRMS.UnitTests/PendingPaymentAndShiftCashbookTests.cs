@@ -227,7 +227,7 @@ public class PendingPaymentAndShiftCashbookTests
         orderRepo.Setup(r => r.GetBranchStockByIdAsync(branchId, productId, stockId, It.IsAny<CancellationToken>())).ReturnsAsync(stock);
 
         var tenant = new TestTenantContext { CurrentRole = "EMPLOYEE", CurrentBranchId = branchId };
-        var service = new OrderService(orderRepo.Object, new TestUnitOfWork(), new Mock<IThermalPrintService>().Object, tenantContext: tenant);
+        var service = new OrderService(orderRepo.Object, new TestUnitOfWork(), tenantContext: tenant);
 
         var result = await service.CancelOrderAsync(orderId, new CancelOrderRequest("Khách hủy chuyển khoản", UserRole: "EMPLOYEE"));
         Assert.Equal("Cancelled", result.Status);

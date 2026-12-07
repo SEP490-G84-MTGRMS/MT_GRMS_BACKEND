@@ -68,7 +68,6 @@ public class DeepBranchCoverageSuite2Tests
         var tenantContext = new FakeTenantContext();
         var fakeOrderRepo = new FakeOrderRepository();
         var uow = new LocalUnitOfWork();
-        var printMock = new Mock<IThermalPrintService>();
 
         var branchId = tenantContext.CurrentBranchId!.Value;
         var prodId = Guid.NewGuid();
@@ -77,7 +76,7 @@ public class DeepBranchCoverageSuite2Tests
         fakeOrderRepo.Branches.Add(new Branch { Id = branchId, TenantId = tenantContext.CurrentTenantId, Name = "Branch 1", IsActive = true });
         fakeOrderRepo.Products.Add(new Product { Id = prodId, Name = "SP 1", Units = { new ProductUnit { UnitName = "Cái", ConversionRate = 1m, Price = 50000m, IsBaseUnit = true } }, Status = ProductStatus.Active });
 
-        var service = new OrderService(fakeOrderRepo, uow, printMock.Object, tenantContext: tenantContext);
+        var service = new OrderService(fakeOrderRepo, uow, tenantContext: tenantContext);
 
         var req = new OrderCreateRequest(
             BranchId: branchId,
@@ -99,7 +98,6 @@ public class DeepBranchCoverageSuite2Tests
         var tenantContext = new FakeTenantContext();
         var fakeOrderRepo = new FakeOrderRepository();
         var uow = new LocalUnitOfWork();
-        var printMock = new Mock<IThermalPrintService>();
 
         var branchId = tenantContext.CurrentBranchId!.Value;
         var prodId = Guid.NewGuid();
@@ -117,7 +115,7 @@ public class DeepBranchCoverageSuite2Tests
             ExpiryDate = DateTime.UtcNow.AddDays(-2) // Expired 2 days ago
         });
 
-        var service = new OrderService(fakeOrderRepo, uow, printMock.Object, tenantContext: tenantContext);
+        var service = new OrderService(fakeOrderRepo, uow, tenantContext: tenantContext);
 
         var req = new OrderCreateRequest(
             BranchId: branchId,
@@ -139,7 +137,6 @@ public class DeepBranchCoverageSuite2Tests
         var tenantContext = new FakeTenantContext();
         var fakeOrderRepo = new FakeOrderRepository();
         var uow = new LocalUnitOfWork();
-        var printMock = new Mock<IThermalPrintService>();
 
         var branchId = tenantContext.CurrentBranchId!.Value;
         var prodId = Guid.NewGuid();
@@ -157,7 +154,7 @@ public class DeepBranchCoverageSuite2Tests
             ExpiryDate = DateTime.UtcNow.AddDays(30)
         });
 
-        var service = new OrderService(fakeOrderRepo, uow, printMock.Object, tenantContext: tenantContext);
+        var service = new OrderService(fakeOrderRepo, uow, tenantContext: tenantContext);
 
         var req = new OrderCreateRequest(
             BranchId: branchId,
@@ -179,7 +176,6 @@ public class DeepBranchCoverageSuite2Tests
         var tenantContext = new FakeTenantContext();
         var fakeOrderRepo = new FakeOrderRepository();
         var uow = new LocalUnitOfWork();
-        var printMock = new Mock<IThermalPrintService>();
 
         var branchId = tenantContext.CurrentBranchId!.Value;
         var prodId = Guid.NewGuid();
@@ -198,7 +194,7 @@ public class DeepBranchCoverageSuite2Tests
         };
         fakeOrderRepo.BranchStocks.Add(stock);
 
-        var service = new OrderService(fakeOrderRepo, uow, printMock.Object, tenantContext: tenantContext);
+        var service = new OrderService(fakeOrderRepo, uow, tenantContext: tenantContext);
 
         var req = new OrderCreateRequest(
             BranchId: branchId,
@@ -222,7 +218,6 @@ public class DeepBranchCoverageSuite2Tests
         var tenantContext = new FakeTenantContext();
         var fakeOrderRepo = new FakeOrderRepository();
         var uow = new LocalUnitOfWork();
-        var printMock = new Mock<IThermalPrintService>();
 
         var branchId = tenantContext.CurrentBranchId!.Value;
         var prodId = Guid.NewGuid();
@@ -250,7 +245,7 @@ public class DeepBranchCoverageSuite2Tests
             QuantityOnHand = 100m
         });
 
-        var service = new OrderService(fakeOrderRepo, uow, printMock.Object, tenantContext: tenantContext);
+        var service = new OrderService(fakeOrderRepo, uow, tenantContext: tenantContext);
 
         var req = new OrderCreateRequest(
             BranchId: branchId,
@@ -274,7 +269,6 @@ public class DeepBranchCoverageSuite2Tests
         var tenantContext = new FakeTenantContext();
         var fakeOrderRepo = new FakeOrderRepository();
         var uow = new LocalUnitOfWork();
-        var printMock = new Mock<IThermalPrintService>();
 
         var branchId = tenantContext.CurrentBranchId!.Value;
         var normalProdId = Guid.NewGuid();
@@ -287,7 +281,7 @@ public class DeepBranchCoverageSuite2Tests
         fakeOrderRepo.BranchStocks.Add(new BranchStock { Id = Guid.NewGuid(), BranchId = branchId, ProductId = normalProdId, QuantityOnHand = 50m });
         fakeOrderRepo.BranchStocks.Add(new BranchStock { Id = Guid.NewGuid(), BranchId = branchId, ProductId = giftProdId, QuantityOnHand = 50m });
 
-        var service = new OrderService(fakeOrderRepo, uow, printMock.Object, tenantContext: tenantContext);
+        var service = new OrderService(fakeOrderRepo, uow, tenantContext: tenantContext);
 
         var req = new OrderCreateRequest(
             BranchId: branchId,
@@ -312,7 +306,6 @@ public class DeepBranchCoverageSuite2Tests
         var tenantContext = new FakeTenantContext { CurrentRole = "STAFF" };
         var fakeOrderRepo = new FakeOrderRepository();
         var uow = new LocalUnitOfWork();
-        var printMock = new Mock<IThermalPrintService>();
         var shiftRepoMock = new Mock<IShiftRepository>();
         var shiftServiceMock = new Mock<IShiftService>();
 
@@ -339,7 +332,7 @@ public class DeepBranchCoverageSuite2Tests
         shiftServiceMock.Setup(r => r.CheckCashierShiftEligibilityAsync(branchId, userId, "STAFF", It.IsAny<CancellationToken>()))
             .ReturnsAsync(new CashierShiftEligibilityDto(true, false, "STAFF", employeeName, null, null));
 
-        var service = new OrderService(fakeOrderRepo, uow, printMock.Object, shiftRepository: shiftRepoMock.Object,
+        var service = new OrderService(fakeOrderRepo, uow, shiftRepository: shiftRepoMock.Object,
             tenantContext: tenantContext, shiftService: shiftServiceMock.Object);
 
         var req = new OrderCreateRequest(
@@ -366,7 +359,6 @@ public class DeepBranchCoverageSuite2Tests
         var tenantContext = new FakeTenantContext();
         var fakeOrderRepo = new FakeOrderRepository();
         var uow = new LocalUnitOfWork();
-        var printMock = new Mock<IThermalPrintService>();
 
         var branchId = tenantContext.CurrentBranchId!.Value;
         var customerId = Guid.NewGuid();
@@ -410,7 +402,7 @@ public class DeepBranchCoverageSuite2Tests
         };
         fakeOrderRepo.Orders.Add(originalOrder);
 
-        var service = new OrderService(fakeOrderRepo, uow, printMock.Object, tenantContext: tenantContext);
+        var service = new OrderService(fakeOrderRepo, uow, tenantContext: tenantContext);
 
         // Exchange: return old item (100k credit), take new item (180k debit). Net amount = +80k. SettlementMethod = "DEBT"
         var req = new ReturnExchangeRequest(
@@ -432,7 +424,6 @@ public class DeepBranchCoverageSuite2Tests
         var tenantContext = new FakeTenantContext();
         var fakeOrderRepo = new FakeOrderRepository();
         var uow = new LocalUnitOfWork();
-        var printMock = new Mock<IThermalPrintService>();
 
         var branchId = tenantContext.CurrentBranchId!.Value;
         var customerId = Guid.NewGuid();
@@ -476,7 +467,7 @@ public class DeepBranchCoverageSuite2Tests
         };
         fakeOrderRepo.Orders.Add(originalOrder);
 
-        var service = new OrderService(fakeOrderRepo, uow, printMock.Object, tenantContext: tenantContext);
+        var service = new OrderService(fakeOrderRepo, uow, tenantContext: tenantContext);
 
         // Exchange: return 150k, buy 80k -> net = -70k. SettlementMethod = "REDUCE_DEBT"
         var req = new ReturnExchangeRequest(

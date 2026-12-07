@@ -16,6 +16,21 @@ public interface IPromotionRepository : IRepository<Promotion>
     Task<(IReadOnlyList<Promotion> Batches, int TotalCount)> GetPagedVoucherBatchesAsync(int pageIndex, int pageSize, string? searchTerm = null, string? status = null, CancellationToken cancellationToken = default);
     Task AddVoucherCodesAsync(IEnumerable<VoucherCode> codes, CancellationToken cancellationToken = default);
     Task<bool> VoucherCodeExistsAsync(string code, CancellationToken cancellationToken = default);
+
+    /// <summary>Kiểm tra hàng loạt các mã voucher đã tồn tại trong 1 truy vấn duy nhất (tránh N+1 khi sinh mã).</summary>
+    async Task<HashSet<string>> GetExistingVoucherCodesAsync(IEnumerable<string> codes, CancellationToken cancellationToken = default)
+    {
+        var existing = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var code in codes)
+        {
+            if (await VoucherCodeExistsAsync(code, cancellationToken))
+            {
+                existing.Add(code);
+            }
+        }
+        return existing;
+    }
+
     Task<VoucherCode?> GetVoucherCodeAsync(string code, CancellationToken cancellationToken = default);
     Task<(IReadOnlyList<VoucherCode> Codes, int TotalCount)> GetPagedVoucherCodesAsync(Guid promotionId, int pageIndex, int pageSize, string? status = null, CancellationToken cancellationToken = default);
     Task<bool> RedeemVoucherCodeAtomicAsync(string code, Guid orderId, string orderCode, Guid? customerId, string? customerName, string? customerPhone, CancellationToken cancellationToken = default);
