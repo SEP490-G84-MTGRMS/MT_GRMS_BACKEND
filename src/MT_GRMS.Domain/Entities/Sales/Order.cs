@@ -326,8 +326,12 @@ public static class OrderPaymentSplitHelper
 
     /// <summary>Lấy phần công nợ ghi sổ (CREDIT) của đơn hàng.</summary>
     public static decimal GetDebtAmount(Order order)
+        => GetDebtAmount(order.PaymentMethod, order.PaymentSplitsJson, order.FinalAmount);
+
+    /// <summary>Lấy phần công nợ ghi sổ (CREDIT) trực tiếp từ projection SQL (tránh tải toàn bộ entity Order).</summary>
+    public static decimal GetDebtAmount(string? paymentMethod, string? paymentSplitsJson, decimal finalAmount)
     {
-        var splits = ParseSplits(order.PaymentSplitsJson);
+        var splits = ParseSplits(paymentSplitsJson);
         if (splits.Count > 0)
         {
             decimal total = 0m;
@@ -341,9 +345,9 @@ public static class OrderPaymentSplitHelper
             return total;
         }
 
-        if (NormalizeSplitMethod(order.PaymentMethod) == "CREDIT")
+        if (NormalizeSplitMethod(paymentMethod) == "CREDIT")
         {
-            return order.FinalAmount;
+            return finalAmount;
         }
         return 0m;
     }

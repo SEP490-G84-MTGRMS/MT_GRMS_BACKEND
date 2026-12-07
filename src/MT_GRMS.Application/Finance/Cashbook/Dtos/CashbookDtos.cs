@@ -47,7 +47,26 @@ public record CashAccountResponse(
     bool IsSafeDeposit,
     string? BankCode = null,
     string? AccountHolderName = null,
-    bool IsDefaultForVietQr = false
+    bool IsDefaultForVietQr = false,
+    string? SepayConnectionStatus = null,
+    string? TenantPrefix = null
+);
+
+/// <summary>
+/// Yêu cầu ghi khoản thu tự động từ phân hệ gốc (Công nợ, SePay...) kèm đối tượng nộp và kiểm soát Luật 2 két.
+/// </summary>
+public sealed record SystemCashReceiptRequest(
+    Guid AccountId,
+    decimal Amount,
+    string SourceType,
+    Guid? SourceId,
+    string ReferenceCode,
+    string Description,
+    CounterpartyType? CounterpartyType = null,
+    string? CounterpartyName = null,
+    bool DisallowTill = false,
+    bool DisallowConnectedSepayBank = false,
+    DateTime? OccurredAtUtc = null
 );
 
 /// <summary>

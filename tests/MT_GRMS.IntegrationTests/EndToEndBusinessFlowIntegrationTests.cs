@@ -552,17 +552,15 @@ public class EndToEndBusinessFlowIntegrationTests
         var debtOrder = await context.Orders.SingleAsync(o => o.Id == orderResponse.Id);
         Assert.Equal(customerId, debtOrder.CustomerId);
 
-        // Quỹ tiền mặt chưa thu tiền -> Số dư vẫn bằng 0
-        var till = await context.FinanceAccounts.FindAsync(DefaultTillId);
-        Assert.NotNull(till);
-        Assert.Equal(0m, till.CurrentBalance);
+        // Quỹ két sắt chi nhánh chưa thu tiền -> Số dư vẫn bằng 0 (Luật 2 két: thu nợ tiền mặt vào Safe, cấm Till)
+        var safe = await cashbookService.GetOrCreateSafeAsync(branchId);
+        Assert.Equal(0m, safe.CurrentBalance);
 
-        // Bước B: Khách hàng trả nợ 150.000 đ tiền mặt
+        // Bước B: Khách hàng trả nợ 150.000 đ tiền mặt vào Két sắt chi nhánh
         var repayResult = await debtService.RepayDebtAsync(new RepayDebtRequest(
             CustomerId: customerId,
             Amount: 150_000m,
-            PaymentSourceType: FinanceAccountType.Till,
-            PaymentSourceAccountId: DefaultTillId,
+            PaymentSourceAccountId: safe.Id,
             ReferenceCode: debtOrder.OrderCode,
             Notes: "Khách thanh toán toàn bộ nợ tiền mặt"
         ));
@@ -572,13 +570,15 @@ public class EndToEndBusinessFlowIntegrationTests
 
         Assert.Equal(0m, customer.TotalDebt);
 
-        // Tiền mặt chính thức đổ vào Sổ quỹ Cashbook
+        // Tiền mặt chính thức đổ vào Sổ quỹ Cashbook kèm đầy đủ thông tin đối tác Khách hàng
         var repayCashEntry = await context.CashbookEntries.FirstOrDefaultAsync(c => c.SourceType == "DEBT_REPAYMENT");
         Assert.NotNull(repayCashEntry);
         Assert.Equal(150_000m, repayCashEntry.Amount);
+        Assert.Equal(CounterpartyType.CUSTOMER, repayCashEntry.CounterpartyType);
+        Assert.Equal(customer.Name, repayCashEntry.CounterpartyName);
 
-        // Số dư két quầy cập nhật chính xác 150.000 đ
-        Assert.Equal(150_000m, till.CurrentBalance);
+        // Số dư két sắt chi nhánh cập nhật chính xác 150.000 đ
+        Assert.Equal(150_000m, safe.CurrentBalance);
     }
 
     [Fact]

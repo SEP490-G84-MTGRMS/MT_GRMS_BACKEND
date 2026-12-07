@@ -156,6 +156,104 @@ public class CustomerDebtDatabaseIntegrationTests
     }
 
     [Fact]
+    public async Task CustomerDebtRepository_GetLedger_CoversMixedAndPartialCreditAndReturnOffset()
+    {
+        using var context = CreateDbContext();
+        var repo = new CustomerDebtRepository(context);
+        var customerId = Guid.NewGuid();
+        var t0 = new DateTime(2026, 12, 7, 8, 0, 0, DateTimeKind.Utc);
+
+        // 1. Đơn MIXED: tổng 500k = 200k CASH + 300k CREDIT -> chỉ ghi nhận nợ +300k
+        context.Orders.Add(new Order
+        {
+            CustomerId = customerId,
+            OrderCode = "HD-MIXED-01",
+            PaymentMethod = "MIXED",
+            PaymentStatus = "PARTIALLY_PAID",
+            Status = "Completed",
+            FinalAmount = 500_000m,
+            DepositAmount = 200_000m,
+            PaymentSplitsJson = OrderPaymentSplitHelper.SerializeSplits(
+            [
+                new OrderPaymentSplitEntry("CASH", 200_000m),
+                new OrderPaymentSplitEntry("CREDIT", 300_000m)
+            ]),
+            OrderDate = t0
+        });
+
+        // 2. Đơn CREDIT trả trước 1 phần: tổng 400k = 150k CASH + 250k CREDIT -> chỉ ghi nhận nợ +250k
+        context.Orders.Add(new Order
+        {
+            CustomerId = customerId,
+            OrderCode = "HD-PARTIAL-02",
+            PaymentMethod = "CREDIT",
+            PaymentStatus = "PARTIALLY_PAID",
+            Status = "Completed",
+            FinalAmount = 400_000m,
+            DepositAmount = 150_000m,
+            PaymentSplitsJson = OrderPaymentSplitHelper.SerializeSplits(
+            [
+                new OrderPaymentSplitEntry("CASH", 150_000m),
+                new OrderPaymentSplitEntry("CREDIT", 250_000m)
+            ]),
+            OrderDate = t0.AddMinutes(5)
+        });
+
+        // 3. Phiếu đổi hàng ghi nợ thêm 100k
+        context.Orders.Add(new Order
+        {
+            CustomerId = customerId,
+            OrderCode = "DT-EXCH-03",
+            PaymentMethod = "DEBT",
+            PaymentStatus = "DEBT",
+            Status = "Completed",
+            FinalAmount = 100_000m,
+            DepositAmount = 0m,
+            OrderDate = t0.AddMinutes(10)
+        });
+
+        // 4. Phiếu trả hàng trừ nợ 50k
+        context.Orders.Add(new Order
+        {
+            CustomerId = customerId,
+            OrderCode = "DT-RET-04",
+            PaymentMethod = "REDUCE_DEBT",
+            PaymentStatus = "PAID",
+            Status = "Completed",
+            FinalAmount = 0m,
+            DebtOffsetAmount = 50_000m,
+            OrderDate = t0.AddMinutes(15)
+        });
+
+        // 5. Thu nợ 200k
+        context.CashbookEntries.Add(new CashbookEntry
+        {
+            Id = Guid.NewGuid(),
+            SourceType = "DEBT_REPAYMENT",
+            SourceId = customerId,
+            EntryCode = "PT-01",
+            Amount = 200_000m,
+            AccountId = Guid.NewGuid(),
+            EntryType = CashbookEntryType.Receipt,
+            OccurredAtUtc = t0.AddMinutes(20)
+        });
+
+        await context.SaveChangesAsync();
+
+        var ledger = await repo.GetLedgerAsync(customerId, 1, 50);
+
+        Assert.Equal(5, ledger.Count);
+        // Tổng tăng: 300k + 250k + 100k = 650k; Tổng giảm: 50k + 200k = 250k -> Dư nợ cuối: 400k
+        Assert.Equal(650_000m, ledger[0].TotalIncreased);
+        Assert.Equal(250_000m, ledger[0].TotalDecreased);
+        Assert.Equal(400_000m, ledger[0].CurrentBalance);
+        Assert.Contains(ledger, x => x.EntryCode == "HD-MIXED-01" && x.Amount == 300_000m);
+        Assert.Contains(ledger, x => x.EntryCode == "HD-PARTIAL-02" && x.Amount == 250_000m);
+        Assert.Contains(ledger, x => x.EntryCode == "DT-EXCH-03" && x.Amount == 100_000m);
+        Assert.Contains(ledger, x => x.EntryCode == "DT-RET-04-RET" && x.Amount == 50_000m);
+    }
+
+    [Fact]
     public async Task AppDbContext_MultiTenantFilter_ShouldIsolateCustomerDebtData()
     {
         var dbName = $"MT_GRMS_TenantIsolateDb_{Guid.NewGuid()}";

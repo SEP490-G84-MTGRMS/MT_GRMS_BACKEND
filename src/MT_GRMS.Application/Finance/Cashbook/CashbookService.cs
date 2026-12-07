@@ -106,6 +106,54 @@ public partial class CashbookService : ICashbookService
         return PostCashMovementAsync(accountId, CashbookEntryType.Receipt, amount, sourceType, sourceId, referenceCode, description, null, ct);
     }
 
+    /// <summary>
+    /// Ghi nhận một khoản THU tự động có đầy đủ đối tượng nộp và kiểm soát Luật 2 két / SePay tự động.
+    /// </summary>
+    public async Task<CashbookEntryResponse> ReceiveCashAsync(
+        SystemCashReceiptRequest request,
+        CancellationToken ct = default)
+    {
+        if (request.Amount <= 0)
+            throw new BusinessException("INVALID_AMOUNT", "Số tiền thu phải lớn hơn 0.");
+
+        return await _unitOfWork.ExecuteInTransactionAsync(async token =>
+        {
+            var account = await _cashbookRepo.GetAccountWithLockAsync(request.AccountId, token)
+                ?? throw new NotFoundException("Không tìm thấy tài khoản quỹ.");
+
+            if (request.DisallowTill && account.AccountType == FinanceAccountType.Till)
+            {
+                throw new BusinessException(
+                    "TILL_DEBT_REPAYMENT_DENIED",
+                    "Két quầy chỉ dùng cho bán hàng trong ca nhân viên. Vui lòng chọn Két sắt chi nhánh hoặc Tài khoản ngân hàng để thu nợ.");
+            }
+
+            if (request.DisallowConnectedSepayBank
+                && account.AccountType == FinanceAccountType.Bank
+                && account.SepayConnectionStatus == SepayConnectionStatus.Connected)
+            {
+                throw new BusinessException(
+                    "SEPAY_BANK_MANUAL_REPAYMENT_BLOCKED",
+                    "Tài khoản ngân hàng này đang bật đối soát tự động SePay. Khách chỉ cần quét mã VietQR để hệ thống tự gạch nợ, tránh ghi trùng giao dịch.");
+            }
+
+            var movement = new CashMovementInput(
+                EntryType: CashbookEntryType.Receipt,
+                Amount: request.Amount,
+                SourceType: request.SourceType,
+                ReferenceCode: request.ReferenceCode,
+                Description: request.Description,
+                SourceId: request.SourceId,
+                CounterpartyType: request.CounterpartyType,
+                CounterpartyName: request.CounterpartyName,
+                OccurredAtUtc: request.OccurredAtUtc);
+            var entry = await RecordCashMovementAsync(account, movement, token);
+            await _unitOfWork.SaveChangesAsync(token);
+            var creatorName = await ResolveCreatorDisplayNameAsync(entry, token);
+            return CashbookMapper.ToEntryResponse(entry, account, creatorName);
+        }, ct);
+    }
+
     private async Task<CashbookEntryResponse> PostCashMovementAsync(
         Guid accountId,
         CashbookEntryType entryType,

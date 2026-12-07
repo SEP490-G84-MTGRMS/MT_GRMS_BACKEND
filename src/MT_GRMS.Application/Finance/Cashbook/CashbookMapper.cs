@@ -1,4 +1,5 @@
 using MT_GRMS.Application.Cashbook.Dtos;
+using MT_GRMS.Application.Finance.Payments;
 using MT_GRMS.Domain.Entities.Finance;
 using MT_GRMS.Domain.Enums;
 using Riok.Mapperly.Abstractions;
@@ -49,6 +50,11 @@ internal static partial class CashbookMapper
         var apiAccountType = isBank ? "BANK" : "CASH";
         var isSafeDeposit = account.AccountType == FinanceAccountType.Safe;
 
+        var sepayConnectionStatus = isBank ? account.SepayConnectionStatus.ToString() : null;
+        var tenantPrefix = isBank && !string.IsNullOrWhiteSpace(account.TenantId)
+            ? PosPaymentService.GetTenantPrefix(account.TenantId)
+            : null;
+
         return MapAccountCore(
             account,
             branchName,
@@ -59,7 +65,9 @@ internal static partial class CashbookMapper
             isSafeDeposit,
             isBank ? account.BankCode : null,
             isBank ? account.AccountHolderName : null,
-            isBank && account.IsDefaultForVietQr);
+            isBank && account.IsDefaultForVietQr,
+            sepayConnectionStatus,
+            tenantPrefix);
     }
 
     /// <summary>
@@ -99,7 +107,9 @@ internal static partial class CashbookMapper
         bool isSafeDeposit,
         string? bankCode,
         string? accountHolderName,
-        bool isDefaultForVietQr);
+        bool isDefaultForVietQr,
+        string? sepayConnectionStatus,
+        string? tenantPrefix);
 
     private static string FormatEntryType(CashbookEntryType entryType) => entryType.ToString();
 

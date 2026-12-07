@@ -27,6 +27,7 @@ using Microsoft.Extensions.Logging;
 using MT_GRMS.Api.Common;
 using MT_GRMS.Api.Hubs;
 using MT_GRMS.Application.Common;
+using MT_GRMS.Application.Debt;
 using MT_GRMS.Application.Finance.Payments;
 using MT_GRMS.Application.Notifications;
 using MT_GRMS.Application.Tax;
@@ -57,6 +58,7 @@ public class PaymentsController : BaseApiController
     private readonly INotificationService _notificationService;
     private readonly IHubContext<NotificationHub> _hubContext;
     private readonly ITaxPeriodLockGuard? _taxPeriodLockGuard;
+    private readonly ICustomerDebtService? _customerDebtService;
 
     private const string EncryptedPrefix = "AES256:";
     private const string DefaultMasterSecret = "MT_GRMS_SEPAY_AES256_MASTER_SECRET_KEY_2026_V4";
@@ -75,7 +77,8 @@ public class PaymentsController : BaseApiController
         IWebHostEnvironment environment,
         INotificationService notificationService,
         IHubContext<NotificationHub> hubContext,
-        ITaxPeriodLockGuard? taxPeriodLockGuard = null)
+        ITaxPeriodLockGuard? taxPeriodLockGuard = null,
+        ICustomerDebtService? customerDebtService = null)
     {
         _context = context;
         _httpClientFactory = httpClientFactory;
@@ -87,6 +90,7 @@ public class PaymentsController : BaseApiController
         _notificationService = notificationService;
         _hubContext = hubContext;
         _taxPeriodLockGuard = taxPeriodLockGuard;
+        _customerDebtService = customerDebtService;
     }
 
     /// <summary>
@@ -712,6 +716,28 @@ public class PaymentsController : BaseApiController
                 payload,
                 isOutgoing: true,
                 payload.EffectiveOutgoingAmount,
+                content,
+                ct);
+        }
+
+        // Giao dịch TIỀN VÀO theo mẫu thu nợ tự động "{Prefix} THUNO {CustomerCode}" -> gạch nợ trực tiếp, chống cộng trùng BR-CB-10
+        var (debtPrefix, debtCustomerCode) = ExtractDebtRepaymentPrefixAndCustomerCode(content);
+        if (!string.IsNullOrEmpty(debtCustomerCode) && incomingAmount > 0m && _customerDebtService != null)
+        {
+            if (!string.IsNullOrEmpty(debtPrefix) &&
+                !string.Equals(debtPrefix, GetTenantPrefix(authenticatedTenant.Id), StringComparison.OrdinalIgnoreCase))
+            {
+                return BadRequest(new { message = "Tiền tố cửa hàng không khớp với token SePay." });
+            }
+
+            return await ProcessSepayDebtRepaymentWebhookAsync(
+                authenticatedTenant.Id,
+                primaryBankAccount.Id,
+                primaryBankAccount.BranchId,
+                primaryBankAccount.AccountNumber ?? payload.AccountNumber.Trim(),
+                debtCustomerCode,
+                payload,
+                incomingAmount,
                 content,
                 ct);
         }
@@ -1677,6 +1703,112 @@ public class PaymentsController : BaseApiController
         return User.IsInRole("STORE_OWNER") || User.IsInRole("ADMIN");
     }
 
+    private static (string tenantPrefix, string customerCode) ExtractDebtRepaymentPrefixAndCustomerCode(string content)
+    {
+        if (string.IsNullOrWhiteSpace(content)) return ("", "");
+
+        var match = System.Text.RegularExpressions.Regex.Match(
+            content,
+            @"(?:^|[\s\-_.,:;])(?:((?=[A-Za-z0-9]*\d)[A-Za-z0-9]{4})[\s\-_.]*)?THUNO[\s\-_.]*(KH[A-Z0-9]+)",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        if (!match.Success) return ("", "");
+
+        var prefix = match.Groups[1].Success ? match.Groups[1].Value.ToUpperInvariant() : "";
+        var customerCode = match.Groups[2].Value.ToUpperInvariant();
+        return (prefix, customerCode);
+    }
+
+    private async Task<IActionResult> ProcessSepayDebtRepaymentWebhookAsync(
+        string tenantId,
+        Guid bankAccountId,
+        Guid? branchId,
+        string accountNumber,
+        string customerCode,
+        SePayWebhookPayload payload,
+        decimal incomingAmount,
+        string content,
+        CancellationToken ct)
+    {
+        var txKey = payload.Id > 0
+            ? payload.Id.ToString(CultureInfo.InvariantCulture)
+            : (!string.IsNullOrWhiteSpace(payload.ReferenceNumber) ? payload.ReferenceNumber.Trim() : Guid.NewGuid().ToString("N")[..10]);
+        var referenceCode = $"SEPAY-IN-{txKey}";
+        if (referenceCode.Length > 100) referenceCode = referenceCode[..100];
+
+        var occurredAtUtc = payload.ParsedTransactionDate.Kind == DateTimeKind.Local
+            ? payload.ParsedTransactionDate.ToUniversalTime()
+            : DateTime.SpecifyKind(payload.ParsedTransactionDate, DateTimeKind.Utc);
+        var description = $"SePay thu nợ tự động KH {customerCode} | STK {accountNumber} | Mã GD: {payload.ReferenceNumber ?? txKey}";
+        if (description.Length > 500) description = description[..500];
+
+        _tenantContext.SetContext(tenantId, Guid.Empty, branchId);
+        _tenantContext.SetRole(SystemRoles.StoreOwner);
+
+        var result = await _customerDebtService!.ApplySepayDebtRepaymentAsync(
+            tenantId, bankAccountId, customerCode, incomingAmount, referenceCode, description, occurredAtUtc, ct);
+
+        if (result.IsIdempotentReplay)
+        {
+            return Ok(new { success = true, isIdempotentReplay = true, debtRepayment = true });
+        }
+
+        if (!result.MatchedCustomer)
+        {
+            return await QueueUnmatchedBankTransactionToTriageAsync(
+                tenantId, bankAccountId, branchId, accountNumber, payload, isOutgoing: false, incomingAmount, content, ct);
+        }
+
+        if (result.OverpaidAmount > 0m)
+        {
+            var overContent = result.AppliedAmount > 0m
+                ? $"[THU NỢ DƯ KH {result.CustomerCode}] {content}"
+                : $"[KH {result.CustomerCode} KHÔNG CÒN NỢ] {content}";
+            var overRef = result.AppliedAmount > 0m ? $"{referenceCode}-OVER" : referenceCode;
+            var overEntry = result.AppliedAmount > 0m ? $"BANK-IN-{txKey}-OVER" : null;
+            await QueueUnmatchedBankTransactionToTriageAsync(
+                tenantId, bankAccountId, branchId, accountNumber, payload,
+                isOutgoing: false, result.OverpaidAmount, overContent, ct,
+                referenceCodeOverride: overRef, entryCodeOverride: overEntry);
+        }
+
+        if (result.AppliedAmount > 0m)
+        {
+            try
+            {
+                await _hubContext.Clients
+                    .Group(NotificationHub.BuildTenantGroup(tenantId))
+                    .SendAsync("DebtPaymentReceived", new
+                    {
+                        customerId = result.CustomerId,
+                        customerCode = result.CustomerCode,
+                        customerName = result.CustomerName,
+                        appliedAmount = result.AppliedAmount,
+                        overpaidAmount = result.OverpaidAmount,
+                        remainingDebt = result.RemainingDebt,
+                        referenceCode,
+                        entryCode = result.EntryCode,
+                        receivedAtUtc = DateTime.UtcNow
+                    }, ct);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Không thể phát sự kiện SignalR DebtPaymentReceived cho khách hàng {CustomerCode}.", result.CustomerCode);
+            }
+        }
+
+        return Ok(new
+        {
+            success = true,
+            debtRepayment = true,
+            customerId = result.CustomerId,
+            customerCode = result.CustomerCode,
+            appliedAmount = result.AppliedAmount,
+            overpaidAmount = result.OverpaidAmount,
+            remainingDebt = result.RemainingDebt,
+            entryCode = result.EntryCode
+        });
+    }
+
     private async Task<IActionResult> QueueUnmatchedBankTransactionToTriageAsync(
         string tenantId,
         Guid bankAccountId,
@@ -1686,15 +1818,21 @@ public class PaymentsController : BaseApiController
         bool isOutgoing,
         decimal amount,
         string content,
-        CancellationToken ct)
+        CancellationToken ct,
+        string? referenceCodeOverride = null,
+        string? entryCodeOverride = null)
     {
         var direction = isOutgoing ? "OUT" : "IN";
         var txKey = payload.Id > 0
             ? payload.Id.ToString()
             : (!string.IsNullOrWhiteSpace(payload.ReferenceNumber) ? payload.ReferenceNumber.Trim() : Guid.NewGuid().ToString("N")[..10]);
-        var referenceCode = $"SEPAY-{direction}-{txKey}";
+        var referenceCode = !string.IsNullOrWhiteSpace(referenceCodeOverride)
+            ? referenceCodeOverride.Trim()
+            : $"SEPAY-{direction}-{txKey}";
         if (referenceCode.Length > 100) referenceCode = referenceCode[..100];
-        var rawEntryCode = $"BANK-{direction}-{txKey}";
+        var rawEntryCode = !string.IsNullOrWhiteSpace(entryCodeOverride)
+            ? entryCodeOverride.Trim()
+            : $"BANK-{direction}-{txKey}";
         var entryCode = rawEntryCode.Length > 50 ? rawEntryCode[..50] : rawEntryCode;
 
         var alreadyRecorded = await _context.CashbookEntries
