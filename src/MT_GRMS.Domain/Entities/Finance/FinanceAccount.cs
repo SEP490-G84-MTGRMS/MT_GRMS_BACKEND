@@ -13,6 +13,7 @@ namespace MT_GRMS.Domain.Entities.Finance;
 [Table("FinanceAccounts")]
 public class FinanceAccount : ITenantEntity
 {
+    /// <summary>Khóa chính định danh tài khoản quỹ/ngân hàng (UUIDv7).</summary>
     [Key]
     public Guid Id { get; set; } = Uuid7.NewGuid();
 
@@ -37,26 +38,33 @@ public class FinanceAccount : ITenantEntity
     public decimal CurrentBalance { get; set; }
 
     // --- Nhóm thông tin tài khoản Ngân hàng / VietQR / SePay ---
+    /// <summary>Tên ngân hàng hiển thị (VD: MB Bank, Vietcombank).</summary>
     [MaxLength(100)]
     public string? BankName { get; set; }
 
+    /// <summary>Số tài khoản ngân hàng nhận tiền chuyển khoản.</summary>
     [MaxLength(50)]
     public string? AccountNumber { get; set; }
 
+    /// <summary>Tên chủ tài khoản ngân hàng (in hoa không dấu theo chuẩn VietQR).</summary>
     [MaxLength(200)]
     public string? AccountHolderName { get; set; }
 
+    /// <summary>Mã ngân hàng chuẩn Napas/VietQR (VD: MB, VCB, ICB, TCB).</summary>
     [MaxLength(30)]
     public string? BankCode { get; set; }
 
+    /// <summary>Đánh dấu tài khoản ngân hàng mặc định cho VietQR của chi nhánh/gian hàng.</summary>
     public bool IsDefaultForVietQr { get; set; }
 
     /// <summary>Trạng thái kết nối tự động SePay (lưu dạng chuỗi tối đa 30 ký tự qua HasConversion&lt;string&gt;).</summary>
     [Required]
     public SepayConnectionStatus SepayConnectionStatus { get; set; } = SepayConnectionStatus.NotConfigured;
 
+    /// <summary>Thời điểm gần nhất xác thực kết nối thành công với API SePay (UTC).</summary>
     public DateTime? SepayLastVerifiedAtUtc { get; set; }
 
+    /// <summary>Thông báo lỗi gần nhất khi xác thực hoặc đồng bộ SePay thất bại.</summary>
     [MaxLength(500)]
     public string? SepayLastError { get; set; }
 
@@ -68,10 +76,16 @@ public class FinanceAccount : ITenantEntity
     public byte[]? RowVersion { get; set; }
 
     // --- Trường hệ thống ---
+    /// <summary>ID người dùng tạo tài khoản quỹ.</summary>
     public Guid? CreatedBy { get; set; }
 
+    /// <summary>Thời điểm tạo bản ghi (UTC).</summary>
     [Required]
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+
+    /// <summary>Thời điểm cập nhật gần nhất (UTC).</summary>
     public DateTime? UpdatedAt { get; set; }
+
+    /// <summary>Cờ xóa mềm.</summary>
     public bool IsDeleted { get; set; } = false;
 }

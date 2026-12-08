@@ -24,9 +24,6 @@ public class PaymentTransaction : ITenantEntity
     /// <summary>ID chi nhánh liên quan tới giao dịch.</summary>
     public Guid? BranchId { get; set; }
 
-    /// <summary>Snapshot ID tài khoản thanh toán cũ (trước khi gom về FinanceAccounts).</summary>
-    public Guid? PaymentAccountId { get; set; }
-
     /// <summary>Khóa ngoại tới tài khoản ngân hàng (FinanceAccounts) nhận tiền.</summary>
     public Guid? FinanceAccountId { get; set; }
 

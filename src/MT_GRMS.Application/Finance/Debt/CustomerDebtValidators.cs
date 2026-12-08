@@ -16,23 +16,8 @@ internal static class CustomerValidationRules
     internal static readonly Regex EmailRegex =
         new(@"^[^@\s]+@[^@\s]+\.[^@\s]+$", RegexOptions.Compiled);
 
-    internal static readonly Dictionary<string, string> CanonicalTiers = new(StringComparer.OrdinalIgnoreCase)
-    {
-        ["Standard"] = "Standard",
-        ["Silver"] = "Silver",
-        ["Gold"] = "Gold",
-        ["Platinum"] = "Platinum",
-        ["VIP"] = "VIP",
-        ["Bronze"] = "Bronze",
-        ["Diamond"] = "Diamond"
-    };
-
     internal static bool IsSafeText(string? value)
         => string.IsNullOrEmpty(value) || (!value.Contains('<') && !value.Contains('>'));
-
-    internal static bool IsValidTier(string? value)
-        => string.IsNullOrWhiteSpace(value)
-           || (value.Trim().Length <= 30 && CanonicalTiers.ContainsKey(value.Trim()));
 }
 
 public sealed class RepayDebtRequestValidator : AbstractValidator<RepayDebtRequest>
@@ -82,10 +67,6 @@ public sealed class CreateCustomerRequestValidator : AbstractValidator<CreateCus
             .Must(CustomerValidationRules.IsSafeText).WithMessage("Địa chỉ không được chứa ký tự đặc biệt < hoặc >.")
             .Must(v => v!.Trim().Length <= 255).WithMessage("Địa chỉ không được vượt quá 255 ký tự.")
             .When(x => !string.IsNullOrWhiteSpace(x.Address));
-
-        RuleFor(x => x.MembershipTier)
-            .Must(CustomerValidationRules.IsValidTier).WithMessage("Hạng thành viên không hợp lệ.")
-            .When(x => !string.IsNullOrWhiteSpace(x.MembershipTier));
     }
 }
 
@@ -109,9 +90,5 @@ public sealed class UpdateCustomerRequestValidator : AbstractValidator<UpdateCus
             .Must(v => string.IsNullOrWhiteSpace(v) || v.Trim().Length <= 255)
             .WithMessage("Địa chỉ không được vượt quá 255 ký tự.")
             .When(x => x.Address != null);
-
-        RuleFor(x => x.MembershipTier)
-            .Must(CustomerValidationRules.IsValidTier).WithMessage("Hạng thành viên không hợp lệ.")
-            .When(x => x.MembershipTier != null);
     }
 }

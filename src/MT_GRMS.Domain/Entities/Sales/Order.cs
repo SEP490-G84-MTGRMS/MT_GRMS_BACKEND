@@ -8,7 +8,7 @@ using MT_GRMS.Domain.Entities.SaaS;
 namespace MT_GRMS.Domain.Entities.Sales;
 
 /// <summary>
-/// Bảng Orders — Lưu hóa đơn bán lẻ POS, đơn chờ chuyển khoản VietQR, đơn đặt trước và phiếu đổi/trả.
+/// Bảng Orders — Lưu hóa đơn bán lẻ POS, đơn chờ chuyển khoản VietQR và phiếu đổi/trả.
 /// </summary>
 public class Order : ITenantEntity
 {
@@ -29,9 +29,6 @@ public class Order : ITenantEntity
 
     /// <summary>Khóa ngoại tới ca thu ngân đang mở (null khi Chủ cửa hàng bán không gắn ca).</summary>
     public Guid? ShiftId { get; set; }
-
-    /// <summary>Snapshot tài khoản ngân hàng cũ được chọn khi tạo thanh toán chuyển khoản.</summary>
-    public Guid? PaymentAccountId { get; set; }
 
     /// <summary>Khóa ngoại tới tài khoản tài chính (két / ngân hàng) nhận tiền của đơn.</summary>
     public Guid? FinanceAccountId { get; set; }
@@ -63,7 +60,7 @@ public class Order : ITenantEntity
     [Range(0, double.MaxValue)]
     public decimal DebtOffsetAmount { get; set; } = 0.00m;
 
-    /// <summary>Tiền khách đưa (CASH), tiền cọc (đặt trước) hoặc lũy kế tiền chuyển khoản (VIETQR).</summary>
+    /// <summary>Tiền khách đưa (CASH), tiền trả trước (DEBT) hoặc lũy kế tiền chuyển khoản (VIETQR).</summary>
     [Range(0, double.MaxValue)]
     public decimal DepositAmount { get; set; } = 0.00m;
 
@@ -86,7 +83,7 @@ public class Order : ITenantEntity
     [Required, MaxLength(30)]
     public string PaymentStatus { get; set; } = "PAID";
 
-    /// <summary>Trạng thái vòng đời đơn hàng (Completed, PendingPayment, PendingPickup, Cancelled).</summary>
+    /// <summary>Trạng thái vòng đời đơn hàng (Completed, PendingPayment, Cancelled).</summary>
     [Required, MaxLength(30)]
     public string Status { get; set; } = "Completed";
 
@@ -94,20 +91,11 @@ public class Order : ITenantEntity
     [MaxLength(150)]
     public string? CashierName { get; set; }
 
-    /// <summary>Tên thu ngân bàn giao hoàn tất đơn đặt trước.</summary>
-    [MaxLength(150)]
-    public string? FulfilledByCashierName { get; set; }
-
-    /// <summary>Thời điểm bàn giao hoàn tất đơn đặt trước (UTC).</summary>
-    public DateTime? FulfilledAtUtc { get; set; }
-
-    /// <summary>Thời gian hẹn khách đến nhận hàng (đơn đặt trước).</summary>
-    public DateTime? ExpectedPickupDate { get; set; }
-
     /// <summary>Ghi chú đơn hàng, lý do hủy/đổi trả và các thẻ trạng thái nội bộ.</summary>
     [MaxLength(1000)]
     public string? Note { get; set; }
 
+    /// <summary>Lý do loại trừ đơn hàng khỏi doanh thu tính thuế hộ kinh doanh (nếu có).</summary>
     [MaxLength(300)]
     public string? TaxExcludeReason { get; set; }
 
@@ -316,12 +304,6 @@ public static class OrderPaymentSplitHelper
             return order.FinalAmount;
         }
         return 0m;
-    }
-
-    /// <summary>Lấy số tiền dự kiến phải chuyển khoản qua VietQR/ngân hàng của đơn hàng.</summary>
-    public static decimal GetExpectedBankAmount(Order order)
-    {
-        return GetBankAmount(order);
     }
 
     /// <summary>Lấy phần công nợ ghi sổ (CREDIT) của đơn hàng.</summary>

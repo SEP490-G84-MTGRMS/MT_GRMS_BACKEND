@@ -21,12 +21,14 @@ public class FinanceAccountsController : BaseApiController
     private readonly IFinanceAccountService _service;
     private readonly ITenantContext? _tenantContext;
 
+    /// <summary>Khởi tạo controller quản lý tài khoản ngân hàng và két quỹ.</summary>
     public FinanceAccountsController(IFinanceAccountService service, ITenantContext? tenantContext = null)
     {
         _service = service;
         _tenantContext = tenantContext;
     }
 
+    /// <summary>Lấy danh sách tài khoản ngân hàng và két quỹ của cửa hàng (có thể lọc theo chi nhánh).</summary>
     [HttpGet]
     [Authorize(Roles = SystemRoles.StoreOwner)]
     public async Task<ActionResult<ApiResponse<List<FinanceAccountDto>>>> GetAll(
@@ -37,6 +39,7 @@ public class FinanceAccountsController : BaseApiController
         return Ok(ApiResponse<List<FinanceAccountDto>>.Ok(items));
     }
 
+    /// <summary>Lấy lịch sử giao dịch chuyển khoản SePay có phân trang theo chi nhánh hoặc tài khoản.</summary>
     [HttpGet("sepay/transactions")]
     [Authorize(Roles = SystemRoles.StoreOwner)]
     public async Task<ActionResult<ApiResponse<SepayTransactionPageDto>>> GetSepayTransactions(
@@ -47,6 +50,7 @@ public class FinanceAccountsController : BaseApiController
         return Ok(ApiResponse<SepayTransactionPageDto>.Ok(result));
     }
 
+    /// <summary>Lấy lịch sử giao dịch SePay theo mã định danh một tài khoản ngân hàng cụ thể.</summary>
     [HttpGet("{id:guid}/sepay/transactions")]
     [Authorize(Roles = SystemRoles.StoreOwner)]
     public Task<ActionResult<ApiResponse<SepayTransactionPageDto>>> GetSepayTransactionsByAccount(
@@ -58,6 +62,7 @@ public class FinanceAccountsController : BaseApiController
         return GetSepayTransactions(scopedQuery, ct);
     }
 
+    /// <summary>Lấy tài khoản ngân hàng mặc định nhận VietQR của chi nhánh (nhân viên chỉ được xem chi nhánh mình).</summary>
     [HttpGet("vietqr-default")]
     [Authorize(Roles = SystemRoles.HrAllStaffAndOwner)]
     public async Task<ActionResult<ApiResponse<VietQrAccountDto>>> GetVietQrDefault(
@@ -87,6 +92,7 @@ public class FinanceAccountsController : BaseApiController
         return Ok(ApiResponse<VietQrAccountDto>.Ok(dto));
     }
 
+    /// <summary>Tạo mới tài khoản ngân hàng hoặc két quỹ chi nhánh.</summary>
     [HttpPost]
     [RequireIdempotency]
     [Authorize(Roles = SystemRoles.StoreOwner)]
@@ -112,6 +118,7 @@ public class FinanceAccountsController : BaseApiController
         return Ok(ApiResponse<EnsureBranchFundsResultDto>.Ok(result, message));
     }
 
+    /// <summary>Cập nhật thông tin tài khoản ngân hàng hoặc két quỹ.</summary>
     [HttpPut("{id:guid}")]
     [RequireIdempotency]
     [Authorize(Roles = SystemRoles.StoreOwner)]
@@ -136,6 +143,7 @@ public class FinanceAccountsController : BaseApiController
         return Ok(ApiResponse<FinanceAccountDto>.Ok(dto, "Đã cập nhật tên hiển thị."));
     }
 
+    /// <summary>Xóa mềm tài khoản ngân hàng hoặc két quỹ khi chưa có giao dịch.</summary>
     [HttpDelete("{id:guid}")]
     [Authorize(Roles = SystemRoles.StoreOwner)]
     public async Task<ActionResult<ApiResponse<bool>>> Delete(Guid id, CancellationToken ct)
@@ -144,6 +152,7 @@ public class FinanceAccountsController : BaseApiController
         return Ok(ApiResponse<bool>.Ok(true, "Đã xóa tài khoản/két quỹ."));
     }
 
+    /// <summary>Bật hoặc tắt trạng thái hoạt động của tài khoản ngân hàng / két quỹ.</summary>
     [HttpPatch("{id:guid}/status")]
     [Authorize(Roles = SystemRoles.StoreOwner)]
     public async Task<ActionResult<ApiResponse<bool>>> SetStatus(
@@ -155,6 +164,7 @@ public class FinanceAccountsController : BaseApiController
         return Ok(ApiResponse<bool>.Ok(true, message));
     }
 
+    /// <summary>Kết nối tài khoản ngân hàng với SePay để đối soát chuyển khoản tự động.</summary>
     [HttpPost("{id:guid}/sepay/connect")]
     [RequireIdempotency]
     [Authorize(Roles = SystemRoles.StoreOwner)]
@@ -168,6 +178,7 @@ public class FinanceAccountsController : BaseApiController
         return Ok(ApiResponse<SepayConnectionDto>.Ok(dto, "Kết nối SePay thành công."));
     }
 
+    /// <summary>Tạm ngắt kết nối SePay của tài khoản ngân hàng (chuyển về thủ công).</summary>
     [HttpDelete("{id:guid}/sepay")]
     [Authorize(Roles = SystemRoles.StoreOwner)]
     public async Task<ActionResult<ApiResponse<bool>>> DisconnectSepay(Guid id, CancellationToken ct)
@@ -178,6 +189,7 @@ public class FinanceAccountsController : BaseApiController
             "Đã chuyển sang VietQR thủ công. Cấu hình SePay vẫn được lưu để bật lại bất cứ lúc nào."));
     }
 
+    /// <summary>Kích hoạt lại kết nối SePay cho tài khoản ngân hàng đã tạm ngắt.</summary>
     [HttpPost("{id:guid}/sepay/resume")]
     [RequireIdempotency]
     [Authorize(Roles = SystemRoles.StoreOwner)]
@@ -187,6 +199,7 @@ public class FinanceAccountsController : BaseApiController
         return Ok(ApiResponse<bool>.Ok(true, "Đã xác minh và bật lại chế độ SePay tự động bằng cấu hình đã lưu."));
     }
 
+    /// <summary>Xác thực lại trạng thái kết nối thực tế của tài khoản với API SePay.</summary>
     [HttpPost("{id:guid}/sepay/verify")]
     [RequireIdempotency]
     [Authorize(Roles = SystemRoles.StoreOwner)]
@@ -196,6 +209,7 @@ public class FinanceAccountsController : BaseApiController
         return Ok(ApiResponse<SepayConnectionDto>.Ok(dto, "Kết nối SePay đang hoạt động bình thường."));
     }
 
+    /// <summary>Xác định BranchId của người gọi API từ ngữ cảnh tenant hoặc JWT claims.</summary>
     private Guid? ResolveCallerBranchId()
     {
         if (_tenantContext?.CurrentBranchId is Guid ctxBranchId && ctxBranchId != Guid.Empty)
@@ -206,4 +220,5 @@ public class FinanceAccountsController : BaseApiController
             ?? User?.FindFirst("branch_id")?.Value;
         return Guid.TryParse(claimValue, out var parsed) && parsed != Guid.Empty ? parsed : null;
     }
+
 }

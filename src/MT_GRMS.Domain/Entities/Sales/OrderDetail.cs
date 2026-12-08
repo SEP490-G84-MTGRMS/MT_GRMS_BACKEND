@@ -58,7 +58,7 @@ public class OrderDetail : IAuditableEntity, ISoftDeletable
     [Range(0, double.MaxValue)]
     public decimal ActualPrice { get; set; } = 0.00m;
 
-    /// <summary>Giá vốn bình quân chốt cứng tại thời điểm bán từ BranchStocks.LandedCostPerUnit.</summary>
+    /// <summary>Giá vốn bình quân chốt cứng tại thời điểm bán từ Products.CostPrice.</summary>
     [Range(0, double.MaxValue)]
     public decimal CostPriceAtSale { get; set; } = 0.00m;
 
@@ -93,27 +93,12 @@ public class OrderDetail : IAuditableEntity, ISoftDeletable
     /// <summary>Cờ xóa mềm.</summary>
     public bool IsDeleted { get; set; } = false;
 
-    // ── Aliases tương thích ngược (không ánh xạ cột DB) ────────────────────────
+    // ── Aliases / thuộc tính tạm không ánh xạ cột DB ───────────────────────────
+    /// <summary>Alias của <see cref="Qty"/> phục vụ tương thích với báo cáo lãi lỗ (PnL).</summary>
     [NotMapped]
     public decimal Quantity { get => Qty; set => Qty = value; }
 
-    [NotMapped]
-    public decimal TotalLineAmount
-    {
-        get => ActualPrice * Qty;
-        set
-        {
-            if (Qty > 0)
-            {
-                ActualPrice = value / Qty;
-            }
-            else
-            {
-                ActualPrice = value;
-            }
-        }
-    }
-
+    /// <summary>Tên hiển thị sản phẩm tạm dùng khi dựng DTO trả về FE.</summary>
     [NotMapped]
     public string ProductName { get; set; } = string.Empty;
 

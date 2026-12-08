@@ -7,12 +7,7 @@ using MT_GRMS.Application.PosOrders.Dtos;
 
 namespace MT_GRMS.Application.PosOrders;
 
-/// <summary>Kênh phát tín hiệu realtime (SignalR) khi tồn kho chi nhánh thay đổi để các máy POS cập nhật tức thì.</summary>
-public interface IPosStockRealtimeNotifier
-{
-    Task NotifyBranchStockChangedAsync(string tenantId, Guid branchId, CancellationToken cancellationToken = default);
-}
-
+/// <summary>Hợp đồng dịch vụ nghiệp vụ bán hàng POS, nhập kho nhanh, quản lý hóa đơn, hủy đơn chờ và đổi/trả hàng.</summary>
 public interface IOrderService
 {
     /// <summary>
@@ -84,13 +79,4 @@ public interface IOrderService
     /// Ghi nhận thu ngân lấy tiền mặt từ két thối lại phần khách chuyển khoản dư (VietQR) và ghi chú lên hóa đơn
     /// </summary>
     Task<OrderResponse> RefundOverpaymentAsync(Guid orderId, RefundOverpaymentRequest? request = null, CancellationToken cancellationToken = default);
-
-    /// <summary>Lấy danh sách các tab giữ hàng (Status=Draft) đang hoạt động của thu ngân tại chi nhánh.</summary>
-    Task<IReadOnlyList<PosHoldOrderResponse>> GetHoldOrdersAsync(Guid branchId, CancellationToken cancellationToken = default);
-
-    /// <summary>Tạo mới hoặc cập nhật tab giữ hàng (khóa và trừ/hoàn BranchStocks trong 1 transaction; trả null nếu giỏ rỗng đã nhả hold).</summary>
-    Task<PosHoldOrderResponse?> SaveHoldOrderAsync(SavePosHoldOrderRequest request, CancellationToken cancellationToken = default);
-
-    /// <summary>Giải phóng tab giữ hàng (hoàn 100% tồn kho về BranchStocks và đánh dấu xóa mềm đơn Draft).</summary>
-    Task<bool> ReleaseHoldOrderAsync(Guid holdOrderId, bool isSystemTimeout = false, CancellationToken cancellationToken = default);
 }

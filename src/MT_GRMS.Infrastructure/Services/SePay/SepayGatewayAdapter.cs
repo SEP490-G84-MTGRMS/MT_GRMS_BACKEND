@@ -15,6 +15,7 @@ public class SepayGatewayAdapter : ISepayGateway
     private readonly IDataProtector _protector;
     private readonly IConfiguration _configuration;
 
+    /// <summary>Khởi tạo adapter tích hợp SePay với Data Protection để mã hóa API Token.</summary>
     public SepayGatewayAdapter(
         IHttpClientFactory httpClientFactory,
         IDataProtectionProvider dataProtectionProvider,
@@ -25,8 +26,10 @@ public class SepayGatewayAdapter : ISepayGateway
         _configuration = configuration;
     }
 
+    /// <summary>Mã hóa API Token SePay bằng Data Protection (tiền tố DP:) trước khi lưu DB.</summary>
     public string ProtectApiToken(string plainToken) => "DP:" + _protector.Protect(plainToken);
 
+    /// <summary>Giải mã API Token SePay đã lưu (trả về null nếu rỗng hoặc lỗi giải mã).</summary>
     public string? UnprotectApiToken(string? storedValue)
     {
         if (string.IsNullOrWhiteSpace(storedValue)) return null;
@@ -38,6 +41,7 @@ public class SepayGatewayAdapter : ISepayGateway
         return storedValue.StartsWith("AES256:", StringComparison.Ordinal) ? null : storedValue.Trim();
     }
 
+    /// <summary>Gọi API SePay (production hoặc Test Mode) xác minh số tài khoản có tồn tại dưới API Token đã nhập.</summary>
     public async Task VerifyBankAccountAsync(string apiToken, string accountNumber, CancellationToken ct = default)
     {
         var client = _httpClientFactory.CreateClient()
@@ -62,6 +66,7 @@ public class SepayGatewayAdapter : ISepayGateway
             throw new InvalidOperationException("Số tài khoản chưa được liên kết trong tài khoản SePay này.");
     }
 
+    /// <summary>Trả về URL công khai nhận webhook SePay POS từ cấu hình hoặc URL fallback của request hiện tại.</summary>
     public string ResolvePublicWebhookUrl(string fallbackWebhookUrl)
     {
         var publicBase = _configuration["SePay:PublicWebhookBaseUrl"]?.TrimEnd('/');

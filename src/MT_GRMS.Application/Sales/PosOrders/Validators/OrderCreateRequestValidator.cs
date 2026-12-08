@@ -3,8 +3,10 @@ using MT_GRMS.Application.PosOrders.Dtos;
 
 namespace MT_GRMS.Application.PosOrders.Validators;
 
+/// <summary>Validator kiểm tra điều kiện đầu vào cho yêu cầu tạo đơn bán hàng POS.</summary>
 public class OrderCreateRequestValidator : AbstractValidator<OrderCreateRequest>
 {
+    /// <summary>Khai báo các quy tắc kiểm tra chi nhánh, phương thức thanh toán và danh sách hàng hóa.</summary>
     public OrderCreateRequestValidator()
     {
         RuleFor(x => x.BranchId)

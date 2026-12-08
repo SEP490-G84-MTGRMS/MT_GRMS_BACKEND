@@ -23,8 +23,8 @@ public class GoodsReceipt : ITenantEntity
     [Required, MaxLength(50)]
     public string Code { get; set; } = string.Empty;
 
-    /// <summary>Khóa ngoại trỏ tới Nhà cung cấp giao hàng.</summary>
-    public Guid SupplierId { get; set; }
+    /// <summary>Khóa ngoại trỏ tới Nhà cung cấp giao hàng (null nếu là phiếu nhập nhanh tại quầy POS không gắn NCC).</summary>
+    public Guid? SupplierId { get; set; }
 
     /// <summary>Khóa ngoại trỏ tới Chi nhánh nhận hàng vào kho.</summary>
     public Guid BranchId { get; set; }
