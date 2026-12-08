@@ -443,7 +443,7 @@ public class EmployeeWorkShiftService : IEmployeeWorkShiftService
                     string.IsNullOrWhiteSpace(trimmedNotes)
                         ? $"Ca {shift.ShiftCode} chốt ca {diffLabel}."
                         : $"Ca {shift.ShiftCode} chốt ca {diffLabel}. Ghi chú: {trimmedNotes}",
-                    "/store-owner/cash-control?tab=handover",
+                    "/store-owner/shifts",
                     cancellationToken);
             }
             catch

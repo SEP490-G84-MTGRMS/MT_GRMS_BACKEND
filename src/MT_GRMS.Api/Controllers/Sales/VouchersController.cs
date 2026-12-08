@@ -55,6 +55,9 @@ public class VouchersController : BaseApiController
         return Ok(ApiResponse<VoucherBatchResponse>.Ok(result, "Cập nhật đợt phát hành voucher thành công"));
     }
 
+    /// <summary>
+    /// Xóa mềm đợt phát hành voucher theo ID.
+    /// </summary>
     [HttpDelete("{id:guid}")]
     [Authorize(Roles = SystemRoles.StoreOwnerOrAdmin)]
     public async Task<IActionResult> DeleteBatch(Guid id, CancellationToken cancellationToken)
@@ -63,6 +66,9 @@ public class VouchersController : BaseApiController
         return Ok(ApiResponse<bool>.Ok(true, "Xóa đợt voucher thành công"));
     }
 
+    /// <summary>
+    /// Bật hoặc tạm dừng trạng thái hoạt động của đợt phát hành voucher.
+    /// </summary>
     [HttpPatch("{id:guid}/status")]
     [Authorize(Roles = SystemRoles.StoreOwnerOrAdmin)]
     public async Task<IActionResult> ToggleBatchStatus(Guid id, CancellationToken cancellationToken)

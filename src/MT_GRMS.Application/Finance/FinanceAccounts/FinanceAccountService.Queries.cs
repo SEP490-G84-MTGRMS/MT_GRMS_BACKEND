@@ -8,6 +8,7 @@ namespace MT_GRMS.Application.Finance.FinanceAccounts;
 /// </summary>
 public partial class FinanceAccountService
 {
+    /// <summary>Lấy danh sách tất cả tài khoản ngân hàng và két quỹ của gian hàng (kèm trạng thái quyền thao tác).</summary>
     public async Task<List<FinanceAccountDto>> GetAllAsync(Guid? branchId, CancellationToken ct = default)
     {
         RequireOwner();
@@ -20,6 +21,7 @@ public partial class FinanceAccountService
             .ToList();
     }
 
+    /// <summary>Tra cứu lịch sử giao dịch chuyển khoản SePay có phân trang và lọc theo chi nhánh / tài khoản / từ khóa.</summary>
     public Task<SepayTransactionPageDto> GetSepayTransactionsAsync(
         SepayTransactionQuery query,
         CancellationToken ct = default)
@@ -35,6 +37,7 @@ public partial class FinanceAccountService
         return _repo.GetSepayTransactionsPageAsync(normalized, ct);
     }
 
+    /// <summary>Lấy thông tin tài khoản ngân hàng VietQR đang hoạt động của một chi nhánh và chế độ đối soát (SEPAY_AUTO / MANUAL).</summary>
     public async Task<VietQrAccountDto> GetVietQrDefaultAsync(
         Guid? effectiveBranchId,
         CancellationToken ct = default)

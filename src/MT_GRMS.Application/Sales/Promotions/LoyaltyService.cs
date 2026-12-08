@@ -19,6 +19,7 @@ public class LoyaltyService : ILoyaltyService
         _tenantContext = tenantContext;
     }
 
+    /// <summary>Lấy cấu hình tích điểm &amp; tiêu điểm hiện hành của gian hàng (trả mặc định nếu chưa cấu hình).</summary>
     public async Task<LoyaltyConfigDto> GetConfigAsync(CancellationToken cancellationToken = default)
     {
         var tenantId = _tenantContext.CurrentTenantId;
@@ -54,6 +55,7 @@ public class LoyaltyService : ILoyaltyService
         );
     }
 
+    /// <summary>Kiểm tra hợp lệ và cập nhật cấu hình tích điểm &amp; tiêu điểm cho gian hàng.</summary>
     public async Task<LoyaltyConfigDto> UpdateConfigAsync(UpdateLoyaltyConfigRequest request, CancellationToken cancellationToken = default)
     {
         var validator = new UpdateLoyaltyConfigRequestValidator();

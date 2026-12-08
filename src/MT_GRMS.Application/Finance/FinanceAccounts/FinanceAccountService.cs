@@ -39,6 +39,7 @@ public partial class FinanceAccountService : IFinanceAccountService
         _sepayValidator = sepayValidator ?? new ConnectSepayRequestValidator();
     }
 
+    /// <summary>Tạo mới tài khoản ngân hàng (theo chi nhánh hoặc dùng chung) hoặc két quỹ vật lý (Till/Safe).</summary>
     public async Task<FinanceAccountDto> CreateAsync(SaveFinanceAccountRequest request, CancellationToken ct = default)
     {
         RequireOwner();
@@ -54,6 +55,7 @@ public partial class FinanceAccountService : IFinanceAccountService
         return await CreateBankAccountAsync(request, ct);
     }
 
+    /// <summary>Đảm bảo chi nhánh đã có đủ 01 Két quầy và 01 Két sắt đang hoạt động (tạo mới nếu còn thiếu).</summary>
     public async Task<EnsureBranchFundsResultDto> EnsureBranchFundsAsync(Guid branchId, CancellationToken ct = default)
     {
         RequireOwner();
@@ -99,6 +101,7 @@ public partial class FinanceAccountService : IFinanceAccountService
         IsActive = true
     };
 
+    /// <summary>Đổi tên hiển thị cho tài khoản ngân hàng hoặc két quỹ (cho phép kể cả khi đã có giao dịch).</summary>
     public async Task<FinanceAccountDto> RenameAsync(
         Guid id,
         RenameFinanceAccountRequest request,
@@ -118,6 +121,7 @@ public partial class FinanceAccountService : IFinanceAccountService
         return FinanceAccountMapper.ToDto(account, await _repo.GetBranchNamesAsync(ct), usedIds.Contains(account.Id));
     }
 
+    /// <summary>Cập nhật thông tin tài khoản ngân hàng / két quỹ kèm kiểm tra quyền sửa danh tính và khóa chi nhánh.</summary>
     public async Task<FinanceAccountDto> UpdateAsync(
         Guid id,
         SaveFinanceAccountRequest request,
@@ -156,6 +160,7 @@ public partial class FinanceAccountService : IFinanceAccountService
         return await UpdateUnusedAccountAsync(account, request, ct);
     }
 
+    /// <summary>Xóa mềm tài khoản ngân hàng hoặc két quỹ (chỉ cho phép khi chưa phát sinh giao dịch và không phải két vật lý đang mở).</summary>
     public async Task DeleteAsync(Guid id, CancellationToken ct = default)
     {
         RequireOwner();
@@ -198,6 +203,7 @@ public partial class FinanceAccountService : IFinanceAccountService
         }, ct);
     }
 
+    /// <summary>Bật hoặc tạm ngưng trạng thái hoạt động của tài khoản ngân hàng (kiểm tra số dư bằng 0 và quy tắc 1 ngân hàng active/chi nhánh).</summary>
     public async Task<string> SetStatusAsync(
         Guid id,
         SetFinanceAccountStatusRequest request,

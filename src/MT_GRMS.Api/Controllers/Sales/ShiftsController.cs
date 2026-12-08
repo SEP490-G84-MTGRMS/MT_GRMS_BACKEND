@@ -38,6 +38,15 @@ public class ShiftsController : BaseApiController
         CancellationToken cancellationToken)
     {
         var resolved = await _shiftService.ResolveBranchIdAsync(branchId, cancellationToken);
+        if (!IsOwnerOrAdminCaller() && _tenantContext.CurrentBranchId is Guid assignedBranchId && assignedBranchId != Guid.Empty)
+        {
+            if (resolved.HasValue && resolved.Value != assignedBranchId)
+            {
+                return Forbid();
+            }
+            resolved = assignedBranchId;
+        }
+
         var targetBranchId = resolved ?? (_tenantContext.CurrentBranchId ?? Guid.Empty);
         if (targetBranchId == Guid.Empty)
         {
@@ -65,6 +74,11 @@ public class ShiftsController : BaseApiController
         if (shift == null)
         {
             return NotFound(ApiResponse<ShiftDetailResponse>.Fail("SHIFT_NOT_FOUND", $"Không tìm thấy ca làm việc với ID '{id}'."));
+        }
+
+        if (!IsOwnerOrAdminCaller() && _tenantContext.CurrentBranchId is Guid assignedBranchId && assignedBranchId != Guid.Empty && shift.BranchId != assignedBranchId)
+        {
+            return Forbid();
         }
 
         return Ok(ApiResponse<ShiftDetailResponse>.Ok(shift));
@@ -141,6 +155,15 @@ public class ShiftsController : BaseApiController
         CancellationToken cancellationToken)
     {
         var resolved = await _shiftService.ResolveBranchIdAsync(branchId, cancellationToken);
+        if (!IsOwnerOrAdminCaller() && _tenantContext.CurrentBranchId is Guid assignedBranchId && assignedBranchId != Guid.Empty)
+        {
+            if (resolved.HasValue && resolved.Value != assignedBranchId)
+            {
+                return Forbid();
+            }
+            resolved = assignedBranchId;
+        }
+
         var targetBranchId = resolved ?? (_tenantContext.CurrentBranchId ?? Guid.Empty);
         if (targetBranchId == Guid.Empty)
         {
@@ -275,6 +298,7 @@ public class ShiftsController : BaseApiController
     /// </summary>
     [HttpPost("{id:guid}/force-close")]
     [RequireIdempotency]
+    [Authorize(Roles = SystemRoles.StoreOwnerOrAdmin)]
     public async Task<ActionResult<ApiResponse<ShiftDetailResponse>>> ForceCloseShift(
         [FromRoute] Guid id,
         [FromBody] ForceCloseShiftRequest request,
@@ -321,6 +345,20 @@ public class ShiftsController : BaseApiController
             cancellationToken);
 
         return Ok(ApiResponse<CashierShiftEligibilityDto>.Ok(result));
+    }
+
+    /// <summary>Kiểm tra người gọi API có vai trò Chủ cửa hàng hoặc Quản trị hệ thống hay không.</summary>
+    private bool IsOwnerOrAdminCaller()
+    {
+        var role = _tenantContext.CurrentRole;
+        return string.Equals(role, SystemRoles.StoreOwner, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(role, "StoreOwner", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(role, "ADMIN", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(role, "Admin", StringComparison.OrdinalIgnoreCase)
+            || User.IsInRole(SystemRoles.StoreOwner)
+            || User.IsInRole("StoreOwner")
+            || User.IsInRole("ADMIN")
+            || User.IsInRole("Admin");
     }
 }
 

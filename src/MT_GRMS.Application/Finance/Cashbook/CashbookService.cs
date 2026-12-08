@@ -43,7 +43,8 @@ public partial class CashbookService : ICashbookService
         string? CustomEntryCode = null,
         DateTime? OccurredAtUtc = null,
         string? InsufficientFundsErrorCode = null,
-        Guid? BranchId = null);
+        Guid? BranchId = null,
+        bool AllowInactiveAccount = false);
 
     private readonly ICashbookRepository _cashbookRepo;
     private readonly IRepository<FinanceAccount> _accountRepo;
@@ -146,7 +147,8 @@ public partial class CashbookService : ICashbookService
                 SourceId: request.SourceId,
                 CounterpartyType: request.CounterpartyType,
                 CounterpartyName: request.CounterpartyName,
-                OccurredAtUtc: request.OccurredAtUtc);
+                OccurredAtUtc: request.OccurredAtUtc,
+                AllowInactiveAccount: request.AllowInactiveAccount);
             var entry = await RecordCashMovementAsync(account, movement, token);
             await _unitOfWork.SaveChangesAsync(token);
             var creatorName = await ResolveCreatorDisplayNameAsync(entry, token);
@@ -201,7 +203,7 @@ public partial class CashbookService : ICashbookService
         CashMovementInput input,
         CancellationToken ct)
     {
-        if (!account.IsActive || account.IsDeleted)
+        if (account.IsDeleted || (!account.IsActive && !input.AllowInactiveAccount))
         {
             throw new BusinessException("ACCOUNT_INACTIVE", "Tài khoản quỹ đã ngừng hoạt động, không thể ghi sổ.");
         }

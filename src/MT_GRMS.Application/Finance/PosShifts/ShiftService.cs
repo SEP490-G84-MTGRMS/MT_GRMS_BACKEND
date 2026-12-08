@@ -45,6 +45,7 @@ public class ShiftService : IShiftService
         _notificationOutbox = notificationOutbox;
     }
 
+    /// <summary>Lấy thông tin ca đang mở hiện tại của chi nhánh (kèm doanh số thời gian thực).</summary>
     public async Task<ShiftDetailResponse?> GetCurrentShiftAsync(
         Guid branchId,
         Guid? tillId = null,
@@ -62,6 +63,7 @@ public class ShiftService : IShiftService
         return MapToDetailResponse(shift);
     }
 
+    /// <summary>Lấy thông tin chi tiết một ca làm việc theo ID (tính lại doanh số thực nếu ca đang mở).</summary>
     public async Task<ShiftDetailResponse?> GetShiftByIdAsync(
         Guid shiftId,
         CancellationToken cancellationToken = default)
@@ -199,6 +201,10 @@ public class ShiftService : IShiftService
             }
         }
 
+        var resolvedActorId = actorUserId.HasValue && actorUserId.Value != Guid.Empty
+            ? actorUserId.Value
+            : (_tenantContext.CurrentUserId != Guid.Empty ? _tenantContext.CurrentUserId : (Guid?)null);
+
         var movement = new ShiftCashMovement
         {
             TenantId = _tenantContext.CurrentTenantId,
@@ -207,6 +213,7 @@ public class ShiftService : IShiftService
             Category = request.Category,
             Amount = request.Amount,
             Reason = request.Reason.Trim(),
+            CreatedBy = resolvedActorId,
             CreatedByName = request.CreatedByName,
             OccurredAtUtc = DateTime.UtcNow,
             Status = initialStatus,
@@ -240,6 +247,7 @@ public class ShiftService : IShiftService
         return MapToMovementDto(movement);
     }
 
+    /// <summary>Chủ cửa hàng / quản trị xác nhận bàn giao ca và hạch toán tiền nộp két sắt vào sổ quỹ.</summary>
     public Task<ShiftDetailResponse> ConfirmHandoverAsync(
         Guid shiftId, ConfirmHandoverRequest request, string receiverUserId, CancellationToken cancellationToken = default)
         => _unitOfWork.ExecuteInTransactionAsync(
@@ -299,6 +307,7 @@ public class ShiftService : IShiftService
         return MapToDetailResponse(shift);
     }
 
+    /// <summary>Tra cứu danh sách lịch sử ca làm việc của một chi nhánh theo khoảng thời gian.</summary>
     public async Task<IReadOnlyList<ShiftDetailResponse>> GetShiftHistoryAsync(
         Guid branchId,
         DateTime? fromUtc = null,
@@ -320,6 +329,7 @@ public class ShiftService : IShiftService
         return list.Select(MapToDetailResponse).ToList();
     }
 
+    /// <summary>Chủ cửa hàng phê duyệt phiếu chi vượt hạn mức đang chờ duyệt và trừ vào tiền dự kiến két.</summary>
     public async Task<ShiftCashMovementDto> ApproveCashMovementAsync(
         Guid movementId,
         string approverName,
@@ -367,6 +377,7 @@ public class ShiftService : IShiftService
         return MapToMovementDto(movement);
     }
 
+    /// <summary>Chủ cửa hàng từ chối phiếu chi vượt hạn mức kèm lý do bắt buộc.</summary>
     public async Task<ShiftCashMovementDto> RejectCashMovementAsync(
         Guid movementId,
         string approverName,
@@ -404,6 +415,7 @@ public class ShiftService : IShiftService
         return MapToMovementDto(movement);
     }
 
+    /// <summary>Nhân viên lập phiếu hoặc chủ cửa hàng hủy phiếu chi đang ở trạng thái chờ duyệt.</summary>
     public async Task<ShiftCashMovementDto> CancelCashMovementAsync(
         Guid movementId,
         Guid currentUserId,
@@ -431,7 +443,7 @@ public class ShiftService : IShiftService
             {
                 throw new UnauthorizedAccessException("Không có quyền hủy phiếu chi của chi nhánh khác.");
             }
-            if (movement.CreatedBy != Guid.Empty && currentUserId != Guid.Empty && movement.CreatedBy != currentUserId)
+            if (movement.CreatedBy.HasValue && movement.CreatedBy.Value != Guid.Empty && currentUserId != Guid.Empty && movement.CreatedBy.Value != currentUserId)
             {
                 throw new UnauthorizedAccessException("Chỉ người lập phiếu hoặc chủ cửa hàng mới được hủy phiếu chi này.");
             }
@@ -442,6 +454,7 @@ public class ShiftService : IShiftService
         return MapToMovementDto(movement);
     }
 
+    /// <summary>Chủ cửa hàng xác nhận đã nhận tiền mặt rút két trong ca và ghi nhận vào két sắt chi nhánh.</summary>
     public async Task<ShiftCashMovementDto> ConfirmCashDropAsync(
         Guid movementId,
         string ownerName,
@@ -792,7 +805,9 @@ public class ShiftService : IShiftService
             null,
             shift.OpenedScheduleId,
             shift.ClosedScheduleId,
-            shift.TotalCashSales
+            shift.TotalCashSales,
+            shift.TotalCashRefunds,
+            shift.ReturnOrdersCount
         );
     }
 

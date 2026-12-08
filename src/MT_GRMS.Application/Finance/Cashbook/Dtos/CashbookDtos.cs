@@ -66,7 +66,8 @@ public sealed record SystemCashReceiptRequest(
     string? CounterpartyName = null,
     bool DisallowTill = false,
     bool DisallowConnectedSepayBank = false,
-    DateTime? OccurredAtUtc = null
+    DateTime? OccurredAtUtc = null,
+    bool AllowInactiveAccount = false
 );
 
 /// <summary>

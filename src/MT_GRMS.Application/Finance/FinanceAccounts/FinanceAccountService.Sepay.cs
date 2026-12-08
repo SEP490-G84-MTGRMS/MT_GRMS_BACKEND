@@ -12,6 +12,7 @@ namespace MT_GRMS.Application.Finance.FinanceAccounts;
 /// </summary>
 public partial class FinanceAccountService
 {
+    /// <summary>Xác thực API Token với SePay, lưu mã hóa theo Tenant và bật chế độ đối soát tự động cho tài khoản ngân hàng.</summary>
     public async Task<SepayConnectionDto> ConnectSepayAsync(
         Guid id,
         ConnectSepayRequest request,
@@ -63,6 +64,7 @@ public partial class FinanceAccountService
             tenant.SepayWebhookSecret);
     }
 
+    /// <summary>Tạm ngưng đối soát tự động SePay (chuyển sang VietQR thủ công nhưng vẫn giữ cấu hình để bật lại).</summary>
     public async Task DisconnectSepayAsync(Guid id, CancellationToken ct = default)
     {
         RequireOwner();
@@ -92,6 +94,7 @@ public partial class FinanceAccountService
         }, ct);
     }
 
+    /// <summary>Xác minh lại token đã lưu và bật lại chế độ đối soát tự động SePay cho tài khoản ngân hàng.</summary>
     public async Task ResumeSepayAsync(Guid id, CancellationToken ct = default)
     {
         RequireOwner();
@@ -141,6 +144,7 @@ public partial class FinanceAccountService
         }, ct);
     }
 
+    /// <summary>Kiểm tra kết nối thực tế giữa tài khoản ngân hàng hiện tại với API SePay.</summary>
     public async Task<SepayConnectionDto> VerifySepayAsync(Guid id, CancellationToken ct = default)
     {
         RequireOwner();

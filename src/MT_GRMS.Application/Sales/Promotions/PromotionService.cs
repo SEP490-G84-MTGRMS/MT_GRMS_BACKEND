@@ -379,7 +379,7 @@ public class PromotionService : IPromotionService
                 request.CouponCode,
                 request.SubTotal,
                 request.CustomerId,
-                HasOtherPromotions: totalDiscount > 0m
+                HasOtherPromotions: totalDiscount > 0m || giftItems.Count > 0
             ), cancellationToken);
 
             if (voucherResult.IsValid && voucherResult.DiscountAmount > 0)
@@ -904,6 +904,9 @@ public class PromotionService : IPromotionService
         return new PagedResult<VoucherCodeDto> { Items = dtos, Page = pageIndex, PageSize = pageSize, TotalItems = totalCount };
     }
 
+    /// <summary>
+    /// Kiểm tra hợp lệ mã voucher theo trạng thái, hiệu lực ngày VN (UTC+7), khách hàng, giá trị đơn tối thiểu và quy tắc cộng dồn.
+    /// </summary>
     public async Task<ValidateVoucherResponse> ValidateVoucherAsync(ValidateVoucherRequest request, CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(request.Code))
@@ -924,13 +927,14 @@ public class PromotionService : IPromotionService
             return new ValidateVoucherResponse(false, "Chương trình ưu đãi của voucher này đã bị ngưng", 0, codeEntity.Code);
 
         var now = DateTime.UtcNow;
-        var todayLocal = now.AddHours(7).Date;
-        if (todayLocal < promo.StartDate.Date && now < promo.StartDate)
-            return new ValidateVoucherResponse(false, $"Voucher chỉ có hiệu lực từ ngày {promo.StartDate:dd/MM/yyyy}", 0, codeEntity.Code);
+        var vnToday = now.AddHours(7).Date;
+        var startOfVnDayUtc = DateTime.SpecifyKind(vnToday.AddHours(-7), DateTimeKind.Utc);
+        var endOfVnDayUtc = startOfVnDayUtc.AddDays(1).AddTicks(-1);
+        if (promo.StartDate > endOfVnDayUtc)
+            return new ValidateVoucherResponse(false, $"Voucher chỉ có hiệu lực từ ngày {promo.StartDate.AddHours(7):dd/MM/yyyy}", 0, codeEntity.Code);
 
-        var endOfExpiry = promo.EndDate.Date.AddDays(1).AddTicks(-1);
-        if (now > endOfExpiry && promo.EndDate > DateTime.MinValue)
-            return new ValidateVoucherResponse(false, $"Voucher đã hết hạn từ ngày {promo.EndDate:dd/MM/yyyy}", 0, codeEntity.Code);
+        if (promo.EndDate > DateTime.MinValue && promo.EndDate < startOfVnDayUtc)
+            return new ValidateVoucherResponse(false, $"Voucher đã hết hạn từ ngày {promo.EndDate.AddHours(7):dd/MM/yyyy}", 0, codeEntity.Code);
 
         if (codeEntity.CustomerId.HasValue)
         {

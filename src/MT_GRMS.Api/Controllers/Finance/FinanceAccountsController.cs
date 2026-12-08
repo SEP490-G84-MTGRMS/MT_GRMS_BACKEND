@@ -104,6 +104,7 @@ public class FinanceAccountsController : BaseApiController
         return Ok(ApiResponse<FinanceAccountDto>.Ok(dto, "Đã thêm tài khoản/két quỹ."));
     }
 
+    /// <summary>Khởi tạo sẵn Két quầy (Till) và Két sắt (Safe) mặc định cho một chi nhánh nếu chưa có.</summary>
     [HttpPost("branches/{branchId:guid}/ensure-funds")]
     [RequireIdempotency]
     [Authorize(Roles = SystemRoles.StoreOwner)]
@@ -131,6 +132,7 @@ public class FinanceAccountsController : BaseApiController
         return Ok(ApiResponse<FinanceAccountDto>.Ok(dto, "Đã cập nhật tài khoản/két quỹ."));
     }
 
+    /// <summary>Đổi tên hiển thị của tài khoản ngân hàng hoặc két quỹ (cho phép ngay cả khi đã có giao dịch).</summary>
     [HttpPatch("{id:guid}/rename")]
     [RequireIdempotency]
     [Authorize(Roles = SystemRoles.StoreOwner)]
