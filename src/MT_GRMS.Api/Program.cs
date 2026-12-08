@@ -64,15 +64,16 @@ builder.Services.AddAuthorization(options =>
 builder.Services.AddScoped<Microsoft.AspNetCore.Authorization.IAuthorizationHandler, MT_GRMS.Api.Authorization.BranchScopedResourceAuthorizationHandler>();
 builder.Services.AddDataProtection();
 
-// 3. Đăng ký Scoped Context đa người thuê
+// 3. Đăng ký Scoped Context đa người thuê & Nhật ký kiểm toán
+builder.Services.AddHttpContextAccessor();
 builder.Services.AddScoped<ITenantContext, TenantContext>();
+builder.Services.AddScoped<MT_GRMS.Application.Common.Interfaces.IAuditLogService, MT_GRMS.Api.Services.AuditLogService>();
 
 // 4. Đăng ký các tầng Application & Infrastructure
 builder.Services.AddApplicationServices();
 builder.Services.AddInfrastructureServices(builder.Configuration, allowInMemory: !builder.Environment.IsProduction());
 builder.Services.AddHealthChecks().AddCheck<DatabaseReadinessCheck>("database", timeout: TimeSpan.FromSeconds(5));
 builder.Services.AddSignalR();
-builder.Services.AddScoped<MT_GRMS.Application.PosOrders.IPosStockRealtimeNotifier, MT_GRMS.Api.Hubs.PosStockRealtimeNotifier>();
 
 // 5. Cấu hình CORS (cho phép frontend gọi API từ localhost bất kỳ port nào)
 builder.Services.AddCors(options =>

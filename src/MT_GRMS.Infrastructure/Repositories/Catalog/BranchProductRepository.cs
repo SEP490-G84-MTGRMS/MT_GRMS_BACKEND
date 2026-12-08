@@ -111,7 +111,8 @@ public partial class BranchProductRepository : IBranchProductRepository
                         && l.GoodsReceipt != null
                         && !l.GoodsReceipt.IsDeleted
                         && l.GoodsReceipt.Status == "COMPLETED"
-                        && supplierIds.Contains(l.GoodsReceipt.SupplierId))
+                        && l.GoodsReceipt.SupplierId.HasValue
+                        && supplierIds.Contains(l.GoodsReceipt.SupplierId.Value))
             .Select(l => l.ProductId)
             .Distinct()
             .ToListAsync(cancellationToken);

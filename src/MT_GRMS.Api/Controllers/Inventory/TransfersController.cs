@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using MT_GRMS.Api.Filters;
 using MT_GRMS.Application.Common;
+using MT_GRMS.Application.Common.Interfaces;
 using MT_GRMS.Application.Transfers;
 using MT_GRMS.Domain.Constants;
 using MT_GRMS.Domain.Enums;
@@ -51,9 +52,18 @@ public sealed class TransfersController(ITransferService service) : BaseApiContr
     public async Task<ActionResult<ApiResponse<TransferDto>>> Create(
         [FromBody] CreateTransferRequest request,
         CancellationToken ct)
-        => Ok(ApiResponse<TransferDto>.Ok(
-            await service.CreateTransferAsync(request, ct),
-            "Tạo phiếu yêu cầu điều chuyển thành công."));
+    {
+        var result = await service.CreateTransferAsync(request, ct);
+        await TryAuditAsync(new AuditLogEntry(
+            Module: AuditModules.Transfer,
+            ActionType: "TRANSFER_CREATED",
+            TargetEntity: "Transfer",
+            TargetId: result.TransferCode,
+            Description: $"Tạo phiếu chuyển hàng {result.TransferCode} ({result.FromBranchName} → {result.ToBranchName})",
+            BranchId: result.FromBranchId,
+            NewValues: new { result.TransferCode, result.FromBranchName, result.ToBranchName, result.Status }), ct);
+        return Ok(ApiResponse<TransferDto>.Ok(result, "Tạo phiếu yêu cầu điều chuyển thành công."));
+    }
 
     /// <summary>Dispatches a Pending transfer from the source branch (deducts stock under FOR UPDATE).</summary>
     [HttpPost("{id:guid}/dispatch")]
@@ -62,9 +72,18 @@ public sealed class TransfersController(ITransferService service) : BaseApiContr
         Guid id,
         [FromBody] DispatchTransferRequest? request = null,
         CancellationToken ct = default)
-        => Ok(ApiResponse<TransferDto>.Ok(
-            await service.DispatchTransferAsync(id, request, ct),
-            "Xuất chuyển hàng thành công."));
+    {
+        var result = await service.DispatchTransferAsync(id, request, ct);
+        await TryAuditAsync(new AuditLogEntry(
+            Module: AuditModules.Transfer,
+            ActionType: "TRANSFER_DISPATCHED",
+            TargetEntity: "Transfer",
+            TargetId: result.TransferCode,
+            Description: $"Xuất chuyển hàng {result.TransferCode} từ {result.FromBranchName} đến {result.ToBranchName}",
+            BranchId: result.FromBranchId,
+            NewValues: new { result.TransferCode, result.Status }), ct);
+        return Ok(ApiResponse<TransferDto>.Ok(result, "Xuất chuyển hàng thành công."));
+    }
 
     /// <summary>Confirms receipt at the destination branch, auto-cloning missing products and recalculating WAC.</summary>
     [HttpPut("{id:guid}/receive")]
@@ -73,9 +92,18 @@ public sealed class TransfersController(ITransferService service) : BaseApiContr
         Guid id,
         [FromBody] ReceiveTransferRequest request,
         CancellationToken ct)
-        => Ok(ApiResponse<TransferDto>.Ok(
-            await service.ReceiveTransferAsync(id, request, ct),
-            "Xác nhận nhận hàng thành công."));
+    {
+        var result = await service.ReceiveTransferAsync(id, request, ct);
+        await TryAuditAsync(new AuditLogEntry(
+            Module: AuditModules.Transfer,
+            ActionType: "TRANSFER_RECEIVED",
+            TargetEntity: "Transfer",
+            TargetId: result.TransferCode,
+            Description: $"Xác nhận nhận hàng chuyển kho {result.TransferCode} tại {result.ToBranchName}",
+            BranchId: result.ToBranchId,
+            NewValues: new { result.TransferCode, result.Status, result.HasDiscrepancy }), ct);
+        return Ok(ApiResponse<TransferDto>.Ok(result, "Xác nhận nhận hàng thành công."));
+    }
 
     /// <summary>Cancels a Pending transfer before dispatch.</summary>
     [HttpPost("{id:guid}/cancel")]
@@ -84,9 +112,18 @@ public sealed class TransfersController(ITransferService service) : BaseApiContr
         Guid id,
         [FromBody] CancelTransferRequest request,
         CancellationToken ct)
-        => Ok(ApiResponse<TransferDto>.Ok(
-            await service.CancelTransferAsync(id, request, ct),
-            "Hủy phiếu điều chuyển thành công."));
+    {
+        var result = await service.CancelTransferAsync(id, request, ct);
+        await TryAuditAsync(new AuditLogEntry(
+            Module: AuditModules.Transfer,
+            ActionType: "TRANSFER_CANCELLED",
+            TargetEntity: "Transfer",
+            TargetId: result.TransferCode,
+            Description: $"Hủy phiếu điều chuyển {result.TransferCode}",
+            BranchId: result.FromBranchId,
+            NewValues: new { result.TransferCode, result.Status }), ct);
+        return Ok(ApiResponse<TransferDto>.Ok(result, "Hủy phiếu điều chuyển thành công."));
+    }
 
     /// <summary>Confirms an InTransit shipment returned to the source branch and restores deducted stock.</summary>
     [HttpPost("{id:guid}/return")]
@@ -95,7 +132,16 @@ public sealed class TransfersController(ITransferService service) : BaseApiContr
         Guid id,
         [FromBody] ReturnTransferRequest request,
         CancellationToken ct)
-        => Ok(ApiResponse<TransferDto>.Ok(
-            await service.ReturnTransferAsync(id, request, ct),
-            "Đã xác nhận hàng thực tế quay về chi nhánh nguồn."));
+    {
+        var result = await service.ReturnTransferAsync(id, request, ct);
+        await TryAuditAsync(new AuditLogEntry(
+            Module: AuditModules.Transfer,
+            ActionType: "TRANSFER_RETURNED",
+            TargetEntity: "Transfer",
+            TargetId: result.TransferCode,
+            Description: $"Hoàn kho phiếu điều chuyển {result.TransferCode} về {result.FromBranchName}",
+            BranchId: result.FromBranchId,
+            NewValues: new { result.TransferCode, result.Status }), ct);
+        return Ok(ApiResponse<TransferDto>.Ok(result, "Đã xác nhận hàng thực tế quay về chi nhánh nguồn."));
+    }
 }

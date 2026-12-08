@@ -56,14 +56,14 @@ public class ScheduleRepository : IScheduleRepository
 
         if (filter.FromDate.HasValue)
         {
-            var from = filter.FromDate.Value.Date;
+            var from = DateTime.SpecifyKind(filter.FromDate.Value.Date, DateTimeKind.Unspecified);
             query = query.Where(s => s.WorkDate >= from);
         }
 
         if (filter.ToDate.HasValue)
         {
-            var to = filter.ToDate.Value.Date;
-            query = query.Where(s => s.WorkDate <= to);
+            var toExclusive = DateTime.SpecifyKind(filter.ToDate.Value.Date.AddDays(1), DateTimeKind.Unspecified);
+            query = query.Where(s => s.WorkDate < toExclusive);
         }
 
         if (filter.Status.HasValue)
@@ -102,15 +102,15 @@ public class ScheduleRepository : IScheduleRepository
         CancellationToken cancellationToken = default)
     {
         var idList = employeeIds.ToList();
-        var from = fromDate.Date;
-        var to = toDate.Date;
+        var from = DateTime.SpecifyKind(fromDate.Date, DateTimeKind.Unspecified);
+        var toExclusive = DateTime.SpecifyKind(toDate.Date.AddDays(1), DateTimeKind.Unspecified);
 
         return await _dbSet
             .AsNoTracking()
             .Include(s => s.Employee)
             .Where(s => idList.Contains(s.EmployeeId)
                         && s.WorkDate >= from
-                        && s.WorkDate <= to
+                        && s.WorkDate < toExclusive
                         && s.Status != ScheduleStatus.Cancelled
                         && !s.IsDeleted)
             .ToListAsync(cancellationToken);
@@ -123,14 +123,14 @@ public class ScheduleRepository : IScheduleRepository
         CancellationToken cancellationToken = default)
     {
         var idList = employeeIds.ToList();
-        var from = fromDate.Date;
-        var to = toDate.Date;
+        var from = DateTime.SpecifyKind(fromDate.Date, DateTimeKind.Unspecified);
+        var toExclusive = DateTime.SpecifyKind(toDate.Date.AddDays(1), DateTimeKind.Unspecified);
 
         return await _dbSet
             .AsNoTracking()
             .Where(s => idList.Contains(s.EmployeeId)
                         && s.WorkDate >= from
-                        && s.WorkDate <= to
+                        && s.WorkDate < toExclusive
                         && (s.Status == ScheduleStatus.Completed
                             || (s.Status == ScheduleStatus.OnLeave && s.ApprovalStatus == ScheduleApprovalStatus.Approved)
                             || ((s.ApprovalType == "PAID_LEAVE" || s.ApprovalType == "UNPAID_LEAVE") && s.ApprovalStatus == ScheduleApprovalStatus.Approved))
@@ -144,8 +144,8 @@ public class ScheduleRepository : IScheduleRepository
         DateTime toDate,
         CancellationToken cancellationToken = default)
     {
-        var from = fromDate.Date;
-        var to = toDate.Date;
+        var from = DateTime.SpecifyKind(fromDate.Date, DateTimeKind.Unspecified);
+        var toExclusive = DateTime.SpecifyKind(toDate.Date.AddDays(1), DateTimeKind.Unspecified);
 
         return await _dbSet
             .AsNoTracking()
@@ -154,7 +154,7 @@ public class ScheduleRepository : IScheduleRepository
             .Include(s => s.ShiftConfig)
             .Where(s => s.EmployeeId == employeeId
                         && s.WorkDate >= from
-                        && s.WorkDate <= to
+                        && s.WorkDate < toExclusive
                         && !s.IsDeleted)
             .OrderBy(s => s.WorkDate)
             .ThenBy(s => s.PlannedStartTime)
@@ -173,13 +173,19 @@ public class ScheduleRepository : IScheduleRepository
 
     public void Update(EmployeeSchedule schedule)
     {
-        _dbSet.Update(schedule);
+        if (_context.Entry(schedule).State == EntityState.Detached)
+        {
+            _dbSet.Update(schedule);
+        }
     }
 
     public void Delete(EmployeeSchedule schedule)
     {
         schedule.IsDeleted = true;
-        _dbSet.Update(schedule);
+        if (_context.Entry(schedule).State == EntityState.Detached)
+        {
+            _dbSet.Update(schedule);
+        }
     }
 }
 

@@ -188,7 +188,7 @@ public class OrdersControllerTests
     [Fact]
     public async Task GetSummary_ShouldReturnOk_AndPropagateExceptionToMiddleware()
     {
-        var summary = new OrderSummaryResponse(10, 1_000_000m, 600_000m, 400_000m, 1, 9, 0);
+        var summary = new OrderSummaryResponse(10, 1_000_000m, 600_000m, 400_000m, 9, 1);
         _mockOrderService
             .Setup(s => s.GetOrderSummaryAsync(It.IsAny<Guid?>(), It.IsAny<DateTime?>(), It.IsAny<DateTime?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(summary);

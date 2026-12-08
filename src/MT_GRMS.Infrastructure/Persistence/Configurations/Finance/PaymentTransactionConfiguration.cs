@@ -4,8 +4,10 @@ using MT_GRMS.Domain.Entities.Finance;
 
 namespace MT_GRMS.Infrastructure.Persistence.Configurations.Finance;
 
+/// <summary>Cấu hình ánh xạ EF Core cho bảng PaymentTransactions (lưu vết giao dịch chuyển khoản SePay/VietQR chống lặp).</summary>
 public class PaymentTransactionConfiguration : IEntityTypeConfiguration<PaymentTransaction>
 {
+    /// <summary>Khai báo kiểu tiền tệ, khóa duy nhất (TenantId, BankTransactionId) và khóa ngoại tới FinanceAccounts.</summary>
     public void Configure(EntityTypeBuilder<PaymentTransaction> builder)
     {
         builder.ToTable("PaymentTransactions");

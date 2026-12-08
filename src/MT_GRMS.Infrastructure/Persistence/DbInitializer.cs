@@ -78,15 +78,18 @@ END $$;
 ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""GoodsReceiptId"" uuid NULL;");
         await context.Database.ExecuteSqlRawAsync(Migrations.SimplifyBranchStockSchema.UpSql);
         await context.Database.ExecuteSqlRawAsync(Migrations.SyncCleanGoodsReceiptSchema.UpSql);
+        await context.Database.ExecuteSqlRawAsync(Migrations.MakeGoodsReceiptSupplierNullable.UpSql);
+        await context.Database.ExecuteSqlRawAsync(Migrations.DropUnusedSalesAndCustomerColumns.UpSql);
         await context.Database.ExecuteSqlRawAsync(Migrations.SimplifyStocktakeSchema.UpSql);
         await context.Database.ExecuteSqlRawAsync(Migrations.SimplifyTransferSchema.UpSql);
+        await context.Database.ExecuteSqlRawAsync(Migrations.EnhanceAuditLogsForActivityTracking.UpSql);
 
         await EnsureMissingModelSchemaAsync(context, logger);
         await SyncMissingColumnsAsync(context, logger);
         await ExecuteSqlSafeAsync(context, Migrations.SimplifyCashbookTaxToBool.UpSql, logger);
 
         // Nới lỏng NOT NULL trên các cột cũ của Suppliers chưa chạy migration xóa cột,
-        // tránh lỗi 23502 khi INSERT Supplier mới (bao gồm nhập nhanh tại POS) mà vẫn bảo toàn dữ liệu cũ.
+        // tránh lỗi 23502 khi INSERT Supplier mới mà vẫn bảo toàn dữ liệu cũ.
         await context.Database.ExecuteSqlRawAsync("""
             DO $$
             DECLARE
@@ -572,9 +575,6 @@ CREATE UNIQUE INDEX IF NOT EXISTS ""IX_OutboxMessages_TenantId_IdempotencyKey""
 
                 DROP TABLE IF EXISTS ""LoyaltySettings"" CASCADE;
                 DROP TABLE IF EXISTS ""LoyaltyPointAdjustments"" CASCADE;
-                ALTER TABLE IF EXISTS ""Orders"" ADD COLUMN IF NOT EXISTS ""ExpectedPickupDate"" timestamp with time zone NULL;
-
-
             ");
             logger?.LogInformation("[MT-GRMS] Đã đồng bộ cột Wallet/Subscription và gộp cấu hình Loyalty vào bảng Tenants.");
         }
@@ -804,6 +804,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS ""IX_OutboxMessages_TenantId_IdempotencyKey""
         await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""CashbookEntries"" DROP COLUMN IF EXISTS ""TaxTreatmentReason"";", logger);
         await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""CashbookEntries"" DROP COLUMN IF EXISTS ""AccountType"";", logger);
         await ExecuteSqlSafeAsync(context, Migrations.SimplifyCashbookTaxToBool.UpSql, logger);
+        await ExecuteSqlSafeAsync(context, Migrations.MakeGoodsReceiptSupplierNullable.UpSql, logger);
+        await ExecuteSqlSafeAsync(context, Migrations.DropUnusedSalesAndCustomerColumns.UpSql, logger);
         await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""CashbookEntries"" ADD COLUMN IF NOT EXISTS ""OperationId"" uuid NULL;", logger);
         await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""CashbookEntries"" ADD COLUMN IF NOT EXISTS ""ShiftId"" uuid NULL;", logger);
         await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""CashbookEntries"" ADD COLUMN IF NOT EXISTS ""CategoryName"" character varying(120) NULL;", logger);
@@ -901,11 +903,15 @@ CREATE UNIQUE INDEX IF NOT EXISTS ""IX_OutboxMessages_TenantId_IdempotencyKey""
                 {
                     await context.Database.ExecuteSqlRawAsync(@"
                         ALTER TABLE IF EXISTS ""ShiftZReports""
-                            ADD COLUMN IF NOT EXISTS ""ClosingVersion"" bigint NOT NULL DEFAULT 1;
-                        ALTER TABLE IF EXISTS ""ShiftZReports""
                             ADD COLUMN IF NOT EXISTS ""DestinationFundId"" uuid;
                         ALTER TABLE IF EXISTS ""ShiftZReports""
-                            ADD COLUMN IF NOT EXISTS ""DiscrepancyReason"" character varying(500);
+                            ADD COLUMN IF NOT EXISTS ""TotalCashRefunds"" numeric(18,2) NOT NULL DEFAULT 0;
+                        ALTER TABLE IF EXISTS ""ShiftZReports""
+                            ADD COLUMN IF NOT EXISTS ""ReturnOrdersCount"" integer NOT NULL DEFAULT 0;
+                        ALTER TABLE IF EXISTS ""ShiftZReports""
+                            ADD COLUMN IF NOT EXISTS ""CashInCount"" integer NOT NULL DEFAULT 0;
+                        ALTER TABLE IF EXISTS ""ShiftZReports""
+                            ADD COLUMN IF NOT EXISTS ""CashOutCount"" integer NOT NULL DEFAULT 0;
                     ");
                 }
                 catch (Exception ex)
@@ -918,8 +924,6 @@ CREATE UNIQUE INDEX IF NOT EXISTS ""IX_OutboxMessages_TenantId_IdempotencyKey""
                     await context.Database.ExecuteSqlRawAsync(@"
                         ALTER TABLE IF EXISTS ""Orders"" ADD COLUMN IF NOT EXISTS ""ShiftID"" uuid;
                         ALTER TABLE IF EXISTS ""Orders"" ADD COLUMN IF NOT EXISTS ""CashierName"" character varying(150);
-                        ALTER TABLE IF EXISTS ""Orders"" ADD COLUMN IF NOT EXISTS ""FulfilledByCashierName"" character varying(150);
-                        ALTER TABLE IF EXISTS ""Orders"" ADD COLUMN IF NOT EXISTS ""FulfilledAtUtc"" timestamp without time zone;
                         ALTER TABLE IF EXISTS ""Orders"" ADD COLUMN IF NOT EXISTS ""Note"" character varying(1000);
                         ALTER TABLE IF EXISTS ""Orders"" ADD COLUMN IF NOT EXISTS ""AppliedPromotionId"" uuid;
                         ALTER TABLE IF EXISTS ""Orders"" ADD COLUMN IF NOT EXISTS ""AppliedPromotionSummary"" character varying(300);
@@ -949,13 +953,14 @@ CREATE UNIQUE INDEX IF NOT EXISTS ""IX_OutboxMessages_TenantId_IdempotencyKey""
                         ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""CashierUserId"" uuid;
                         ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""OpenedScheduleId"" uuid;
                         ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""ClosedScheduleId"" uuid;
-                        ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""ReceiverUserId"" text;
                         ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""PrevShiftId"" uuid;
-                        ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""OpeningFloatExpected"" numeric(18,2) DEFAULT 0;
                         ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""OpeningFloat"" numeric(18,2) DEFAULT 0;
-                        ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""OpeningDiscrepancy"" numeric(18,2) DEFAULT 0;
                         ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""TotalCashIn"" numeric(18,2) DEFAULT 0;
+                        ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""CashInCount"" integer NOT NULL DEFAULT 0;
                         ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""TotalCashOut"" numeric(18,2) DEFAULT 0;
+                        ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""CashOutCount"" integer NOT NULL DEFAULT 0;
+                        ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""TotalCashRefunds"" numeric(18,2) NOT NULL DEFAULT 0;
+                        ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""ReturnOrdersCount"" integer NOT NULL DEFAULT 0;
                         ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""TotalBankRevenue"" numeric(18,2) DEFAULT 0;
                         ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""TotalOrdersCount"" integer DEFAULT 0;
                         ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""ExpectedCash"" numeric(18,2) DEFAULT 0;
@@ -966,17 +971,20 @@ CREATE UNIQUE INDEX IF NOT EXISTS ""IX_OutboxMessages_TenantId_IdempotencyKey""
                         ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""DroppedToSafeAmount"" numeric(18,2) DEFAULT 0;
                         ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""HandoverStatus"" integer DEFAULT 1;
                         ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""Notes"" text;
-                        ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""ClosingStartedByUserId"" uuid;
-                        ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""ClosingStartedAtUtc"" timestamp without time zone;
                         ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""ClosedByUserId"" uuid;
                         ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""ForceCloseReason"" text;
                         ALTER TABLE IF EXISTS ""ShiftZReports"" DROP COLUMN IF EXISTS ""BusinessDate"";
                         ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""TotalCashSales"" numeric(18,2) DEFAULT 0;
-                        ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""SnapshotLocked"" boolean DEFAULT false;
                         ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""CashbookPostingStatus"" integer DEFAULT 1;
-                        ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""DiscrepancyReason"" character varying(500);
-                        ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""ClosingVersion"" bigint NOT NULL DEFAULT 1;
                         ALTER TABLE IF EXISTS ""ShiftZReports"" ADD COLUMN IF NOT EXISTS ""DestinationFundId"" uuid;
+                        ALTER TABLE IF EXISTS ""ShiftZReports"" DROP COLUMN IF EXISTS ""ReceiverUserId"";
+                        ALTER TABLE IF EXISTS ""ShiftZReports"" DROP COLUMN IF EXISTS ""OpeningFloatExpected"";
+                        ALTER TABLE IF EXISTS ""ShiftZReports"" DROP COLUMN IF EXISTS ""OpeningDiscrepancy"";
+                        ALTER TABLE IF EXISTS ""ShiftZReports"" DROP COLUMN IF EXISTS ""DiscrepancyReason"";
+                        ALTER TABLE IF EXISTS ""ShiftZReports"" DROP COLUMN IF EXISTS ""ClosingVersion"";
+                        ALTER TABLE IF EXISTS ""ShiftZReports"" DROP COLUMN IF EXISTS ""ClosingStartedByUserId"";
+                        ALTER TABLE IF EXISTS ""ShiftZReports"" DROP COLUMN IF EXISTS ""ClosingStartedAtUtc"";
+                        ALTER TABLE IF EXISTS ""ShiftZReports"" DROP COLUMN IF EXISTS ""SnapshotLocked"";
                         ALTER TABLE IF EXISTS ""ShiftCashMovements"" DROP COLUMN IF EXISTS ""PostedCashbookEntryId"";
                         ALTER TABLE IF EXISTS ""ShiftCashMovements"" ADD COLUMN IF NOT EXISTS ""PostedAtUtc"" timestamp without time zone;
 
@@ -1025,12 +1033,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS ""IX_OutboxMessages_TenantId_IdempotencyKey""
                             ""IsDeleted"" boolean NOT NULL DEFAULT false
                         );
 
-                        ALTER TABLE IF EXISTS ""Orders"" ADD COLUMN IF NOT EXISTS ""PaymentAccountId"" uuid;
                         ALTER TABLE IF EXISTS ""PaymentTransactions"" ADD COLUMN IF NOT EXISTS ""BranchId"" uuid;
-                        ALTER TABLE IF EXISTS ""PaymentTransactions"" ADD COLUMN IF NOT EXISTS ""PaymentAccountId"" uuid;
                         ALTER TABLE IF EXISTS ""FinanceAccounts"" DROP COLUMN IF EXISTS ""PaymentAccountId"";
                         ALTER TABLE IF EXISTS ""FinanceAccounts"" DROP COLUMN IF EXISTS ""Currency"";
-                        CREATE INDEX IF NOT EXISTS ""IX_Orders_PaymentAccountId"" ON ""Orders"" (""PaymentAccountId"");
                         CREATE INDEX IF NOT EXISTS ""IX_PaymentTransactions_TenantId_BranchId_TransactionDate""
                             ON ""PaymentTransactions"" (""TenantId"", ""BranchId"", ""TransactionDate"");
 
@@ -1375,8 +1380,11 @@ END $$;
 ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""GoodsReceiptId"" uuid NULL;");
                     await context.Database.ExecuteSqlRawAsync(Migrations.SimplifyBranchStockSchema.UpSql);
                     await context.Database.ExecuteSqlRawAsync(Migrations.SyncCleanGoodsReceiptSchema.UpSql);
+                    await context.Database.ExecuteSqlRawAsync(Migrations.MakeGoodsReceiptSupplierNullable.UpSql);
+                    await context.Database.ExecuteSqlRawAsync(Migrations.DropUnusedSalesAndCustomerColumns.UpSql);
                     await context.Database.ExecuteSqlRawAsync(Migrations.SimplifyStocktakeSchema.UpSql);
         await context.Database.ExecuteSqlRawAsync(Migrations.SimplifyTransferSchema.UpSql);
+        await context.Database.ExecuteSqlRawAsync(Migrations.EnhanceAuditLogsForActivityTracking.UpSql);
                 }
                 catch (Exception ex)
                 {
@@ -1504,14 +1512,14 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
     private record Scenario(string Key, string Name, string? Plan, int Branches, string State, int DaysLeft);
     private static readonly Scenario[] Scenarios =
     [
-        new("new", "Demo - Chưa đăng ký gói", null, 1, "NO_PLAN", 0),
-        new("trial", "Demo - Dùng thử 3 ngày", "TRIAL", 1, "TRIAL", 3),
-        new("standard", "Demo - Tạp hóa Việt một cửa hàng", "STANDARD", 1, "ACTIVE", 30),
-        new("pro", "Demo - Chuỗi Việt hai chi nhánh", "PRO", 2, "ACTIVE", 90),
-        new("pro-extra", "Demo - Chuỗi Việt ba chi nhánh", "PRO", 3, "ACTIVE", 365),
-        new("expiring", "Demo - Gói sắp hết hạn", "STANDARD", 1, "ACTIVE", 2),
-        new("grace", "Demo - Gói đang ân hạn", "STANDARD", 1, "EXPIRED", -2),
-        new("locked", "Demo - Cửa hàng bị khóa", "PRO", 2, "EXPIRED", -10)
+        new("new", "Tạp hóa Trung Ngân", null, 1, "NO_PLAN", 0),
+        new("trial", "Tạp hóa Thu Thủy", "TRIAL", 1, "TRIAL", 3),
+        new("standard", "Tạp hóa Nam Hoài", "STANDARD", 1, "ACTIVE", 30),
+        new("pro", "Tạp hóa Mạnh Quân", "PRO", 2, "ACTIVE", 90),
+        new("pro-extra", "Tạp hóa Hà Nam", "PRO", 3, "ACTIVE", 365),
+        new("expiring", "Tạp hóa Vân Phong", "STANDARD", 1, "ACTIVE", 2),
+        new("grace", "Tạp hóa Trung Quân", "STANDARD", 1, "EXPIRED", -2),
+        new("locked", "Tạp hóa Long Nhật", "PRO", 2, "EXPIRED", -10)
     ];
 
     public static async Task ResetDemoAsync(AppDbContext db, CancellationToken ct = default)

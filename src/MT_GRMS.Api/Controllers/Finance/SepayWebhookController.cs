@@ -6,6 +6,7 @@ using MT_GRMS.Application.SaaS.Services;
 
 namespace MT_GRMS.Api.Controllers;
 
+/// <summary>Controller tiếp nhận webhook SePay riêng cho luồng nạp ví SaaS (không phải webhook đơn hàng POS).</summary>
 [ApiController]
 [Route("api/webhooks/sepay")]
 public class SepayWebhookController : ControllerBase
@@ -14,6 +15,7 @@ public class SepayWebhookController : ControllerBase
     private readonly SePaySettings _sepaySettings;
     private readonly ILogger<SepayWebhookController> _logger;
 
+    /// <summary>Khởi tạo controller webhook nạp ví SaaS.</summary>
     public SepayWebhookController(
         IWalletService walletService,
         IOptions<SePaySettings> sepayOptions,
@@ -25,7 +27,7 @@ public class SepayWebhookController : ControllerBase
     }
 
     /// <summary>
-    /// Tiếp nhận Webhook tức thời (IPN) từ cổng thanh toán SePay khi có biến động số dư VietQR
+    /// Tiếp nhận Webhook tức thời (IPN) từ SePay cho giao dịch nạp ví SaaS của chủ cửa hàng.
     /// </summary>
     [HttpPost]
     public async Task<IActionResult> ReceiveSepayWebhook(

@@ -128,7 +128,7 @@ public class GoodsReceiptDto
     public string Code { get; set; } = string.Empty;
     public Guid BranchId { get; set; }
     public string BranchName { get; set; } = string.Empty;
-    public Guid SupplierId { get; set; }
+    public Guid? SupplierId { get; set; }
     public string SupplierCode { get; set; } = string.Empty;
     public string SupplierName { get; set; } = string.Empty;
     public string Status { get; set; } = string.Empty;
@@ -138,8 +138,8 @@ public class GoodsReceiptDto
     public decimal GrandTotal { get; set; }
     public decimal PaidAmount { get; set; }
 
-    /// <summary>Công nợ phát sinh từ phiếu nhập (= GrandTotal - PaidAmount).</summary>
-    public decimal DebtAmount => Math.Max(0m, GrandTotal - PaidAmount);
+    /// <summary>Công nợ phát sinh từ phiếu nhập (= GrandTotal - PaidAmount; 0 nếu là phiếu nhập nhanh không gắn NCC).</summary>
+    public decimal DebtAmount => SupplierId.HasValue ? Math.Max(0m, GrandTotal - PaidAmount) : 0m;
 
     public string? PaymentMethod { get; set; }
     public string? Note { get; set; }

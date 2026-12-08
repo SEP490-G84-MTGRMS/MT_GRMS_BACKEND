@@ -85,9 +85,12 @@ public sealed class TenantProvisioningService(
             ActorId = actorId,
             ActorName = actorName,
             ActorRole = UserRoleNames.Admin,
+            Module = MT_GRMS.Application.Common.Interfaces.AuditModules.Tenant,
+            Scope = MT_GRMS.Application.Common.Interfaces.AuditScopes.Platform,
             ActionType = "TENANT_CREATED",
             TargetEntity = "Tenant",
             TargetId = tenant.Id,
+            Description = $"Tạo cửa hàng mới {tenant.Name} ({tenant.Subdomain})",
             IpAddress = ipAddress,
             NewValuesJson = JsonSerializer.Serialize(new
             {

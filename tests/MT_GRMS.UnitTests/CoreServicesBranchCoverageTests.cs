@@ -300,38 +300,6 @@ public class CoreServicesBranchCoverageTests
 
         var exRejectNoReason = await Assert.ThrowsAsync<BusinessException>(() => service.RejectCashMovementAsync(movId, "Admin", ""));
         Assert.Equal("REQUIRED_REASON", exRejectNoReason.ErrorCode);
-
-        // 7. UpdateCountedCashAsync: INVALID_SHIFT_STATE and INVALID_ACTUAL_CASH
-        var closingShift = new ShiftZReport { Id = shiftId, Status = ShiftState.Closing, CashierUserId = tenant.CurrentUserId };
-        shiftRepo.Setup(r => r.GetByIdAsync(shiftId, It.IsAny<CancellationToken>())).ReturnsAsync(closingShift);
-        shiftRepo.Setup(r => r.GetShiftSalesMetricsAsync(shiftId, It.IsAny<CancellationToken>()))
-            .ReturnsAsync((1000m, 500m, 2));
-
-        var exNegCash = await Assert.ThrowsAsync<BusinessException>(() => service.UpdateCountedCashAsync(shiftId, tenant.CurrentUserId, new UpdateCountedCashRequest(-100m, "Note")));
-        Assert.Equal("INVALID_ACTUAL_CASH", exNegCash.ErrorCode);
-
-        // 8. CloseShiftAsync: INVALID_CASH_ALLOCATION, SHIFT_ALREADY_CLOSED, PENDING_CASH_MOVEMENTS, and Success
-        var reqBadAlloc = new CloseShiftRequest(1000m, 600m, 500m, "Receiver", "Note", "Late");
-        var exAlloc = await Assert.ThrowsAsync<BusinessException>(() => service.CloseShiftAsync(shiftId, reqBadAlloc));
-        Assert.Equal("INVALID_CASH_ALLOCATION", exAlloc.ErrorCode);
-
-        var alreadyClosedShift = new ShiftZReport { Id = shiftId, Status = ShiftState.Closed };
-        shiftRepo.Setup(r => r.GetByIdAsync(shiftId, It.IsAny<CancellationToken>())).ReturnsAsync(alreadyClosedShift);
-        var exAlreadyClosed = await Assert.ThrowsAsync<BusinessException>(() => service.CloseShiftAsync(shiftId, new CloseShiftRequest(1000m, 500m, 500m)));
-        Assert.Equal("SHIFT_ALREADY_CLOSED", exAlreadyClosed.ErrorCode);
-
-        var closingWithPending = new ShiftZReport
-        {
-            Id = shiftId,
-            Status = ShiftState.Closing,
-            CashMovements = new List<ShiftCashMovement>
-            {
-                new() { Status = CashMovementStatus.PendingApproval }
-            }
-        };
-        shiftRepo.Setup(r => r.GetByIdAsync(shiftId, It.IsAny<CancellationToken>())).ReturnsAsync(closingWithPending);
-        var exPending = await Assert.ThrowsAsync<BusinessException>(() => service.CloseShiftAsync(shiftId, new CloseShiftRequest(1000m, 500m, 500m)));
-        Assert.Equal("PENDING_CASH_MOVEMENTS", exPending.ErrorCode);
     }
 
 

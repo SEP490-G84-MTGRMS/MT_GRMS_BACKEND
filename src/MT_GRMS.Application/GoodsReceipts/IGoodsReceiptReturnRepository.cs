@@ -42,4 +42,19 @@ public interface IGoodsReceiptReturnRepository
 
     /// <summary>Thêm mới bản ghi phiếu trả hàng nhập (header + lines).</summary>
     Task AddAsync(GoodsReceiptReturn entity, CancellationToken ct = default);
+
+    /// <summary>Tính hạn mức trả hàng theo từng BranchStockId cho một NCC tại chi nhánh (tổng đã nhập COMPLETED từ NCC, tổng đã trả COMPLETED cho NCC, giá nhập gần nhất).</summary>
+    Task<Dictionary<Guid, SupplierStockAllowance>> GetSupplierStockAllowancesAsync(
+        Guid branchId,
+        Guid supplierId,
+        IReadOnlyCollection<Guid> branchStockIds,
+        CancellationToken ct = default)
+        => Task.FromResult(new Dictionary<Guid, SupplierStockAllowance>());
+
+    /// <summary>Lấy danh sách các lô tồn kho còn khả dụng đã từng được nhập (COMPLETED) từ đúng NCC tại chi nhánh.</summary>
+    Task<IReadOnlyList<SupplierReturnableStockDto>> GetSupplierReturnableStocksAsync(
+        Guid branchId,
+        Guid supplierId,
+        CancellationToken ct = default)
+        => Task.FromResult<IReadOnlyList<SupplierReturnableStockDto>>(Array.Empty<SupplierReturnableStockDto>());
 }

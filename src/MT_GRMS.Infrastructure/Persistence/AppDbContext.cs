@@ -349,6 +349,33 @@ public partial class AppDbContext : DbContext
                 entry.Entity.UpdatedAt = DateTime.UtcNow;
             }
         }
+
+        NormalizeLocalDateTimesForPersistence();
+    }
+
+    // Ngăn Npgsql (EnableLegacyTimestampBehavior) ghi ngược DateTimeKind.Local đọc từ cột timestamptz thành giờ trần +00 gây cộng dồn +7h mỗi lần cập nhật
+    private void NormalizeLocalDateTimesForPersistence()
+    {
+        foreach (var entry in ChangeTracker.Entries())
+        {
+            if (entry.State is not (EntityState.Added or EntityState.Modified))
+            {
+                continue;
+            }
+
+            foreach (var property in entry.Properties)
+            {
+                if (entry.State == EntityState.Modified && !property.IsModified)
+                {
+                    continue;
+                }
+
+                if (property.CurrentValue is DateTime dt && dt.Kind == DateTimeKind.Local)
+                {
+                    property.CurrentValue = dt.ToUniversalTime();
+                }
+            }
+        }
     }
 
     partial void OnModelCreatingPartial(ModelBuilder modelBuilder);

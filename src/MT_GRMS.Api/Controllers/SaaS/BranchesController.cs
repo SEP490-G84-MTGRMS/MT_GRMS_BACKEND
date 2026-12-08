@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Mvc;
 using MT_GRMS.Application.Branches;
 using MT_GRMS.Application.Branches.Dtos;
 using MT_GRMS.Application.Common;
+using MT_GRMS.Application.Common.Interfaces;
 using MT_GRMS.Domain.Constants;
 
 namespace MT_GRMS.Api.Controllers;
@@ -87,6 +88,14 @@ public class BranchesController : BaseApiController
     public async Task<IActionResult> Create([FromBody] CreateBranchRequest request, CancellationToken cancellationToken)
     {
         var result = await _branchService.CreateBranchAsync(request, cancellationToken);
+        await TryAuditAsync(new AuditLogEntry(
+            Module: AuditModules.Branch,
+            ActionType: "BRANCH_CREATED",
+            TargetEntity: "Branch",
+            TargetId: result.Id.ToString(),
+            Description: $"Thêm chi nhánh mới {result.Name} ({result.Code})",
+            BranchId: result.Id,
+            NewValues: new { result.Code, result.Name, result.Address, result.Phone }), cancellationToken);
         return StatusCode(201, ApiResponse<BranchDto>.Ok(result, "Tạo chi nhánh mới thành công."));
     }
 
@@ -98,6 +107,14 @@ public class BranchesController : BaseApiController
     public async Task<IActionResult> Update(Guid id, [FromBody] UpdateBranchRequest request, CancellationToken cancellationToken)
     {
         var result = await _branchService.UpdateBranchAsync(id, request, cancellationToken);
+        await TryAuditAsync(new AuditLogEntry(
+            Module: AuditModules.Branch,
+            ActionType: "BRANCH_UPDATED",
+            TargetEntity: "Branch",
+            TargetId: id.ToString(),
+            Description: $"Cập nhật thông tin chi nhánh {result.Name}",
+            BranchId: id,
+            NewValues: new { result.Name, result.Address, result.Phone, result.IsHeadquarter }), cancellationToken);
         return Ok(ApiResponse<BranchDto>.Ok(result, "Cập nhật thông tin chi nhánh thành công."));
     }
 
@@ -109,6 +126,14 @@ public class BranchesController : BaseApiController
     public async Task<IActionResult> ToggleStatus(Guid id, [FromBody] UpdateBranchStatusRequest request, CancellationToken cancellationToken)
     {
         var result = await _branchService.ToggleBranchStatusAsync(id, request, cancellationToken);
+        await TryAuditAsync(new AuditLogEntry(
+            Module: AuditModules.Branch,
+            ActionType: "BRANCH_STATUS_TOGGLED",
+            TargetEntity: "Branch",
+            TargetId: id.ToString(),
+            Description: $"{(request.IsActive ? "Kích hoạt" : "Tạm dừng")} chi nhánh {result.Name}",
+            BranchId: id,
+            NewValues: new { request.IsActive }), cancellationToken);
         return Ok(ApiResponse<BranchDto>.Ok(result, $"Đã {(request.IsActive ? "kích hoạt" : "tạm dừng")} hoạt động chi nhánh."));
     }
 
@@ -120,6 +145,13 @@ public class BranchesController : BaseApiController
     public async Task<IActionResult> Delete(Guid id, CancellationToken cancellationToken)
     {
         await _branchService.DeleteBranchAsync(id, cancellationToken);
+        await TryAuditAsync(new AuditLogEntry(
+            Module: AuditModules.Branch,
+            ActionType: "BRANCH_DELETED",
+            TargetEntity: "Branch",
+            TargetId: id.ToString(),
+            Description: "Xóa chi nhánh khỏi chuỗi cửa hàng",
+            BranchId: id), cancellationToken);
         return Ok(ApiResponse<bool>.Ok(true, "Xóa chi nhánh thành công."));
     }
 
@@ -171,6 +203,14 @@ public class BranchesController : BaseApiController
         CancellationToken cancellationToken)
     {
         var result = await _branchProductService.UpdateProductAsync(id, productId, command, cancellationToken);
+        await TryAuditAsync(new AuditLogEntry(
+            Module: AuditModules.Product,
+            ActionType: "BRANCH_PRODUCT_UPDATED",
+            TargetEntity: "BranchProduct",
+            TargetId: productId.ToString(),
+            Description: $"Cập nhật giá bán sản phẩm {result.Name} tại chi nhánh",
+            BranchId: id,
+            NewValues: new { result.Sku, result.Name, result.RetailPrice, result.Status }), cancellationToken);
         return Ok(ApiResponse<BranchProductDto>.Ok(result, "Cập nhật thông tin sản phẩm tại chi nhánh thành công."));
     }
 
@@ -186,6 +226,14 @@ public class BranchesController : BaseApiController
         CancellationToken cancellationToken)
     {
         var result = await _branchProductService.ToggleStatusAsync(id, productId, request.Status, cancellationToken);
+        await TryAuditAsync(new AuditLogEntry(
+            Module: AuditModules.Product,
+            ActionType: "BRANCH_PRODUCT_STATUS_TOGGLED",
+            TargetEntity: "BranchProduct",
+            TargetId: productId.ToString(),
+            Description: $"Đổi trạng thái kinh doanh {result.Name} sang {request.Status}",
+            BranchId: id,
+            NewValues: new { result.Sku, result.Name, request.Status }), cancellationToken);
         return Ok(ApiResponse<BranchProductDto>.Ok(result, "Cập nhật trạng thái kinh doanh thành công."));
     }
 

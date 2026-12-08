@@ -11,7 +11,6 @@ using MT_GRMS.Domain.Entities.GoodsReceipts;
 using MT_GRMS.Domain.Entities.Inventory;
 using MT_GRMS.Domain.Entities.SaaS;
 using MT_GRMS.Domain.Entities.Sales;
-using MT_GRMS.Domain.Entities.Supplier;
 using MT_GRMS.Domain.Enums;
 using MT_GRMS.Infrastructure.Persistence;
 
@@ -361,65 +360,6 @@ public class OrderRepository : GenericRepository<Order>, IOrderRepository
                 cancellationToken);
     }
 
-    /// <summary>Lấy hoặc tạo nhà cung cấp mặc định 'NCC-NHAPNHANH' phục vụ phiếu nhập nhanh tại quầy POS.</summary>
-    public async Task<Supplier> GetOrCreateQuickReceiptSupplierAsync(
-        string tenantId,
-        Guid branchId,
-        CancellationToken cancellationToken = default)
-    {
-        var existing = await _context.Suppliers
-            .FirstOrDefaultAsync(s => s.TenantId == tenantId && !s.IsDeleted && s.Code == "NCC-NHAPNHANH", cancellationToken);
-        if (existing != null)
-        {
-            return existing;
-        }
-
-        var quickSupplier = new Supplier
-        {
-            Id = Guid.NewGuid(),
-            TenantId = tenantId,
-            BranchId = branchId,
-            Code = "NCC-NHAPNHANH",
-            Name = "Nhập nhanh tại quầy POS",
-            ContactPerson = "Quầy bán hàng",
-            Phone = "0000000000",
-            Status = SupplierStatus.Active,
-            Note = "Nhà cung cấp mặc định cho các phiếu nhập kho nhanh tại quầy POS.",
-            CreatedAt = DateTime.UtcNow,
-            IsDeleted = false
-        };
-        await _context.Suppliers.AddAsync(quickSupplier, cancellationToken);
-        return quickSupplier;
-    }
-
-    /// <summary>Tìm UserId tồn tại trong bảng Users để gắn hợp lệ khóa ngoại GoodsReceipts.ReceiverUserId.</summary>
-    public async Task<string?> ResolveValidReceiverUserIdAsync(
-        string tenantId,
-        Guid? currentUserId,
-        CancellationToken cancellationToken = default)
-    {
-        if (currentUserId.HasValue && currentUserId.Value != Guid.Empty)
-        {
-            var idText = currentUserId.Value.ToString();
-            var exists = await _context.Users.AsNoTracking().AnyAsync(u => u.Id == idText && !u.IsDeleted, cancellationToken);
-            if (exists)
-            {
-                return idText;
-            }
-        }
-
-        return await _context.TenantUsers
-            .AsNoTracking()
-            .Where(tu => tu.TenantId == tenantId)
-            .Select(tu => tu.UserId)
-            .FirstOrDefaultAsync(cancellationToken)
-            ?? await _context.Users
-                .AsNoTracking()
-                .Where(u => u.IsActive && !u.IsDeleted)
-                .Select(u => u.Id)
-                .FirstOrDefaultAsync(cancellationToken);
-    }
-
     /// <summary>Lưu chứng từ phiếu nhập kho nhanh (GoodsReceipts + GoodsReceiptDetails).</summary>
     public async Task AddQuickGoodsReceiptAsync(GoodsReceipt receipt, CancellationToken cancellationToken = default)
     {
@@ -483,7 +423,7 @@ public class OrderRepository : GenericRepository<Order>, IOrderRepository
         return await query.OrderBy(s => s.Id).FirstOrDefaultAsync(cancellationToken);
     }
 
-    /// <summary>Lấy danh sách hóa đơn trong khoảng thời gian phục vụ thống kê tổng hợp doanh thu (bỏ qua đơn nháp Draft).</summary>
+    /// <summary>Lấy danh sách hóa đơn trong khoảng thời gian phục vụ thống kê tổng hợp doanh thu.</summary>
     public async Task<IReadOnlyList<Order>> GetAllOrdersForSummaryAsync(Guid? branchId, DateTime? fromDate, DateTime? toDate, CancellationToken cancellationToken = default)
     {
         var query = _dbSet
@@ -506,30 +446,6 @@ public class OrderRepository : GenericRepository<Order>, IOrderRepository
         }
 
         return await query.ToListAsync(cancellationToken);
-    }
-
-    /// <summary>Lấy danh sách đơn giữ hàng (Status=Draft) đang hoạt động của chi nhánh (lọc theo người tạo nếu có).</summary>
-    public async Task<IReadOnlyList<Order>> GetActiveHoldOrdersAsync(Guid branchId, Guid? ownerUserId, CancellationToken cancellationToken = default)
-    {
-        var query = _dbSet
-            .AsNoTracking()
-            .Include(o => o.Customer)
-            .Include(o => o.Details.Where(d => !d.IsDeleted))
-                .ThenInclude(d => d.Product)
-            .Where(o => !o.IsDeleted && o.BranchId == branchId && o.Status == "Draft" && o.PaymentStatus == "DRAFT");
-
-        if (ownerUserId.HasValue && ownerUserId.Value != Guid.Empty)
-        {
-            query = query.Where(o => o.CreatedBy == ownerUserId.Value);
-        }
-
-        return await query.OrderBy(o => o.CreatedAt).ToListAsync(cancellationToken);
-    }
-
-    /// <summary>Xóa các dòng chi tiết cũ khi cập nhật giỏ của đơn giữ hàng (Draft).</summary>
-    public void RemoveOrderDetails(IEnumerable<OrderDetail> details)
-    {
-        _context.OrderDetails.RemoveRange(details);
     }
 
     /// <summary>Xây dựng truy vấn lọc hóa đơn chỉ đọc (AsNoTracking) trước khi gắn Include hoặc đếm phân trang.</summary>
@@ -558,7 +474,39 @@ public class OrderRepository : GenericRepository<Order>, IOrderRepository
         if (!string.IsNullOrWhiteSpace(paymentMethod))
         {
             var normalizedPaymentMethod = paymentMethod.Trim().ToUpper();
-            query = query.Where(o => o.PaymentMethod.ToUpper() == normalizedPaymentMethod);
+            if (normalizedPaymentMethod is "DEBT" or "CREDIT")
+            {
+                query = query.Where(o =>
+                    o.PaymentMethod.ToUpper() == "DEBT"
+                    || o.PaymentMethod.ToUpper() == "CREDIT"
+                    || (o.PaymentMethod.ToUpper() == "MIXED"
+                        && o.PaymentSplitsJson != null
+                        && (o.PaymentSplitsJson.ToUpper().Contains("CREDIT")
+                            || o.PaymentSplitsJson.ToUpper().Contains("DEBT"))));
+            }
+            else if (normalizedPaymentMethod is "BANK" or "VIETQR" or "TRANSFER")
+            {
+                query = query.Where(o =>
+                    o.PaymentMethod.ToUpper() == "BANK"
+                    || o.PaymentMethod.ToUpper() == "VIETQR"
+                    || o.PaymentMethod.ToUpper() == "TRANSFER"
+                    || (o.PaymentMethod.ToUpper() == "MIXED"
+                        && o.PaymentSplitsJson != null
+                        && (o.PaymentSplitsJson.ToUpper().Contains("BANK")
+                            || o.PaymentSplitsJson.ToUpper().Contains("VIETQR"))));
+            }
+            else if (normalizedPaymentMethod == "CASH")
+            {
+                query = query.Where(o =>
+                    o.PaymentMethod.ToUpper() == "CASH"
+                    || (o.PaymentMethod.ToUpper() == "MIXED"
+                        && o.PaymentSplitsJson != null
+                        && o.PaymentSplitsJson.ToUpper().Contains("CASH")));
+            }
+            else
+            {
+                query = query.Where(o => o.PaymentMethod.ToUpper() == normalizedPaymentMethod);
+            }
         }
 
         if (!string.IsNullOrWhiteSpace(status))
@@ -568,7 +516,7 @@ public class OrderRepository : GenericRepository<Order>, IOrderRepository
         }
         else
         {
-            // Không hiển thị đơn giữ hàng tạm (Draft) trên danh sách hóa đơn chính
+            // Loại trừ mọi bản ghi Draft tồn dư (nếu có) khỏi danh sách hóa đơn chính
             query = query.Where(o => o.Status != "Draft");
         }
 

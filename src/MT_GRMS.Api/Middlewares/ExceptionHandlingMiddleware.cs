@@ -18,6 +18,7 @@ public class ExceptionHandlingMiddleware
         "DUPLICATE_BARCODE",
         "DUPLICATE_CITIZEN_ID",
         "DUPLICATE_PHONE",
+        "PHONE_EXISTS",
         "DUPLICATE_USERNAME",
         "DUPLICATE_BANK_ACCOUNT",
         "PRODUCT_ALREADY_ASSIGNED_TO_SUPPLIER",
@@ -54,7 +55,9 @@ public class ExceptionHandlingMiddleware
         ["IX_FinanceAccounts_OneActiveCashFundPerBranch"] = "Chi nhánh đã có két quỹ loại này đang hoạt động. Mỗi chi nhánh chỉ duy trì đúng 01 Két quầy và 01 Két sắt.",
         ["UX_BranchStocks_UniqueLot"] = "Lô tồn kho này đã được cập nhật đồng thời bởi giao dịch khác. Vui lòng thử lại.",
         ["UX_Transfers_Tenant_Code"] = "Mã phiếu điều chuyển bị trùng lặp. Vui lòng thử lại.",
-        ["UX_TransferDetails_Transfer_SourceStock"] = "Mỗi lô tồn kho chỉ được xuất hiện một lần trong cùng phiếu điều chuyển."
+        ["UX_TransferDetails_Transfer_SourceStock"] = "Mỗi lô tồn kho chỉ được xuất hiện một lần trong cùng phiếu điều chuyển.",
+        ["IX_Customers_TenantID_Phone"] = "Số điện thoại này đã được sử dụng cho một khách hàng khác.",
+        ["IX_Customers_TenantID_CustomerCode"] = "Mã khách hàng bị trùng lặp. Vui lòng thử lại."
     };
 
     private static readonly (string Token, string Message)[] PartialUniqueConstraintMessages =

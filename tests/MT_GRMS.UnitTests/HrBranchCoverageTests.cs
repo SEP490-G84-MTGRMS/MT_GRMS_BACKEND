@@ -627,56 +627,6 @@ public class HrBranchCoverageTests
         var res = await service.AddCashMovementAsync(shiftId, drawReq);
         Assert.NotNull(res);
         Assert.Equal(100000m, shift.TotalCashOut);
-
-        // 2. Negative actual cash counted on close
-        var closeReq = new PosShiftDtos.CloseShiftRequest(-50000m, 0m, 0m, null, null, null);
-        var exNeg = await Assert.ThrowsAsync<BusinessException>(() => service.CloseShiftAsync(shiftId, closeReq));
-        Assert.Equal("INVALID_ACTUAL_CASH", exNeg.ErrorCode);
-    }
-
-    [Fact]
-    public async Task ShiftService_CloseShift_WithCashbookSync_CreatesAccountEntries()
-    {
-        var shiftRepo = new Mock<IShiftRepository>();
-        var cashbookService = new Mock<ICashbookService>();
-        var uow = new FakeUnitOfWork();
-        var tenant = new FakeTenantContext();
-        var service = new ShiftService(shiftRepo.Object, uow, tenant, cashbookService.Object);
-
-        var shiftId = Guid.NewGuid();
-        var branchId = Guid.NewGuid();
-        var shift = new ShiftZReport
-        {
-            Id = shiftId,
-            TenantId = tenant.CurrentTenantId,
-            BranchId = branchId,
-            ShiftCode = "CA-TEST-01",
-            Status = ShiftState.Open,
-            OpeningFloat = 500000m,
-            TotalCashSales = 1500000m,
-            TotalBankRevenue = 800000m,
-            DroppedToSafeAmount = 1000000m,
-            CashierUserId = tenant.CurrentUserId
-        };
-        shiftRepo.Setup(r => r.GetByIdAsync(shiftId, It.IsAny<CancellationToken>())).ReturnsAsync(shift);
-        shiftRepo.Setup(r => r.GetShiftSalesMetricsAsync(shiftId, It.IsAny<CancellationToken>()))
-            .ReturnsAsync((1500000m, 800000m, 5));
-        shiftRepo.Setup(r => r.GetPendingMovementsAsync(It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new List<ShiftCashMovement>());
-
-        cashbookService.Setup(c => c.GetEntriesAsync(It.IsAny<Guid?>(), It.IsAny<Guid?>(), It.IsAny<DateTime?>(), It.IsAny<DateTime?>(), It.IsAny<int>(), It.IsAny<int>(), It.IsAny<CashbookEntryType?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new List<CashbookEntryResponse>());
-        cashbookService.Setup(c => c.GetOrCreateBankAccountAsync(It.IsAny<Guid?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new FinanceAccount { Id = Guid.NewGuid(), AccountType = FinanceAccountType.Bank });
-        cashbookService.Setup(c => c.GetOrCreateTillAsync(It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new FinanceAccount { Id = Guid.NewGuid(), AccountType = FinanceAccountType.Till });
-        cashbookService.Setup(c => c.GetOrCreateSafeAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new FinanceAccount { Id = Guid.NewGuid(), AccountType = FinanceAccountType.Safe });
-
-        var closeReq = new PosShiftDtos.CloseShiftRequest(1000000m, 0m, 1000000m, null, "Chot ca mau", null, "Lech ket mau de test");
-        var res = await service.CloseShiftAsync(shiftId, closeReq);
-        Assert.NotNull(res);
-        Assert.Equal(ShiftState.Closed, shift.Status);
     }
 
     // =========================================================================

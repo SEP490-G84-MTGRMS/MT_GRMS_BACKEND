@@ -251,9 +251,9 @@ public class ProductUnitService : IProductUnitService
             throw new ArgumentException("Tỷ lệ quy đổi phải lớn hơn 0 và không vượt quá 100.000.");
         }
 
-        if (price <= 0 || price > 1_000_000_000m)
+        if (price < 0 || price > 1_000_000_000m)
         {
-            throw new ArgumentException("Giá bán của đơn vị tính phải lớn hơn 0 và không vượt quá 1.000.000.000 đ.");
+            throw new ArgumentException("Giá bán của đơn vị tính phải từ 0 đến 1.000.000.000 đ.");
         }
 
         if (!string.IsNullOrWhiteSpace(barcode))

@@ -32,11 +32,16 @@ public static class DependencyInjection
         IConfiguration configuration,
         bool allowInMemory = true)
     {
-        var connectionString = Environment.GetEnvironmentVariable("DB_CONNECTION_STRING")
-            ?? Environment.GetEnvironmentVariable("DATABASE_URL")
-            ?? configuration["DATABASE_URL"]
-            ?? configuration.GetConnectionString("DefaultConnection")
-            ?? Environment.GetEnvironmentVariable("ConnectionStrings__DefaultConnection");
+        var forceInMemory = allowInMemory &&
+            bool.TryParse(configuration["Database:UseInMemory"], out var useInMemoryFlag) &&
+            useInMemoryFlag;
+        var connectionString = forceInMemory
+            ? null
+            : Environment.GetEnvironmentVariable("DB_CONNECTION_STRING")
+                ?? Environment.GetEnvironmentVariable("DATABASE_URL")
+                ?? configuration["DATABASE_URL"]
+                ?? configuration.GetConnectionString("DefaultConnection")
+                ?? Environment.GetEnvironmentVariable("ConnectionStrings__DefaultConnection");
 
         if (!allowInMemory && string.IsNullOrWhiteSpace(connectionString))
             throw new InvalidOperationException("PostgreSQL connection is required in Production.");
@@ -53,6 +58,7 @@ public static class DependencyInjection
 
             if (string.IsNullOrWhiteSpace(connectionString))
             {
+                options.ConfigureWarnings(w => w.Ignore(InMemoryEventId.TransactionIgnoredWarning));
                 options.UseInMemoryDatabase("MT_GRMS_DevDb");
             }
             else

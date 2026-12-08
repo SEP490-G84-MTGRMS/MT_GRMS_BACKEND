@@ -368,6 +368,17 @@ public sealed class HouseholdTaxService : IHouseholdTaxService
         RequireOwner();
         await TaxRequestValidation.EnsureValidAsync(new UpdatePeriodFilingStatusRequestValidator(), request, cancellationToken);
 
+        if (request.Quarter == 0 && request.Status == TaxFilingStatus.Submitted)
+        {
+            var source = await _repository.GetAnnualTaxSourceDataAsync(request.Year, cancellationToken);
+            if (ComputeConsolidatedAnnualRevenue(source) > ExemptionThresholdVnd)
+            {
+                throw new BusinessException(
+                    "INVALID_TAX_PERIOD",
+                    $"Năm {request.Year} thuộc Nhóm 2 (kê khai theo từng quý 1–4), không thể đánh dấu nộp kỳ cả năm.");
+            }
+        }
+
         var existing = await _repository.GetPeriodFilingAsync(request.Year, request.Quarter, cancellationToken);
         var nowUtc = DateTime.UtcNow;
 
@@ -404,6 +415,50 @@ public sealed class HouseholdTaxService : IHouseholdTaxService
             FiledAtUtc: existing.FiledAtUtc,
             DeadlineLocal: deadline,
             IsOverdue: existing.Status != TaxFilingStatus.Submitted && todayVn > deadline);
+    }
+
+    /// <summary>
+    /// Tính tổng doanh thu hợp nhất cả năm (clamp &gt;= 0 theo từng quý) dùng chung giữa GetTaxSummaryAsync và TaxPeriodLockGuard.
+    /// </summary>
+    public static decimal ComputeConsolidatedAnnualRevenue(AnnualTaxSourceData source)
+    {
+        var vatTaxableByQ = new decimal[5];
+        var vatNonTaxableByQ = new decimal[5];
+
+        foreach (var order in source.Orders)
+        {
+            var q = (ConvertToVietnamDate(order.OrderDateUtc).Month - 1) / 3 + 1;
+            vatTaxableByQ[q] += order.VatTaxableAmount;
+            vatNonTaxableByQ[q] += order.VatNonTaxableAmount;
+        }
+
+        foreach (var entry in source.CashbookReceipts)
+        {
+            var q = (ConvertToVietnamDate(entry.OccurredAtUtc).Month - 1) / 3 + 1;
+            vatTaxableByQ[q] += entry.NetAmount;
+        }
+
+        foreach (var adj in source.Adjustments)
+        {
+            var signedDelta = adj.AdjustmentType switch
+            {
+                EInvoiceAdjustmentType.Increase => adj.Amount,
+                EInvoiceAdjustmentType.Decrease => -adj.Amount,
+                _ => 0m
+            };
+
+            var q = (adj.OriginInvoiceDate.Month - 1) / 3 + 1;
+            if (adj.VatTaxable) vatTaxableByQ[q] += signedDelta;
+            else vatNonTaxableByQ[q] += signedDelta;
+        }
+
+        var total = 0m;
+        for (var q = 1; q <= 4; q++)
+        {
+            total += Math.Max(0m, vatTaxableByQ[q] + vatNonTaxableByQ[q]);
+        }
+
+        return total;
     }
 
     public static TimeZoneInfo GetVietnamTimeZone()

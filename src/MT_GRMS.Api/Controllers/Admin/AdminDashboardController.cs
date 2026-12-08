@@ -40,16 +40,6 @@ public class AdminDashboardController : BaseApiController
     }
 
     /// <summary>
-    /// Lấy danh sách các sự việc cần xử lý khẩn cấp (Hết hạn, Đang trong ân hạn, Bị khóa) (REQ-ADMIN-BE-03)
-    /// </summary>
-    [HttpGet("urgent-alerts")]
-    public async Task<IActionResult> GetUrgentAlerts(CancellationToken cancellationToken)
-    {
-        var alerts = await _dashboardService.GetUrgentAlertsAsync(cancellationToken);
-        return Ok(ApiResponse<IReadOnlyList<UrgentAlertResponse>>.Ok(alerts));
-    }
-
-    /// <summary>
     /// Lấy dữ liệu phân tích doanh thu MRR/ARR và xu hướng tăng trưởng khách thuê các tháng gần nhất (REQ-ADMIN-BE-03)
     /// </summary>
     [HttpGet("analytics")]

@@ -1,8 +1,8 @@
 using System.ComponentModel.DataAnnotations;
-using System.Text.Json.Nodes;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using MT_GRMS.Application.Common.Interfaces;
 using MT_GRMS.Domain.Constants;
 using MT_GRMS.Infrastructure.Persistence;
 
@@ -16,37 +16,56 @@ public class AdminAuditLogsController(AppDbContext context) : ControllerBase
     [HttpGet]
     public async Task<IActionResult> Get(
         [FromQuery, StringLength(200)] string? keyword,
-        [FromQuery, StringLength(50)] string? actionType,
+        [FromQuery, StringLength(100)] string? actionType,
+        [FromQuery, StringLength(50)] string? module,
+        [FromQuery, RegularExpression("^(ALL|PLATFORM|TENANT)$")] string scope = "ALL",
         [FromQuery, RegularExpression("^(all|today|7d|30d)$")] string dateRange = "all",
         [FromQuery, Range(1, 1000000)] int page = 1,
         [FromQuery, Range(1, 100)] int pageSize = 20,
         CancellationToken cancellationToken = default)
     {
         // AuditLog is a global entity. Only platform administrators may query across tenants.
-        var query = context.AuditLogs.AsNoTracking().Where(x => !x.IsDeleted);
-        var actionTypes = await query.Select(x => x.ActionType).Distinct()
+        var baseQuery = context.AuditLogs.AsNoTracking().Where(x => !x.IsDeleted);
+        var query = baseQuery;
+
+        if (!string.Equals(scope, "ALL", StringComparison.OrdinalIgnoreCase))
+            query = query.Where(x => x.Scope == scope);
+
+        if (!string.IsNullOrWhiteSpace(module) && !string.Equals(module, "ALL", StringComparison.OrdinalIgnoreCase))
+            query = query.Where(x => x.Module == module);
+
+        var actionTypes = await baseQuery.Select(x => x.ActionType).Distinct()
             .OrderBy(x => x).ToListAsync(cancellationToken);
+        var modules = await baseQuery.Select(x => x.Module).Distinct()
+            .OrderBy(x => x).ToListAsync(cancellationToken);
+
         if (!string.IsNullOrWhiteSpace(keyword))
         {
             var term = keyword.Trim().ToLower();
+            var matchedActorIds = await context.Users.AsNoTracking()
+                .Where(u =>
+                    (u.FullName != null && u.FullName.ToLower().Contains(term)) ||
+                    (u.UserName != null && u.UserName.ToLower().Contains(term)))
+                .Select(u => u.Id)
+                .ToListAsync(cancellationToken);
+
             query = query.Where(x =>
+                (x.ActorId != null && matchedActorIds.Contains(x.ActorId)) ||
                 (x.ActorName != null && x.ActorName.ToLower().Contains(term)) ||
                 (x.ActorId != null && x.ActorId.ToLower().Contains(term)) ||
-                x.ActionType.ToLower().Contains(term) || x.TargetEntity.ToLower().Contains(term) ||
+                (x.Description != null && x.Description.ToLower().Contains(term)) ||
+                x.ActionType.ToLower().Contains(term) ||
+                x.TargetEntity.ToLower().Contains(term) ||
                 (x.TargetId != null && x.TargetId.ToLower().Contains(term)) ||
                 (x.IpAddress != null && x.IpAddress.Contains(term)));
         }
-        if (!string.IsNullOrWhiteSpace(actionType) && actionType != "ALL")
+
+        if (!string.IsNullOrWhiteSpace(actionType) && !string.Equals(actionType, "ALL", StringComparison.OrdinalIgnoreCase))
             query = query.Where(x => x.ActionType == actionType);
 
-        if (dateRange != "all")
-        {
-            var now = DateTime.UtcNow;
-            var localToday = now.AddHours(7).Date;
-            var days = dateRange == "7d" ? 6 : dateRange == "30d" ? 29 : 0;
-            var start = localToday.AddDays(-days).AddHours(-7);
-            query = query.Where(x => x.CreatedAt >= start && x.CreatedAt <= now);
-        }
+        var range = AuditLogDisplayHelper.ResolveDateRangeUtc(dateRange);
+        if (range.HasValue)
+            query = query.Where(x => x.CreatedAt >= range.Value.StartUtc && x.CreatedAt <= range.Value.EndUtc);
 
         var total = await query.CountAsync(cancellationToken);
         page = Math.Min(page, Math.Max(1, (int)Math.Ceiling(total / (double)pageSize)));
@@ -55,70 +74,78 @@ public class AdminAuditLogsController(AppDbContext context) : ControllerBase
             .Select(x => new
             {
                 x.Id, x.CreatedAt, x.ActorId, x.ActorName, x.ActorRole,
-                x.ActionType, x.TargetEntity, x.TargetId, x.TenantId,
+                x.Module, x.Scope, x.ActionType, x.TargetEntity, x.TargetId,
+                x.Description, x.TenantId, x.BranchId,
                 x.IpAddress, x.UserAgent, x.OldValuesJson, x.NewValuesJson
             }).ToListAsync(cancellationToken);
+
+        var actorIds = records.Where(r => !string.IsNullOrWhiteSpace(r.ActorId)).Select(r => r.ActorId!).Distinct().ToList();
+        var liveUsers = actorIds.Count == 0
+            ? new Dictionary<string, string>()
+            : await context.Users.AsNoTracking()
+                .Where(u => actorIds.Contains(u.Id))
+                .ToDictionaryAsync(
+                    u => u.Id,
+                    u => !string.IsNullOrWhiteSpace(u.FullName) ? u.FullName.Trim() : u.UserName.Trim(),
+                    cancellationToken);
+
+        var branchIds = records.Where(r => r.BranchId.HasValue).Select(r => r.BranchId!.Value).Distinct().ToList();
+        var branchNames = branchIds.Count == 0
+            ? new Dictionary<Guid, string>()
+            : await context.Branches.AsNoTracking()
+                .Where(b => branchIds.Contains(b.Id))
+                .ToDictionaryAsync(b => b.Id, b => b.Name, cancellationToken);
 
         return Ok(new
         {
             success = true,
             data = new
             {
-                items = records.Select(x => new
+                items = records.Select(x =>
                 {
-                    id = x.Id,
-                    timestamp = DateTime.SpecifyKind(x.CreatedAt, DateTimeKind.Utc),
-                    actorName = x.ActorName ?? x.ActorId ?? "Hệ thống",
-                    actorRole = x.ActorRole ?? "—",
-                    actorEmail = "",
-                    actionType = x.ActionType,
-                    actionTitle = x.ActionType,
-                    targetType = x.TargetEntity,
-                    targetName = x.TargetEntity,
-                    targetId = x.TargetId ?? "",
-                    tenantId = x.TenantId,
-                    ipAddress = x.IpAddress ?? "—",
-                    userAgent = x.UserAgent ?? "",
-                    location = "",
-                    reason = "",
-                    details = new { oldValue = Sanitize(x.OldValuesJson), newValue = Sanitize(x.NewValuesJson) }
+                    var liveName = !string.IsNullOrWhiteSpace(x.ActorId) && liveUsers.TryGetValue(x.ActorId, out var resolved)
+                        ? resolved
+                        : x.ActorName ?? x.ActorId ?? "Hệ thống";
+                    var branchName = x.BranchId.HasValue && branchNames.TryGetValue(x.BranchId.Value, out var bn) ? bn : null;
+
+                    return new
+                    {
+                        id = x.Id,
+                        timestamp = DateTime.SpecifyKind(x.CreatedAt, DateTimeKind.Utc),
+                        actorId = x.ActorId ?? "",
+                        actorName = liveName,
+                        actorRole = x.ActorRole ?? "—",
+                        actorRoleLabel = AuditLogDisplayHelper.GetRoleLabel(x.ActorRole),
+                        actorEmail = "",
+                        module = x.Module ?? AuditModules.System,
+                        moduleLabel = AuditLogDisplayHelper.GetModuleLabel(x.Module),
+                        scope = x.Scope ?? AuditScopes.Tenant,
+                        actionType = x.ActionType,
+                        actionTitle = AuditLogDisplayHelper.GetActionLabel(x.ActionType),
+                        targetType = x.TargetEntity,
+                        targetName = x.TargetEntity,
+                        targetId = x.TargetId ?? "",
+                        description = x.Description ?? "",
+                        tenantId = x.TenantId,
+                        branchId = x.BranchId,
+                        branchName = branchName ?? "",
+                        ipAddress = x.IpAddress ?? "—",
+                        userAgent = x.UserAgent ?? "",
+                        location = branchName ?? "",
+                        reason = x.Description ?? "",
+                        details = new
+                        {
+                            oldValue = AuditLogDisplayHelper.SanitizeJson(x.OldValuesJson),
+                            newValue = AuditLogDisplayHelper.SanitizeJson(x.NewValuesJson)
+                        }
+                    };
                 }),
-                total, page, pageSize, actionTypes
+                total,
+                page,
+                pageSize,
+                actionTypes,
+                modules = modules.Select(m => new { value = m, label = AuditLogDisplayHelper.GetModuleLabel(m) })
             }
         });
-    }
-
-    private static JsonNode? Sanitize(string? json)
-    {
-        if (string.IsNullOrWhiteSpace(json)) return null;
-        try
-        {
-            var node = JsonNode.Parse(json);
-            Redact(node);
-            return node;
-        }
-        catch (System.Text.Json.JsonException)
-        {
-            return JsonValue.Create("Dữ liệu lịch sử không đúng định dạng JSON.");
-        }
-    }
-
-    private static void Redact(JsonNode? node)
-    {
-        if (node is JsonObject obj)
-        {
-            foreach (var key in obj.Select(x => x.Key).ToArray())
-            {
-                var name = key.ToLowerInvariant();
-                if (new[] { "password", "token", "secret", "otp", "cookie", "authorization" }.Any(name.Contains))
-                    obj[key] = "[Đã ẩn]";
-                else
-                    Redact(obj[key]);
-            }
-        }
-        else if (node is JsonArray array)
-        {
-            foreach (var child in array) Redact(child);
-        }
     }
 }

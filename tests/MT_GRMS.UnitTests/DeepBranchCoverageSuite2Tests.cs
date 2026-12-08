@@ -395,8 +395,7 @@ public class DeepBranchCoverageSuite2Tests
                     ProductId = oldProdId,
                     Quantity = 1,
                     UnitPrice = 100000m,
-                    ActualPrice = 100000m,
-                    TotalLineAmount = 100000m
+                    ActualPrice = 100000m
                 }
             }
         };
@@ -460,8 +459,7 @@ public class DeepBranchCoverageSuite2Tests
                     ProductId = oldProdId,
                     Quantity = 1,
                     UnitPrice = 150000m,
-                    ActualPrice = 150000m,
-                    TotalLineAmount = 150000m
+                    ActualPrice = 150000m
                 }
             }
         };

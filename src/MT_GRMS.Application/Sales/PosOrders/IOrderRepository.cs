@@ -8,7 +8,6 @@ using MT_GRMS.Domain.Entities.GoodsReceipts;
 using MT_GRMS.Domain.Entities.Inventory;
 using MT_GRMS.Domain.Entities.SaaS;
 using MT_GRMS.Domain.Entities.Sales;
-using MT_GRMS.Domain.Entities.Supplier;
 
 namespace MT_GRMS.Application.PosOrders;
 
@@ -107,18 +106,6 @@ public interface IOrderRepository : IRepository<Order>
         CancellationToken cancellationToken = default)
         => Task.FromResult<BranchStock?>(null);
 
-    /// <summary>Lấy hoặc tạo nhà cung cấp mặc định 'NCC-NHAPNHANH' phục vụ phiếu nhập nhanh GoodsReceipts.</summary>
-    Task<Supplier> GetOrCreateQuickReceiptSupplierAsync(
-        string tenantId,
-        Guid branchId,
-        CancellationToken cancellationToken = default);
-
-    /// <summary>Tìm UserId tồn tại trong bảng Users để gắn khóa ngoại GoodsReceipts.ReceiverUserId.</summary>
-    Task<string?> ResolveValidReceiverUserIdAsync(
-        string tenantId,
-        Guid? currentUserId,
-        CancellationToken cancellationToken = default);
-
     /// <summary>Lưu chứng từ phiếu nhập kho nhanh (GoodsReceipts + GoodsReceiptDetails).</summary>
     Task AddQuickGoodsReceiptAsync(GoodsReceipt receipt, CancellationToken cancellationToken = default);
 
@@ -127,11 +114,4 @@ public interface IOrderRepository : IRepository<Order>
 
     /// <summary>Lấy danh sách hóa đơn trong khoảng thời gian phục vụ thống kê tổng hợp doanh thu.</summary>
     Task<IReadOnlyList<Order>> GetAllOrdersForSummaryAsync(Guid? branchId, DateTime? fromDate, DateTime? toDate, CancellationToken cancellationToken = default);
-
-    /// <summary>Lấy các đơn giữ hàng (Status=Draft) đang hoạt động của một chi nhánh (lọc theo người tạo nếu có).</summary>
-    Task<IReadOnlyList<Order>> GetActiveHoldOrdersAsync(Guid branchId, Guid? ownerUserId, CancellationToken cancellationToken = default)
-        => Task.FromResult<IReadOnlyList<Order>>(Array.Empty<Order>());
-
-    /// <summary>Xóa cứng các dòng OrderDetails cũ khi đồng bộ lại giỏ hàng của một đơn giữ hàng (Draft).</summary>
-    void RemoveOrderDetails(IEnumerable<OrderDetail> details) { }
 }

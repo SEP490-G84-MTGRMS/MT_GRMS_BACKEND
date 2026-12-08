@@ -1,4 +1,5 @@
 using System.Linq.Expressions;
+using Microsoft.EntityFrameworkCore;
 using Moq;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Application.HR.Employees;
@@ -1720,5 +1721,84 @@ public class ScheduleApprovalServiceTests
 
         var ex = await Assert.ThrowsAsync<UnauthorizedAccessException>(() => service.DeleteRequestAsync(req.Id, emp2.UserId, false));
         Assert.Contains("Bạn chỉ được phép xóa phiếu yêu cầu của chính mình", ex.Message);
+    }
+
+    [Fact]
+    public async Task RepositoryUpdateAndSave_DoesNotDriftLocalWorkDateOrCascadeModifySchedule()
+    {
+        var dbName = $"R19Bug05_{Guid.NewGuid():N}";
+        var options = new Microsoft.EntityFrameworkCore.DbContextOptionsBuilder<MT_GRMS.Infrastructure.Persistence.AppDbContext>()
+            .UseInMemoryDatabase(dbName)
+            .Options;
+
+        var scheduleId = Guid.NewGuid();
+        var requestId = Guid.NewGuid();
+        var employeeId = Guid.NewGuid();
+        var branchId = Guid.NewGuid();
+        var originalWorkDateUtc = new DateTime(2026, 12, 8, 0, 0, 0, DateTimeKind.Utc);
+
+        await using (var seedDb = new MT_GRMS.Infrastructure.Persistence.AppDbContext(options, _tenantContext))
+        {
+            seedDb.Branches.Add(new MT_GRMS.Domain.Entities.SaaS.Branch
+            {
+                Id = branchId,
+                TenantId = _tenantContext.CurrentTenantId,
+                Name = "CN Ba Đình",
+                Code = "BD"
+            });
+            seedDb.Employees.Add(new Employee
+            {
+                Id = employeeId,
+                TenantId = _tenantContext.CurrentTenantId,
+                BranchId = branchId,
+                EmployeeCode = "NV-AN-01",
+                FullName = "Phạm Thị Yến",
+                UserId = "usr_nv_an_01"
+            });
+            seedDb.EmployeeSchedules.Add(new EmployeeSchedule
+            {
+                Id = scheduleId,
+                TenantId = _tenantContext.CurrentTenantId,
+                EmployeeId = employeeId,
+                BranchId = branchId,
+                WorkDate = originalWorkDateUtc.ToLocalTime(),
+                ShiftCode = "CA-AN-FULL",
+                ShiftName = "Ca Full",
+                PlannedStartTime = new TimeSpan(0, 29, 0),
+                PlannedEndTime = new TimeSpan(2, 59, 0),
+                CheckInTime = new DateTime(2026, 12, 8, 0, 14, 0, DateTimeKind.Unspecified),
+                Status = ScheduleStatus.InProgress
+            });
+            seedDb.ScheduleApprovalRequests.Add(new ScheduleApprovalRequest
+            {
+                Id = requestId,
+                TenantId = _tenantContext.CurrentTenantId,
+                ScheduleId = scheduleId,
+                EmployeeId = employeeId,
+                BranchId = branchId,
+                RequestType = ScheduleRequestType.CheckInIncident,
+                Status = ScheduleApprovalStatus.Pending,
+                Reason = "Quên chấm công"
+            });
+            await seedDb.SaveChangesAsync();
+        }
+
+        await using (var verifyDb = new MT_GRMS.Infrastructure.Persistence.AppDbContext(options, _tenantContext))
+        {
+            var reqRepo = new MT_GRMS.Infrastructure.Repositories.ScheduleApprovalRequestRepository(verifyDb);
+            var loadedReq = await reqRepo.GetByIdWithDetailsAsync(requestId);
+            Assert.NotNull(loadedReq);
+            Assert.NotNull(loadedReq!.Schedule);
+            Assert.Equal(originalWorkDateUtc, loadedReq.Schedule!.WorkDate);
+            Assert.Equal(DateTimeKind.Utc, loadedReq.Schedule.WorkDate.Kind);
+
+            // Giả lập Npgsql legacy trả WorkDate dạng Local, cập nhật phiếu nhiều lần liên tiếp không được đánh dấu modified Schedule hay cộng +7h
+            loadedReq.Reason = "Cập nhật lý do lần 2";
+            reqRepo.Update(loadedReq);
+            Assert.Equal(Microsoft.EntityFrameworkCore.EntityState.Unchanged, verifyDb.Entry(loadedReq.Schedule).State);
+
+            await verifyDb.SaveChangesAsync();
+            Assert.Equal(originalWorkDateUtc, loadedReq.Schedule.WorkDate);
+        }
     }
 }
