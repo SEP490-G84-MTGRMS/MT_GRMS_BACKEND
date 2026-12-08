@@ -5,6 +5,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.EntityFrameworkCore;
 using MT_GRMS.Application.PosShifts;
+using MT_GRMS.Domain.Common;
 using MT_GRMS.Domain.Entities.Finance;
 using MT_GRMS.Domain.Entities.HR;
 using MT_GRMS.Domain.Entities.Sales;
@@ -80,12 +81,14 @@ public class ShiftRepository : GenericRepository<ShiftZReport>, IShiftRepository
 
         if (fromUtc.HasValue)
         {
-            query = query.Where(s => s.OpenedAtUtc >= fromUtc.Value);
+            var fromVn = VietnamTime.Normalize(fromUtc.Value);
+            query = query.Where(s => s.OpenedAtUtc >= fromVn);
         }
 
         if (toUtc.HasValue)
         {
-            query = query.Where(s => s.OpenedAtUtc <= toUtc.Value);
+            var toVn = VietnamTime.Normalize(toUtc.Value);
+            query = query.Where(s => s.OpenedAtUtc <= toVn);
         }
 
         return await query.OrderByDescending(s => s.OpenedAtUtc).ToListAsync(cancellationToken);
@@ -142,13 +145,13 @@ public class ShiftRepository : GenericRepository<ShiftZReport>, IShiftRepository
     /// <summary>[Mở ca] Sinh mã ca kế tiếp trong ngày theo giờ Việt Nam (định dạng CA-yyyyMMdd-NN).</summary>
     public async Task<string> GenerateNextShiftCodeAsync(Guid branchId, CancellationToken cancellationToken = default)
     {
-        var vnNow = DateTime.UtcNow.AddHours(7);
-        var vnTodayStartUtc = DateTime.SpecifyKind(vnNow.Date.AddHours(-7), DateTimeKind.Utc);
-        var vnTomorrowStartUtc = vnTodayStartUtc.AddDays(1);
+        var vnNow = VietnamTime.Now;
+        var vnTodayStart = vnNow.Date;
+        var vnTomorrowStart = vnTodayStart.AddDays(1);
         var datePrefix = vnNow.ToString("yyyyMMdd");
 
         var countToday = await _context.ShiftZReports
-            .CountAsync(s => s.OpenedAtUtc >= vnTodayStartUtc && s.OpenedAtUtc < vnTomorrowStartUtc, cancellationToken);
+            .CountAsync(s => s.OpenedAtUtc >= vnTodayStart && s.OpenedAtUtc < vnTomorrowStart, cancellationToken);
 
         return $"CA-{datePrefix}-{(countToday + 1):D2}";
     }

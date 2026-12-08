@@ -8,6 +8,7 @@ using MT_GRMS.Application.Cashbook;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Application.Notifications;
 using MT_GRMS.Application.PosShifts.Dtos;
+using MT_GRMS.Domain.Common;
 using MT_GRMS.Domain.Entities.Finance;
 using MT_GRMS.Domain.Enums;
 using MT_GRMS.Domain.Exceptions;
@@ -314,7 +315,9 @@ public class ShiftService : IShiftService
         DateTime? toUtc = null,
         CancellationToken cancellationToken = default)
     {
-        var list = await _shiftRepository.GetHistoryAsync(branchId, fromUtc, toUtc, cancellationToken);
+        var normalizedFrom = VietnamTime.Normalize(fromUtc);
+        var normalizedTo = VietnamTime.Normalize(toUtc);
+        var list = await _shiftRepository.GetHistoryAsync(branchId, normalizedFrom, normalizedTo, cancellationToken);
         foreach (var shift in list)
         {
             if (shift.Status == ShiftState.Open || shift.Status == ShiftState.Closing)
@@ -605,7 +608,9 @@ public class ShiftService : IShiftService
         shift.Discrepancy = shift.ActualCashCounted - shift.ExpectedCash;
         shift.RetainedFloatAmount = request.RetainedFloatAmount;
         shift.DroppedToSafeAmount = request.DroppedToSafeAmount;
-        shift.ClosedAtUtc = DateTime.UtcNow;
+        var closedAtVn = VietnamTime.Now;
+        shift.ClosedAtUtc = closedAtVn;
+        shift.UpdatedAt = closedAtVn;
         shift.ClosedByUserId = ownerUserId;
         shift.ForceCloseReason = request.Reason.Trim();
         shift.Status = ShiftState.ForceClosed;
@@ -778,8 +783,8 @@ public class ShiftService : IShiftService
             shift.CashierUserId,
             null,
             shift.PrevShiftId,
-            ToUtcKind(shift.OpenedAtUtc),
-            ToUtcKind(shift.ClosedAtUtc),
+            VietnamTime.Normalize(shift.OpenedAtUtc),
+            VietnamTime.Normalize(shift.ClosedAtUtc),
             openingFloatExpected,
             shift.OpeningFloat,
             openingDiscrepancy,
@@ -1064,9 +1069,9 @@ public class ShiftService : IShiftService
         Guid userId,
         CancellationToken cancellationToken)
     {
-        var todayStartUtc = todayDateVn.AddHours(-7);
-        var todayEndUtc = todayStartUtc.AddDays(1);
-        var todayShifts = await _shiftRepository.GetHistoryAsync(branchId, todayStartUtc, todayEndUtc, cancellationToken);
+        var todayStartVn = DateTime.SpecifyKind(todayDateVn.Date, DateTimeKind.Unspecified);
+        var todayEndVn = todayStartVn.AddDays(1);
+        var todayShifts = await _shiftRepository.GetHistoryAsync(branchId, todayStartVn, todayEndVn, cancellationToken);
         if (todayShifts == null || todayShifts.Count == 0) return false;
 
         var empUserGuid = ResolveUserGuid(employee.UserId, userId);
@@ -1154,15 +1159,15 @@ public class ShiftService : IShiftService
         CancellationToken cancellationToken)
     {
         var participants = ReadParticipants(shift).ToList();
-        var closedAtUtc = shift.ClosedAtUtc ?? DateTime.UtcNow;
+        var closedAtVn = shift.ClosedAtUtc.HasValue ? VietnamTime.Normalize(shift.ClosedAtUtc.Value) : VietnamTime.Now;
 
         if (closingUserId != Guid.Empty)
         {
-            UpsertParticipant(participants, shift.Id, closingUserId, closingUserName, closingUserName, closedAtUtc, closedAtUtc);
+            UpsertParticipant(participants, shift.Id, closingUserId, closingUserName, closingUserName, closedAtVn, closedAtVn);
         }
 
-        var shiftStartVn = ToUtcKind(shift.OpenedAtUtc).AddHours(7);
-        var shiftEndVn = ToUtcKind(closedAtUtc).AddHours(7);
+        var shiftStartVn = VietnamTime.Normalize(shift.OpenedAtUtc);
+        var shiftEndVn = closedAtVn;
 
         // Quét lịch HR theo các ngày VN bao trùm khoảng thời gian ca POS (tính thêm ngày hôm trước cho ca xuyên đêm)
         var scanDates = new HashSet<DateTime> { shiftStartVn.Date.AddDays(-1) };

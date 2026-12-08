@@ -14,6 +14,7 @@ using MT_GRMS.Application.HR.WorkShifts.Dtos;
 using MT_GRMS.Application.Notifications;
 using MT_GRMS.Application.PosShifts;
 using MT_GRMS.Application.PosShifts.Dtos;
+using MT_GRMS.Domain.Common;
 using MT_GRMS.Domain.Entities.Finance;
 using MT_GRMS.Domain.Entities.HR;
 using MT_GRMS.Domain.Enums;
@@ -291,6 +292,7 @@ public class EmployeeWorkShiftService : IEmployeeWorkShiftService
         var shiftCode = await _shiftRepository.GenerateNextShiftCodeAsync(request.BranchId, cancellationToken);
 
         var nowUtc = _utcNowProvider();
+        var nowVn = GetVietnamNow();
         var shiftName = ResolveShiftName(request.ShiftName, eligibility.ActiveSchedule?.ShiftName, nowUtc);
         var participantName = !string.IsNullOrWhiteSpace(eligibility.EmployeeName)
             ? eligibility.EmployeeName
@@ -306,7 +308,8 @@ public class EmployeeWorkShiftService : IEmployeeWorkShiftService
             CashierUserId = userId,
             OpenedScheduleId = eligibility.ActiveSchedule?.ScheduleId,
             PrevShiftId = prevShift?.Id,
-            OpenedAtUtc = nowUtc,
+            OpenedAtUtc = nowVn,
+            CreatedAt = nowVn,
             OpeningFloat = request.OpeningFloat,
             TotalCashIn = 0m,
             CashInCount = 0,
@@ -326,7 +329,7 @@ public class EmployeeWorkShiftService : IEmployeeWorkShiftService
 
         shift.ParticipantsJson = JsonSerializer.Serialize(new[]
         {
-            new ShiftParticipantDto(Guid.NewGuid(), shift.Id, userId, participantName, eligibility.EmployeeName, nowUtc, nowUtc)
+            new ShiftParticipantDto(Guid.NewGuid(), shift.Id, userId, participantName, eligibility.EmployeeName, nowVn, nowVn)
         });
 
         await _shiftRepository.AddShiftAsync(shift, cancellationToken);
@@ -395,7 +398,7 @@ public class EmployeeWorkShiftService : IEmployeeWorkShiftService
                 "Chênh lệch tiền từ 1.000đ trở lên bắt buộc nhập ghi chú giải trình.");
         }
 
-        var closedAtUtc = _utcNowProvider();
+        var closedAtVn = GetVietnamNow();
         shift.ActualCashCounted = request.ActualCashCounted;
         shift.Discrepancy = discrepancy;
         shift.RetainedFloatAmount = request.RetainedFloatAmount;
@@ -416,13 +419,13 @@ public class EmployeeWorkShiftService : IEmployeeWorkShiftService
                 shift.DestinationFundId = safeId.Value;
             }
         }
-        shift.ClosedAtUtc = closedAtUtc;
+        shift.ClosedAtUtc = closedAtVn;
         shift.ClosedByUserId = userId;
         shift.ClosedScheduleId = closingEligibility.ActiveSchedule?.ScheduleId ?? shift.OpenedScheduleId;
         shift.Status = ShiftState.Closed;
         shift.HandoverStatus = HandoverStatus.PENDING;
         shift.CashbookPostingStatus = CashbookPostingStatus.NotPosted;
-        shift.UpdatedAt = closedAtUtc;
+        shift.UpdatedAt = closedAtVn;
 
         if (!string.IsNullOrWhiteSpace(trimmedNotes))
         {
@@ -541,9 +544,9 @@ public class EmployeeWorkShiftService : IEmployeeWorkShiftService
         Guid userId,
         CancellationToken cancellationToken)
     {
-        var dayStartUtc = todayDateVn.AddHours(-7);
-        var dayEndUtc = dayStartUtc.AddDays(1);
-        var history = await _shiftRepository.GetHistoryAsync(branchId, dayStartUtc, dayEndUtc, cancellationToken);
+        var dayStartVn = DateTime.SpecifyKind(todayDateVn.Date, DateTimeKind.Unspecified);
+        var dayEndVn = dayStartVn.AddDays(1);
+        var history = await _shiftRepository.GetHistoryAsync(branchId, dayStartVn, dayEndVn, cancellationToken);
         return history.Any(s =>
             s.Status is ShiftState.Closed or ShiftState.ForceClosed &&
             (s.CashierUserId == userId || s.ClosedByUserId == userId || ReadParticipants(s).Any(p => p.UserId == userId)));
@@ -568,8 +571,8 @@ public class EmployeeWorkShiftService : IEmployeeWorkShiftService
             ClosedScheduleId: shift.ClosedScheduleId,
             Status: shift.Status,
             HandoverStatus: shift.HandoverStatus,
-            OpenedAtUtc: NormalizeUtc(shift.OpenedAtUtc),
-            ClosedAtUtc: shift.ClosedAtUtc.HasValue ? NormalizeUtc(shift.ClosedAtUtc.Value) : null,
+            OpenedAtUtc: VietnamTime.Normalize(shift.OpenedAtUtc),
+            ClosedAtUtc: VietnamTime.Normalize(shift.ClosedAtUtc),
             OpeningFloat: shift.OpeningFloat,
             TotalOrdersCount: shift.TotalOrdersCount,
             TotalCashSales: shift.TotalCashSales,
@@ -592,16 +595,8 @@ public class EmployeeWorkShiftService : IEmployeeWorkShiftService
             Participants: participants);
     }
 
-    // Giờ Việt Nam (UTC+7) với Kind=Unspecified để không bị Npgsql hiểu nhầm là UTC khi lọc cột timestamptz WorkDate
+    // Giờ Việt Nam (UTC+7) với Kind=Unspecified để lưu & trả trực tiếp không bị cộng/trừ múi giờ
     private DateTime GetVietnamNow() => DateTime.SpecifyKind(_utcNowProvider().AddHours(7), DateTimeKind.Unspecified);
-
-    // Chuyển đổi chính xác mốc UTC (kể cả khi Npgsql legacy trả Kind=Local từ cột timestamptz)
-    private static DateTime NormalizeUtc(DateTime value) => value.Kind switch
-    {
-        DateTimeKind.Utc => value,
-        DateTimeKind.Local => value.ToUniversalTime(),
-        _ => DateTime.SpecifyKind(value, DateTimeKind.Utc)
-    };
 
     private static bool IsExemptRole(string? role)
     {

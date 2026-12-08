@@ -45,10 +45,10 @@ public class ShiftZReport : ITenantEntity
     /// <summary>Khóa ngoại tới ca liền trước để đối chiếu tiền đầu ca bàn giao.</summary>
     public Guid? PrevShiftId { get; set; }
 
-    /// <summary>Thời điểm mở ca (UTC).</summary>
-    public DateTime OpenedAtUtc { get; set; } = DateTime.UtcNow;
+    /// <summary>Thời điểm mở ca (UTC+7 - giờ Việt Nam).</summary>
+    public DateTime OpenedAtUtc { get; set; } = VietnamTime.Now;
 
-    /// <summary>Thời điểm chốt ca hoàn tất (UTC).</summary>
+    /// <summary>Thời điểm chốt ca hoàn tất (UTC+7 - giờ Việt Nam).</summary>
     public DateTime? ClosedAtUtc { get; set; }
 
     /// <summary>Số tiền mặt lẻ thu ngân thực đếm khi mở ca (Float Cash).</summary>
@@ -126,10 +126,10 @@ public class ShiftZReport : ITenantEntity
     /// <summary>ID người dùng tạo bản ghi.</summary>
     public Guid? CreatedBy { get; set; }
 
-    /// <summary>Thời điểm tạo bản ghi (UTC).</summary>
-    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+    /// <summary>Thời điểm tạo bản ghi (UTC+7 - giờ Việt Nam).</summary>
+    public DateTime CreatedAt { get; set; } = VietnamTime.Now;
 
-    /// <summary>Thời điểm cập nhật gần nhất (UTC).</summary>
+    /// <summary>Thời điểm cập nhật gần nhất (UTC+7 - giờ Việt Nam).</summary>
     public DateTime? UpdatedAt { get; set; }
 
     /// <summary>Cờ xóa mềm.</summary>

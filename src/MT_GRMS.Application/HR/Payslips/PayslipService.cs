@@ -582,16 +582,14 @@ public class PayslipService : IPayslipService
                 multiplier = sundayMultiplier;
             }
 
-            overtimePay += Math.Round(shiftOtHours * hourlyRate * multiplier, 0, MidpointRounding.AwayFromZero);
+            decimal shiftHourlyRate = employee.SalaryType == SalaryType.Shift
+                ? CalculateHourlyRate(employee, standardDays, standardDayHours, schedule.DurationHours)
+                : hourlyRate;
+
+            overtimePay += Math.Round(shiftOtHours * shiftHourlyRate * multiplier, 0, MidpointRounding.AwayFromZero);
         }
 
-        // Bước 3: Làm tròn block 30 phút cho nhân viên lương giờ (Hourly) và tính lương cơ bản
-        decimal roundedWorkHours = totalWorkHours;
-        if (employee.SalaryType == SalaryType.Hourly)
-        {
-            roundedWorkHours = RoundTo30MinuteBlock(totalWorkHours);
-        }
-
+        // Bước 3: Tính lương cơ bản theo hình thức lương (Monthly / Shift / Hourly)
         decimal baseSalaryEarned;
         if (employee.SalaryType == SalaryType.Monthly)
         {
@@ -616,19 +614,15 @@ public class PayslipService : IPayslipService
         }
         else if (employee.SalaryType == SalaryType.Hourly)
         {
+            decimal paidLeaveHours = paidLeaveSchedules.Sum(s => s.DurationHours > 0m ? s.DurationHours : standardDayHours);
             baseSalaryEarned = Math.Round(
-                (roundedWorkHours + (paidLeaveDays * standardDayHours)) * employee.BaseRate,
+                (totalWorkHours + paidLeaveHours) * employee.BaseRate,
                 0,
                 MidpointRounding.AwayFromZero);
         }
         else
         {
             baseSalaryEarned = employee.BaseRate;
-        }
-
-        if (employee.SalaryType == SalaryType.Hourly)
-        {
-            totalWorkHours = roundedWorkHours;
         }
 
         // Bước 4: Tổng hợp phụ cấp cố định (từ Employee.AllowancesJson) và thưởng/phạt (từ EmployeeSchedules)
@@ -995,7 +989,11 @@ public class PayslipService : IPayslipService
         return false;
     }
 
-    private static decimal CalculateHourlyRate(Employee employee, decimal standardDays, decimal standardDayHours)
+    private static decimal CalculateHourlyRate(
+        Employee employee,
+        decimal standardDays,
+        decimal standardDayHours,
+        decimal? shiftDurationHours = null)
     {
         if (employee.SalaryType == SalaryType.Monthly)
         {
@@ -1010,9 +1008,12 @@ public class PayslipService : IPayslipService
 
         if (employee.SalaryType == SalaryType.Shift)
         {
-            if (standardDayHours > 0m)
+            decimal effectiveShiftHours = (shiftDurationHours.HasValue && shiftDurationHours.Value > 0m)
+                ? shiftDurationHours.Value
+                : standardDayHours;
+            if (effectiveShiftHours > 0m)
             {
-                return Math.Round(employee.BaseRate / standardDayHours, 2);
+                return Math.Round(employee.BaseRate / effectiveShiftHours, 2);
             }
 
             return 0m;
@@ -1027,40 +1028,6 @@ public class PayslipService : IPayslipService
     }
 
     // ==================== Public Calculation Utilities ====================
-
-    /// <summary>
-    /// Làm tròn giờ làm việc theo block 30 phút đối với nhân viên hưởng lương theo giờ (Hourly):
-    /// - 0 đến 14 phút -> 0 phút (0.0h)
-    /// - 15 đến 44 phút -> 30 phút (0.5h)
-    /// - 45 đến 59 phút -> 60 phút (+1.0h)
-    /// </summary>
-    public static decimal RoundTo30MinuteBlock(decimal rawHours)
-    {
-        if (rawHours <= 0m)
-        {
-            return 0m;
-        }
-
-        long totalMinutes = (long)Math.Round(rawHours * 60m, MidpointRounding.AwayFromZero);
-        long fullHours = totalMinutes / 60;
-        long remainderMinutes = totalMinutes % 60;
-
-        decimal fractionHours;
-        if (remainderMinutes >= 45)
-        {
-            fractionHours = 1.0m;
-        }
-        else if (remainderMinutes >= 15)
-        {
-            fractionHours = 0.5m;
-        }
-        else
-        {
-            fractionHours = 0.0m;
-        }
-
-        return (decimal)fullHours + fractionHours;
-    }
 
     public static int CalculateCalendarStandardDays(int year, int month)
     {
