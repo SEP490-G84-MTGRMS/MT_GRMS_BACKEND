@@ -1220,27 +1220,8 @@ public class PayslipServiceTests
         Assert.Equal(416_000m, payslip.OvertimePay);
     }
 
-    [Theory]
-    [InlineData(0, 0.0)]
-    [InlineData(14.0 / 60.0, 0.0)] // 14 phút -> 0 phút
-    [InlineData(15.0 / 60.0, 0.5)] // 15 phút -> 30 phút (0.5h)
-    [InlineData(30.0 / 60.0, 0.5)] // 30 phút -> 30 phút (0.5h)
-    [InlineData(44.0 / 60.0, 0.5)] // 44 phút -> 30 phút (0.5h)
-    [InlineData(45.0 / 60.0, 1.0)] // 45 phút -> 60 phút (1.0h)
-    [InlineData(59.0 / 60.0, 1.0)] // 59 phút -> 60 phút (1.0h)
-    [InlineData(15.5, 15.5)]       // 15h 30m -> 15.5h
-    [InlineData(15.2, 15.0)]       // 15h 12m -> 15.0h
-    [InlineData(15.35, 15.5)]      // 15h 21m -> 15.5h
-    [InlineData(15.8, 16.0)]       // 15h 48m -> 16.0h
-    public void RoundTo30MinuteBlock_CorrectlyApplies30MinuteRules(double rawHoursInput, double expectedHours)
-    {
-        var rawHours = (decimal)rawHoursInput;
-        var actual = PayslipService.RoundTo30MinuteBlock(rawHours);
-        Assert.Equal((decimal)expectedHours, actual);
-    }
-
     [Fact]
-    public async Task HourlyEmployee_WhenPayrollCalculated_UsesRoundedHoursAndExactDecimalRate()
+    public async Task HourlyEmployee_WhenPayrollCalculated_UsesExactWorkHoursAndPaidLeaveDurationHours()
     {
         // Arrange
         var payslipRepo = new FakePayslipRepository();
@@ -1264,7 +1245,7 @@ public class PayslipServiceTests
         };
         empRepo.Employees.Add(hourlyEmp);
 
-        // Nhân viên làm 15.5 giờ trong kỳ tháng 11/2026
+        // Nhân viên làm thực tế 15.25 giờ (không làm tròn block 30p) + 1 ca nghỉ phép có lương 4 giờ
         schedRepo.Schedules.Add(new EmployeeSchedule
         {
             Id = Guid.NewGuid(),
@@ -1281,9 +1262,23 @@ public class PayslipServiceTests
             EmployeeId = hourlyEmp.Id,
             BranchId = branchId,
             WorkDate = new DateTime(2026, 11, 3),
-            DurationHours = 7.5m,
-            ActualWorkHours = 7.5m, // 8.0 + 7.5 = 15.5h
+            DurationHours = 7.25m,
+            ActualWorkHours = 7.25m, // 8.0 + 7.25 = 15.25h
             Status = ScheduleStatus.Completed
+        });
+        schedRepo.Schedules.Add(new EmployeeSchedule
+        {
+            Id = Guid.NewGuid(),
+            EmployeeId = hourlyEmp.Id,
+            BranchId = branchId,
+            WorkDate = new DateTime(2026, 11, 4),
+            DurationHours = 4.0m, // Ca part-time 4h nghỉ phép có lương (không tính thành 8h)
+            ActualWorkHours = 0m,
+            Status = ScheduleStatus.OnLeave,
+            IsLeave = true,
+            IsPaidLeave = true,
+            ApprovalType = "PAID_LEAVE",
+            ApprovalStatus = ScheduleApprovalStatus.Approved
         });
 
         // Act
@@ -1292,10 +1287,55 @@ public class PayslipServiceTests
         // Assert
         Assert.Single(result);
         var payslip = result[0];
-        Assert.Equal(15.5m, payslip.TotalWorkHours);
-        // 15.5 giờ * 50,000 = 775,000 đ (chuẩn decimal, không bị sai số 705,000 đ)
-        Assert.Equal(775_000m, payslip.BaseSalaryEarned);
-        Assert.Equal(775_000m, payslip.NetSalary);
+        Assert.Equal(15.25m, payslip.TotalWorkHours);
+        Assert.Equal(1m, payslip.PaidLeaveDays);
+        // (15.25h làm thực tế + 4.0h ca nghỉ phép có lương) * 50,000 = 962,500 đ
+        Assert.Equal(962_500m, payslip.BaseSalaryEarned);
+        Assert.Equal(962_500m, payslip.NetSalary);
+    }
+
+    [Fact]
+    public async Task ShiftEmployee_With4HourShiftAndApprovedOt_UsesShiftDurationForHourlyRate()
+    {
+        var (service, _, empRepo, schedRepo, _, _, _) = CreateService();
+        var branchId = Guid.NewGuid();
+
+        var shiftEmp = new Employee
+        {
+            Id = Guid.NewGuid(),
+            BranchId = branchId,
+            EmployeeCode = "NV0097",
+            FullName = "Tran Shift 4H",
+            SalaryType = SalaryType.Shift,
+            BaseRate = 200_000m, // 200,000 đ/ca (ca 4h => đơn giá giờ = 50,000 đ/h, không chia 8h)
+            OtWeekday = "150%",
+            Status = EmployeeStatus.Active
+        };
+        empRepo.Employees.Add(shiftEmp);
+
+        // Thứ 2 (ngày thường), ca 4h, làm thêm 2h OT đã duyệt
+        schedRepo.Schedules.Add(new EmployeeSchedule
+        {
+            Id = Guid.NewGuid(),
+            EmployeeId = shiftEmp.Id,
+            BranchId = branchId,
+            WorkDate = new DateTime(2026, 11, 2),
+            DurationHours = 4.0m,
+            ActualWorkHours = 4.0m,
+            OvertimeMinutes = 120,
+            Status = ScheduleStatus.Completed,
+            ApprovalStatus = ScheduleApprovalStatus.Approved
+        });
+
+        var result = await service.GenerateMonthlyPayrollAsync(new GeneratePayrollBatchRequest("2026-11", branchId));
+
+        Assert.Single(result);
+        var payslip = result[0];
+        Assert.Equal(200_000m, payslip.BaseSalaryEarned);
+        Assert.Equal(2.0m, payslip.OtHours);
+        // 2h * (200,000 / 4h) * 1.5 = 150,000 đ (nếu chia nhầm 8h sẽ chỉ ra 75,000 đ)
+        Assert.Equal(150_000m, payslip.OvertimePay);
+        Assert.Equal(350_000m, payslip.NetSalary);
     }
 
     [Fact]
@@ -1381,17 +1421,6 @@ public class PayslipServiceTests
         Assert.Equal(10_400_000m, payslip.BaseSalaryEarned);
         Assert.Equal(0m, payslip.SocialInsurance);
         Assert.Equal(10_400_000m, payslip.NetSalary);
-    }
-
-    [Theory]
-    [InlineData(0.0, 0.0)]
-    [InlineData(1.2, 1.0)] // 1h 12m -> 1.0h
-    [InlineData(1.4, 1.5)] // 1h 24m -> 1.5h
-    [InlineData(1.8, 2.0)] // 1h 48m -> 2.0h
-    public void RoundTo30MinuteBlock_Tests(decimal raw, decimal expected)
-    {
-        var result = PayslipService.RoundTo30MinuteBlock(raw);
-        Assert.Equal(expected, result);
     }
 
     [Fact]
