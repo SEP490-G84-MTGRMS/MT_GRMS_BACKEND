@@ -50,7 +50,6 @@ internal static partial class CashbookMapper
         var apiAccountType = isBank ? "BANK" : "CASH";
         var isSafeDeposit = account.AccountType == FinanceAccountType.Safe;
 
-        var sepayConnectionStatus = isBank ? account.SepayConnectionStatus.ToString() : null;
         var tenantPrefix = isBank && !string.IsNullOrWhiteSpace(account.TenantId)
             ? PosPaymentService.GetTenantPrefix(account.TenantId)
             : null;
@@ -66,7 +65,6 @@ internal static partial class CashbookMapper
             isBank ? account.BankCode : null,
             isBank ? account.AccountHolderName : null,
             isBank && account.IsDefaultForVietQr,
-            sepayConnectionStatus,
             tenantPrefix);
     }
 
@@ -108,7 +106,6 @@ internal static partial class CashbookMapper
         string? bankCode,
         string? accountHolderName,
         bool isDefaultForVietQr,
-        string? sepayConnectionStatus,
         string? tenantPrefix);
 
     private static string FormatEntryType(CashbookEntryType entryType) => entryType.ToString();

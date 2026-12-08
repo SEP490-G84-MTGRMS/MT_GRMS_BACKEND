@@ -89,6 +89,7 @@ public class PromotionRepository : GenericRepository<Promotion>, IPromotionRepos
             .AsNoTracking()
             .Include(p => p.Conditions)
                 .ThenInclude(c => c.Product)
+                    .ThenInclude(prod => prod!.Units)
             .Where(p => !p.IsDeleted && p.IsActive && p.StartDate <= endOfVnDayUtc && p.EndDate >= startOfVnDayUtc && p.Type != "VOUCHER");
 
         if (!string.IsNullOrWhiteSpace(branchId) && !string.Equals(branchId, "ALL", StringComparison.OrdinalIgnoreCase))
@@ -457,12 +458,13 @@ public class PromotionRepository : GenericRepository<Promotion>, IPromotionRepos
         var ids = productIds.Where(id => id != Guid.Empty).Distinct().ToList();
         if (ids.Count == 0) return new Dictionary<Guid, decimal>();
 
-        return await _context.Products
+        var products = await _context.Products
+            .AsNoTracking()
+            .Include(p => p.Units)
             .Where(p => ids.Contains(p.Id) && !p.IsDeleted)
-            .ToDictionaryAsync(
-                p => p.Id,
-                p => p.Units.Where(u => !u.IsDeleted && u.IsBaseUnit).Select(u => u.Price).FirstOrDefault(),
-                cancellationToken);
+            .ToListAsync(cancellationToken);
+
+        return products.ToDictionary(p => p.Id, p => p.GetBaseSellingPrice());
     }
 
     /// <summary>Đọc cấu hình tích điểm thành viên trực tiếp từ bản ghi Tenant.</summary>

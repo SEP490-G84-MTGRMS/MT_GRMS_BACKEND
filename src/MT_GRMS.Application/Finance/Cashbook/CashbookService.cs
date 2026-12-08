@@ -108,7 +108,7 @@ public partial class CashbookService : ICashbookService
     }
 
     /// <summary>
-    /// Ghi nhận một khoản THU tự động có đầy đủ đối tượng nộp và kiểm soát Luật 2 két / SePay tự động.
+    /// Ghi nhận một khoản THU tự động có đầy đủ đối tượng nộp và kiểm soát Luật 2 két.
     /// </summary>
     public async Task<CashbookEntryResponse> ReceiveCashAsync(
         SystemCashReceiptRequest request,
@@ -127,15 +127,6 @@ public partial class CashbookService : ICashbookService
                 throw new BusinessException(
                     "TILL_DEBT_REPAYMENT_DENIED",
                     "Két quầy chỉ dùng cho bán hàng trong ca nhân viên. Vui lòng chọn Két sắt chi nhánh hoặc Tài khoản ngân hàng để thu nợ.");
-            }
-
-            if (request.DisallowConnectedSepayBank
-                && account.AccountType == FinanceAccountType.Bank
-                && account.SepayConnectionStatus == SepayConnectionStatus.Connected)
-            {
-                throw new BusinessException(
-                    "SEPAY_BANK_MANUAL_REPAYMENT_BLOCKED",
-                    "Tài khoản ngân hàng này đang bật đối soát tự động SePay. Khách chỉ cần quét mã VietQR để hệ thống tự gạch nợ, tránh ghi trùng giao dịch.");
             }
 
             var movement = new CashMovementInput(

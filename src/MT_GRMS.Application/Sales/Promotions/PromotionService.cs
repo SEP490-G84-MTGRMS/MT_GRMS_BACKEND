@@ -212,9 +212,9 @@ public class PromotionService : IPromotionService
             }
         }
 
-        var giftPriceLookup = potentialGiftProductIds.Count > 0
+        var giftPriceLookup = (potentialGiftProductIds.Count > 0
             ? await _promotionRepository.GetProductSellingPricesAsync(potentialGiftProductIds, cancellationToken)
-            : new Dictionary<Guid, decimal>();
+            : null) ?? new Dictionary<Guid, decimal>();
 
         var promoCandidates = new List<(
             Guid PromoId,
@@ -482,16 +482,30 @@ public class PromotionService : IPromotionService
         Guid giftProductId,
         Product? navProduct,
         List<CartItemDto> cartItems,
-        Dictionary<Guid, decimal> giftPriceLookup)
+        Dictionary<Guid, decimal>? giftPriceLookup,
+        string? giftUnitName = null,
+        string? giftProductName = null)
     {
+        if (navProduct?.Units != null && !string.IsNullOrWhiteSpace(giftUnitName))
+        {
+            var matchedUnit = navProduct.Units.FirstOrDefault(
+                u => !u.IsDeleted && string.Equals(u.UnitName, giftUnitName.Trim(), StringComparison.OrdinalIgnoreCase));
+            if (matchedUnit != null && matchedUnit.Price > 0m)
+                return matchedUnit.Price;
+        }
+
         var navBasePrice = navProduct?.GetBaseSellingPrice() ?? 0m;
         if (navBasePrice > 0m)
             return navBasePrice;
 
-        if (giftProductId != Guid.Empty && giftPriceLookup.TryGetValue(giftProductId, out var dbPrice) && dbPrice > 0m)
+        if (giftProductId != Guid.Empty && giftPriceLookup != null && giftPriceLookup.TryGetValue(giftProductId, out var dbPrice) && dbPrice > 0m)
             return dbPrice;
 
-        var inCart = cartItems.FirstOrDefault(i => i.ProductId == giftProductId);
+        var inCart = giftProductId != Guid.Empty
+            ? cartItems.FirstOrDefault(i => i.ProductId == giftProductId)
+            : (!string.IsNullOrWhiteSpace(giftProductName)
+                ? cartItems.FirstOrDefault(i => string.Equals(i.ProductName, giftProductName.Trim(), StringComparison.OrdinalIgnoreCase))
+                : null);
         if (inCart != null && inCart.UnitPrice > 0m)
             return inCart.UnitPrice;
 
@@ -543,8 +557,12 @@ public class PromotionService : IPromotionService
             {
                 var t = qualifyingTier.Tier;
                 var giftProdId = t.GiftProductId ?? Guid.Empty;
-                var condMatch = promo.Conditions.FirstOrDefault(c => c.ProductRole == "GIFT" && c.ProductId == giftProdId);
-                decimal unitPrice = ResolveGiftUnitPrice(giftProdId, condMatch?.Product, cartItems, giftPriceLookup);
+                var condMatch = promo.Conditions.FirstOrDefault(c => c.ProductRole == "GIFT" && (giftProdId == Guid.Empty || c.ProductId == giftProdId));
+                if (giftProdId == Guid.Empty && condMatch != null)
+                {
+                    giftProdId = condMatch.ProductId;
+                }
+                decimal unitPrice = ResolveGiftUnitPrice(giftProdId, condMatch?.Product, cartItems, giftPriceLookup, t.GiftUnit, t.GiftProductName);
                 decimal rawGiftQty = qualifyingTier.Multiple * Math.Max(1m, t.GiftQty ?? 1m);
 
                 if (budgetLeft.HasValue && unitPrice > 0m)

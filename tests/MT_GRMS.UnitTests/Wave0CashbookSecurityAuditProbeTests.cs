@@ -17,11 +17,11 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using MT_GRMS.Api.Controllers;
 using MT_GRMS.Api.Hubs;
-using MT_GRMS.Infrastructure.Services.SePay;
 using MT_GRMS.Application.Cashbook;
 using MT_GRMS.Application.Cashbook.Dtos;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Application.Finance.FinanceAccounts;
+using MT_GRMS.Application.Finance.Payments;
 using MT_GRMS.Application.Notifications;
 using MT_GRMS.Application.Reports;
 using MT_GRMS.Application.Tax;
@@ -77,7 +77,8 @@ public class Wave0CashbookSecurityAuditProbeTests
         BusinessException? thrownBizEx = null;
         try
         {
-            actionResult = await controller.CheckOrderStatus("HD20261201001", CancellationToken.None);
+            var resp = await controller.CheckOrderStatus("HD20261201001", CancellationToken.None);
+            actionResult = resp.Result;
         }
         catch (BusinessException ex)
         {
@@ -115,8 +116,7 @@ public class Wave0CashbookSecurityAuditProbeTests
             Name = "An Nhiên 02",
             Subdomain = hardcodedFallbackTenant,
             Code = hardcodedFallbackTenant,
-            Status = "ACTIVE",
-            IsSepayEnabled = true
+            Status = "ACTIVE"
         });
         db.Branches.Add(new Branch
         {
@@ -137,7 +137,6 @@ public class Wave0CashbookSecurityAuditProbeTests
             BankCode = "MB",
             AccountNumber = "0901234567",
             AccountHolderName = "AN NHIEN",
-            SepayConnectionStatus = SepayConnectionStatus.Connected,
             IsActive = true
         });
         await db.SaveChangesAsync();
@@ -148,17 +147,17 @@ public class Wave0CashbookSecurityAuditProbeTests
             HttpContext = new DefaultHttpContext() // Anonymous, no X-Tenant-Id header, no tenant_id claim
         };
 
-        var resultWithBranch = await controller.GetPublicQrConfig(
+        var resultWithBranch = (await controller.GetPublicQrConfig(
             tenantId: null,
             branchId: fallbackBranchId,
             orderCode: null,
-            CancellationToken.None);
+            CancellationToken.None)).Result;
 
-        var resultNoBranch = await controller.GetPublicQrConfig(
+        var resultNoBranch = (await controller.GetPublicQrConfig(
             tenantId: null,
             branchId: null,
             orderCode: null,
-            CancellationToken.None);
+            CancellationToken.None)).Result;
 
         // Before Wave 2 fix: ResolveTenantId falls back to "tenant_an_nhien_02" -> resultWithBranch returns 200 OK leaking bank config!
         Assert.IsNotType<OkObjectResult>(resultWithBranch);
@@ -198,11 +197,7 @@ public class Wave0CashbookSecurityAuditProbeTests
         });
         await db.SaveChangesAsync();
 
-        var gateway = new SepayGatewayAdapter(
-            Mock.Of<IHttpClientFactory>(),
-            new EphemeralDataProtectionProvider(),
-            new ConfigurationBuilder().Build());
-        var service = new FinanceAccountService(new FinanceAccountRepository(db), new UnitOfWork(db), gateway, tenantCtx);
+        var service = new FinanceAccountService(new FinanceAccountRepository(db), new UnitOfWork(db), tenantCtx);
         var controller = new FinanceAccountsController(service, tenantCtx)
         {
             ControllerContext = CreateControllerContext("AUDITOR", tenantId, branchId: null)
@@ -532,23 +527,8 @@ public class Wave0CashbookSecurityAuditProbeTests
 
     private static PaymentsController CreatePaymentsController(AppDbContext db, ITenantContext tenantContext)
     {
-        var env = new Mock<IWebHostEnvironment>();
-        env.SetupGet(e => e.EnvironmentName).Returns(Environments.Development);
-        var hub = new Mock<IHubContext<NotificationHub>>();
-        var hubClients = new Mock<IHubClients>();
-        hubClients.Setup(c => c.Group(It.IsAny<string>())).Returns(Mock.Of<IClientProxy>());
-        hub.SetupGet(h => h.Clients).Returns(hubClients.Object);
-
-        return new PaymentsController(
-            db,
-            Mock.Of<IHttpClientFactory>(),
-            new ConfigurationBuilder().Build(),
-            NullLogger<PaymentsController>.Instance,
-            tenantContext,
-            new EphemeralDataProtectionProvider(),
-            env.Object,
-            Mock.Of<INotificationService>(),
-            hub.Object);
+        var paymentService = new PosPaymentService(new PosPaymentRepository(db), tenantContext);
+        return new PaymentsController(paymentService, tenantContext);
     }
 
     private static ControllerContext CreateControllerContext(string role, string tenantId, Guid? branchId)

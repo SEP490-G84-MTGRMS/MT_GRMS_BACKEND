@@ -94,16 +94,3 @@ public sealed class RenameFinanceAccountRequestValidator : AbstractValidator<Ren
             .MaximumLength(150).WithMessage("Tên hiển thị không được vượt quá 150 ký tự.");
     }
 }
-
-/// <summary>
-/// Kiểm tra đầu vào khi kết nối API Token SePay cho tài khoản ngân hàng.
-/// </summary>
-public sealed class ConnectSepayRequestValidator : AbstractValidator<ConnectSepayRequest>
-{
-    public ConnectSepayRequestValidator()
-    {
-        RuleFor(x => x.ApiToken)
-            .NotEmpty().WithMessage("Mã kết nối SePay là bắt buộc.")
-            .MaximumLength(500).WithMessage("Mã kết nối SePay không được vượt quá 500 ký tự.");
-    }
-}

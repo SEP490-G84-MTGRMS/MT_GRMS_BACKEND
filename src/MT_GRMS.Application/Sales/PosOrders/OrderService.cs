@@ -1418,7 +1418,12 @@ public class OrderService : IOrderService
             customer.UpdatedAt = DateTime.UtcNow;
         }
 
-        // 7. Tích điểm thưởng cho khách hàng (Khách lẻ KHÔNG tích điểm, tuân thủ cấu hình LoyaltySetting)
+        // 7. Thẩm định giảm giá Voucher/Điểm thưởng (chặn client gửi giảm giá khống không có mã voucher hoặc điểm hợp lệ)
+        if (string.IsNullOrWhiteSpace(request.VoucherCode) && (request.VoucherDiscountAmount ?? 0m) > 0m)
+        {
+            throw new BusinessException("INVALID_VOUCHER_DISCOUNT", "Không thể áp dụng giảm giá voucher khi không có mã voucher hợp lệ.");
+        }
+
         bool isLoyaltyEnabled = true;
         if ((request.PointsRedeemed ?? 0) > 0 && (isWalkIn || customer == null))
         {

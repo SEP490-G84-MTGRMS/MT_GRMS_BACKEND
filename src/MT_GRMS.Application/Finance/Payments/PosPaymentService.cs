@@ -102,20 +102,6 @@ public class PosPaymentService : IPosPaymentService
             throw new NotFoundException("Cửa hàng chưa cấu hình tài khoản ngân hàng nhận VietQR.");
         }
 
-        var isSepayAuto = tenant != null
-            && tenant.IsSepayEnabled
-            && bank.SepayConnectionStatus == SepayConnectionStatus.Connected;
-
-        string verificationMode;
-        if (isSepayAuto)
-        {
-            verificationMode = "SEPAY_AUTO";
-        }
-        else
-        {
-            verificationMode = "MANUAL";
-        }
-
         return new PublicQrConfigResponse(
             TenantId: resolvedTenantId,
             TenantPrefix: GetTenantPrefix(resolvedTenantId),
@@ -127,8 +113,7 @@ public class PosPaymentService : IPosPaymentService
             BankAccountNumber: bank.AccountNumber ?? string.Empty,
             BankAccountName: bank.AccountHolderName ?? string.Empty,
             IsActive: true,
-            IsSepayEnabled: isSepayAuto,
-            VerificationMode: verificationMode
+            VerificationMode: "MANUAL"
         );
     }
 
@@ -207,7 +192,7 @@ public class PosPaymentService : IPosPaymentService
         return string.Empty;
     }
 
-    /// <summary>Sinh tiền tố 4 ký tự đại diện gian hàng gắn vào nội dung chuyển khoản VietQR (dùng chung cho POS và Webhook SePay).</summary>
+    /// <summary>Sinh tiền tố 4 ký tự đại diện gian hàng gắn vào nội dung chuyển khoản VietQR động.</summary>
     public static string GetTenantPrefix(string tenantId)
     {
         if (string.IsNullOrWhiteSpace(tenantId))
