@@ -289,19 +289,9 @@ public class PendingPaymentAndShiftCashbookTests
                 new Order
                 {
                     Id = paidTxOrderId, TenantId = "tenant-01", BranchId = branchId, OrderCode = "ORD-TX-1",
-                    Status = "PendingPayment", PaymentStatus = "PENDING_PAYMENT", PaymentMethod = "VIETQR",
-                    DepositAmount = 0m, FinalAmount = 100_000m, CreatedAt = now.UtcDateTime.AddMinutes(-10)
+                    Status = "Completed", PaymentStatus = "PAID", PaymentMethod = "VIETQR",
+                    DepositAmount = 100_000m, FinalAmount = 100_000m, CreatedAt = now.UtcDateTime.AddMinutes(-10)
                 });
-
-            seedDb.PaymentTransactions.Add(new PaymentTransaction
-            {
-                Id = Guid.NewGuid(),
-                TenantId = "tenant-01",
-                OrderId = paidTxOrderId,
-                AmountIn = 100_000m,
-                Gateway = "MBBank",
-                BankTransactionId = "TX-999"
-            });
             await seedDb.SaveChangesAsync();
         }
 

@@ -37,7 +37,7 @@ public class FinanceAccount : ITenantEntity
     [Column(TypeName = "decimal(18,2)")]
     public decimal CurrentBalance { get; set; }
 
-    // --- Nhóm thông tin tài khoản Ngân hàng / VietQR / SePay ---
+    // --- Nhóm thông tin tài khoản Ngân hàng / VietQR ---
     /// <summary>Tên ngân hàng hiển thị (VD: MB Bank, Vietcombank).</summary>
     [MaxLength(100)]
     public string? BankName { get; set; }
@@ -56,17 +56,6 @@ public class FinanceAccount : ITenantEntity
 
     /// <summary>Đánh dấu tài khoản ngân hàng mặc định cho VietQR của chi nhánh/gian hàng.</summary>
     public bool IsDefaultForVietQr { get; set; }
-
-    /// <summary>Trạng thái kết nối tự động SePay (lưu dạng chuỗi tối đa 30 ký tự qua HasConversion&lt;string&gt;).</summary>
-    [Required]
-    public SepayConnectionStatus SepayConnectionStatus { get; set; } = SepayConnectionStatus.NotConfigured;
-
-    /// <summary>Thời điểm gần nhất xác thực kết nối thành công với API SePay (UTC).</summary>
-    public DateTime? SepayLastVerifiedAtUtc { get; set; }
-
-    /// <summary>Thông báo lỗi gần nhất khi xác thực hoặc đồng bộ SePay thất bại.</summary>
-    [MaxLength(500)]
-    public string? SepayLastError { get; set; }
 
     /// <summary>Trạng thái đang sử dụng của quỹ.</summary>
     public bool IsActive { get; set; } = true;

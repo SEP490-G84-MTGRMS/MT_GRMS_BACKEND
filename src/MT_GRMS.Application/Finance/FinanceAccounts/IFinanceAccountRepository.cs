@@ -47,10 +47,6 @@ public interface IFinanceAccountRepository
 
     Task<Tenant?> GetTenantByIdAsync(string tenantId, CancellationToken ct = default);
 
-    Task<bool> IsTenantSepayEnabledAsync(string tenantId, CancellationToken ct = default);
-
-    Task<bool> HasOtherConnectedSepayBankAsync(string tenantId, Guid excludeAccountId, CancellationToken ct = default);
-
     Task<BranchShiftBlockStatus> GetBranchShiftBlockStatusAsync(
         Guid branchId,
         Guid? tillId = null,
@@ -64,10 +60,6 @@ public interface IFinanceAccountRepository
         Guid? bankId,
         string tenantId,
         Guid branchId,
-        CancellationToken ct = default);
-
-    Task<SepayTransactionPageDto> GetSepayTransactionsPageAsync(
-        SepayTransactionQuery query,
         CancellationToken ct = default);
 
     void AddAccount(FinanceAccount account);

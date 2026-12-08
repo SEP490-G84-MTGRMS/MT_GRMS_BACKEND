@@ -1,18 +1,13 @@
 namespace MT_GRMS.Application.Finance.FinanceAccounts;
 
 /// <summary>
-/// Hợp đồng dịch vụ quản lý Tài khoản ngân hàng (VietQR/SePay, theo chi nhánh hoặc dùng chung toàn cửa hàng)
+/// Hợp đồng dịch vụ quản lý Tài khoản ngân hàng (VietQR động, theo chi nhánh hoặc dùng chung toàn cửa hàng)
 /// và hai Két vật lý (Két quầy / Két sắt) cố định 1-1 theo chi nhánh.
 /// </summary>
 public interface IFinanceAccountService
 {
     /// <summary>Lấy danh sách tài khoản ngân hàng và két quỹ (Till/Safe) của gian hàng, có thể lọc theo chi nhánh.</summary>
     Task<List<FinanceAccountDto>> GetAllAsync(Guid? branchId, CancellationToken ct = default);
-
-    /// <summary>Lấy lịch sử giao dịch chuyển khoản SePay có phân trang theo chi nhánh hoặc tài khoản ngân hàng.</summary>
-    Task<SepayTransactionPageDto> GetSepayTransactionsAsync(
-        SepayTransactionQuery query,
-        CancellationToken ct = default);
 
     /// <summary>Lấy tài khoản ngân hàng mặc định dùng để sinh mã VietQR cho chi nhánh hiện tại.</summary>
     Task<VietQrAccountDto> GetVietQrDefaultAsync(
@@ -50,19 +45,8 @@ public interface IFinanceAccountService
         SetFinanceAccountStatusRequest request,
         CancellationToken ct = default);
 
-    /// <summary>Kết nối tài khoản ngân hàng với SePay bằng API Token, xác thực số tài khoản và sinh Webhook Secret.</summary>
-    Task<SepayConnectionDto> ConnectSepayAsync(
+    /// <summary>Đặt một tài khoản ngân hàng đang hoạt động của chi nhánh làm mặc định nhận VietQR tại POS (không tạm ngưng tài khoản khác).</summary>
+    Task<string> SetDefaultVietQrAsync(
         Guid id,
-        ConnectSepayRequest request,
-        string fallbackWebhookUrl,
         CancellationToken ct = default);
-
-    /// <summary>Tạm ngắt kết nối tự động SePay của tài khoản ngân hàng (chuyển về đối soát thủ công, giữ cấu hình cũ).</summary>
-    Task DisconnectSepayAsync(Guid id, CancellationToken ct = default);
-
-    /// <summary>Khôi phục lại kết nối tự động SePay cho tài khoản đã tạm ngắt trước đó.</summary>
-    Task ResumeSepayAsync(Guid id, CancellationToken ct = default);
-
-    /// <summary>Kiểm tra lại trạng thái kết nối thực tế giữa tài khoản ngân hàng và API SePay.</summary>
-    Task<SepayConnectionDto> VerifySepayAsync(Guid id, CancellationToken ct = default);
 }

@@ -183,7 +183,7 @@ public class ShiftsControllerTests
         var dto = CreateSampleCashMovement(Guid.NewGuid(), shiftId);
 
         _mockShiftService
-            .Setup(s => s.AddCashMovementAsync(shiftId, req, It.IsAny<CancellationToken>()))
+            .Setup(s => s.AddCashMovementAsync(shiftId, req, _userId, It.IsAny<CancellationToken>()))
             .ReturnsAsync(dto);
 
         var res = await _controller.AddCashMovement(shiftId, req, CancellationToken.None);

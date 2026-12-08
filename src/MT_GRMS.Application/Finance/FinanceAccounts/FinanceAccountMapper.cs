@@ -61,7 +61,6 @@ internal static partial class FinanceAccountMapper
     }
 
     [MapProperty(nameof(FinanceAccount.AccountType), nameof(FinanceAccountDto.AccountType), Use = nameof(FormatAccountType))]
-    [MapProperty(nameof(FinanceAccount.SepayConnectionStatus), nameof(FinanceAccountDto.SepayConnectionStatus), Use = nameof(FormatSepayStatus))]
     private static partial FinanceAccountDto MapCore(
         FinanceAccount account,
         string branchName,
@@ -75,8 +74,6 @@ internal static partial class FinanceAccountMapper
         string? toggleStatusBlockedReason);
 
     private static string FormatAccountType(FinanceAccountType value) => value.ToString();
-
-    private static string FormatSepayStatus(SepayConnectionStatus value) => value.ToString();
 }
 
 /// <summary>

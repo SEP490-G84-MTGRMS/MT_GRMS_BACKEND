@@ -35,11 +35,6 @@ public class FinanceAccountConfiguration : IEntityTypeConfiguration<FinanceAccou
             .HasMaxLength(200);
 
         builder.Property(a => a.BankCode).HasMaxLength(30);
-        builder.Property(a => a.SepayConnectionStatus)
-            .HasConversion<string>()
-            .HasMaxLength(30)
-            .HasDefaultValue(SepayConnectionStatus.NotConfigured);
-        builder.Property(a => a.SepayLastError).HasMaxLength(500);
 
         builder.Property(a => a.RowVersion)
             .IsConcurrencyToken();

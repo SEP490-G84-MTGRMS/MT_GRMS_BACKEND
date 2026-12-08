@@ -77,15 +77,6 @@ public class Tenant : IAuditableEntity, ISoftDeletable
     [MaxLength(100)]
     public string? LockedBy { get; set; }
 
-    /// <summary>API Token SePay của cửa hàng đã được mã hóa trước khi lưu DB.</summary>
-    public string SepayApiKeyEncrypted { get; set; } = string.Empty;
-
-    /// <summary>Khóa bí mật dùng để xác thực header Authorization từ Webhook SePay.</summary>
-    public string SepayWebhookSecret { get; set; } = string.Empty;
-
-    /// <summary>Bật/tắt chế độ xác nhận chuyển khoản tự động qua SePay của cửa hàng.</summary>
-    public bool IsSepayEnabled { get; set; }
-
     /// <summary>Ngưỡng tiền chi két quầy cần Chủ cửa hàng duyệt (VNĐ).</summary>
     public decimal CashOutApprovalThreshold { get; set; } = 200000m;
 

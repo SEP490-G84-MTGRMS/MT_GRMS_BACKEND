@@ -78,16 +78,19 @@ public class PromotionRepository : GenericRepository<Promotion>, IPromotionRepos
         return (items, totalCount);
     }
 
+    /// <summary>Lấy các chương trình khuyến mãi tự động đang hiệu lực theo ngày nghiệp vụ Việt Nam (UTC+7) và chi nhánh.</summary>
     public async Task<IReadOnlyList<Promotion>> GetActivePromotionsAsync(DateTime atUtc, string? branchId = null, CancellationToken cancellationToken = default)
     {
-        var localToday = atUtc.AddHours(7).Date;
-        var startThreshold = localToday.AddDays(1).AddTicks(-1);
-        var endThreshold = localToday;
+        // Quy đổi ngày nghiệp vụ Việt Nam (UTC+7) sang khoảng [đầu ngày, cuối ngày] theo UTC để tránh kích hoạt sớm 24h
+        var vnToday = atUtc.AddHours(7).Date;
+        var startOfVnDayUtc = DateTime.SpecifyKind(vnToday.AddHours(-7), DateTimeKind.Utc);
+        var endOfVnDayUtc = startOfVnDayUtc.AddDays(1).AddTicks(-1);
         var query = _context.Promotions
             .AsNoTracking()
             .Include(p => p.Conditions)
                 .ThenInclude(c => c.Product)
-            .Where(p => !p.IsDeleted && p.IsActive && p.StartDate <= startThreshold && p.EndDate >= endThreshold && p.Type != "VOUCHER");
+                    .ThenInclude(prod => prod!.Units)
+            .Where(p => !p.IsDeleted && p.IsActive && p.StartDate <= endOfVnDayUtc && p.EndDate >= startOfVnDayUtc && p.Type != "VOUCHER");
 
         if (!string.IsNullOrWhiteSpace(branchId) && !string.Equals(branchId, "ALL", StringComparison.OrdinalIgnoreCase))
         {
@@ -250,6 +253,10 @@ public class PromotionRepository : GenericRepository<Promotion>, IPromotionRepos
         return (items, totalCount);
     }
 
+    /// <summary>
+    /// Đổi mã voucher nguyên tử (UNUSED -> USED) kèm xác thực đợt voucher đang hoạt động, còn hiệu lực ngày VN và đúng khách hàng.
+    /// Trên DB quan hệ dùng ExecuteUpdateAsync có điều kiện WHERE Status='UNUSED' để chống dùng trùng đồng thời.
+    /// </summary>
     public async Task<bool> RedeemVoucherCodeAtomicAsync(string code, Guid orderId, string orderCode, Guid? customerId, string? customerName, string? customerPhone, CancellationToken cancellationToken = default)
     {
         var normalizedCode = code.Trim().ToUpper();
@@ -259,18 +266,65 @@ public class PromotionRepository : GenericRepository<Promotion>, IPromotionRepos
 
         if (voucher == null) return false;
 
+        var promo = voucher.Promotion;
+        if (promo != null)
+        {
+            if (!promo.IsActive || promo.IsDeleted) return false;
+
+            var vnToday = DateTime.UtcNow.AddHours(7).Date;
+            var startOfVnDayUtc = DateTime.SpecifyKind(vnToday.AddHours(-7), DateTimeKind.Utc);
+            var endOfVnDayUtc = startOfVnDayUtc.AddDays(1).AddTicks(-1);
+            if (promo.StartDate > endOfVnDayUtc) return false;
+            if (promo.EndDate > DateTime.MinValue && promo.EndDate < startOfVnDayUtc) return false;
+        }
+
+        if (voucher.CustomerId.HasValue && (!customerId.HasValue || voucher.CustomerId.Value != customerId.Value))
+            return false;
+
+        var usedAtUtc = DateTime.UtcNow;
+
+        if (_context.Database.IsRelational())
+        {
+            var affected = await _context.VoucherCodes
+                .Where(v => v.Id == voucher.Id && v.Status == "UNUSED" && !v.IsDeleted)
+                .ExecuteUpdateAsync(setters => setters
+                    .SetProperty(v => v.Status, "USED")
+                    .SetProperty(v => v.OrderId, orderId)
+                    .SetProperty(v => v.OrderCode, orderCode)
+                    .SetProperty(v => v.CustomerId, customerId)
+                    .SetProperty(v => v.CustomerName, customerName)
+                    .SetProperty(v => v.CustomerPhone, customerPhone)
+                    .SetProperty(v => v.UsedAt, usedAtUtc)
+                    .SetProperty(v => v.UpdatedAt, usedAtUtc),
+                    cancellationToken);
+
+            if (affected != 1) return false;
+
+            if (promo != null)
+            {
+                await _context.Promotions
+                    .Where(p => p.Id == promo.Id && !p.IsDeleted)
+                    .ExecuteUpdateAsync(setters => setters
+                        .SetProperty(p => p.UsedCount, p => p.UsedCount + 1)
+                        .SetProperty(p => p.UpdatedAt, usedAtUtc),
+                        cancellationToken);
+            }
+
+            return true;
+        }
+
         voucher.Status = "USED";
         voucher.OrderId = orderId;
         voucher.OrderCode = orderCode;
         voucher.CustomerId = customerId;
         voucher.CustomerName = customerName;
         voucher.CustomerPhone = customerPhone;
-        voucher.UsedAt = DateTime.UtcNow;
+        voucher.UsedAt = usedAtUtc;
 
-        if (voucher.Promotion != null)
+        if (promo != null)
         {
-            voucher.Promotion.UsedCount += 1;
-            voucher.Promotion.UpdatedAt = DateTime.UtcNow;
+            promo.UsedCount += 1;
+            promo.UpdatedAt = usedAtUtc;
         }
 
         await _context.SaveChangesAsync(cancellationToken);
@@ -404,12 +458,13 @@ public class PromotionRepository : GenericRepository<Promotion>, IPromotionRepos
         var ids = productIds.Where(id => id != Guid.Empty).Distinct().ToList();
         if (ids.Count == 0) return new Dictionary<Guid, decimal>();
 
-        return await _context.Products
+        var products = await _context.Products
+            .AsNoTracking()
+            .Include(p => p.Units)
             .Where(p => ids.Contains(p.Id) && !p.IsDeleted)
-            .ToDictionaryAsync(
-                p => p.Id,
-                p => p.Units.Where(u => !u.IsDeleted && u.IsBaseUnit).Select(u => u.Price).FirstOrDefault(),
-                cancellationToken);
+            .ToListAsync(cancellationToken);
+
+        return products.ToDictionary(p => p.Id, p => p.GetBaseSellingPrice());
     }
 
     /// <summary>Đọc cấu hình tích điểm thành viên trực tiếp từ bản ghi Tenant.</summary>

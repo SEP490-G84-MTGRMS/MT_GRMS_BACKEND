@@ -119,6 +119,15 @@ public class ExceptionHandlingMiddleware
                 _logger.LogWarning(businessEx, "Business exception occurred: {Message}", businessEx.Message);
                 break;
 
+            case Exception ex when TryFindPostgresConflict(ex, out var pgConflictEx):
+                statusCode = (int)HttpStatusCode.Conflict;
+                apiResponse = ApiResponse<object>.Fail(
+                    "CONCURRENT_CONFLICT",
+                    "Dữ liệu đang được xử lý đồng thời bởi một giao dịch khác. Vui lòng thử lại.",
+                    statusCode);
+                _logger.LogWarning(ex, "PostgreSQL serialization/deadlock conflict ({SqlState})", pgConflictEx!.SqlState);
+                break;
+
             case Npgsql.NpgsqlException npgsqlEx:
                 statusCode = (int)HttpStatusCode.ServiceUnavailable;
                 apiResponse = ApiResponse<object>.Fail(
@@ -249,6 +258,20 @@ public class ExceptionHandlingMiddleware
         }
 
         return "Dữ liệu bị trùng lặp trong hệ thống (vi phạm ràng buộc duy nhất).";
+    }
+
+    private static bool TryFindPostgresConflict(Exception exception, out Npgsql.PostgresException? pgEx)
+    {
+        for (var current = exception; current != null; current = current.InnerException)
+        {
+            if (current is Npgsql.PostgresException postgresEx && postgresEx.SqlState is "40001" or "40P01")
+            {
+                pgEx = postgresEx;
+                return true;
+            }
+        }
+        pgEx = null;
+        return false;
     }
 
     private static bool IsTransientDatabaseFailure(Exception exception)

@@ -74,7 +74,7 @@ public class DeepBranchCoverageSuite2Tests
         var missingBatchId = Guid.NewGuid();
 
         fakeOrderRepo.Branches.Add(new Branch { Id = branchId, TenantId = tenantContext.CurrentTenantId, Name = "Branch 1", IsActive = true });
-        fakeOrderRepo.Products.Add(new Product { Id = prodId, Name = "SP 1", Units = { new ProductUnit { UnitName = "Cái", ConversionRate = 1m, Price = 50000m, IsBaseUnit = true } }, Status = ProductStatus.Active });
+        fakeOrderRepo.Products.Add(new Product { Id = prodId, BranchId = branchId, Name = "SP 1", Units = { new ProductUnit { UnitName = "Cái", ConversionRate = 1m, Price = 50000m, IsBaseUnit = true } }, Status = ProductStatus.Active });
 
         var service = new OrderService(fakeOrderRepo, uow, tenantContext: tenantContext);
 
@@ -315,7 +315,7 @@ public class DeepBranchCoverageSuite2Tests
         var userId = tenantContext.CurrentUserId;
 
         fakeOrderRepo.Branches.Add(new Branch { Id = branchId, TenantId = tenantContext.CurrentTenantId, Name = "Branch 1", IsActive = true });
-        fakeOrderRepo.Products.Add(new Product { Id = prodId, Name = "SP 1", Units = { new ProductUnit { UnitName = "Cái", ConversionRate = 1m, Price = 50000m, IsBaseUnit = true } }, Status = ProductStatus.Active });
+        fakeOrderRepo.Products.Add(new Product { Id = prodId, BranchId = branchId, Name = "SP 1", Units = { new ProductUnit { UnitName = "Cái", ConversionRate = 1m, Price = 50000m, IsBaseUnit = true } }, Status = ProductStatus.Active });
         fakeOrderRepo.BranchStocks.Add(new BranchStock { Id = Guid.NewGuid(), BranchId = branchId, ProductId = prodId, QuantityOnHand = 50m });
 
         var activeShift = new ShiftZReport
@@ -327,6 +327,8 @@ public class DeepBranchCoverageSuite2Tests
         };
 
         shiftRepoMock.Setup(r => r.GetActiveShiftAsync(branchId, It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(activeShift);
+        shiftRepoMock.Setup(r => r.GetByIdAsync(shiftId, It.IsAny<CancellationToken>()))
             .ReturnsAsync(activeShift);
         const string employeeName = "Pham Thu Ngan Moi";
         shiftServiceMock.Setup(r => r.CheckCashierShiftEligibilityAsync(branchId, userId, "STAFF", It.IsAny<CancellationToken>()))

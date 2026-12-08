@@ -9,7 +9,7 @@ using MT_GRMS.Domain.Constants;
 namespace MT_GRMS.Api.Controllers;
 
 /// <summary>
-/// API mỏng quản lý Tài khoản ngân hàng (VietQR / SePay, theo chi nhánh hoặc dùng chung toàn cửa hàng)
+/// API mỏng quản lý Tài khoản ngân hàng (VietQR động, theo chi nhánh hoặc dùng chung toàn cửa hàng)
 /// và Két sắt / Két quầy cố định 1-1 theo chi nhánh.
 /// Toàn bộ luật nghiệp vụ và validate nằm trong IFinanceAccountService (tầng Application).
 /// </summary>
@@ -37,29 +37,6 @@ public class FinanceAccountsController : BaseApiController
     {
         var items = await _service.GetAllAsync(branchId, ct);
         return Ok(ApiResponse<List<FinanceAccountDto>>.Ok(items));
-    }
-
-    /// <summary>Lấy lịch sử giao dịch chuyển khoản SePay có phân trang theo chi nhánh hoặc tài khoản.</summary>
-    [HttpGet("sepay/transactions")]
-    [Authorize(Roles = SystemRoles.StoreOwner)]
-    public async Task<ActionResult<ApiResponse<SepayTransactionPageDto>>> GetSepayTransactions(
-        [FromQuery] SepayTransactionQuery query,
-        CancellationToken ct = default)
-    {
-        var result = await _service.GetSepayTransactionsAsync(query, ct);
-        return Ok(ApiResponse<SepayTransactionPageDto>.Ok(result));
-    }
-
-    /// <summary>Lấy lịch sử giao dịch SePay theo mã định danh một tài khoản ngân hàng cụ thể.</summary>
-    [HttpGet("{id:guid}/sepay/transactions")]
-    [Authorize(Roles = SystemRoles.StoreOwner)]
-    public Task<ActionResult<ApiResponse<SepayTransactionPageDto>>> GetSepayTransactionsByAccount(
-        Guid id,
-        [FromQuery] SepayTransactionQuery query,
-        CancellationToken ct = default)
-    {
-        var scopedQuery = query with { BranchId = null, FinanceAccountId = id };
-        return GetSepayTransactions(scopedQuery, ct);
     }
 
     /// <summary>Lấy tài khoản ngân hàng mặc định nhận VietQR của chi nhánh (nhân viên chỉ được xem chi nhánh mình).</summary>
@@ -104,6 +81,7 @@ public class FinanceAccountsController : BaseApiController
         return Ok(ApiResponse<FinanceAccountDto>.Ok(dto, "Đã thêm tài khoản/két quỹ."));
     }
 
+    /// <summary>Khởi tạo sẵn Két quầy (Till) và Két sắt (Safe) mặc định cho một chi nhánh nếu chưa có.</summary>
     [HttpPost("branches/{branchId:guid}/ensure-funds")]
     [RequireIdempotency]
     [Authorize(Roles = SystemRoles.StoreOwner)]
@@ -131,6 +109,7 @@ public class FinanceAccountsController : BaseApiController
         return Ok(ApiResponse<FinanceAccountDto>.Ok(dto, "Đã cập nhật tài khoản/két quỹ."));
     }
 
+    /// <summary>Đổi tên hiển thị của tài khoản ngân hàng hoặc két quỹ (cho phép ngay cả khi đã có giao dịch).</summary>
     [HttpPatch("{id:guid}/rename")]
     [RequireIdempotency]
     [Authorize(Roles = SystemRoles.StoreOwner)]
@@ -164,49 +143,13 @@ public class FinanceAccountsController : BaseApiController
         return Ok(ApiResponse<bool>.Ok(true, message));
     }
 
-    /// <summary>Kết nối tài khoản ngân hàng với SePay để đối soát chuyển khoản tự động.</summary>
-    [HttpPost("{id:guid}/sepay/connect")]
-    [RequireIdempotency]
+    /// <summary>Đặt tài khoản ngân hàng đang hoạt động của chi nhánh làm mặc định nhận VietQR tại POS.</summary>
+    [HttpPatch("{id:guid}/default-vietqr")]
     [Authorize(Roles = SystemRoles.StoreOwner)]
-    public async Task<ActionResult<ApiResponse<SepayConnectionDto>>> ConnectSepay(
-        Guid id,
-        [FromBody] ConnectSepayRequest request,
-        CancellationToken ct)
+    public async Task<ActionResult<ApiResponse<bool>>> SetDefaultVietQr(Guid id, CancellationToken ct)
     {
-        var fallbackWebhookUrl = $"{Request.Scheme}://{Request.Host}/api/payments/sepay-webhook";
-        var dto = await _service.ConnectSepayAsync(id, request, fallbackWebhookUrl, ct);
-        return Ok(ApiResponse<SepayConnectionDto>.Ok(dto, "Kết nối SePay thành công."));
-    }
-
-    /// <summary>Tạm ngắt kết nối SePay của tài khoản ngân hàng (chuyển về thủ công).</summary>
-    [HttpDelete("{id:guid}/sepay")]
-    [Authorize(Roles = SystemRoles.StoreOwner)]
-    public async Task<ActionResult<ApiResponse<bool>>> DisconnectSepay(Guid id, CancellationToken ct)
-    {
-        await _service.DisconnectSepayAsync(id, ct);
-        return Ok(ApiResponse<bool>.Ok(
-            true,
-            "Đã chuyển sang VietQR thủ công. Cấu hình SePay vẫn được lưu để bật lại bất cứ lúc nào."));
-    }
-
-    /// <summary>Kích hoạt lại kết nối SePay cho tài khoản ngân hàng đã tạm ngắt.</summary>
-    [HttpPost("{id:guid}/sepay/resume")]
-    [RequireIdempotency]
-    [Authorize(Roles = SystemRoles.StoreOwner)]
-    public async Task<ActionResult<ApiResponse<bool>>> ResumeSepay(Guid id, CancellationToken ct)
-    {
-        await _service.ResumeSepayAsync(id, ct);
-        return Ok(ApiResponse<bool>.Ok(true, "Đã xác minh và bật lại chế độ SePay tự động bằng cấu hình đã lưu."));
-    }
-
-    /// <summary>Xác thực lại trạng thái kết nối thực tế của tài khoản với API SePay.</summary>
-    [HttpPost("{id:guid}/sepay/verify")]
-    [RequireIdempotency]
-    [Authorize(Roles = SystemRoles.StoreOwner)]
-    public async Task<ActionResult<ApiResponse<SepayConnectionDto>>> VerifySepay(Guid id, CancellationToken ct)
-    {
-        var dto = await _service.VerifySepayAsync(id, ct);
-        return Ok(ApiResponse<SepayConnectionDto>.Ok(dto, "Kết nối SePay đang hoạt động bình thường."));
+        var message = await _service.SetDefaultVietQrAsync(id, ct);
+        return Ok(ApiResponse<bool>.Ok(true, message));
     }
 
     /// <summary>Xác định BranchId của người gọi API từ ngữ cảnh tenant hoặc JWT claims.</summary>
