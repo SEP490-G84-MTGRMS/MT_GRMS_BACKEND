@@ -153,6 +153,10 @@ public sealed class CreateAdjustmentEInvoiceRequestValidator : AbstractValidator
             .When(x => x.AdjustmentType is EInvoiceAdjustmentType.Increase or EInvoiceAdjustmentType.Decrease)
             .WithErrorCode("INVALID_AMOUNT")
             .WithMessage("Số tiền điều chỉnh tăng hoặc giảm phải lớn hơn 0 đồng.");
+        RuleFor(x => x.Amount).LessThanOrEqualTo(9_999_999_999_999m)
+            .When(x => x.AdjustmentType is EInvoiceAdjustmentType.Increase or EInvoiceAdjustmentType.Decrease)
+            .WithErrorCode("AMOUNT_TOO_LARGE")
+            .WithMessage("Số tiền điều chỉnh không được vượt quá 9.999.999.999.999 đồng.");
         Include(new BuyerInvoiceRequestValidator());
     }
 }
