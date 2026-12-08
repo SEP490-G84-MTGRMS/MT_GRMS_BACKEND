@@ -1379,7 +1379,7 @@ public class ScheduleServiceTests
     }
 
     [Fact]
-    public async Task SwapScheduleAsync_Cover_Valid_TransfersScheduleAndAutoApprovesPendingSwapRequest()
+    public async Task SwapScheduleAsync_Cover_Valid_TransfersSchedule()
     {
         var scheduleRepo = new FakeScheduleRepository();
         var employeeRepo = new FakeEmployeeRepository();
@@ -1392,13 +1392,6 @@ public class ScheduleServiceTests
         var empB = new Employee { Id = Guid.NewGuid(), BranchId = branchId, EmployeeCode = "NV02", FullName = "Tran Thi B", Status = EmployeeStatus.Active };
         employeeRepo.Employees.AddRange(new[] { empA, empB });
 
-        var pendingSwapReq = new ScheduleApprovalRequest
-        {
-            Id = Guid.NewGuid(),
-            RequestType = ScheduleRequestType.ShiftSwap,
-            Status = ScheduleApprovalStatus.Pending,
-            Reason = "Xin nho ban B lam thay"
-        };
         var scheduleA = new EmployeeSchedule
         {
             Id = Guid.NewGuid(),
@@ -1411,8 +1404,7 @@ public class ScheduleServiceTests
             PlannedStartTime = new TimeSpan(7, 0, 0),
             PlannedEndTime = new TimeSpan(11, 0, 0),
             DurationHours = 4m,
-            Status = ScheduleStatus.Published,
-            ApprovalRequests = new List<ScheduleApprovalRequest> { pendingSwapReq }
+            Status = ScheduleStatus.Published
         };
         scheduleRepo.Schedules.Add(scheduleA);
 
@@ -1425,7 +1417,6 @@ public class ScheduleServiceTests
         Assert.Equal(empB.Id, result.SourceSchedule.EmployeeId);
         Assert.Null(result.TargetSchedule);
         Assert.Equal("SHIFT_SWAP", scheduleA.ApprovalType);
-        Assert.Equal(ScheduleApprovalStatus.Approved, pendingSwapReq.Status);
     }
 
     [Fact]

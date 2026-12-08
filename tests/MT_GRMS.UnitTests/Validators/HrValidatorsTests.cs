@@ -267,14 +267,6 @@ public class HrValidatorsTests
         otRes.ShouldHaveValidationErrorFor(x => x.Reason);
         otRes.ShouldHaveValidationErrorFor(x => x.RequestedOvertimeMinutes);
 
-        var leaveReq = new CreateScheduleApprovalRequestDto
-        {
-            Reason = "Family emergency",
-            RequestType = ScheduleRequestType.LeaveRequest,
-            LeaveType = null
-        };
-        createValidator.TestValidate(leaveReq).ShouldHaveValidationErrorFor(x => x.LeaveType);
-
         var checkInReq = new CreateScheduleApprovalRequestDto
         {
             Reason = "Forgot to check in",

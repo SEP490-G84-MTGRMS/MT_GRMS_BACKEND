@@ -1017,7 +1017,7 @@ public class ScheduleService : IScheduleService
             throw new NotFoundException($"Lịch làm việc với ID {request.SourceScheduleId} không tồn tại.");
         }
 
-        EnsureScheduleEligibleForSwap(sourceSchedule, allowPendingShiftSwapRequest: true);
+        EnsureScheduleEligibleForSwap(sourceSchedule);
 
         Employee? sourceEmployee = sourceSchedule.Employee
             ?? await _employeeRepository.GetByIdAsync(sourceSchedule.EmployeeId, cancellationToken);
@@ -1077,7 +1077,7 @@ public class ScheduleService : IScheduleService
                     "Chỉ được phép đổi ca giữa các ca thuộc cùng một chi nhánh.");
             }
 
-            EnsureScheduleEligibleForSwap(targetSchedule, allowPendingShiftSwapRequest: false);
+            EnsureScheduleEligibleForSwap(targetSchedule);
         }
 
         // Kiểm tra khóa kỳ lương cho cả 2 nhân viên
@@ -1201,23 +1201,6 @@ public class ScheduleService : IScheduleService
         sourceSchedule.ApprovedAt = vnNow;
         sourceSchedule.UpdatedAt = utcNow;
 
-        if (sourceSchedule.ApprovalRequests != null)
-        {
-            foreach (ScheduleApprovalRequest pendingRequest in sourceSchedule.ApprovalRequests)
-            {
-                if (!pendingRequest.IsDeleted
-                    && pendingRequest.Status == ScheduleApprovalStatus.Pending
-                    && pendingRequest.RequestType == ScheduleRequestType.ShiftSwap)
-                {
-                    pendingRequest.Status = ScheduleApprovalStatus.Approved;
-                    pendingRequest.ApprovedBy = actor;
-                    pendingRequest.ApprovedAt = vnNow;
-                    pendingRequest.ReviewNote = summaryMessage;
-                    pendingRequest.UpdatedAt = utcNow;
-                }
-            }
-        }
-
         _scheduleRepository.Update(sourceSchedule);
 
         if (targetSchedule != null)
@@ -1243,7 +1226,7 @@ public class ScheduleService : IScheduleService
         return new SwapScheduleResponse(swapType, mappedSource, mappedTarget, summaryMessage);
     }
 
-    private static void EnsureScheduleEligibleForSwap(EmployeeSchedule schedule, bool allowPendingShiftSwapRequest)
+    private static void EnsureScheduleEligibleForSwap(EmployeeSchedule schedule)
     {
         bool isLeaveSchedule = schedule.IsLeave
             || schedule.Status == ScheduleStatus.OnLeave
@@ -1277,11 +1260,6 @@ public class ScheduleService : IScheduleService
             foreach (ScheduleApprovalRequest approvalRequest in schedule.ApprovalRequests)
             {
                 if (approvalRequest.IsDeleted || approvalRequest.Status != ScheduleApprovalStatus.Pending)
-                {
-                    continue;
-                }
-
-                if (allowPendingShiftSwapRequest && approvalRequest.RequestType == ScheduleRequestType.ShiftSwap)
                 {
                     continue;
                 }

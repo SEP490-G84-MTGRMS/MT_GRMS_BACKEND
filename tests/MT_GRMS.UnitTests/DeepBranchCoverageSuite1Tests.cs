@@ -274,22 +274,6 @@ public class DeepBranchCoverageSuite1Tests
     }
 
     [Fact]
-    public async Task ScheduleApprovalService_RespondToSwapRequest_ThrowsInvalidOperationException()
-    {
-        var approvalRepo = new Mock<IScheduleApprovalRequestRepository>();
-        var schedRepo = new Mock<IScheduleRepository>();
-        var empRepo = new Mock<IEmployeeRepository>();
-        var tenant = new FakeTenantContext();
-        var uow = new FakeUnitOfWork();
-
-        var service = new ScheduleApprovalService(approvalRepo.Object, schedRepo.Object, empRepo.Object, uow, tenant);
-
-        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            service.PeerConfirmShiftSwapAsync(Guid.NewGuid(), tenant.CurrentUserId.ToString(), new PeerConfirmShiftSwapDto(true, "Ok")));
-        Assert.Contains("trực tiếp", ex.Message);
-    }
-
-    [Fact]
     public async Task ScheduleApprovalService_ApproveCheckOutIncident_WithNoCheckInTime_SetsManualCheckIn()
     {
         var approvalRepo = new Mock<IScheduleApprovalRequestRepository>();

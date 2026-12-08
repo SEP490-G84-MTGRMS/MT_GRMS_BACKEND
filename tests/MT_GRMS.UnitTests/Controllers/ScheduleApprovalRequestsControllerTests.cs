@@ -51,12 +51,10 @@ public class ScheduleApprovalRequestsControllerTests
             EmployeeCode: "NV01",
             BranchId: Guid.NewGuid(),
             BranchName: "Branch 1",
-            RequestType: ScheduleRequestType.LeaveRequest,
+            RequestType: ScheduleRequestType.Overtime,
             Status: ScheduleApprovalStatus.Pending,
-            Reason: "Nghi phep",
+            Reason: "Tang ca",
             EvidenceImageUrls: new List<string>(),
-            LeaveType: null,
-            IsPaidLeave: false,
             RequestedCheckInTime: null,
             RequestedCheckOutTime: null,
             ApprovedCheckInTime: null,
@@ -78,8 +76,9 @@ public class ScheduleApprovalRequestsControllerTests
     {
         var schedId = Guid.NewGuid();
         var dto = new CreateScheduleApprovalRequestDto(
-            RequestType: ScheduleRequestType.LeaveRequest,
-            Reason: "Nghi benh",
+            RequestType: ScheduleRequestType.Overtime,
+            Reason: "Tang ca cuoi ngay",
+            RequestedOvertimeMinutes: 60,
             ScheduleId: schedId);
 
         var response = CreateTestDto(Guid.NewGuid(), schedId);
@@ -151,22 +150,6 @@ public class ScheduleApprovalRequestsControllerTests
     }
 
     [Fact]
-    public async Task PeerConfirmShiftSwap_ShouldReturnOk()
-    {
-        var reqId = Guid.NewGuid();
-        var dto = new PeerConfirmShiftSwapDto(true, null);
-
-        _mockService.Setup(s => s.PeerConfirmShiftSwapAsync(reqId, "usr-01", dto, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(true);
-
-        var result = await _controller.PeerConfirmShiftSwap(reqId, dto, CancellationToken.None);
-        var okResult = Assert.IsType<OkObjectResult>(result);
-        var apiRes = Assert.IsType<ApiResponse<bool>>(okResult.Value);
-        Assert.True(apiRes.Success);
-        Assert.True(apiRes.Data);
-    }
-
-    [Fact]
     public async Task ReviewRequest_ShouldReturnOk()
     {
         var reqId = Guid.NewGuid();
@@ -187,7 +170,7 @@ public class ScheduleApprovalRequestsControllerTests
     {
         var reqId = Guid.NewGuid();
         var schedId = Guid.NewGuid();
-        var dto = new CreateScheduleApprovalRequestDto(ScheduleRequestType.LeaveRequest, "Sua ly do", ScheduleId: schedId);
+        var dto = new CreateScheduleApprovalRequestDto(ScheduleRequestType.Overtime, "Sua ly do", RequestedOvertimeMinutes: 60, ScheduleId: schedId);
         var resDto = CreateTestDto(reqId, schedId);
 
         _mockService.Setup(s => s.UpdateRequestAsync(reqId, "usr-01", true, dto, It.IsAny<CancellationToken>()))

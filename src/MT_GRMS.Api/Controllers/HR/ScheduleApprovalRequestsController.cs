@@ -32,7 +32,7 @@ public class ScheduleApprovalRequestsController : BaseApiController
     }
 
     /// <summary>
-    /// Tạo mới phiếu yêu cầu (Xin nghỉ, Đổi ca, Sự cố chấm công, Làm thêm OT)
+    /// Tạo mới phiếu yêu cầu (Check-in, Check-out, Làm thêm OT)
     /// </summary>
     [HttpPost]
     public async Task<IActionResult> CreateRequest(
@@ -132,20 +132,6 @@ public class ScheduleApprovalRequestsController : BaseApiController
     {
         PendingApprovalRequestsResponse result = await _approvalService.GetPendingRequestsAsync(branchId, requestType, cancellationToken);
         return Ok(ApiResponse<PendingApprovalRequestsResponse>.Ok(result));
-    }
-
-    /// <summary>
-    /// Đồng nghiệp xác nhận đồng ý hoặc từ chối đổi ca làm việc (Peer Confirmation)
-    /// </summary>
-    [HttpPost("{requestId:guid}/peer-confirm")]
-    public async Task<IActionResult> PeerConfirmShiftSwap(
-        [FromRoute] Guid requestId,
-        [FromBody] PeerConfirmShiftSwapDto dto,
-        CancellationToken cancellationToken)
-    {
-        bool success = await _approvalService.PeerConfirmShiftSwapAsync(requestId, GetRequiredUserId(), dto, cancellationToken);
-        string message = dto.IsAgreed ? "Đã đồng ý đổi ca làm việc." : "Đã từ chối đổi ca.";
-        return Ok(ApiResponse<bool>.Ok(success, message));
     }
 
     /// <summary>
