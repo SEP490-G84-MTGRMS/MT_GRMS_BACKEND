@@ -368,11 +368,13 @@ public class EmployeeWorkShiftServiceTests
     }
 
     [Fact]
-    public async Task GetHandoverSummaryAsync_ConvertsLocalTimestampsToTrueUtcWithoutPlus7Drift()
+    public async Task GetHandoverSummaryAsync_ReturnsVietnamUtcPlus7WithoutPlus7Drift()
     {
         var shiftId = Guid.NewGuid();
-        var openedUtcExpected = new DateTime(2026, 12, 7, 18, 59, 7, DateTimeKind.Utc);
-        var closedUtcExpected = new DateTime(2026, 12, 7, 19, 18, 31, DateTimeKind.Utc);
+        var openedUtc = new DateTime(2026, 12, 7, 18, 59, 7, DateTimeKind.Utc);
+        var closedUtc = new DateTime(2026, 12, 7, 19, 18, 31, DateTimeKind.Utc);
+        var expectedOpenedVn = new DateTime(2026, 12, 8, 1, 59, 7, DateTimeKind.Unspecified);
+        var expectedClosedVn = new DateTime(2026, 12, 8, 2, 18, 31, DateTimeKind.Unspecified);
 
         // Mô phỏng Npgsql (EnableLegacyTimestampBehavior=true) đọc cột timestamptz thành DateTimeKind.Local
         var shift = new ShiftZReport
@@ -387,8 +389,8 @@ public class EmployeeWorkShiftServiceTests
             Status = ShiftState.Closed,
             OpeningFloat = 1_000_000m,
             ExpectedCash = 1_000_000m,
-            OpenedAtUtc = openedUtcExpected.ToLocalTime(),
-            ClosedAtUtc = closedUtcExpected.ToLocalTime(),
+            OpenedAtUtc = openedUtc.ToLocalTime(),
+            ClosedAtUtc = closedUtc.ToLocalTime(),
         };
 
         _shiftRepo.Setup(r => r.GetByIdAsync(shiftId, It.IsAny<CancellationToken>())).ReturnsAsync(shift);
@@ -396,10 +398,10 @@ public class EmployeeWorkShiftServiceTests
         var service = CreateService(new DateTime(2026, 12, 7, 19, 30, 0, DateTimeKind.Utc));
         var summary = await service.GetHandoverSummaryAsync(shiftId);
 
-        Assert.Equal(DateTimeKind.Utc, summary.OpenedAtUtc.Kind);
-        Assert.Equal(openedUtcExpected, summary.OpenedAtUtc);
+        Assert.Equal(DateTimeKind.Unspecified, summary.OpenedAtUtc.Kind);
+        Assert.Equal(expectedOpenedVn, summary.OpenedAtUtc);
         Assert.NotNull(summary.ClosedAtUtc);
-        Assert.Equal(DateTimeKind.Utc, summary.ClosedAtUtc!.Value.Kind);
-        Assert.Equal(closedUtcExpected, summary.ClosedAtUtc.Value);
+        Assert.Equal(DateTimeKind.Unspecified, summary.ClosedAtUtc!.Value.Kind);
+        Assert.Equal(expectedClosedVn, summary.ClosedAtUtc.Value);
     }
 }
