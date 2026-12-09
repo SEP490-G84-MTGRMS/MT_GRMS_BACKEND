@@ -164,7 +164,8 @@ public record OrderCreateRequest(
     [Range(0, double.MaxValue)]
     decimal? PointsDiscountAmount = null,
     bool IsPendingPayment = false,
-    List<OrderPaymentSplitDto>? PaymentSplits = null
+    List<OrderPaymentSplitDto>? PaymentSplits = null,
+    Guid? FinanceAccountId = null
 );
 
 /// <summary>Thông tin từng dòng sản phẩm gửi lên khi tạo đơn hàng POS.</summary>
@@ -301,7 +302,8 @@ public record ReturnExchangeRequest(
     [MaxLength(500, ErrorMessage = "Ghi chú đổi/trả hàng tối đa 500 ký tự.")]
     string? Note = null,
     [MaxLength(20)]
-    string? CashFundSource = null
+    string? CashFundSource = null,
+    Guid? FinanceAccountId = null
 );
 
 /// <summary>Chi tiết một dòng hàng khách trả lại trong yêu cầu Đổi/Trả.</summary>

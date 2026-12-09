@@ -60,4 +60,30 @@ public partial class FinanceAccountService
             account.AccountHolderName ?? string.Empty,
             "MANUAL");
     }
+
+    /// <summary>Lấy danh sách tài khoản ngân hàng đang hoạt động (riêng chi nhánh + dùng chung toàn cửa hàng) phục vụ dropdown POS.</summary>
+    public async Task<List<VietQrOptionDto>> GetVietQrOptionsAsync(
+        Guid? effectiveBranchId,
+        CancellationToken ct = default)
+    {
+        if (!effectiveBranchId.HasValue || effectiveBranchId.Value == Guid.Empty)
+            return [];
+
+        var branch = await _repo.GetBranchByIdAsync(effectiveBranchId.Value, asNoTracking: true, ct);
+        if (branch == null)
+            return [];
+
+        var accounts = await _repo.GetActiveBanksForBranchAsync(branch.TenantId, branch.Id, ct);
+        return accounts
+            .Select(x => new VietQrOptionDto(
+                Id: x.Id,
+                AccountName: x.AccountName,
+                BankCode: x.BankCode ?? string.Empty,
+                BankName: x.BankName ?? string.Empty,
+                AccountNumber: x.AccountNumber ?? string.Empty,
+                AccountHolderName: x.AccountHolderName ?? string.Empty,
+                Scope: x.BranchId.HasValue ? "Branch" : "Shared",
+                IsDefaultForVietQr: x.BranchId == branch.Id && (x.IsDefaultForVietQr || branch.CurrentBankFinanceAccountId == x.Id)))
+            .ToList();
+    }
 }

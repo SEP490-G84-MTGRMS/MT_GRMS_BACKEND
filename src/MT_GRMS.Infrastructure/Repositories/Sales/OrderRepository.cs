@@ -448,6 +448,50 @@ public class OrderRepository : GenericRepository<Order>, IOrderRepository
         return await query.ToListAsync(cancellationToken);
     }
 
+    /// <summary>Xác thực &amp; chọn tài khoản ngân hàng đang hoạt động hợp lệ cho chi nhánh (chi nhánh hiện tại hoặc toàn cửa hàng).</summary>
+    public async Task<Guid?> ResolveActiveBankAccountIdForBranchAsync(
+        string tenantId,
+        Guid branchId,
+        Guid? requestedBankAccountId,
+        Guid? branchDefaultBankAccountId,
+        CancellationToken cancellationToken = default)
+    {
+        var eligibleBanks = _context.FinanceAccounts
+            .AsNoTracking()
+            .Where(a =>
+                a.TenantId == tenantId
+                && (a.BranchId == branchId || a.BranchId == null)
+                && a.AccountType == FinanceAccountType.Bank
+                && a.IsActive
+                && !a.IsDeleted);
+
+        if (requestedBankAccountId.HasValue && requestedBankAccountId.Value != Guid.Empty)
+        {
+            var matched = await eligibleBanks
+                .Where(a => a.Id == requestedBankAccountId.Value)
+                .Select(a => (Guid?)a.Id)
+                .FirstOrDefaultAsync(cancellationToken);
+            return matched;
+        }
+
+        if (branchDefaultBankAccountId.HasValue && branchDefaultBankAccountId.Value != Guid.Empty)
+        {
+            var defaultMatch = await eligibleBanks
+                .Where(a => a.Id == branchDefaultBankAccountId.Value)
+                .Select(a => (Guid?)a.Id)
+                .FirstOrDefaultAsync(cancellationToken);
+            if (defaultMatch.HasValue) return defaultMatch;
+        }
+
+        return await eligibleBanks
+            .Where(a => !string.IsNullOrWhiteSpace(a.BankCode) && !string.IsNullOrWhiteSpace(a.AccountNumber))
+            .OrderByDescending(a => a.BranchId == branchId)
+            .ThenByDescending(a => a.IsDefaultForVietQr)
+            .ThenBy(a => a.CreatedAt)
+            .Select(a => (Guid?)a.Id)
+            .FirstOrDefaultAsync(cancellationToken);
+    }
+
     /// <summary>Xây dựng truy vấn lọc hóa đơn chỉ đọc (AsNoTracking) trước khi gắn Include hoặc đếm phân trang.</summary>
     private IQueryable<Order> BuildBaseFilterQuery(
         Guid? branchId,

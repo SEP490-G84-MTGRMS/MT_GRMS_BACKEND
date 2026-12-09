@@ -41,7 +41,8 @@ public class PaymentsController : BaseApiController
         [FromQuery] string? tenantId,
         [FromQuery] Guid? branchId,
         [FromQuery] string? orderCode,
-        CancellationToken ct)
+        CancellationToken ct,
+        [FromQuery] Guid? financeAccountId = null)
     {
         var headerTenantId = Request?.Headers != null &&
             Request.Headers.TryGetValue("X-Tenant-Id", out var headerVal)
@@ -71,7 +72,8 @@ public class PaymentsController : BaseApiController
             {
                 TenantId = resolvedTenantId,
                 BranchId = branchId,
-                OrderCode = orderCode
+                OrderCode = orderCode,
+                FinanceAccountId = financeAccountId
             },
             headerTenantId,
             ct);

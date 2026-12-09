@@ -16,6 +16,9 @@ public class PublicQrConfigQuery
     /// <summary>Mã đơn hàng (nếu truyền sẽ lấy đúng tài khoản đã khóa trên đơn đó).</summary>
     [MaxLength(50)]
     public string? OrderCode { get; set; }
+
+    /// <summary>ID tài khoản ngân hàng thu ngân chọn trên dropdown POS (ưu tiên dùng khi chưa tạo đơn).</summary>
+    public Guid? FinanceAccountId { get; set; }
 }
 
 /// <summary>Thông tin cấu hình VietQR công khai trả cho màn POS (tuyệt đối không trả API Key / Secret).</summary>

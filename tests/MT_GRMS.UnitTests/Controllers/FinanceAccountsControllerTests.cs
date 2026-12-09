@@ -555,4 +555,59 @@ public class FinanceAccountsControllerTests
         Assert.False(safe.CanToggleStatus);
         Assert.Equal("Két sắt của chi nhánh luôn duy trì hoạt động để phục vụ sổ quỹ.", safe.ToggleStatusBlockedReason);
     }
+
+    [Fact]
+    public async Task GetVietQrOptions_ReturnsOwnBranchAndSharedActiveBanks_ExcludesOtherBranchAndInactive()
+    {
+        var (db, tenant, branchAId) = CreateSeededContext();
+        await using var _ = db;
+        var branchBId = Guid.NewGuid();
+        db.Branches.Add(new Branch { Id = branchBId, TenantId = tenant.CurrentTenantId, BranchCode = "CNB", Name = "Chi nhánh B" });
+        await db.SaveChangesAsync();
+
+        var ownerCtrl = BuildController(db, tenantContext: tenant);
+        var branchADefault = Assert.IsType<ApiResponse<FinanceAccountDto>>(
+            Assert.IsType<OkObjectResult>((await ownerCtrl.Create(
+                new SaveFinanceAccountRequest("VCB CN A", "Bank", branchAId, "VCB", "Vietcombank", "1111222233", "OWNER", true, true),
+                CancellationToken.None)).Result).Value).Data!;
+        var branchAInactive = Assert.IsType<ApiResponse<FinanceAccountDto>>(
+            Assert.IsType<OkObjectResult>((await ownerCtrl.Create(
+                new SaveFinanceAccountRequest("ACB CN A Tắt", "Bank", branchAId, "ACB", "ACB", "1111222244", "OWNER", false, false),
+                CancellationToken.None)).Result).Value).Data!;
+        var branchBBank = Assert.IsType<ApiResponse<FinanceAccountDto>>(
+            Assert.IsType<OkObjectResult>((await ownerCtrl.Create(
+                new SaveFinanceAccountRequest("TCB CN B", "Bank", branchBId, "TCB", "Techcombank", "2222333344", "OWNER", true, true),
+                CancellationToken.None)).Result).Value).Data!;
+        var sharedBank = Assert.IsType<ApiResponse<FinanceAccountDto>>(
+            Assert.IsType<OkObjectResult>((await ownerCtrl.Create(
+                new SaveFinanceAccountRequest("MB Dùng Chung", "Bank", null, "MB", "MBBank", "3333444455", "OWNER", false, true),
+                CancellationToken.None)).Result).Value).Data!;
+
+        // Nhân viên Chi nhánh A gọi vietqr-options -> thấy TK riêng CN A (mặc định đầu tiên) + TK dùng chung; không thấy TK tắt & không thấy TK CN B
+        var staffTenantMock = new Mock<ITenantContext>();
+        staffTenantMock.SetupGet(t => t.CurrentTenantId).Returns(tenant.CurrentTenantId);
+        staffTenantMock.SetupGet(t => t.CurrentRole).Returns(SystemRoles.Staff);
+        staffTenantMock.SetupGet(t => t.CurrentBranchId).Returns(branchAId);
+        var staffCtrl = BuildController(db, tenantContext: staffTenantMock.Object);
+        staffCtrl.ControllerContext.HttpContext.User = new ClaimsPrincipal(new ClaimsIdentity(
+            [
+                new Claim(ClaimTypes.Role, SystemRoles.Staff),
+                new Claim("branch_id", branchAId.ToString())
+            ],
+            "TestAuth"));
+
+        var okResp = await staffCtrl.GetVietQrOptions(branchAId, CancellationToken.None);
+        var options = Assert.IsType<ApiResponse<List<VietQrOptionDto>>>(Assert.IsType<OkObjectResult>(okResp.Result).Value).Data!;
+        Assert.Equal(2, options.Count);
+        Assert.Equal(branchADefault.Id, options[0].Id);
+        Assert.True(options[0].IsDefaultForVietQr);
+        Assert.Equal("Branch", options[0].Scope);
+        Assert.Equal(sharedBank.Id, options[1].Id);
+        Assert.Equal("Shared", options[1].Scope);
+        Assert.DoesNotContain(options, x => x.Id == branchAInactive.Id || x.Id == branchBBank.Id);
+
+        // Nhân viên CN A hỏi chéo sang CN B -> 403 Forbid
+        var forbidResp = await staffCtrl.GetVietQrOptions(branchBId, CancellationToken.None);
+        Assert.IsType<ForbidResult>(forbidResp.Result);
+    }
 }

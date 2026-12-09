@@ -14,6 +14,11 @@ public interface IFinanceAccountService
         Guid? effectiveBranchId,
         CancellationToken ct = default);
 
+    /// <summary>Lấy danh sách tài khoản ngân hàng đang hoạt động (chi nhánh hiện tại + dùng chung toàn cửa hàng) cho dropdown POS.</summary>
+    Task<List<VietQrOptionDto>> GetVietQrOptionsAsync(
+        Guid? effectiveBranchId,
+        CancellationToken ct = default);
+
     /// <summary>Tạo mới tài khoản ngân hàng hoặc két quỹ chi nhánh kèm kiểm tra ràng buộc duy nhất.</summary>
     Task<FinanceAccountDto> CreateAsync(
         SaveFinanceAccountRequest request,

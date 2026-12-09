@@ -266,7 +266,7 @@ public class OrderAndInventoryBranchCoverageTests
             Id = Guid.NewGuid(),
             TenantId = tenantContext.CurrentTenantId,
             BranchId = Guid.NewGuid(), // Different branch!
-            Status = "DRAFT"
+            Status = StocktakeStatus.Draft
         };
         stRepoMock.Setup(r => r.GetByIdAsync(tenantContext.CurrentTenantId, otherBranchStocktake.Id, It.IsAny<CancellationToken>()))
             .ReturnsAsync(otherBranchStocktake);
@@ -304,7 +304,7 @@ public class OrderAndInventoryBranchCoverageTests
             Code = "KK-001",
             TenantId = tenantContext.CurrentTenantId,
             BranchId = branchId,
-            Status = "DRAFT",
+            Status = StocktakeStatus.Draft,
             Lines = new List<StocktakeDetail>
             {
                 new StocktakeDetail
@@ -332,7 +332,7 @@ public class OrderAndInventoryBranchCoverageTests
 
         var res = await service.CompleteAsync(stId);
         Assert.NotNull(res);
-        Assert.Equal("COMPLETED", stocktake.Status);
+        Assert.Equal(StocktakeStatus.Completed, stocktake.Status);
         Assert.Equal(15m, stock.QuantityOnHand);
         Assert.True(uow.SaveChangesCalled);
     }
