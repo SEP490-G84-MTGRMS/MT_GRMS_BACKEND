@@ -225,6 +225,18 @@ public class WalletService : IWalletService
             return new SepayWebhookResult(false, "Thiếu thông tin giao dịch chuyển khoản hợp lệ.", null, null, 0);
         }
 
+        // Kiểm tra đúng số tài khoản nhận tiền nạp ví của hệ thống (nếu webhook có gửi kèm)
+        if (!string.IsNullOrWhiteSpace(_sepaySettings.AccountNumber)
+            && !string.IsNullOrWhiteSpace(payload.AccountNumber))
+        {
+            var expectedAccount = NormalizeAlphaNumeric(_sepaySettings.AccountNumber);
+            var actualAccount = NormalizeAlphaNumeric(payload.AccountNumber);
+            if (!string.Equals(expectedAccount, actualAccount, StringComparison.OrdinalIgnoreCase))
+            {
+                return new SepayWebhookResult(false, "Số tài khoản nhận tiền không khớp với cấu hình hệ thống.", null, null, 0);
+            }
+        }
+
         var strategy = _context.Database.CreateExecutionStrategy();
         return await strategy.ExecuteAsync(async () =>
         {
