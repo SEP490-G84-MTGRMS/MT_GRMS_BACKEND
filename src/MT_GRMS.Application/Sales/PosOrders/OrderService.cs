@@ -2399,7 +2399,7 @@ public class OrderService : IOrderService
             BranchId = originalOrder.BranchId,
             Code = await _stocktakeRepository.GenerateCodeAsync(originalOrder.TenantId, cancellationToken),
             Scope = "LOT",
-            ReasonType = "CUSTOMER_RETURN",
+            ReasonType = StocktakeReasonType.CustomerReturn,
             Status = StocktakeStatus.Draft,
             StartedAt = now,
             CompletedAt = null,

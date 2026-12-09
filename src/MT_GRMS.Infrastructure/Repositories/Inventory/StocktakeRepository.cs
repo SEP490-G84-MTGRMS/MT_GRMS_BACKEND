@@ -50,6 +50,18 @@ public class StocktakeRepository : GenericRepository<Stocktake>, IStocktakeRepos
             }
         }
 
+        if (!string.IsNullOrWhiteSpace(query.ReasonType) && !query.ReasonType.Equals("ALL", StringComparison.OrdinalIgnoreCase))
+        {
+            if (StocktakeReasonTypeExtensions.TryParseApiReason(query.ReasonType, out var reasonFilter))
+            {
+                dbQuery = dbQuery.Where(s => s.ReasonType == reasonFilter);
+            }
+            else
+            {
+                dbQuery = dbQuery.Where(_ => false);
+            }
+        }
+
         if (!string.IsNullOrWhiteSpace(query.Keyword))
         {
             var kw = query.Keyword.Trim().ToLower();
@@ -79,7 +91,7 @@ public class StocktakeRepository : GenericRepository<Stocktake>, IStocktakeRepos
             BranchCode: s.Branch?.BranchCode ?? string.Empty,
             BranchName: s.Branch?.Name ?? "Chi nhánh",
             Scope: s.Scope,
-            ReasonType: s.ReasonType,
+            ReasonType: s.ReasonType.ToApiString(),
             Status: s.Status.ToApiString(),
             CreatedByName: ResolveStocktakeDisplayName(s.CreatedByName, s.CreatedBy, userNames),
             StartedAt: s.StartedAt,
@@ -167,7 +179,7 @@ public class StocktakeRepository : GenericRepository<Stocktake>, IStocktakeRepos
             BranchCode: entity.Branch?.BranchCode ?? string.Empty,
             BranchName: entity.Branch?.Name ?? "Chi nhánh",
             Scope: entity.Scope,
-            ReasonType: entity.ReasonType,
+            ReasonType: entity.ReasonType.ToApiString(),
             Status: entity.Status.ToApiString(),
             CreatedByName: ResolveStocktakeDisplayName(entity.CreatedByName, entity.CreatedBy, userNames),
             StartedAt: entity.StartedAt,

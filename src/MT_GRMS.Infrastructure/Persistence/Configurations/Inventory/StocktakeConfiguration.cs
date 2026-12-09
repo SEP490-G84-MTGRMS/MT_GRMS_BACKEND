@@ -17,7 +17,12 @@ public class StocktakeConfiguration : IEntityTypeConfiguration<Stocktake>
         builder.Property(x => x.Code).HasMaxLength(50).IsRequired();
         builder.Property(x => x.BranchId).IsRequired();
         builder.Property(x => x.Scope).HasMaxLength(50).HasDefaultValue("LOT");
-        builder.Property(x => x.ReasonType).HasMaxLength(50).HasDefaultValue("PERIODIC");
+        builder.Property(x => x.ReasonType)
+            .HasConversion(
+                v => v.ToApiString(),
+                v => StocktakeReasonTypeExtensions.ParseOrDefault(v))
+            .HasMaxLength(50)
+            .HasDefaultValue(StocktakeReasonType.Periodic);
         builder.Property(x => x.Status)
             .HasConversion(
                 v => v.ToApiString(),

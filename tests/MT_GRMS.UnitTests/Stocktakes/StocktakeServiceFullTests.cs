@@ -8,6 +8,7 @@ using MT_GRMS.Application.Common;
 using MT_GRMS.Application.Stocktakes;
 using MT_GRMS.Application.Stocktakes.Dtos;
 using MT_GRMS.Domain.Constants;
+using MT_GRMS.Domain.Entities.Catalog;
 using MT_GRMS.Domain.Entities.Inventory;
 using MT_GRMS.Domain.Enums;
 using MT_GRMS.Domain.Exceptions;
@@ -398,7 +399,7 @@ public class StocktakeServiceFullTests
             Id = id,
             TenantId = TenantId,
             BranchId = branchId,
-            ReasonType = "CUSTOMER_RETURN",
+            ReasonType = StocktakeReasonType.CustomerReturn,
             Status = StocktakeStatus.Draft,
             Lines = new List<StocktakeDetail>
             {
@@ -449,5 +450,64 @@ public class StocktakeServiceFullTests
         Assert.Equal("COMPLETED", ownerResult.Status);
         Assert.Equal(10m, stock.QuantityOnHand);
         Assert.Equal(-2m, stocktake.Lines.First().VarianceQty);
+    }
+
+    [Fact]
+    public async Task CreateAsync_SupportsOffPosSaleAndInternalUse_AndRejectsInvalidReasonType()
+    {
+        var branchId = Guid.NewGuid();
+        var stockId = Guid.NewGuid();
+        var productId = Guid.NewGuid();
+        var stock = new BranchStock
+        {
+            Id = stockId,
+            BranchId = branchId,
+            ProductId = productId,
+            QuantityOnHand = 10m,
+            Product = new Product { Id = productId, ProductCode = "SP01", Name = "Nước ngọt", CostPrice = 8000m }
+        };
+
+        _mockRepo.Setup(r => r.GetBranchStocksForScopeAsync(TenantId, branchId, "LOT", null, null, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<BranchStock> { stock });
+        _mockRepo.Setup(r => r.GenerateCodeAsync(TenantId, It.IsAny<CancellationToken>())).ReturnsAsync("KK-REASON-01");
+
+        Stocktake? captured = null;
+        _mockRepo.Setup(r => r.AddAsync(It.IsAny<Stocktake>(), It.IsAny<CancellationToken>()))
+            .Returns((Stocktake s, CancellationToken _) =>
+            {
+                captured = s;
+                return Task.FromResult(s);
+            });
+        _mockUow.Setup(u => u.SaveChangesAsync(It.IsAny<CancellationToken>())).ReturnsAsync(1);
+        _mockRepo.Setup(r => r.GetDetailDtoByIdAsync(TenantId, It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((string _, Guid id, CancellationToken _) => CreateDetailDto(id, branchId, "DRAFT", "KK-REASON-01"));
+
+        await _service.CreateAsync(new CreateStocktakeCommand(
+            BranchId: branchId,
+            Scope: "LOT",
+            ReasonType: "off_pos_sale",
+            Note: "Bù đơn bán ngoài quầy",
+            BranchStockIds: null,
+            CategoryId: null,
+            Lines: new List<StocktakeLineInputDto>
+            {
+                new(null, productId, stockId, 8m)
+            }));
+
+        Assert.NotNull(captured);
+        Assert.Equal(StocktakeReasonType.OffPosSale, captured!.ReasonType);
+
+        var ex = await Assert.ThrowsAsync<BusinessException>(() => _service.CreateAsync(new CreateStocktakeCommand(
+            BranchId: branchId,
+            Scope: "LOT",
+            ReasonType: "UNKNOWN_REASON",
+            Note: null,
+            BranchStockIds: null,
+            CategoryId: null,
+            Lines: new List<StocktakeLineInputDto>
+            {
+                new(null, productId, stockId, 8m)
+            })));
+        Assert.Equal("INVALID_STOCKTAKE_REASON", ex.ErrorCode);
     }
 }

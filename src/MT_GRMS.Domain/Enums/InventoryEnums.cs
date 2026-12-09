@@ -65,3 +65,79 @@ public static class StocktakeStatusExtensions
     public static StocktakeStatus ParseOrDefault(string? value) =>
         TryParseApiStatus(value, out var parsed) ? parsed : StocktakeStatus.Draft;
 }
+
+/// <summary>
+/// Phân loại mục đích / lý do lập phiếu kiểm kê (Stocktakes.ReasonType), lưu DB dạng chuỗi chuẩn API:
+/// - Periodic ("PERIODIC"): Kiểm kê định kỳ hàng ngày/tuần/tháng; chênh lệch âm hạch toán vào "Hao hụt kiểm kho &amp; điều chuyển" (mục 6 P&amp;L).
+/// - Anomaly ("ANOMALY"): Kiểm kê đột xuất khi phát hiện đổ vỡ, hết hạn, thất thoát; chênh lệch âm hạch toán vào "Hao hụt kiểm kho &amp; điều chuyển" (mục 6 P&amp;L).
+/// - OwnerRequest ("OWNER_REQUEST"): Kiểm kê theo yêu cầu của Chủ cửa hàng; chênh lệch âm hạch toán vào "Hao hụt kiểm kho &amp; điều chuyển" (mục 6 P&amp;L).
+/// - InternalUse ("INTERNAL_USE"): Xuất dùng nội bộ cho cửa hàng; chênh lệch âm hạch toán vào "Xuất dùng nội bộ" trong Chi phí vận hành (mục 6 P&amp;L).
+/// - OffPosSale ("OFF_POS_SALE"): Cân bằng tồn kho cho hàng bán ngoài POS (đi kèm phiếu thu OFF_POS_SALE ở Sổ quỹ); chênh lệch âm hạch toán vào Giá vốn hàng bán COGS (mục 4 P&amp;L).
+/// - CustomerReturn ("CUSTOMER_RETURN"): Phiếu hàng lỗi đổi/trả phát sinh tự động từ POS; không cộng lại tồn bán, chỉ chờ Chủ cửa hàng xác nhận.
+/// </summary>
+public enum StocktakeReasonType
+{
+    Periodic = 0,
+    Anomaly = 1,
+    OwnerRequest = 2,
+    InternalUse = 3,
+    OffPosSale = 4,
+    CustomerReturn = 5
+}
+
+/// <summary>Hàm chuyển đổi 2 chiều giữa enum StocktakeReasonType và chuỗi chuẩn API/DB.</summary>
+public static class StocktakeReasonTypeExtensions
+{
+    public static string ToApiString(this StocktakeReasonType reasonType) => reasonType switch
+    {
+        StocktakeReasonType.Anomaly => "ANOMALY",
+        StocktakeReasonType.OwnerRequest => "OWNER_REQUEST",
+        StocktakeReasonType.InternalUse => "INTERNAL_USE",
+        StocktakeReasonType.OffPosSale => "OFF_POS_SALE",
+        StocktakeReasonType.CustomerReturn => "CUSTOMER_RETURN",
+        _ => "PERIODIC"
+    };
+
+    public static bool TryParseApiReason(string? value, out StocktakeReasonType reasonType)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            reasonType = StocktakeReasonType.Periodic;
+            return false;
+        }
+
+        switch (value.Trim().ToUpperInvariant())
+        {
+            case "PERIODIC":
+            case "0":
+                reasonType = StocktakeReasonType.Periodic;
+                return true;
+            case "ANOMALY":
+            case "1":
+                reasonType = StocktakeReasonType.Anomaly;
+                return true;
+            case "OWNER_REQUEST":
+            case "2":
+                reasonType = StocktakeReasonType.OwnerRequest;
+                return true;
+            case "INTERNAL_USE":
+            case "3":
+                reasonType = StocktakeReasonType.InternalUse;
+                return true;
+            case "OFF_POS_SALE":
+            case "4":
+                reasonType = StocktakeReasonType.OffPosSale;
+                return true;
+            case "CUSTOMER_RETURN":
+            case "5":
+                reasonType = StocktakeReasonType.CustomerReturn;
+                return true;
+            default:
+                reasonType = StocktakeReasonType.Periodic;
+                return false;
+        }
+    }
+
+    public static StocktakeReasonType ParseOrDefault(string? value) =>
+        TryParseApiReason(value, out var parsed) ? parsed : StocktakeReasonType.Periodic;
+}

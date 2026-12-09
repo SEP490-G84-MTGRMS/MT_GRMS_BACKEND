@@ -57,6 +57,26 @@ public class StocktakeService : IStocktakeService
         return detail;
     }
 
+    private static StocktakeReasonType ParseManualReasonType(string? rawReasonType)
+    {
+        if (string.IsNullOrWhiteSpace(rawReasonType))
+        {
+            return StocktakeReasonType.Periodic;
+        }
+
+        if (!StocktakeReasonTypeExtensions.TryParseApiReason(rawReasonType, out var parsed))
+        {
+            throw new BusinessException("INVALID_STOCKTAKE_REASON", "Loại phiếu kiểm kê không hợp lệ.");
+        }
+
+        if (parsed == StocktakeReasonType.CustomerReturn)
+        {
+            throw new BusinessException("Phiếu kiểm kê hàng lỗi đổi/trả chỉ được tạo tự động từ giao dịch đổi/trả.");
+        }
+
+        return parsed;
+    }
+
     public async Task<StocktakeDetailDto> CreateAsync(
         CreateStocktakeCommand command,
         CancellationToken cancellationToken = default)
@@ -73,11 +93,7 @@ public class StocktakeService : IStocktakeService
                     : "Vui lòng chọn chi nhánh thực hiện kiểm kê.");
         }
 
-        var reasonType = string.IsNullOrWhiteSpace(command.ReasonType) ? "PERIODIC" : command.ReasonType.Trim().ToUpperInvariant();
-        if (reasonType == "CUSTOMER_RETURN")
-        {
-            throw new BusinessException("Phiếu kiểm kê hàng lỗi đổi/trả chỉ được tạo tự động từ giao dịch đổi/trả.");
-        }
+        var reasonType = ParseManualReasonType(command.ReasonType);
 
         var inputLines = command.Lines ?? new List<StocktakeLineInputDto>();
         var onlyNewLotInputs = (command.BranchStockIds == null || command.BranchStockIds.Count == 0)
@@ -263,15 +279,20 @@ public class StocktakeService : IStocktakeService
         if (entity.Status != StocktakeStatus.Draft)
             throw new BusinessException($"Chỉ được sửa phiếu kiểm kê ở trạng thái DRAFT (hiện tại: {entity.Status.ToApiString()}).");
 
-        var isCustomerReturn = entity.ReasonType == "CUSTOMER_RETURN";
+        var isCustomerReturn = entity.ReasonType == StocktakeReasonType.CustomerReturn;
         if (isCustomerReturn && !string.IsNullOrWhiteSpace(command.ReasonType)
-            && !string.Equals(command.ReasonType.Trim(), "CUSTOMER_RETURN", StringComparison.OrdinalIgnoreCase))
+            && (!StocktakeReasonTypeExtensions.TryParseApiReason(command.ReasonType, out var requestedReason)
+                || requestedReason != StocktakeReasonType.CustomerReturn))
         {
             throw new BusinessException("Không thể đổi loại phiếu kiểm kê phát sinh từ hàng lỗi đổi/trả.");
         }
 
         if (!string.IsNullOrWhiteSpace(command.ReasonType))
-            entity.ReasonType = command.ReasonType.Trim().ToUpperInvariant();
+        {
+            entity.ReasonType = isCustomerReturn
+                ? StocktakeReasonType.CustomerReturn
+                : ParseManualReasonType(command.ReasonType);
+        }
 
         if (command.Note != null)
             entity.Note = command.Note;
@@ -518,7 +539,7 @@ public class StocktakeService : IStocktakeService
         Stocktake entity,
         CancellationToken cancellationToken)
     {
-        if (entity.ReasonType == "CUSTOMER_RETURN" && !IsOwnerOrAdminCaller())
+        if (entity.ReasonType == StocktakeReasonType.CustomerReturn && !IsOwnerOrAdminCaller())
         {
             throw new UnauthorizedAccessException(
                 "Chỉ Chủ cửa hàng mới có quyền xác nhận hoàn thành phiếu kiểm kê hàng lỗi đổi/trả.");
@@ -552,7 +573,7 @@ public class StocktakeService : IStocktakeService
         CancellationToken cancellationToken)
     {
         // Hàng đổi/trả lỗi không cộng vào tồn bán nên không cân bằng kho
-        if (entity.ReasonType == "CUSTOMER_RETURN")
+        if (entity.ReasonType == StocktakeReasonType.CustomerReturn)
             return;
 
         EnsureNoDuplicateDatedLots(entity.Lines);

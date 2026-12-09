@@ -25,8 +25,16 @@ public class Stocktake : ITenantEntity
     [Required, MaxLength(50)]
     public string Scope { get; set; } = "LOT"; // ALL, LOT
 
-    [Required, MaxLength(50)]
-    public string ReasonType { get; set; } = "PERIODIC"; // PERIODIC, ANOMALY, OWNER_REQUEST, CUSTOMER_RETURN
+    /// <summary>
+    /// Phân loại mục đích / lý do kiểm kê (lưu DB dạng chuỗi qua StocktakeReasonTypeExtensions):
+    /// - Periodic ("PERIODIC"): Kiểm kê định kỳ (mặc định; lệch âm -> Hao hụt kiểm kho).
+    /// - Anomaly ("ANOMALY"): Kiểm kê đột xuất / đổ vỡ, thất thoát (lệch âm -> Hao hụt kiểm kho).
+    /// - OwnerRequest ("OWNER_REQUEST"): Kiểm kê theo yêu cầu Chủ cửa hàng (lệch âm -> Hao hụt kiểm kho).
+    /// - InternalUse ("INTERNAL_USE"): Xuất dùng nội bộ (lệch âm -> Chi phí vận hành "Xuất dùng nội bộ").
+    /// - OffPosSale ("OFF_POS_SALE"): Cân bằng tồn kho hàng bán ngoài POS (lệch âm -> Giá vốn hàng bán COGS).
+    /// - CustomerReturn ("CUSTOMER_RETURN"): Hàng lỗi đổi/trả phát sinh tự động từ POS (không cộng lại tồn bán).
+    /// </summary>
+    public StocktakeReasonType ReasonType { get; set; } = StocktakeReasonType.Periodic;
 
     /// <summary>Trạng thái phiếu kiểm kê (lưu DB dạng chuỗi "DRAFT" / "COMPLETED").</summary>
     public StocktakeStatus Status { get; set; } = StocktakeStatus.Draft;

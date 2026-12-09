@@ -108,7 +108,7 @@ public class InventoryAndStockRepositoriesIntegrationTests
                 Branch = branch,
                 Status = MT_GRMS.Domain.Enums.StocktakeStatus.Draft,
                 Scope = "ALL",
-                ReasonType = "PERIODIC",
+                ReasonType = MT_GRMS.Domain.Enums.StocktakeReasonType.Periodic,
                 Lines = new List<StocktakeDetail>(),
                 CreatedAt = DateTime.UtcNow
             };
@@ -231,7 +231,7 @@ public class InventoryAndStockRepositoriesIntegrationTests
                 BranchId = branch.Id,
                 Status = MT_GRMS.Domain.Enums.StocktakeStatus.Completed,
                 Scope = "LOT",
-                ReasonType = "PERIODIC",
+                ReasonType = MT_GRMS.Domain.Enums.StocktakeReasonType.Periodic,
                 CreatedBy = createdByGuid,
                 CreatedByName = "Tên Cũ Đóng Băng",
                 CreatedAt = DateTime.UtcNow
