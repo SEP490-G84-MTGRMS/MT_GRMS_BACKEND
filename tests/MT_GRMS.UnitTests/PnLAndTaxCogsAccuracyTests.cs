@@ -583,7 +583,7 @@ public class PnLAndTaxCogsAccuracyTests
             }
         });
 
-        // Day 2: Pure return slip DT-D2-01 referencing HD-D1-01
+        // Day 2: Pure return slip DT-D2-01 referencing HD-D1-01 (POS snapshots ReturnedCogs = 70k)
         db.Orders.Add(new Order
         {
             Id = Guid.NewGuid(),
@@ -594,6 +594,7 @@ public class PnLAndTaxCogsAccuracyTests
             TotalAmount = 0m,
             FinalAmount = 0m,
             ReturnedAmount = 100_000m,
+            ReturnedCogs = 70_000m,
             PaymentStatus = "PAID",
             Status = "Completed",
             Note = "Đổi/Trả từ đơn 'HD-D1-01'. Tiền hàng trả: 100,000 đ.",
@@ -685,7 +686,7 @@ public class PnLAndTaxCogsAccuracyTests
             }
         });
 
-        // Day 2: Return 100k & exchange for new item 150k (cost 105k)
+        // Day 2: Return Item A (100k, ReturnedCogs = 90k) & exchange for new item 150k (cost 105k)
         db.Orders.Add(new Order
         {
             Id = Guid.NewGuid(),
@@ -696,6 +697,7 @@ public class PnLAndTaxCogsAccuracyTests
             TotalAmount = 150_000m,
             FinalAmount = 50_000m,
             ReturnedAmount = 100_000m,
+            ReturnedCogs = 90_000m,
             PaymentStatus = "PAID",
             Status = "Completed",
             Note = "Đổi/Trả từ đơn 'HD-SPLIT-01'. Tiền hàng trả: 100,000 đ.",
@@ -706,7 +708,7 @@ public class PnLAndTaxCogsAccuracyTests
             }
         });
 
-        // Day 3: Return remaining 100k
+        // Day 3: Return remaining Item B (100k, ReturnedCogs = 40k)
         db.Orders.Add(new Order
         {
             Id = Guid.NewGuid(),
@@ -717,6 +719,7 @@ public class PnLAndTaxCogsAccuracyTests
             TotalAmount = 0m,
             FinalAmount = 0m,
             ReturnedAmount = 100_000m,
+            ReturnedCogs = 40_000m,
             PaymentStatus = "PAID",
             Status = "Completed",
             Note = "Đổi/Trả từ đơn 'HD-SPLIT-01'. Tiền hàng trả: 100,000 đ.",
@@ -733,8 +736,8 @@ public class PnLAndTaxCogsAccuracyTests
         var allCogs = (await repo.GetCogsSummaryAsync(branchId, activeSet, day1From, day4From)).Cogs;
 
         Assert.Equal(130_000m, d1Cogs);
-        Assert.Equal(40_000m, d2Cogs);  // 105k new item - 65k allocated return COGS
-        Assert.Equal(-65_000m, d3Cogs); // -65k allocated return COGS
+        Assert.Equal(15_000m, d2Cogs);  // 105k new item - 90k exact Item A ReturnedCogs
+        Assert.Equal(-40_000m, d3Cogs); // -40k exact Item B ReturnedCogs
         Assert.Equal(105_000m, allCogs);
         Assert.Equal(allCogs, d1Cogs + d2Cogs + d3Cogs);
     }
@@ -766,7 +769,8 @@ public class PnLAndTaxCogsAccuracyTests
             TenantId = tenant.CurrentTenantId,
             BranchId = branchId,
             Code = "KK-DIRECT-01",
-            Status = "COMPLETED",
+            Status = StocktakeStatus.Completed,
+            ReasonType = StocktakeReasonType.Periodic,
             StartedAt = txUtc,
             CompletedAt = txUtc,
             Lines = new List<StocktakeDetail>
@@ -781,6 +785,63 @@ public class PnLAndTaxCogsAccuracyTests
         var loss = await repo.GetShrinkageLossAsync(branchId, new HashSet<Guid> { branchId }, fromUtc, toUtc);
 
         Assert.Equal(120_000m, loss); // Only 3 * 40k; no fallback to Product.CostPrice (99k)
+    }
+
+    [Fact]
+    public async Task ShrinkageLoss_SplitOrMergeLotInSameStocktake_NetsToZero_AndExcludesOffPosSaleStocktakes()
+    {
+        var tenant = new OwnerTenantContext();
+        await using var db = CreateDb(tenant);
+        var branchId = Guid.NewGuid();
+        var milkId = Guid.NewGuid();
+        var snackId = Guid.NewGuid();
+        var offPosProdId = Guid.NewGuid();
+        var txUtc = new DateTime(2026, 11, 15, 5, 0, 0, DateTimeKind.Utc);
+        var fromUtc = new DateTime(2026, 11, 1, 0, 0, 0, DateTimeKind.Utc);
+        var toUtc = new DateTime(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc);
+
+        // 1. Periodic stocktake with pure lot split (-10 / +10 = 0 loss) + 1 real shortage (-10 / +9 = 25k loss)
+        db.Stocktakes.Add(new Stocktake
+        {
+            Id = Guid.NewGuid(),
+            TenantId = tenant.CurrentTenantId,
+            BranchId = branchId,
+            Code = "KK-SPLIT-01",
+            Status = StocktakeStatus.Completed,
+            ReasonType = StocktakeReasonType.Periodic,
+            StartedAt = txUtc,
+            CompletedAt = txUtc,
+            Lines = new List<StocktakeDetail>
+            {
+                new() { Id = Guid.NewGuid(), TenantId = tenant.CurrentTenantId, ProductId = milkId, VarianceQty = -10m, UnitCost = 25_000m },
+                new() { Id = Guid.NewGuid(), TenantId = tenant.CurrentTenantId, ProductId = milkId, VarianceQty = 10m, UnitCost = 25_000m },
+                new() { Id = Guid.NewGuid(), TenantId = tenant.CurrentTenantId, ProductId = snackId, VarianceQty = -10m, UnitCost = 25_000m },
+                new() { Id = Guid.NewGuid(), TenantId = tenant.CurrentTenantId, ProductId = snackId, VarianceQty = 9m, UnitCost = 25_000m }
+            }
+        });
+
+        // 2. OffPosSale stocktake must be excluded from Dashboard P&L shrinkage (tracked outside P&L)
+        db.Stocktakes.Add(new Stocktake
+        {
+            Id = Guid.NewGuid(),
+            TenantId = tenant.CurrentTenantId,
+            BranchId = branchId,
+            Code = "KK-OFFPOS-01",
+            Status = StocktakeStatus.Completed,
+            ReasonType = StocktakeReasonType.OffPosSale,
+            StartedAt = txUtc,
+            CompletedAt = txUtc,
+            Lines = new List<StocktakeDetail>
+            {
+                new() { Id = Guid.NewGuid(), TenantId = tenant.CurrentTenantId, ProductId = offPosProdId, VarianceQty = -5m, UnitCost = 80_000m }
+            }
+        });
+        await db.SaveChangesAsync();
+
+        var repo = new StoreOwnerDashboardRepository(db);
+        var loss = await repo.GetShrinkageLossAsync(branchId, new HashSet<Guid> { branchId }, fromUtc, toUtc);
+
+        Assert.Equal(25_000m, loss); // Milk split = 0, Snack net -1 = 25k, OffPosSale = excluded
     }
 
     [Fact]
