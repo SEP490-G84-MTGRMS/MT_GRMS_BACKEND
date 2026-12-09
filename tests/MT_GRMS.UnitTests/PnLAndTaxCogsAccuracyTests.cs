@@ -453,7 +453,7 @@ public class PnLAndTaxCogsAccuracyTests
     }
 
     [Fact]
-    public async Task ManualTaxableRevenueInDashboard_ReconcilesWithMinimalTaxRevenue()
+    public async Task OffPosSales_AreExcludedFromDashboardPnlAndTrend_WhileIncludedInTaxRevenue()
     {
         var tenant = new OwnerTenantContext();
         await using var db = CreateDb(tenant);
@@ -519,15 +519,267 @@ public class PnLAndTaxCogsAccuracyTests
         var orderSummary = await dashRepo.GetOrderSummaryAsync(branchId, activeSet, novFromUtc, novToUtc);
         var flows = await dashRepo.GetCashbookPnlFlowsAsync(branchId, activeSet, novFromUtc, novToUtc);
         var trend = await dashRepo.GetRevenueTrendAsync(branchId, activeSet, novFromUtc, novToUtc, hourly: false, tz);
+        var netRev = await dashRepo.GetNetRevenueAsync(branchId, novFromUtc, novToUtc);
         var taxSource = await taxRepo.GetAnnualTaxSourceDataAsync(2026);
         var taxNet = taxSource.Orders.Sum(o => o.GrossAmount - o.DiscountAmount - o.ReturnAmount)
                      + taxSource.CashbookReceipts.Sum(c => c.NetAmount);
 
-        var dashGross = orderSummary.GrossSales + flows.OffPosSales;
-        var dashNet = dashGross - orderSummary.DiscountAmount - orderSummary.ReturnAmount;
+        var dashPosNet = orderSummary.GrossSales - orderSummary.DiscountAmount - orderSummary.ReturnAmount;
 
-        Assert.Equal(3_000_000m, dashGross);
-        Assert.Equal(3_000_000m, trend.Sum(x => x.Revenue));
-        Assert.Equal(taxNet, dashNet);
+        Assert.Equal(500_000m, dashPosNet);
+        Assert.Equal(500_000m, netRev);
+        Assert.Equal(500_000m, trend.Sum(x => x.Revenue));
+        Assert.Equal(2_500_000m, flows.OffPosSales);
+        Assert.Equal(dashPosNet + flows.OffPosSales, taxNet);
+    }
+
+    [Fact]
+    public async Task CrossDayPureReturn_ShouldKeepDay1Immutable_AndDeductExactLotCogsOnDay2_ReconcilingWith7Days()
+    {
+        var tenant = new OwnerTenantContext();
+        await using var db = CreateDb(tenant);
+        var branchId = Guid.NewGuid();
+        var milkId = Guid.NewGuid();
+
+        var day1From = new DateTime(2026, 11, 10, 0, 0, 0, DateTimeKind.Utc);
+        var day2From = new DateTime(2026, 11, 11, 0, 0, 0, DateTimeKind.Utc);
+        var day3From = new DateTime(2026, 11, 12, 0, 0, 0, DateTimeKind.Utc);
+
+        db.Branches.Add(new Branch { Id = branchId, TenantId = tenant.CurrentTenantId, BranchCode = "CN1", Name = "CN1", IsActive = true });
+        db.Products.Add(new Product { Id = milkId, TenantId = tenant.CurrentTenantId, ProductCode = "SP-MILK", Name = "Thùng sữa", CostPrice = 70_000m });
+
+        var milkAllocs = JsonSerializer.Serialize(new List<OrderStockAllocationDto>
+        {
+            new(Guid.NewGuid(), "LOT-MILK-1", QuantityBase: 1m, ReturnedBase: 1m, CostPerBase: 70_000m)
+        });
+
+        // Day 1: POS sale HD-D1-01 (ReturnedAmount stays 0 per OrderService behavior; ReturnedBase mutated on Day 2)
+        db.Orders.Add(new Order
+        {
+            Id = Guid.NewGuid(),
+            TenantId = tenant.CurrentTenantId,
+            BranchId = branchId,
+            OrderCode = "HD-D1-01",
+            OrderDate = day1From.AddHours(3),
+            TotalAmount = 100_000m,
+            FinalAmount = 100_000m,
+            ReturnedAmount = 0m,
+            PaymentStatus = "PAID",
+            Status = "Completed",
+            CreatedAt = day1From.AddHours(3),
+            Details = new List<OrderDetail>
+            {
+                new()
+                {
+                    Id = Guid.NewGuid(),
+                    ProductId = milkId,
+                    ProductName = "Thùng sữa",
+                    Qty = 1m,
+                    UnitPrice = 100_000m,
+                    ActualPrice = 100_000m,
+                    CostPriceAtSale = 70_000m,
+                    StockAllocationsJson = milkAllocs
+                }
+            }
+        });
+
+        // Day 2: Pure return slip DT-D2-01 referencing HD-D1-01
+        db.Orders.Add(new Order
+        {
+            Id = Guid.NewGuid(),
+            TenantId = tenant.CurrentTenantId,
+            BranchId = branchId,
+            OrderCode = "DT261111001",
+            OrderDate = day2From.AddHours(4),
+            TotalAmount = 0m,
+            FinalAmount = 0m,
+            ReturnedAmount = 100_000m,
+            PaymentStatus = "PAID",
+            Status = "Completed",
+            Note = "Đổi/Trả từ đơn 'HD-D1-01'. Tiền hàng trả: 100,000 đ.",
+            CreatedAt = day2From.AddHours(4)
+        });
+        await db.SaveChangesAsync();
+
+        var repo = new StoreOwnerDashboardRepository(db);
+        var activeSet = new HashSet<Guid> { branchId };
+
+        var d1Summary = await repo.GetOrderSummaryAsync(branchId, activeSet, day1From, day2From);
+        var d1Cogs = await repo.GetCogsSummaryAsync(branchId, activeSet, day1From, day2From);
+        var d1Top = await repo.GetTopSellingProductsAsync(branchId, activeSet, day1From, day2From, 5);
+
+        var d2Summary = await repo.GetOrderSummaryAsync(branchId, activeSet, day2From, day3From);
+        var d2Cogs = await repo.GetCogsSummaryAsync(branchId, activeSet, day2From, day3From);
+
+        var rangeSummary = await repo.GetOrderSummaryAsync(branchId, activeSet, day1From, day3From);
+        var rangeCogs = await repo.GetCogsSummaryAsync(branchId, activeSet, day1From, day3From);
+        var rangeTop = await repo.GetTopSellingProductsAsync(branchId, activeSet, day1From, day3From, 5);
+
+        var d1NetRev = d1Summary.GrossSales - d1Summary.DiscountAmount - d1Summary.ReturnAmount;
+        var d2NetRev = d2Summary.GrossSales - d2Summary.DiscountAmount - d2Summary.ReturnAmount;
+        var rangeNetRev = rangeSummary.GrossSales - rangeSummary.DiscountAmount - rangeSummary.ReturnAmount;
+
+        // Day 1 remains immutable (+100k rev, 70k COGS, +30k GP, still in Top Products)
+        Assert.Equal(100_000m, d1NetRev);
+        Assert.Equal(70_000m, d1Cogs.Cogs);
+        Assert.Equal(30_000m, d1NetRev - d1Cogs.Cogs);
+        var d1TopItem = Assert.Single(d1Top);
+        Assert.Equal(1m, d1TopItem.QuantitySold);
+        Assert.Equal(100_000m, d1TopItem.Revenue);
+
+        // Day 2 records return on return date (-100k rev, -70k COGS reversal, -30k GP)
+        Assert.Equal(-100_000m, d2NetRev);
+        Assert.Equal(-70_000m, d2Cogs.Cogs);
+        Assert.Equal(-30_000m, d2NetRev - d2Cogs.Cogs);
+
+        // Multi-day period equals exact Day 1 + Day 2 (0 rev, 0 COGS, 0 GP, empty Top Products)
+        Assert.Equal(d1NetRev + d2NetRev, rangeNetRev);
+        Assert.Equal(d1Cogs.Cogs + d2Cogs.Cogs, rangeCogs.Cogs);
+        Assert.Equal(0m, rangeNetRev);
+        Assert.Equal(0m, rangeCogs.Cogs);
+        Assert.Empty(rangeTop);
+    }
+
+    [Fact]
+    public async Task CrossDayExchangeAndMultiDaySplitReturns_ShouldReconcileExactlyAcrossPeriods()
+    {
+        var tenant = new OwnerTenantContext();
+        await using var db = CreateDb(tenant);
+        var branchId = Guid.NewGuid();
+        var itemA = Guid.NewGuid();
+        var itemB = Guid.NewGuid();
+        var itemNew = Guid.NewGuid();
+
+        var day1From = new DateTime(2026, 11, 10, 0, 0, 0, DateTimeKind.Utc);
+        var day2From = new DateTime(2026, 11, 11, 0, 0, 0, DateTimeKind.Utc);
+        var day3From = new DateTime(2026, 11, 12, 0, 0, 0, DateTimeKind.Utc);
+        var day4From = new DateTime(2026, 11, 13, 0, 0, 0, DateTimeKind.Utc);
+
+        db.Branches.Add(new Branch { Id = branchId, TenantId = tenant.CurrentTenantId, BranchCode = "CN1", Name = "CN1", IsActive = true });
+        db.Products.AddRange(
+            new Product { Id = itemA, TenantId = tenant.CurrentTenantId, ProductCode = "SP-A", Name = "Món A", CostPrice = 90_000m },
+            new Product { Id = itemB, TenantId = tenant.CurrentTenantId, ProductCode = "SP-B", Name = "Món B", CostPrice = 40_000m },
+            new Product { Id = itemNew, TenantId = tenant.CurrentTenantId, ProductCode = "SP-NEW", Name = "Món Đổi", CostPrice = 105_000m });
+
+        var allocA = JsonSerializer.Serialize(new List<OrderStockAllocationDto> { new(Guid.NewGuid(), "LOT-A", 1m, 1m, 90_000m) });
+        var allocB = JsonSerializer.Serialize(new List<OrderStockAllocationDto> { new(Guid.NewGuid(), "LOT-B", 1m, 1m, 40_000m) });
+
+        // Day 1: Sold A (100k, cost 90k) + B (100k, cost 40k) => total COGS = 130k
+        db.Orders.Add(new Order
+        {
+            Id = Guid.NewGuid(),
+            TenantId = tenant.CurrentTenantId,
+            BranchId = branchId,
+            OrderCode = "HD-SPLIT-01",
+            OrderDate = day1From.AddHours(2),
+            TotalAmount = 200_000m,
+            FinalAmount = 200_000m,
+            ReturnedAmount = 0m,
+            PaymentStatus = "PAID",
+            Status = "Completed",
+            CreatedAt = day1From.AddHours(2),
+            Details = new List<OrderDetail>
+            {
+                new() { Id = Guid.NewGuid(), ProductId = itemA, Qty = 1m, UnitPrice = 100_000m, ActualPrice = 100_000m, CostPriceAtSale = 90_000m, StockAllocationsJson = allocA },
+                new() { Id = Guid.NewGuid(), ProductId = itemB, Qty = 1m, UnitPrice = 100_000m, ActualPrice = 100_000m, CostPriceAtSale = 40_000m, StockAllocationsJson = allocB }
+            }
+        });
+
+        // Day 2: Return 100k & exchange for new item 150k (cost 105k)
+        db.Orders.Add(new Order
+        {
+            Id = Guid.NewGuid(),
+            TenantId = tenant.CurrentTenantId,
+            BranchId = branchId,
+            OrderCode = "DT261111002",
+            OrderDate = day2From.AddHours(2),
+            TotalAmount = 150_000m,
+            FinalAmount = 50_000m,
+            ReturnedAmount = 100_000m,
+            PaymentStatus = "PAID",
+            Status = "Completed",
+            Note = "Đổi/Trả từ đơn 'HD-SPLIT-01'. Tiền hàng trả: 100,000 đ.",
+            CreatedAt = day2From.AddHours(2),
+            Details = new List<OrderDetail>
+            {
+                new() { Id = Guid.NewGuid(), ProductId = itemNew, Qty = 1m, UnitPrice = 150_000m, ActualPrice = 150_000m, CostPriceAtSale = 105_000m }
+            }
+        });
+
+        // Day 3: Return remaining 100k
+        db.Orders.Add(new Order
+        {
+            Id = Guid.NewGuid(),
+            TenantId = tenant.CurrentTenantId,
+            BranchId = branchId,
+            OrderCode = "DT261112003",
+            OrderDate = day3From.AddHours(2),
+            TotalAmount = 0m,
+            FinalAmount = 0m,
+            ReturnedAmount = 100_000m,
+            PaymentStatus = "PAID",
+            Status = "Completed",
+            Note = "Đổi/Trả từ đơn 'HD-SPLIT-01'. Tiền hàng trả: 100,000 đ.",
+            CreatedAt = day3From.AddHours(2)
+        });
+        await db.SaveChangesAsync();
+
+        var repo = new StoreOwnerDashboardRepository(db);
+        var activeSet = new HashSet<Guid> { branchId };
+
+        var d1Cogs = (await repo.GetCogsSummaryAsync(branchId, activeSet, day1From, day2From)).Cogs;
+        var d2Cogs = (await repo.GetCogsSummaryAsync(branchId, activeSet, day2From, day3From)).Cogs;
+        var d3Cogs = (await repo.GetCogsSummaryAsync(branchId, activeSet, day3From, day4From)).Cogs;
+        var allCogs = (await repo.GetCogsSummaryAsync(branchId, activeSet, day1From, day4From)).Cogs;
+
+        Assert.Equal(130_000m, d1Cogs);
+        Assert.Equal(40_000m, d2Cogs);  // 105k new item - 65k allocated return COGS
+        Assert.Equal(-65_000m, d3Cogs); // -65k allocated return COGS
+        Assert.Equal(105_000m, allCogs);
+        Assert.Equal(allCogs, d1Cogs + d2Cogs + d3Cogs);
+    }
+
+    [Fact]
+    public async Task ShrinkageLoss_UsesDirectUnitCostWithoutCatalogFallback()
+    {
+        var tenant = new OwnerTenantContext();
+        await using var db = CreateDb(tenant);
+        var branchId = Guid.NewGuid();
+        var productWithCostId = Guid.NewGuid();
+        var productZeroUnitCostId = Guid.NewGuid();
+        var txUtc = new DateTime(2026, 11, 15, 5, 0, 0, DateTimeKind.Utc);
+        var fromUtc = new DateTime(2026, 11, 1, 0, 0, 0, DateTimeKind.Utc);
+        var toUtc = new DateTime(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc);
+
+        db.Products.Add(new Product
+        {
+            Id = productZeroUnitCostId,
+            TenantId = tenant.CurrentTenantId,
+            ProductCode = "SP-NO-FALLBACK",
+            Name = "SP không fallback",
+            CostPrice = 99_000m
+        });
+
+        db.Stocktakes.Add(new Stocktake
+        {
+            Id = Guid.NewGuid(),
+            TenantId = tenant.CurrentTenantId,
+            BranchId = branchId,
+            Code = "KK-DIRECT-01",
+            Status = "COMPLETED",
+            StartedAt = txUtc,
+            CompletedAt = txUtc,
+            Lines = new List<StocktakeDetail>
+            {
+                new() { Id = Guid.NewGuid(), TenantId = tenant.CurrentTenantId, ProductId = productWithCostId, VarianceQty = -3m, UnitCost = 40_000m },
+                new() { Id = Guid.NewGuid(), TenantId = tenant.CurrentTenantId, ProductId = productZeroUnitCostId, VarianceQty = -2m, UnitCost = 0m }
+            }
+        });
+        await db.SaveChangesAsync();
+
+        var repo = new StoreOwnerDashboardRepository(db);
+        var loss = await repo.GetShrinkageLossAsync(branchId, new HashSet<Guid> { branchId }, fromUtc, toUtc);
+
+        Assert.Equal(120_000m, loss); // Only 3 * 40k; no fallback to Product.CostPrice (99k)
     }
 }

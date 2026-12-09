@@ -38,9 +38,7 @@ public record CustomerResponse(
     string Status,
     DateTime CreatedAt,
     List<CustomerInvoiceSummaryResponse>? Invoices = null,
-    List<CustomerPaymentSummaryResponse>? Payments = null,
-    int DebtOrderCount = 0,
-    decimal TotalDebtPurchased = 0m
+    List<CustomerPaymentSummaryResponse>? Payments = null
 );
 
 public record CustomerInvoiceSummaryResponse(
@@ -74,10 +72,4 @@ public record UpdateCustomerRequest(
     string? FullName,
     string? Email,
     string? Address
-);
-
-/// <summary>Thống kê phát sinh công nợ theo từng khách hàng (gom từ các hóa đơn có phần ghi nợ &gt; 0).</summary>
-public sealed record CustomerDebtOrderStat(
-    int OrderCount,
-    decimal TotalDebtPurchased
 );

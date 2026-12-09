@@ -1750,13 +1750,7 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
                         $"HD-SI2-{mStart:yyyyMM}-{bIdx}");
 
                     // Chi phí hợp lý có hóa đơn chuyển khoản qua Ngân hàng (theo Điều 6 NĐ 68/2026)
-                    var stockPurchaseCost = Math.Round(monthlyOffPosPerBranch * 0.68m / 10_000m, 0) * 10_000m;
-                    AddPaidExpenseWithCashbook(
-                        bank, branch.Id, mStart.AddDays(dSale1 - 1).AddHours(5),
-                        prefix + "-NHAP-SI", "Công ty CP Phân Phối Tiêu Dùng Việt", "Nhập hàng hợp đồng",
-                        stockPurchaseCost, $"Thanh toán chuyển khoản lô hàng cung ứng sỉ tháng {mStart:MM/yyyy} - CN{bIdx}",
-                        $"VAT-NH-{mStart:yyyyMM}{bIdx:00}");
-
+                    // Không tạo phiếu chi thủ công "Nhập hàng hợp đồng" vào OPEX (6) vì tiền nhập hàng thuộc Giá vốn hàng bán (4), không phải chi phí vận hành.
                     AddPaidExpenseWithCashbook(
                         bank, branch.Id, mStart.AddDays(dRent - 1).AddHours(2),
                         prefix + "-THUE-MB", "Công ty Quản lý Bất động sản Đô Thị", "Thuê mặt bằng",
