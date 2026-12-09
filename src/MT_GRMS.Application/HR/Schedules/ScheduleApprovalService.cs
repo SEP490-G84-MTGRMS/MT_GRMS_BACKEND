@@ -123,8 +123,6 @@ public class ScheduleApprovalService : IScheduleApprovalService
             Status = ScheduleApprovalStatus.Pending,
             Reason = dto.Reason.Trim(),
             EvidenceImageUrls = imageUrls,
-            LeaveType = dto.LeaveType,
-            IsPaidLeave = dto.IsPaidLeaveRequested,
             RequestedCheckInTime = VietnamTime.Normalize(dto.RequestedCheckInTime),
             RequestedCheckOutTime = VietnamTime.Normalize(dto.RequestedCheckOutTime),
             RequestedOvertimeMinutes = dto.RequestedOvertimeMinutes,
@@ -185,15 +183,6 @@ public class ScheduleApprovalService : IScheduleApprovalService
         IReadOnlyList<ScheduleApprovalRequest> items = await _approvalRepository.GetRequestsAsync(branchId, requestType, status, cancellationToken);
         List<ScheduleApprovalRequestDto> dtos = items.Select(MapToDto).ToList();
         return new PendingApprovalRequestsResponse(dtos.Count, dtos);
-    }
-
-    public Task<bool> PeerConfirmShiftSwapAsync(
-        Guid requestId,
-        string currentUserId,
-        PeerConfirmShiftSwapDto dto,
-        CancellationToken cancellationToken = default)
-    {
-        throw new InvalidOperationException("Quy trình đổi ca hiện do Quản lý / Chủ cửa hàng phê duyệt trực tiếp.");
     }
 
     // ─── 2. Phê duyệt / từ chối phiếu yêu cầu ───────────────────────────────
@@ -287,18 +276,6 @@ public class ScheduleApprovalService : IScheduleApprovalService
 
         switch (request.RequestType)
         {
-            case ScheduleRequestType.LeaveRequest:
-                schedule.Status = ScheduleStatus.OnLeave;
-                schedule.IsLeave = true;
-                schedule.IsPaidLeave = dto.IsPaidLeave ?? request.IsPaidLeave;
-                request.IsPaidLeave = schedule.IsPaidLeave;
-                schedule.ApprovalType = schedule.IsPaidLeave ? "PAID_LEAVE" : "UNPAID_LEAVE";
-                break;
-
-            case ScheduleRequestType.ShiftSwap:
-                schedule.ApprovalType = "SHIFT_SWAP";
-                break;
-
             case ScheduleRequestType.CheckInIncident:
                 DateTime? checkIn = VietnamTime.Normalize(dto.ApprovedCheckInTime) ?? request.RequestedCheckInTime;
                 if (checkIn.HasValue)
@@ -455,8 +432,6 @@ public class ScheduleApprovalService : IScheduleApprovalService
 
         request.Reason = dto.Reason.Trim();
         request.EvidenceImageUrls = await ResolveEvidenceImagesAsync(request.ScheduleId, dto, cancellationToken);
-        request.LeaveType = request.RequestType == ScheduleRequestType.LeaveRequest ? dto.LeaveType : null;
-        request.IsPaidLeave = request.RequestType == ScheduleRequestType.LeaveRequest && dto.IsPaidLeaveRequested;
         request.RequestedCheckInTime = request.RequestType == ScheduleRequestType.CheckInIncident ? VietnamTime.Normalize(dto.RequestedCheckInTime) : null;
         request.RequestedCheckOutTime = request.RequestType == ScheduleRequestType.CheckOutIncident ? VietnamTime.Normalize(dto.RequestedCheckOutTime) : null;
         request.RequestedOvertimeMinutes = request.RequestType == ScheduleRequestType.Overtime ? dto.RequestedOvertimeMinutes : null;
@@ -566,48 +541,13 @@ public class ScheduleApprovalService : IScheduleApprovalService
             throw new InvalidOperationException("Không thể gửi yêu cầu cho ca làm việc đã hủy.");
         }
 
-        bool hasActiveLeave = schedule.Status == ScheduleStatus.OnLeave
-            || pendingRequests.Any(r => r.RequestType == ScheduleRequestType.LeaveRequest)
-            || approvedRequests.Any(r => r.RequestType == ScheduleRequestType.LeaveRequest);
-
-        if (hasActiveLeave)
+        if (schedule.Status == ScheduleStatus.OnLeave || schedule.IsLeave)
         {
-            throw new InvalidOperationException("Ca làm việc đã có đơn xin nghỉ hoặc đã nghỉ, không thể gửi thêm yêu cầu khác.");
+            throw new InvalidOperationException("Ca làm việc đang ở trạng thái nghỉ, không thể gửi yêu cầu.");
         }
-
-        if (pendingRequests.Any(r => r.RequestType == ScheduleRequestType.ShiftSwap) && targetType != ScheduleRequestType.ShiftSwap)
-        {
-            throw new InvalidOperationException("Ca làm việc đang có đơn đổi ca chờ duyệt, không thể gửi thêm yêu cầu khác.");
-        }
-
-        bool hasStartedOrEnded = schedule.Status == ScheduleStatus.Completed
-            || schedule.Status == ScheduleStatus.InProgress
-            || schedule.CheckInTime.HasValue;
 
         switch (targetType)
         {
-            case ScheduleRequestType.LeaveRequest:
-                if (hasStartedOrEnded)
-                {
-                    throw new InvalidOperationException("Không thể xin nghỉ cho ca đã chấm công, đang làm việc hoặc đã kết thúc.");
-                }
-                if (pendingRequests.Any(r => r.RequestType != ScheduleRequestType.LeaveRequest))
-                {
-                    throw new InvalidOperationException("Ca làm việc đang có đơn làm thêm giờ, đổi ca hoặc sự cố chờ duyệt, không thể xin nghỉ.");
-                }
-                break;
-
-            case ScheduleRequestType.ShiftSwap:
-                if (hasStartedOrEnded)
-                {
-                    throw new InvalidOperationException("Chỉ có thể xin đổi ca khi ca chưa bắt đầu và chưa chấm công.");
-                }
-                if (pendingRequests.Any(r => r.RequestType != ScheduleRequestType.ShiftSwap))
-                {
-                    throw new InvalidOperationException("Ca làm việc đang có đơn khác chờ duyệt, không thể xin đổi ca.");
-                }
-                break;
-
             case ScheduleRequestType.CheckInIncident:
                 if (approvedRequests.Any(r => r.RequestType == ScheduleRequestType.CheckInIncident))
                 {
@@ -712,7 +652,25 @@ public class ScheduleApprovalService : IScheduleApprovalService
             return;
         }
 
-        ShiftZReport? activeShift = await _shiftRepository.GetActiveShiftAsync(schedule.BranchId, null, cancellationToken);
+        Employee? resolvedEmployee = employee ?? schedule.Employee;
+        if (resolvedEmployee == null)
+        {
+            resolvedEmployee = await _employeeRepository.GetByIdAsync(schedule.EmployeeId, cancellationToken);
+        }
+
+        Guid? employeeUserGuid = null;
+        if (resolvedEmployee != null
+            && !string.IsNullOrWhiteSpace(resolvedEmployee.UserId)
+            && Guid.TryParse(resolvedEmployee.UserId, out Guid parsedUserGuid))
+        {
+            employeeUserGuid = parsedUserGuid;
+        }
+
+        ShiftZReport? activeShift = await _shiftRepository.GetActiveShiftAsync(
+            schedule.BranchId,
+            tillId: null,
+            cashierUserId: employeeUserGuid,
+            cancellationToken: cancellationToken);
         if (activeShift == null)
         {
             return;
@@ -726,20 +684,7 @@ public class ScheduleApprovalService : IScheduleApprovalService
 
         bool isSameSchedule = activeShift.OpenedScheduleId.HasValue
             && activeShift.OpenedScheduleId.Value == schedule.Id;
-
-        bool isSameCashier = false;
-        Employee? resolvedEmployee = employee ?? schedule.Employee;
-        if (resolvedEmployee == null)
-        {
-            resolvedEmployee = await _employeeRepository.GetByIdAsync(schedule.EmployeeId, cancellationToken);
-        }
-
-        if (resolvedEmployee != null
-            && !string.IsNullOrWhiteSpace(resolvedEmployee.UserId)
-            && Guid.TryParse(resolvedEmployee.UserId, out Guid employeeUserGuid))
-        {
-            isSameCashier = activeShift.CashierUserId == employeeUserGuid;
-        }
+        bool isSameCashier = employeeUserGuid.HasValue && activeShift.CashierUserId == employeeUserGuid.Value;
 
         if (isSameSchedule || isSameCashier)
         {
@@ -903,14 +848,10 @@ public class ScheduleApprovalService : IScheduleApprovalService
     {
         switch (requestType)
         {
-            case ScheduleRequestType.LeaveRequest:
-                return "xin nghỉ";
-            case ScheduleRequestType.ShiftSwap:
-                return "đổi ca";
             case ScheduleRequestType.CheckInIncident:
-                return "sự cố vào ca";
+                return "yêu cầu vào ca";
             case ScheduleRequestType.CheckOutIncident:
-                return "sự cố ra ca";
+                return "yêu cầu ra ca";
             case ScheduleRequestType.Overtime:
                 return "tăng ca (OT)";
             default:
@@ -999,8 +940,6 @@ public class ScheduleApprovalService : IScheduleApprovalService
             r.Status,
             r.Reason,
             r.EvidenceImageUrls?.ToList() ?? new List<string>(),
-            r.LeaveType,
-            r.IsPaidLeave,
             r.RequestedCheckInTime,
             r.RequestedCheckOutTime,
             r.ApprovedCheckInTime,

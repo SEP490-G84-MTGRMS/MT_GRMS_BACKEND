@@ -56,7 +56,17 @@ internal static class ShiftCashbookPoster
 
         if (hasTillActivity)
         {
-            var till = await cashbookService.GetOrCreateTillAsync(shift.BranchId, DefaultTillName, cancellationToken);
+            FinanceAccount? till = null;
+            if (shift.TillId != Guid.Empty)
+            {
+                till = await cashbookService.GetTillByIdAsync(shift.TillId, shift.BranchId, cancellationToken);
+            }
+            if (till == null && shift.TillAccount != null && shift.TillAccount.Id != Guid.Empty && shift.TillAccount.Id == shift.TillId)
+            {
+                till = shift.TillAccount;
+            }
+            till ??= await cashbookService.GetOrCreateTillAsync(shift.BranchId, DefaultTillName, cancellationToken);
+
             if (till != null && till.Id != Guid.Empty)
             {
                 await PostTillEntriesAsync(

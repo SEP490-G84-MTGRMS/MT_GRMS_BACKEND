@@ -11,7 +11,8 @@ namespace MT_GRMS.Application.PosShifts;
 public interface IShiftRepository
 {
     Task<ShiftZReport?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default);
-    Task<ShiftZReport?> GetActiveShiftAsync(Guid branchId, Guid? tillId = null, CancellationToken cancellationToken = default);
+    Task<ShiftZReport?> GetActiveShiftAsync(Guid branchId, Guid? tillId = null, Guid? cashierUserId = null, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<ShiftZReport>> GetActiveShiftsByBranchAsync(Guid branchId, CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<ShiftZReport>>(Array.Empty<ShiftZReport>());
     Task<ShiftZReport?> GetLatestClosedShiftAsync(Guid branchId, Guid? tillId = null, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<ShiftZReport>> GetHistoryAsync(Guid branchId, DateTime? fromUtc = null, DateTime? toUtc = null, CancellationToken cancellationToken = default);
     Task AddShiftAsync(ShiftZReport shift, CancellationToken cancellationToken = default);
@@ -28,6 +29,7 @@ public interface IShiftRepository
     Task<IReadOnlyList<EmployeeSchedule>> GetBranchCashierSchedulesAsync(Guid branchId, DateTime workDate, CancellationToken cancellationToken = default);
     Task<TimeSpan> GetBusinessDayStartTimeAsync(Guid branchId, CancellationToken cancellationToken = default) => Task.FromResult(new TimeSpan(6, 0, 0));
     Task<Guid?> GetOrCreateBranchTillIdAsync(Guid branchId, string defaultTillName = "Két quầy chính", CancellationToken cancellationToken = default) => Task.FromResult<Guid?>(null);
+    Task<IReadOnlyList<FinanceAccount>> GetBranchTillsAsync(Guid branchId, CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<FinanceAccount>>(Array.Empty<FinanceAccount>());
     Task<Guid?> GetBranchSafeAccountIdAsync(Guid branchId, CancellationToken cancellationToken = default) => Task.FromResult<Guid?>(null);
 }
 

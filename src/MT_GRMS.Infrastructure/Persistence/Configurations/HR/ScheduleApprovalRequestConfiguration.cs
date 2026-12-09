@@ -35,12 +35,6 @@ public class ScheduleApprovalRequestConfiguration : IEntityTypeConfiguration<Sch
             .HasDefaultValue(ScheduleApprovalStatus.Pending)
             .HasSentinel(ScheduleApprovalStatus.None);
 
-        builder.Property(x => x.LeaveType)
-            .HasConversion(
-                v => v.HasValue ? v.Value.ToString() : null,
-                v => string.IsNullOrEmpty(v) ? (LeaveType?)null : Enum.Parse<LeaveType>(v, true))
-            .HasMaxLength(30);
-
         builder.Property(x => x.Reason).HasMaxLength(500).IsRequired();
 
         var stringListComparer = new ValueComparer<List<string>>(

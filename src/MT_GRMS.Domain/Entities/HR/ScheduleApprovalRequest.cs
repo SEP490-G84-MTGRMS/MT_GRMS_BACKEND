@@ -6,7 +6,7 @@ using MT_GRMS.Domain.Enums;
 namespace MT_GRMS.Domain.Entities.HR;
 
 /// <summary>
-/// Bảng ScheduleApprovalRequests: Lưu từng phiếu yêu cầu OT, Sự cố chấm công, Đổi ca, hoặc Xin nghỉ
+/// Bảng ScheduleApprovalRequests: Lưu từng phiếu yêu cầu OT và yêu cầu Check-in / Check-out ca làm việc
 /// </summary>
 public class ScheduleApprovalRequest : ITenantEntity
 {
@@ -21,7 +21,7 @@ public class ScheduleApprovalRequest : ITenantEntity
     public Guid BranchId { get; set; }                                      // ID chi nhánh diễn ra ca làm việc
 
     // ─── Loại yêu cầu & Trạng thái duyệt ───
-    public ScheduleRequestType RequestType { get; set; }                    // Loại đơn: LeaveRequest, ShiftSwap, CheckInIncident, CheckOutIncident, Overtime
+    public ScheduleRequestType RequestType { get; set; }                    // Loại đơn: CheckInIncident, CheckOutIncident, Overtime
     public ScheduleApprovalStatus Status { get; set; } = ScheduleApprovalStatus.Pending; // Trạng thái xử lý: Pending (chờ duyệt), Approved (đã duyệt), Rejected (từ chối)
 
     // ─── Dữ liệu giải trình chung ───
@@ -30,17 +30,13 @@ public class ScheduleApprovalRequest : ITenantEntity
 
     public List<string> EvidenceImageUrls { get; set; } = new();            // Danh sách URL các ảnh minh chứng đính kèm (Cloudinary)
 
-    // ─── 1. Dành cho đơn Xin nghỉ (LeaveRequest) ───
-    public LeaveType? LeaveType { get; set; }                               // Loại nghỉ phép: AnnualLeave, SickLeave, UnpaidLeave...
-    public bool IsPaidLeave { get; set; } = false;                          // Yêu cầu / kết quả duyệt nghỉ có hưởng lương (true) hay không lương (false)
-
-    // ─── 2. Dành cho đơn Sự cố chấm công vào/ra ca (CheckInIncident / CheckOutIncident) ───
+    // ─── 1. Dành cho đơn Yêu cầu Check-in / Check-out (CheckInIncident / CheckOutIncident) ───
     public DateTime? RequestedCheckInTime { get; set; }                     // Giờ vào ca thực tế nhân viên đề xuất ghi nhận
     public DateTime? RequestedCheckOutTime { get; set; }                    // Giờ ra ca thực tế nhân viên đề xuất ghi nhận
     public DateTime? ApprovedCheckInTime { get; set; }                      // Giờ vào ca cuối cùng được Quản lý duyệt
     public DateTime? ApprovedCheckOutTime { get; set; }                     // Giờ ra ca cuối cùng được Quản lý duyệt
 
-    // ─── 3. Dành cho đơn Làm thêm giờ (Overtime) ───
+    // ─── 2. Dành cho đơn Làm thêm giờ (Overtime) ───
     public int? RequestedOvertimeMinutes { get; set; }                      // Số phút làm thêm nhân viên xin đăng ký (VD: 60)
     public int? ApprovedOvertimeMinutes { get; set; }                       // Số phút làm thêm thực tế được Quản lý duyệt
 

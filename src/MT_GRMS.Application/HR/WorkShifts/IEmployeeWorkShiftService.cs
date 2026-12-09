@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using MT_GRMS.Application.HR.WorkShifts.Dtos;
@@ -22,10 +23,18 @@ public interface IEmployeeWorkShiftService
         CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Lấy phiếu tổng hợp của ca đang mở tại chi nhánh (null nếu chưa có ca mở).
+    /// Lấy danh sách các két quầy (Till) của chi nhánh kèm trạng thái đang trống/đang sử dụng và tiền đầu ca gợi ý.
+    /// </summary>
+    Task<IReadOnlyList<WorkShiftTillOptionDto>> GetBranchTillsForOpenAsync(
+        Guid branchId,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Lấy phiếu tổng hợp của ca đang mở thuộc tài khoản nhân viên tại chi nhánh (null nếu chưa mở ca).
     /// </summary>
     Task<WorkShiftHandoverSummaryDto?> GetActiveWorkShiftAsync(
         Guid branchId,
+        Guid? userId = null,
         CancellationToken cancellationToken = default);
 
     /// <summary>
@@ -33,6 +42,8 @@ public interface IEmployeeWorkShiftService
     /// </summary>
     Task<WorkShiftHandoverSummaryDto> GetHandoverSummaryAsync(
         Guid shiftId,
+        Guid? userId = null,
+        string? role = null,
         CancellationToken cancellationToken = default);
 
     /// <summary>

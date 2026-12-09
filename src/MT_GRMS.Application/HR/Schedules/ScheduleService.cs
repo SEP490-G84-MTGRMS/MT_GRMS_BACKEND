@@ -980,7 +980,18 @@ public class ScheduleService : IScheduleService
 
         if (_shiftRepository != null)
         {
-            ShiftZReport? activePosShift = await _shiftRepository.GetActiveShiftAsync(schedule.BranchId, null, cancellationToken);
+            Guid? employeeUserGuid = null;
+            Employee? schedEmployee = schedule.Employee ?? await _employeeRepository.GetByIdAsync(schedule.EmployeeId, cancellationToken);
+            if (schedEmployee != null && !string.IsNullOrWhiteSpace(schedEmployee.UserId) && Guid.TryParse(schedEmployee.UserId, out Guid parsedUserId))
+            {
+                employeeUserGuid = parsedUserId;
+            }
+
+            ShiftZReport? activePosShift = await _shiftRepository.GetActiveShiftAsync(
+                schedule.BranchId,
+                tillId: null,
+                cashierUserId: employeeUserGuid,
+                cancellationToken: cancellationToken);
             bool isLinkedToActivePosShift = activePosShift != null
                 && (activePosShift.Status == ShiftState.Open || activePosShift.Status == ShiftState.Closing)
                 && activePosShift.OpenedScheduleId == schedule.Id;
@@ -1017,7 +1028,7 @@ public class ScheduleService : IScheduleService
             throw new NotFoundException($"Lịch làm việc với ID {request.SourceScheduleId} không tồn tại.");
         }
 
-        EnsureScheduleEligibleForSwap(sourceSchedule, allowPendingShiftSwapRequest: true);
+        EnsureScheduleEligibleForSwap(sourceSchedule);
 
         Employee? sourceEmployee = sourceSchedule.Employee
             ?? await _employeeRepository.GetByIdAsync(sourceSchedule.EmployeeId, cancellationToken);
@@ -1077,7 +1088,7 @@ public class ScheduleService : IScheduleService
                     "Chỉ được phép đổi ca giữa các ca thuộc cùng một chi nhánh.");
             }
 
-            EnsureScheduleEligibleForSwap(targetSchedule, allowPendingShiftSwapRequest: false);
+            EnsureScheduleEligibleForSwap(targetSchedule);
         }
 
         // Kiểm tra khóa kỳ lương cho cả 2 nhân viên
@@ -1201,23 +1212,6 @@ public class ScheduleService : IScheduleService
         sourceSchedule.ApprovedAt = vnNow;
         sourceSchedule.UpdatedAt = utcNow;
 
-        if (sourceSchedule.ApprovalRequests != null)
-        {
-            foreach (ScheduleApprovalRequest pendingRequest in sourceSchedule.ApprovalRequests)
-            {
-                if (!pendingRequest.IsDeleted
-                    && pendingRequest.Status == ScheduleApprovalStatus.Pending
-                    && pendingRequest.RequestType == ScheduleRequestType.ShiftSwap)
-                {
-                    pendingRequest.Status = ScheduleApprovalStatus.Approved;
-                    pendingRequest.ApprovedBy = actor;
-                    pendingRequest.ApprovedAt = vnNow;
-                    pendingRequest.ReviewNote = summaryMessage;
-                    pendingRequest.UpdatedAt = utcNow;
-                }
-            }
-        }
-
         _scheduleRepository.Update(sourceSchedule);
 
         if (targetSchedule != null)
@@ -1243,7 +1237,7 @@ public class ScheduleService : IScheduleService
         return new SwapScheduleResponse(swapType, mappedSource, mappedTarget, summaryMessage);
     }
 
-    private static void EnsureScheduleEligibleForSwap(EmployeeSchedule schedule, bool allowPendingShiftSwapRequest)
+    private static void EnsureScheduleEligibleForSwap(EmployeeSchedule schedule)
     {
         bool isLeaveSchedule = schedule.IsLeave
             || schedule.Status == ScheduleStatus.OnLeave
@@ -1277,11 +1271,6 @@ public class ScheduleService : IScheduleService
             foreach (ScheduleApprovalRequest approvalRequest in schedule.ApprovalRequests)
             {
                 if (approvalRequest.IsDeleted || approvalRequest.Status != ScheduleApprovalStatus.Pending)
-                {
-                    continue;
-                }
-
-                if (allowPendingShiftSwapRequest && approvalRequest.RequestType == ScheduleRequestType.ShiftSwap)
                 {
                     continue;
                 }
@@ -1521,7 +1510,25 @@ public class ScheduleService : IScheduleService
             return;
         }
 
-        ShiftZReport? activeShift = await _shiftRepository.GetActiveShiftAsync(schedule.BranchId, null, cancellationToken);
+        Employee? resolvedEmployee = schedule.Employee;
+        if (resolvedEmployee == null)
+        {
+            resolvedEmployee = await _employeeRepository.GetByIdAsync(schedule.EmployeeId, cancellationToken);
+        }
+
+        Guid? employeeUserGuid = null;
+        if (resolvedEmployee != null
+            && !string.IsNullOrWhiteSpace(resolvedEmployee.UserId)
+            && Guid.TryParse(resolvedEmployee.UserId, out Guid parsedUserGuid))
+        {
+            employeeUserGuid = parsedUserGuid;
+        }
+
+        ShiftZReport? activeShift = await _shiftRepository.GetActiveShiftAsync(
+            schedule.BranchId,
+            tillId: null,
+            cashierUserId: employeeUserGuid,
+            cancellationToken: cancellationToken);
         if (activeShift == null)
         {
             return;
@@ -1535,20 +1542,7 @@ public class ScheduleService : IScheduleService
 
         bool isSameSchedule = activeShift.OpenedScheduleId.HasValue
             && activeShift.OpenedScheduleId.Value == schedule.Id;
-
-        bool isSameCashier = false;
-        Employee? resolvedEmployee = schedule.Employee;
-        if (resolvedEmployee == null)
-        {
-            resolvedEmployee = await _employeeRepository.GetByIdAsync(schedule.EmployeeId, cancellationToken);
-        }
-
-        if (resolvedEmployee != null
-            && !string.IsNullOrWhiteSpace(resolvedEmployee.UserId)
-            && Guid.TryParse(resolvedEmployee.UserId, out Guid employeeUserGuid))
-        {
-            isSameCashier = activeShift.CashierUserId == employeeUserGuid;
-        }
+        bool isSameCashier = employeeUserGuid.HasValue && activeShift.CashierUserId == employeeUserGuid.Value;
 
         if (isSameSchedule || isSameCashier)
         {

@@ -58,6 +58,7 @@ internal static class AuditLogDisplayHelper
         ["CASHBOOK_ENTRY_VOIDED"] = "Hủy bút toán sổ quỹ",
         ["CASHBOOK_FUND_TRANSFERRED"] = "Chuyển quỹ nội bộ",
         ["PRODUCT_CREATED"] = "Thêm hàng hóa",
+        ["PRODUCT_INITIAL_IMPORT"] = "Nhập Excel tồn kho ban đầu",
         ["PRODUCT_QUICK_CREATED"] = "Thêm nhanh hàng hóa POS",
         ["PRODUCT_UPDATED"] = "Cập nhật hàng hóa",
         ["PRODUCT_DELETED"] = "Xóa hàng hóa",

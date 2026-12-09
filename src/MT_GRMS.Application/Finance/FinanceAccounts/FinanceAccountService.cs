@@ -161,12 +161,26 @@ public partial class FinanceAccountService : IFinanceAccountService
         var account = await _repo.GetByIdAsync(id, ct)
             ?? throw new NotFoundException("Không tìm thấy tài khoản hoặc két quỹ.");
 
-        var isPhysicalCashFund = account.AccountType is FinanceAccountType.Till or FinanceAccountType.Safe;
-        if (isPhysicalCashFund && account.IsActive)
+        if (account.AccountType == FinanceAccountType.Safe && account.IsActive)
         {
             throw new BusinessException(
                 "CASH_FUND_CANNOT_DEACTIVATE",
-                "Không thể xóa két chính đang hoạt động của chi nhánh.");
+                "Không thể xóa Két sắt đang hoạt động của chi nhánh.");
+        }
+
+        if (account.AccountType == FinanceAccountType.Till && account.IsActive && account.BranchId.HasValue)
+        {
+            var otherActiveTills = await _repo.GetActiveByBranchAndTypeAsync(
+                account.BranchId.Value,
+                FinanceAccountType.Till,
+                account.Id,
+                ct);
+            if (otherActiveTills.Count == 0)
+            {
+                throw new BusinessException(
+                    "CASH_FUND_CANNOT_DEACTIVATE",
+                    "Chi nhánh phải duy trì ít nhất 01 Két quầy đang hoạt động.");
+            }
         }
 
         var usedIds = await _repo.GetUsedAccountIdsAsync([account], ct);
@@ -247,15 +261,18 @@ public partial class FinanceAccountService : IFinanceAccountService
     {
         var branchId = request.BranchId!.Value;
         var existingActive = await _repo.GetActiveByBranchAndTypeAsync(branchId, accountType, null, ct);
-        if (existingActive.Count > 0)
-        {
-            var fundLabel = accountType == FinanceAccountType.Safe ? "Két sắt" : "Két quầy";
-            throw new BusinessException(
-                "CASH_FUND_ALREADY_EXISTS",
-                $"Chi nhánh đã có {fundLabel} đang hoạt động. Mỗi chi nhánh chỉ duy trì đúng 01 két loại này.");
-        }
 
-        await EnsureNoBlockingShiftAsync(branchId, null, ct);
+        if (accountType == FinanceAccountType.Safe)
+        {
+            if (existingActive.Count > 0)
+            {
+                throw new BusinessException(
+                    "CASH_FUND_ALREADY_EXISTS",
+                    "Chi nhánh đã có Két sắt đang hoạt động. Mỗi chi nhánh chỉ duy trì đúng 01 Két sắt.");
+            }
+
+            await EnsureNoBlockingShiftAsync(branchId, null, ct);
+        }
 
         var account = new FinanceAccount
         {
@@ -267,7 +284,8 @@ public partial class FinanceAccountService : IFinanceAccountService
         _repo.AddAccount(account);
         await _unitOfWork.SaveChangesAsync(ct);
 
-        return FinanceAccountMapper.ToDto(account, await _repo.GetBranchNamesAsync(ct), hasTransactions: false);
+        var activeCount = accountType == FinanceAccountType.Till ? existingActive.Count + 1 : 1;
+        return FinanceAccountMapper.ToDto(account, await _repo.GetBranchNamesAsync(ct), hasTransactions: false, activeCount);
     }
 
     private async Task<FinanceAccountDto> CreateBankAccountAsync(
@@ -319,11 +337,11 @@ public partial class FinanceAccountService : IFinanceAccountService
 
         var previousBranchId = account.BranchId;
 
-        if (account.AccountType is FinanceAccountType.Till or FinanceAccountType.Safe && request.BranchId != previousBranchId)
+        if (account.AccountType == FinanceAccountType.Safe && request.BranchId != previousBranchId)
         {
             var existingOnTarget = await _repo.GetActiveByBranchAndTypeAsync(request.BranchId!.Value, account.AccountType, account.Id, ct);
             if (existingOnTarget.Count > 0)
-                throw new BusinessException("CASH_FUND_ALREADY_EXISTS", "Chi nhánh đích đã có két quỹ cùng loại đang hoạt động.");
+                throw new BusinessException("CASH_FUND_ALREADY_EXISTS", "Chi nhánh đích đã có Két sắt đang hoạt động.");
         }
 
         await _unitOfWork.ExecuteInTransactionAsync(async token =>
@@ -343,18 +361,62 @@ public partial class FinanceAccountService : IFinanceAccountService
 
     private async Task<string> SetCashFundStatusAsync(FinanceAccount account, bool isActive, CancellationToken ct)
     {
+        if (!account.BranchId.HasValue)
+            throw new BusinessException("FINANCE_ACCOUNT_INVALID", "Két quỹ phải thuộc một chi nhánh.");
+
+        // ─── Két quầy (Till): cho phép 1..N két hoạt động song song ───
+        if (account.AccountType == FinanceAccountType.Till)
+        {
+            if (!isActive)
+            {
+                if (!account.IsActive) return "Két quầy đang tạm ngưng.";
+
+                if (account.CurrentBalance != 0m)
+                {
+                    throw new BusinessException(
+                        "ACCOUNT_HAS_NONZERO_BALANCE",
+                        "Không thể tạm ngưng két quầy còn số dư khác 0 đ. Vui lòng chuyển hết số dư trên Sổ quỹ về 0 đ trước.");
+                }
+
+                await EnsureNoBlockingShiftAsync(account.BranchId.Value, account.Id, ct);
+
+                var otherActiveTills = await _repo.GetActiveByBranchAndTypeAsync(
+                    account.BranchId.Value,
+                    FinanceAccountType.Till,
+                    account.Id,
+                    ct);
+                if (otherActiveTills.Count == 0)
+                {
+                    throw new BusinessException(
+                        "CASH_FUND_CANNOT_DEACTIVATE",
+                        "Chi nhánh phải duy trì ít nhất 01 Két quầy đang hoạt động.");
+                }
+
+                account.IsActive = false;
+                account.UpdatedAt = DateTime.UtcNow;
+                await _unitOfWork.SaveChangesAsync(ct);
+                return "Đã tạm ngưng két quầy.";
+            }
+
+            if (account.IsActive) return "Két quầy đang hoạt động.";
+
+            account.IsActive = true;
+            account.UpdatedAt = DateTime.UtcNow;
+            await _unitOfWork.SaveChangesAsync(ct);
+            return "Đã kích hoạt két quầy.";
+        }
+
+        // ─── Két sắt (Safe): cố định 1:1 trên mỗi chi nhánh ───
         if (!isActive)
         {
             throw new BusinessException(
                 "CASH_FUND_CANNOT_DEACTIVATE",
-                "Không thể tạm ngưng két chính của chi nhánh vì két luôn cần thiết cho bán hàng và sổ quỹ.");
+                "Không thể tạm ngưng Két sắt của chi nhánh vì két luôn cần thiết cho sổ quỹ.");
         }
 
-        if (account.IsActive) return "Két quỹ đang hoạt động.";
-        if (!account.BranchId.HasValue)
-            throw new BusinessException("FINANCE_ACCOUNT_INVALID", "Két quỹ phải thuộc một chi nhánh.");
+        if (account.IsActive) return "Két sắt đang hoạt động.";
 
-        await EnsureNoBlockingShiftAsync(account.BranchId.Value, account.Id, ct);
+        await EnsureNoBlockingShiftAsync(account.BranchId.Value, null, ct);
         var activeOthers = await _repo.GetActiveByBranchAndTypeAsync(account.BranchId.Value, account.AccountType, account.Id, ct);
         if (activeOthers.Any(x => x.CurrentBalance != 0m))
         {
@@ -377,7 +439,7 @@ public partial class FinanceAccountService : IFinanceAccountService
             await _unitOfWork.SaveChangesAsync(token);
         }, ct);
 
-        return "Đã kích hoạt két quỹ làm két chính của chi nhánh.";
+        return "Đã kích hoạt Két sắt làm két chính của chi nhánh.";
     }
 
     private async Task<string> SetBankStatusAsync(FinanceAccount account, bool isActive, CancellationToken ct)

@@ -28,12 +28,6 @@ public interface IScheduleApprovalService
         ScheduleApprovalStatus? status,
         CancellationToken cancellationToken = default);
 
-    Task<bool> PeerConfirmShiftSwapAsync(
-        Guid requestId,
-        string currentUserId,
-        PeerConfirmShiftSwapDto dto,
-        CancellationToken cancellationToken = default);
-
     Task<bool> ReviewRequestAsync(
         Guid requestId,
         string reviewerUserId,

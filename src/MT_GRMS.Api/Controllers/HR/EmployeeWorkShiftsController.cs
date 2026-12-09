@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Authorization;
@@ -55,13 +56,37 @@ public class EmployeeWorkShiftsController : BaseApiController
     }
 
     /// <summary>
-    /// Lấy phiếu tổng hợp ca làm việc đang mở của chi nhánh.
+    /// Lấy danh sách két quầy (Till) của chi nhánh kèm trạng thái đang trống/đang dùng để nhân viên chọn khi mở ca.
+    /// </summary>
+    [HttpGet("tills")]
+    public async Task<ActionResult<ApiResponse<IReadOnlyList<WorkShiftTillOptionDto>>>> GetBranchTills(
+        [FromQuery] Guid? branchId,
+        CancellationToken cancellationToken)
+    {
+        if (_tenantContext.CurrentUserId == Guid.Empty) return Unauthorized();
+
+        var targetBranchId = branchId.HasValue && branchId.Value != Guid.Empty
+            ? branchId.Value
+            : (_tenantContext.CurrentBranchId ?? Guid.Empty);
+        if (targetBranchId == Guid.Empty)
+        {
+            return BadRequest(ApiResponse<IReadOnlyList<WorkShiftTillOptionDto>>.Fail("REQUIRED_BRANCH_ID", "Vui lòng cung cấp branchId chi nhánh hợp lệ."));
+        }
+
+        var tills = await _workShiftService.GetBranchTillsForOpenAsync(targetBranchId, cancellationToken);
+        return Ok(ApiResponse<IReadOnlyList<WorkShiftTillOptionDto>>.Ok(tills));
+    }
+
+    /// <summary>
+    /// Lấy phiếu tổng hợp ca làm việc đang mở của tài khoản hiện tại tại chi nhánh.
     /// </summary>
     [HttpGet("active")]
     public async Task<ActionResult<ApiResponse<WorkShiftHandoverSummaryDto?>>> GetActiveWorkShift(
         [FromQuery] Guid? branchId,
         CancellationToken cancellationToken)
     {
+        if (_tenantContext.CurrentUserId == Guid.Empty) return Unauthorized();
+
         var targetBranchId = branchId.HasValue && branchId.Value != Guid.Empty
             ? branchId.Value
             : (_tenantContext.CurrentBranchId ?? Guid.Empty);
@@ -70,7 +95,7 @@ public class EmployeeWorkShiftsController : BaseApiController
             return BadRequest(ApiResponse<WorkShiftHandoverSummaryDto?>.Fail("REQUIRED_BRANCH_ID", "Vui lòng cung cấp branchId chi nhánh hợp lệ."));
         }
 
-        var summary = await _workShiftService.GetActiveWorkShiftAsync(targetBranchId, cancellationToken);
+        var summary = await _workShiftService.GetActiveWorkShiftAsync(targetBranchId, _tenantContext.CurrentUserId, cancellationToken);
         return Ok(ApiResponse<WorkShiftHandoverSummaryDto?>.Ok(summary));
     }
 
@@ -82,7 +107,7 @@ public class EmployeeWorkShiftsController : BaseApiController
         [FromRoute] Guid id,
         CancellationToken cancellationToken)
     {
-        var summary = await _workShiftService.GetHandoverSummaryAsync(id, cancellationToken);
+        var summary = await _workShiftService.GetHandoverSummaryAsync(id, _tenantContext.CurrentUserId, _tenantContext.CurrentRole, cancellationToken);
         return Ok(ApiResponse<WorkShiftHandoverSummaryDto>.Ok(summary));
     }
 
