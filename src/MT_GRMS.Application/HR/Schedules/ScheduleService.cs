@@ -980,7 +980,18 @@ public class ScheduleService : IScheduleService
 
         if (_shiftRepository != null)
         {
-            ShiftZReport? activePosShift = await _shiftRepository.GetActiveShiftAsync(schedule.BranchId, null, cancellationToken);
+            Guid? employeeUserGuid = null;
+            Employee? schedEmployee = schedule.Employee ?? await _employeeRepository.GetByIdAsync(schedule.EmployeeId, cancellationToken);
+            if (schedEmployee != null && !string.IsNullOrWhiteSpace(schedEmployee.UserId) && Guid.TryParse(schedEmployee.UserId, out Guid parsedUserId))
+            {
+                employeeUserGuid = parsedUserId;
+            }
+
+            ShiftZReport? activePosShift = await _shiftRepository.GetActiveShiftAsync(
+                schedule.BranchId,
+                tillId: null,
+                cashierUserId: employeeUserGuid,
+                cancellationToken: cancellationToken);
             bool isLinkedToActivePosShift = activePosShift != null
                 && (activePosShift.Status == ShiftState.Open || activePosShift.Status == ShiftState.Closing)
                 && activePosShift.OpenedScheduleId == schedule.Id;
@@ -1499,7 +1510,25 @@ public class ScheduleService : IScheduleService
             return;
         }
 
-        ShiftZReport? activeShift = await _shiftRepository.GetActiveShiftAsync(schedule.BranchId, null, cancellationToken);
+        Employee? resolvedEmployee = schedule.Employee;
+        if (resolvedEmployee == null)
+        {
+            resolvedEmployee = await _employeeRepository.GetByIdAsync(schedule.EmployeeId, cancellationToken);
+        }
+
+        Guid? employeeUserGuid = null;
+        if (resolvedEmployee != null
+            && !string.IsNullOrWhiteSpace(resolvedEmployee.UserId)
+            && Guid.TryParse(resolvedEmployee.UserId, out Guid parsedUserGuid))
+        {
+            employeeUserGuid = parsedUserGuid;
+        }
+
+        ShiftZReport? activeShift = await _shiftRepository.GetActiveShiftAsync(
+            schedule.BranchId,
+            tillId: null,
+            cashierUserId: employeeUserGuid,
+            cancellationToken: cancellationToken);
         if (activeShift == null)
         {
             return;
@@ -1513,20 +1542,7 @@ public class ScheduleService : IScheduleService
 
         bool isSameSchedule = activeShift.OpenedScheduleId.HasValue
             && activeShift.OpenedScheduleId.Value == schedule.Id;
-
-        bool isSameCashier = false;
-        Employee? resolvedEmployee = schedule.Employee;
-        if (resolvedEmployee == null)
-        {
-            resolvedEmployee = await _employeeRepository.GetByIdAsync(schedule.EmployeeId, cancellationToken);
-        }
-
-        if (resolvedEmployee != null
-            && !string.IsNullOrWhiteSpace(resolvedEmployee.UserId)
-            && Guid.TryParse(resolvedEmployee.UserId, out Guid employeeUserGuid))
-        {
-            isSameCashier = activeShift.CashierUserId == employeeUserGuid;
-        }
+        bool isSameCashier = employeeUserGuid.HasValue && activeShift.CashierUserId == employeeUserGuid.Value;
 
         if (isSameSchedule || isSameCashier)
         {

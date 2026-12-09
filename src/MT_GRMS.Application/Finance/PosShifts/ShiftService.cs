@@ -49,9 +49,10 @@ public class ShiftService : IShiftService
     public async Task<ShiftDetailResponse?> GetCurrentShiftAsync(
         Guid branchId,
         Guid? tillId = null,
+        Guid? cashierUserId = null,
         CancellationToken cancellationToken = default)
     {
-        var shift = await _shiftRepository.GetActiveShiftAsync(branchId, tillId, cancellationToken);
+        var shift = await _shiftRepository.GetActiveShiftAsync(branchId, tillId, cashierUserId, cancellationToken);
         if (shift == null) return null;
 
         var (cashSales, bankRevenue, ordersCount) = await _shiftRepository.GetShiftSalesMetricsAsync(shift.Id, cancellationToken);
@@ -63,12 +64,42 @@ public class ShiftService : IShiftService
         return MapToDetailResponse(shift);
     }
 
+    public async Task<IReadOnlyList<ShiftDetailResponse>> GetActiveShiftsAsync(
+        Guid branchId,
+        CancellationToken cancellationToken = default)
+    {
+        var shifts = await _shiftRepository.GetActiveShiftsByBranchAsync(branchId, cancellationToken);
+        var results = new List<ShiftDetailResponse>(shifts.Count);
+        foreach (var shift in shifts)
+        {
+            var (cashSales, bankRevenue, ordersCount) = await _shiftRepository.GetShiftSalesMetricsAsync(shift.Id, cancellationToken);
+            shift.TotalCashSales = cashSales;
+            shift.TotalBankRevenue = bankRevenue;
+            shift.TotalOrdersCount = ordersCount;
+            shift.ExpectedCash = shift.OpeningFloat + cashSales + shift.TotalCashIn - shift.TotalCashOut - shift.TotalCashRefunds;
+            results.Add(MapToDetailResponse(shift));
+        }
+
+        return results;
+    }
+
     public async Task<ShiftDetailResponse?> GetShiftByIdAsync(
         Guid shiftId,
         CancellationToken cancellationToken = default)
     {
         var shift = await _shiftRepository.GetByIdAsync(shiftId, cancellationToken);
         if (shift == null) return null;
+
+        if (!IsOwnerOrAdmin()
+            && !string.IsNullOrWhiteSpace(_tenantContext.CurrentRole)
+            && _tenantContext.CurrentUserId != Guid.Empty
+            && shift.CashierUserId != Guid.Empty
+            && shift.CashierUserId != _tenantContext.CurrentUserId)
+        {
+            throw new BusinessException(
+                "SHIFT_ACCESS_DENIED",
+                "Bạn không có quyền xem ca làm việc của nhân viên khác.");
+        }
 
         if (shift.Status == ShiftState.Open)
         {
@@ -678,15 +709,15 @@ public class ShiftService : IShiftService
             return;
         }
 
-        if ((_tenantContext.CurrentRole.Equals("STAFF", StringComparison.OrdinalIgnoreCase) ||
-             _tenantContext.CurrentRole.Equals("EMPLOYEE", StringComparison.OrdinalIgnoreCase)) &&
-            _tenantContext.CurrentBranchId == shift.BranchId &&
-            (shift.CashierUserId == actorUserId || ReadParticipants(shift).Any(p => p.UserId == actorUserId)))
+        if (shift.CashierUserId == actorUserId &&
+            (_tenantContext.CurrentBranchId == null || _tenantContext.CurrentBranchId == shift.BranchId))
         {
             return;
         }
 
-        throw new BusinessException("SHIFT_ACTOR_DENIED", "Chỉ nhân viên đã tham gia ca tại chi nhánh được phân công mới được thao tác chốt ca.");
+        throw new BusinessException(
+            "SHIFT_ACTOR_DENIED",
+            "Ca làm việc này không thuộc tài khoản của bạn. Chỉ người mở ca hoặc Chủ cửa hàng mới được phép thao tác.");
     }
 
     private bool IsOwnerOrAdmin() =>
@@ -797,7 +828,8 @@ public class ShiftService : IShiftService
             null,
             shift.OpenedScheduleId,
             shift.ClosedScheduleId,
-            shift.TotalCashSales
+            shift.TotalCashSales,
+            shift.TillAccount?.AccountName
         );
     }
 
@@ -1133,11 +1165,9 @@ public class ShiftService : IShiftService
     }
 
     /// <summary>
-    /// Đồng bộ đầy đủ danh sách người tham gia ca khi chốt ca:
-    /// gồm người mở ca, người bán trong ca (kể cả Chủ nếu Chủ vào bán), người chốt ca,
-    /// và toàn bộ nhân viên cùng chi nhánh đã Check-in có khung giờ trực giao với ca POS này.
+    /// Đồng bộ người chốt ca vào ParticipantsJson (chỉ giữ người mở ca + người chốt ca, không gộp nhân viên khác trong chi nhánh).
     /// </summary>
-    private async Task SyncShiftParticipantsOnCloseAsync(
+    private Task SyncShiftParticipantsOnCloseAsync(
         ShiftZReport shift,
         Guid closingUserId,
         string? closingUserName,
@@ -1151,53 +1181,8 @@ public class ShiftService : IShiftService
             UpsertParticipant(participants, shift.Id, closingUserId, closingUserName, closingUserName, closedAtVn, closedAtVn);
         }
 
-        var shiftStartVn = VietnamTime.Normalize(shift.OpenedAtUtc);
-        var shiftEndVn = closedAtVn;
-
-        // Quét lịch HR theo các ngày VN bao trùm khoảng thời gian ca POS (tính thêm ngày hôm trước cho ca xuyên đêm)
-        var scanDates = new HashSet<DateTime> { shiftStartVn.Date.AddDays(-1) };
-        for (var day = shiftStartVn.Date; day <= shiftEndVn.Date; day = day.AddDays(1))
-        {
-            scanDates.Add(day);
-        }
-
-        foreach (var workDate in scanDates)
-        {
-            var branchSchedules = await _shiftRepository.GetBranchCashierSchedulesAsync(shift.BranchId, workDate, cancellationToken);
-            if (branchSchedules == null || branchSchedules.Count == 0) continue;
-
-            foreach (var s in branchSchedules)
-            {
-                if (!s.CheckInTime.HasValue || s.IsLeave || s.Status == ScheduleStatus.Cancelled || s.Status == ScheduleStatus.OnLeave)
-                    continue;
-                if (s.Employee == null)
-                    continue;
-
-                var empStartVn = s.CheckInTime.Value;
-                var empEndVn = s.CheckOutTime ?? GetScheduleWindowVn(s).EffectiveEnd;
-
-                if (empStartVn <= shiftEndVn && empEndVn >= shiftStartVn)
-                {
-                    var empUserGuid = ResolveUserGuid(s.Employee.UserId);
-                    if (empUserGuid == Guid.Empty) continue;
-
-                    var empJoinedUtc = empStartVn.AddHours(-7);
-                    DateTime effectiveLastVn;
-                    if (empEndVn < shiftEndVn)
-                    {
-                        effectiveLastVn = empEndVn;
-                    }
-                    else
-                    {
-                        effectiveLastVn = shiftEndVn;
-                    }
-                    var empLastUtc = effectiveLastVn.AddHours(-7);
-                    UpsertParticipant(participants, shift.Id, empUserGuid, s.Employee.FullName, s.Employee.FullName, empJoinedUtc, empLastUtc);
-                }
-            }
-        }
-
         shift.ParticipantsJson = JsonSerializer.Serialize(participants);
+        return Task.CompletedTask;
     }
 
     /// <summary>

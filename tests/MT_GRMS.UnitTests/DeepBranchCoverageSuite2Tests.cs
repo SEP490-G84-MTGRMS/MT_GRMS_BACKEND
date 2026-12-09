@@ -326,7 +326,7 @@ public class DeepBranchCoverageSuite2Tests
             CashierUserId = userId
         };
 
-        shiftRepoMock.Setup(r => r.GetActiveShiftAsync(branchId, It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
+        shiftRepoMock.Setup(r => r.GetActiveShiftAsync(branchId, It.IsAny<Guid?>(), It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(activeShift);
         const string employeeName = "Pham Thu Ngan Moi";
         shiftServiceMock.Setup(r => r.CheckCashierShiftEligibilityAsync(branchId, userId, "STAFF", It.IsAny<CancellationToken>()))

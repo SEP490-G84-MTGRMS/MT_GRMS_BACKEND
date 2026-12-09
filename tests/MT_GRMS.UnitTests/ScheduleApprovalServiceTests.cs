@@ -879,7 +879,7 @@ public class ScheduleApprovalServiceTests
 
         var shiftRepoMock = new Moq.Mock<MT_GRMS.Application.PosShifts.IShiftRepository>();
         shiftRepoMock
-            .Setup(r => r.GetActiveShiftAsync(branchId, null, Moq.It.IsAny<CancellationToken>()))
+            .Setup(r => r.GetActiveShiftAsync(branchId, null, Moq.It.IsAny<Guid?>(), Moq.It.IsAny<CancellationToken>()))
             .ReturnsAsync(new MT_GRMS.Domain.Entities.Finance.ShiftZReport
             {
                 Id = Guid.NewGuid(),

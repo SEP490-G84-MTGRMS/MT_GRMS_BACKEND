@@ -159,7 +159,8 @@ public record ShiftDetailResponse(
     string? DiscrepancyReason = null,
     Guid? OpenedScheduleId = null,
     Guid? ClosedScheduleId = null,
-    decimal TotalCashSales = 0m
+    decimal TotalCashSales = 0m,
+    string? TillName = null
 );
 
 /// <summary>

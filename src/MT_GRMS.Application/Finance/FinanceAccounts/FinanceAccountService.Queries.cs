@@ -15,8 +15,19 @@ public partial class FinanceAccountService
         var accounts = await _repo.GetAllAsync(branchId, ct);
         var usedIds = await _repo.GetUsedAccountIdsAsync(accounts, ct);
 
+        var activeTillCountByBranch = accounts
+            .Where(x => x.BranchId.HasValue && x.AccountType == FinanceAccountType.Till && x.IsActive)
+            .GroupBy(x => x.BranchId!.Value)
+            .ToDictionary(g => g.Key, g => g.Count());
+
         return accounts
-            .Select(x => FinanceAccountMapper.ToDto(x, branches, usedIds.Contains(x.Id)))
+            .Select(x => FinanceAccountMapper.ToDto(
+                x,
+                branches,
+                usedIds.Contains(x.Id),
+                x.BranchId.HasValue && x.AccountType == FinanceAccountType.Till && activeTillCountByBranch.TryGetValue(x.BranchId.Value, out var count)
+                    ? count
+                    : 1))
             .ToList();
     }
 

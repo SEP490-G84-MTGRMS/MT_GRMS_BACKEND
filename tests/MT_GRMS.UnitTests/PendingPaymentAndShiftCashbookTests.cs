@@ -517,4 +517,84 @@ public class PendingPaymentAndShiftCashbookTests
         Assert.Contains(cashbookRepo.Items, e => e.AccountId == safe.Id && e.SourceType == "CASH_DROP" && e.Amount == 650_000m);
         Assert.NotNull(result);
     }
+
+    [Fact]
+    public async Task ConfirmHandover_ShiftOnSecondTill_PostsToExactShiftTillId_NotFirstTill()
+    {
+        var branchId = Guid.NewGuid();
+        var tenant = new TestTenantContext { CurrentRole = "STORE_OWNER", CurrentBranchId = branchId };
+        var uow = new TestUnitOfWork();
+        var cashbookRepo = new TestCashbookRepo();
+        var cashbookService = new CashbookService(
+            cashbookRepo,
+            cashbookRepo.AccountRepo,
+            tenant,
+            uow);
+
+        var till1 = new FinanceAccount
+        {
+            Id = Guid.NewGuid(),
+            TenantId = tenant.CurrentTenantId,
+            BranchId = branchId,
+            AccountType = FinanceAccountType.Till,
+            AccountName = "Két quầy 1",
+            CurrentBalance = 1_000_000m,
+            IsActive = true,
+            CreatedAt = DateTime.UtcNow.AddDays(-2)
+        };
+        var till2 = new FinanceAccount
+        {
+            Id = Guid.NewGuid(),
+            TenantId = tenant.CurrentTenantId,
+            BranchId = branchId,
+            AccountType = FinanceAccountType.Till,
+            AccountName = "Két quầy 2",
+            CurrentBalance = 200_000m,
+            IsActive = true,
+            CreatedAt = DateTime.UtcNow.AddDays(-1)
+        };
+        cashbookRepo.AccountRepo.Items.Add(till1);
+        cashbookRepo.AccountRepo.Items.Add(till2);
+
+        var shiftOnTill2Id = Guid.NewGuid();
+        var shiftOnTill2 = new ShiftZReport
+        {
+            Id = shiftOnTill2Id,
+            TenantId = tenant.CurrentTenantId,
+            BranchId = branchId,
+            TillId = till2.Id,
+            ShiftCode = "CA-20261209-02",
+            ShiftName = "Ca sáng Quầy 2",
+            Status = ShiftState.Closed,
+            HandoverStatus = HandoverStatus.PENDING,
+            CashbookPostingStatus = CashbookPostingStatus.NotPosted,
+            OpeningFloat = 200_000m,
+            TotalCashSales = 500_000m,
+            TotalOrdersCount = 4,
+            ExpectedCash = 700_000m,
+            ActualCashCounted = 700_000m,
+            Discrepancy = 0m,
+            RetainedFloatAmount = 200_000m,
+            DroppedToSafeAmount = 500_000m,
+            CashMovements = new List<ShiftCashMovement>()
+        };
+
+        var shiftRepo = new Mock<IShiftRepository>();
+        shiftRepo.Setup(r => r.GetByIdAsync(shiftOnTill2Id, It.IsAny<CancellationToken>())).ReturnsAsync(shiftOnTill2);
+        var shiftService = new ShiftService(shiftRepo.Object, uow, tenant, cashbookService);
+
+        await shiftService.ConfirmHandoverAsync(shiftOnTill2Id, new ConfirmHandoverRequest(HandoverStatus.CONFIRMED), "owner-1");
+
+        // Két quầy 1 giữ nguyên số dư, không bị hạch toán nhầm
+        Assert.Equal(1_000_000m, till1.CurrentBalance);
+        Assert.DoesNotContain(cashbookRepo.Items, e => e.AccountId == till1.Id);
+
+        // Két quầy 2 nhận đúng toàn bộ hạch toán ca và giữ đúng RetainedFloatAmount = 200.000đ
+        Assert.Equal(200_000m, till2.CurrentBalance);
+        Assert.Contains(cashbookRepo.Items, e => e.AccountId == till2.Id && e.SourceType == "POS_SALE" && e.Amount == 500_000m);
+        Assert.Contains(cashbookRepo.Items, e => e.AccountId == till2.Id && e.SourceType == "CASH_DROP" && e.Amount == 500_000m);
+
+        var safe = Assert.Single(cashbookRepo.AccountRepo.Items, a => a.AccountType == FinanceAccountType.Safe);
+        Assert.Equal(500_000m, safe.CurrentBalance);
+    }
 }

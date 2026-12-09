@@ -6,6 +6,19 @@ using MT_GRMS.Domain.Enums;
 namespace MT_GRMS.Application.HR.WorkShifts.Dtos;
 
 /// <summary>
+/// Thông tin két quầy (Till) để nhân viên chọn khi mở ca làm việc.
+/// </summary>
+public record WorkShiftTillOptionDto(
+    Guid TillId,
+    string TillName,
+    string? AccountCode,
+    bool IsOccupied,
+    string? OccupiedByShiftCode,
+    string? OccupiedByCashierName,
+    decimal? SuggestedOpeningFloat
+);
+
+/// <summary>
 /// Yêu cầu mở ca làm việc mới của nhân viên (gắn lịch chấm công HR & két quầy FinanceAccounts).
 /// </summary>
 public record OpenEmployeeWorkShiftRequest(
@@ -68,5 +81,6 @@ public record WorkShiftHandoverSummaryDto(
     decimal RetainedFloatAmount,
     decimal DroppedToSafeAmount,
     string? Notes,
-    IReadOnlyList<ShiftParticipantDto> Participants
+    IReadOnlyList<ShiftParticipantDto> Participants,
+    string? TillName = null
 );
