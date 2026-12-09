@@ -123,7 +123,7 @@ public class ScheduleApprovalService : IScheduleApprovalService
             BranchId = schedule.BranchId,
             RequestType = dto.RequestType,
             Status = ScheduleApprovalStatus.Pending,
-            Reason = dto.Reason.Trim(),
+            Reason = (dto.Reason ?? string.Empty).Trim(),
             EvidenceImageUrls = imageUrls,
             RequestedCheckInTime = VietnamTime.Normalize(dto.RequestedCheckInTime),
             RequestedCheckOutTime = VietnamTime.Normalize(dto.RequestedCheckOutTime),
@@ -350,10 +350,13 @@ public class ScheduleApprovalService : IScheduleApprovalService
 
             case ScheduleRequestType.Overtime:
                 int extraOutsideMinutes = CalculateExtraMinutesOutsideShift(schedule);
+                bool hasCompletedAttendance = schedule.CheckInTime.HasValue && schedule.CheckOutTime.HasValue;
                 int overtimeMinutes;
                 if (dto.ApprovedOvertimeMinutes.HasValue)
                 {
-                    overtimeMinutes = dto.ApprovedOvertimeMinutes.Value;
+                    overtimeMinutes = hasCompletedAttendance && extraOutsideMinutes > 0
+                        ? Math.Min(dto.ApprovedOvertimeMinutes.Value, extraOutsideMinutes)
+                        : dto.ApprovedOvertimeMinutes.Value;
                 }
                 else if (extraOutsideMinutes > 0)
                 {
@@ -446,7 +449,7 @@ public class ScheduleApprovalService : IScheduleApprovalService
             }
         }
 
-        request.Reason = dto.Reason.Trim();
+        request.Reason = (dto.Reason ?? string.Empty).Trim();
         request.EvidenceImageUrls = await ResolveEvidenceImagesAsync(request.ScheduleId, dto, cancellationToken);
         request.RequestedCheckInTime = request.RequestType == ScheduleRequestType.CheckInIncident ? VietnamTime.Normalize(dto.RequestedCheckInTime) : null;
         request.RequestedCheckOutTime = request.RequestType == ScheduleRequestType.CheckOutIncident ? VietnamTime.Normalize(dto.RequestedCheckOutTime) : null;

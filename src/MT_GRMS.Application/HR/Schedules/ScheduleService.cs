@@ -426,7 +426,8 @@ public class ScheduleService : IScheduleService
                     request.PlannedStartTime,
                     request.PlannedEndTime,
                     request.DurationHours,
-                    request.IsCheckInNextDay));
+                    request.IsCheckInNextDay,
+                    request.IsOvertimeShift));
             }
         }
 
