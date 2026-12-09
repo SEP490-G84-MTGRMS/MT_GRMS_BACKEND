@@ -20,8 +20,24 @@ public class ProductCreateRequestValidator : AbstractValidator<ProductCreateRequ
             .LessThanOrEqualTo(1_000_000_000m).WithMessage("Giá bán không được vượt quá 1.000.000.000 đ.");
 
         RuleFor(x => x.CostPrice)
-            .GreaterThanOrEqualTo(0).When(x => x.CostPrice.HasValue).WithMessage("Giá vốn không được nhỏ hơn 0.")
-            .LessThanOrEqualTo(1_000_000_000m).When(x => x.CostPrice.HasValue).WithMessage("Giá vốn không được vượt quá 1.000.000.000 đ.");
+            .GreaterThanOrEqualTo(0).When(x => x.CostPrice.HasValue, ApplyConditionTo.CurrentValidator).WithMessage("Giá vốn không được nhỏ hơn 0.")
+            .LessThanOrEqualTo(1_000_000_000m).When(x => x.CostPrice.HasValue, ApplyConditionTo.CurrentValidator).WithMessage("Giá vốn không được vượt quá 1.000.000.000 đ.");
+
+        When(HasInitialStock, () =>
+        {
+            RuleFor(x => x.CostPrice)
+                .NotNull().WithMessage("Khi nhập số lượng tồn kho ban đầu, giá vốn phải lớn hơn 0.")
+                .GreaterThan(0m).When(x => x.CostPrice.HasValue, ApplyConditionTo.CurrentValidator)
+                .WithMessage("Khi nhập số lượng tồn kho ban đầu, giá vốn phải lớn hơn 0.");
+
+            RuleFor(x => x.SellingPrice)
+                .GreaterThan(0m).WithMessage("Khi nhập số lượng tồn kho ban đầu, giá bán phải lớn hơn 0.");
+
+            RuleForEach(x => x.Units)
+                .Must(u => u.Price > 0m)
+                .When(x => x.Units != null)
+                .WithMessage("Khi nhập số lượng tồn kho ban đầu, giá bán của đơn vị quy đổi phải lớn hơn 0.");
+        });
 
         RuleFor(x => x.ProductCode)
             .MaximumLength(50).When(x => !string.IsNullOrWhiteSpace(x.ProductCode))
@@ -61,5 +77,16 @@ public class ProductCreateRequestValidator : AbstractValidator<ProductCreateRequ
         RuleFor(x => x.Status)
             .Must(s => string.IsNullOrWhiteSpace(s) || Enum.TryParse<ProductStatus>(s.Trim(), true, out _))
             .WithMessage("Trạng thái sản phẩm không hợp lệ (chỉ chấp nhận Active, Inactive, Discontinued).");
+    }
+
+    private static bool HasInitialStock(ProductCreateRequest x)
+    {
+        if (x.HasBatches)
+        {
+            return (x.InitialLots != null && x.InitialLots.Any(l => l.Quantity > 0m))
+                || (x.InitialStock.HasValue && x.InitialStock.Value > 0m);
+        }
+
+        return x.InitialStock.HasValue && x.InitialStock.Value > 0m;
     }
 }

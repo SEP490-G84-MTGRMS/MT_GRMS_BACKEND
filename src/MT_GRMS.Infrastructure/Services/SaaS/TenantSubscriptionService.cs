@@ -162,8 +162,6 @@ public sealed class TenantSubscriptionService(AppDbContext context)
     {
         await using var transaction = !preview && _context.Database.IsRelational()
             ? await _context.Database.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken) : null;
-        if (request.ExtraStorageGb is < 0 or > 100)
-            return BadRequest(ApiResponse<PurchaseSubscriptionResponse>.Fail("INVALID_STORAGE_GB", "Số GB mua thêm phải từ 0 đến 100."));
         var tenant = await FindTenantAsync(actor, cancellationToken);
         if (tenant == null)
         {
@@ -272,7 +270,7 @@ public sealed class TenantSubscriptionService(AppDbContext context)
 
         var branchAddonPrice = plan.PlanCode == "PRO" ? request.ExtraBranches * 80000m : 0m;
         var staffAddonPrice = plan.PlanCode == "STANDARD" && request.HasStaffManagementAddon ? StaffAddonMonthlyPrice : 0m;
-        var subtotal = (plan.PriceMonthly + branchAddonPrice + staffAddonPrice + request.ExtraStorageGb * 15000m) * months;
+        var subtotal = (plan.PriceMonthly + branchAddonPrice + staffAddonPrice) * months;
         var grandTotal = subtotal + Math.Round(subtotal * 0.1m, 0);
         var bonusMonths = months >= 24 ? 3 : (months >= 12 ? 1 : 0);
         var totalMonthsAdded = months + bonusMonths;
@@ -283,7 +281,7 @@ public sealed class TenantSubscriptionService(AppDbContext context)
 
         if (isUpgrade)
         {
-            if (request.Months is not (0 or 3 or 6 or 12) || request.ExtraStorageGb != 0)
+            if (request.Months is not (0 or 3 or 6 or 12))
                 return BadRequest(ApiResponse<object>.Fail("INVALID_UPGRADE_OPTIONS", "Tùy chọn nâng cấp không hợp lệ."));
             var at = preview ? now : request.QuoteAt;
             if (!at.HasValue || at > now || now - at.Value > TimeSpan.FromMinutes(5)
@@ -337,8 +335,6 @@ public sealed class TenantSubscriptionService(AppDbContext context)
         tenant.Status = "ACTIVE";
         tenant.HasStaffManagementAddon = plan.PlanCode != "STANDARD" || request.HasStaffManagementAddon || hasActiveStandardAddon;
         if (plan.PlanCode != "STANDARD") tenant.ExtraBranches += request.ExtraBranches;
-        tenant.ExtraStorageGb = request.ExtraStorageGb;
-        tenant.StorageAddonExpiresAt = request.ExtraStorageGb > 0 ? newExpiresAt : null;
 
         await _context.SaveChangesAsync(cancellationToken);
         if (transaction != null) await transaction.CommitAsync(cancellationToken);

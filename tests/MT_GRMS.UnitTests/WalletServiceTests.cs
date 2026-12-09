@@ -413,7 +413,7 @@ public class WalletServiceTests
         Assert.Empty(emptyTx);
 
         // Tenant with transactions
-        var tenant = new Tenant { Id = "tenant-001", Code = "ST1", WalletBalance = 700000 };
+        var tenant = new Tenant { Id = "tenant-001", Code = "ST1", WalletBalance = 550000 };
         context.Tenants.Add(tenant);
         context.WalletTransactions.AddRange(
             new WalletTransaction
@@ -439,14 +439,22 @@ public class WalletServiceTests
                 Type = "PURCHASE_ADDON",
                 Amount = 100000,
                 Status = "SUCCESS"
+            },
+            new WalletTransaction
+            {
+                TenantId = "tenant-001",
+                TransactionCode = "TX4",
+                Type = "UPGRADE_PLAN",
+                Amount = 150000,
+                Status = "SUCCESS"
             }
         );
         await context.SaveChangesAsync();
 
         var balance = await service.GetWalletBalanceAsync("tenant-001");
-        Assert.Equal(700000, balance.WalletBalance);
+        Assert.Equal(550000, balance.WalletBalance);
         Assert.Equal(1000000, balance.TotalTopup);
-        Assert.Equal(300000, balance.TotalSpent);
+        Assert.Equal(450000, balance.TotalSpent);
 
         // Transactions filtered by type
         var topupTx = await service.GetWalletTransactionsAsync("tenant-001", "TOPUP");
@@ -454,7 +462,7 @@ public class WalletServiceTests
 
         // Transactions with "ALL" filter
         var allTx = await service.GetWalletTransactionsAsync("tenant-001", "ALL");
-        Assert.Equal(3, allTx.Count);
+        Assert.Equal(4, allTx.Count);
     }
 
     [Fact]

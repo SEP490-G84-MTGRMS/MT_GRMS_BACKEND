@@ -348,11 +348,7 @@ public class TenantStoreControllerTests
             ControllerContext = CreateControllerContext()
         };
 
-        // 1. Invalid ExtraStorageGb
-        var resStorage = await controller.PurchaseSubscription(new PurchaseSubscriptionRequest("STANDARD", 1, ExtraStorageGb: 150), CancellationToken.None);
-        Assert.IsType<BadRequestObjectResult>(resStorage);
-
-        // 2. Tenant not found
+        // 1. Tenant not found
         var resNotFound = await controller.PurchaseSubscription(new PurchaseSubscriptionRequest("STANDARD", 1), CancellationToken.None);
         Assert.IsType<NotFoundObjectResult>(resNotFound);
 

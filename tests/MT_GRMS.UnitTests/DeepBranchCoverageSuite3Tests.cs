@@ -522,7 +522,6 @@ public class DeepBranchCoverageSuite3Tests
             PlanCode: "TRIAL",
             Months: 0,
             ExtraBranches: 0,
-            ExtraStorageGb: 0,
             HasStaffManagementAddon: false,
             PaymentMethod: "NONE");
 
@@ -537,7 +536,6 @@ public class DeepBranchCoverageSuite3Tests
             PlanCode: "STANDARD",
             Months: 12,
             ExtraBranches: 0,
-            ExtraStorageGb: 0,
             HasStaffManagementAddon: true,
             PaymentMethod: "WALLET");
 
