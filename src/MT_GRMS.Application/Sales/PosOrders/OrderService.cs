@@ -878,14 +878,16 @@ public class OrderService : IOrderService
             }
         }
 
-        // 1b. Kiểm tra ca bán hàng của chi nhánh (REQ-SHIFT-SHARED-03 & REQ-OWNER-SHIFTLESS-04)
+        // 1b. Kiểm tra ca bán hàng riêng theo tài khoản thu ngân (tách biệt ShiftZReport theo CashierUserId)
         bool isOwnerOrAdmin = IsOwnerCaller();
+        var currentUserId = _tenantContext?.CurrentUserId ?? Guid.Empty;
+        Guid? lookupCashierId = !isOwnerOrAdmin && currentUserId != Guid.Empty ? currentUserId : null;
         ShiftZReport? activeShift = null;
         if (_shiftRepository != null)
         {
             activeShift = request.ShiftId.HasValue
                 ? await _shiftRepository.GetByIdAsync(request.ShiftId.Value, cancellationToken)
-                : await _shiftRepository.GetActiveShiftAsync(branchId, cancellationToken: cancellationToken);
+                : await _shiftRepository.GetActiveShiftAsync(branchId, tillId: null, cashierUserId: lookupCashierId, cancellationToken: cancellationToken);
             if (!isOwnerOrAdmin)
             {
                 if (_tenantContext != null
@@ -895,14 +897,14 @@ public class OrderService : IOrderService
                 {
                     throw new BusinessException(
                         "SHIFT_NOT_OPEN",
-                        "Chi nhánh chưa mở ca bán hàng. Thu ngân vui lòng mở ca trước khi thanh toán.");
+                        "Bạn chưa mở ca bán hàng. Vui lòng mở ca cho tài khoản của bạn trước khi thanh toán.");
                 }
 
                 if (activeShift != null && activeShift.Status == ShiftState.Closing)
                 {
                     throw new BusinessException(
                         "SHIFT_CLOSING_LOCKDOWN",
-                        "Ca bán hàng của chi nhánh đang trong trạng thái kiểm đếm chốt ca (Closing). Không thể tạo đơn mới.");
+                        "Ca bán hàng của bạn đang trong trạng thái kiểm đếm chốt ca (Closing). Không thể tạo đơn mới.");
                 }
             }
             if (request.ShiftId.HasValue)
@@ -919,6 +921,13 @@ public class OrderService : IOrderService
                     throw new BusinessException(
                         "SHIFT_CLOSED_OR_INVALID",
                         "Ca bán hàng được chọn đã kết thúc hoặc không tồn tại trên chi nhánh hiện tại. Vui lòng kiểm tra lại chế độ bán hàng.");
+                }
+
+                if (!isOwnerOrAdmin && currentUserId != Guid.Empty && activeShift.CashierUserId != Guid.Empty && activeShift.CashierUserId != currentUserId)
+                {
+                    throw new BusinessException(
+                        "SHIFT_OWNERSHIP_MISMATCH",
+                        "Ca bán hàng không thuộc tài khoản của bạn. Vui lòng mở ca riêng trước khi thanh toán.");
                 }
             }
         }
@@ -2030,11 +2039,13 @@ public class OrderService : IOrderService
         if (cashFundSource == "SAFE" && !IsOwnerCaller())
             throw new UnauthorizedAccessException("Chỉ Chủ cửa hàng được chi từ két sắt.");
 
+        var returnActorUserId = _tenantContext?.CurrentUserId ?? Guid.Empty;
+        Guid? returnLookupCashierId = !IsOwnerCaller() && returnActorUserId != Guid.Empty ? returnActorUserId : null;
         ShiftZReport? currentOpenShift = cashFundSource == "SHIFT" && _shiftRepository != null
-            ? await _shiftRepository.GetActiveShiftAsync(originalOrder.BranchId, cancellationToken: cancellationToken)
+            ? await _shiftRepository.GetActiveShiftAsync(originalOrder.BranchId, tillId: null, cashierUserId: returnLookupCashierId, cancellationToken: cancellationToken)
             : null;
         if (cashFundSource == "SHIFT" && currentOpenShift == null)
-            throw new BusinessException("OPEN_SHIFT_REQUIRED", "Chi nhánh chưa có ca mở để thu hoặc hoàn tiền tại két quầy.");
+            throw new BusinessException("OPEN_SHIFT_REQUIRED", "Bạn chưa có ca mở để thu hoặc hoàn tiền tại két quầy.");
 
         bool isBankSettlement = settlementMethodUpper is "BANK" or "VIETQR" or "TRANSFER";
         bool isDebtOffsetSettlement = netAmount < 0 && settlementMethodUpper is "REDUCE_DEBT" or "DEBT";

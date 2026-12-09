@@ -110,7 +110,9 @@ public class FinanceAccountRepository : IFinanceAccountRepository
         var shifts = await _db.ShiftZReports.AsNoTracking()
             .Where(s =>
                 !s.IsDeleted &&
-                (s.BranchId == branchId || (tillId.HasValue && s.TillId == tillId.Value)) &&
+                (tillId.HasValue && tillId.Value != Guid.Empty
+                    ? s.TillId == tillId.Value
+                    : s.BranchId == branchId) &&
                 (s.Status == ShiftState.Open ||
                  s.Status == ShiftState.Closing ||
                  ((s.Status == ShiftState.Closed || s.Status == ShiftState.ForceClosed) &&

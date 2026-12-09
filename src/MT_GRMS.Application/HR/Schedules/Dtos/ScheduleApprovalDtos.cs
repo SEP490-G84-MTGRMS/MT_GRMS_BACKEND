@@ -7,8 +7,6 @@ public class CreateScheduleApprovalRequestDto
     public ScheduleRequestType RequestType { get; set; }
     public string Reason { get; set; } = string.Empty;
     public List<string>? EvidenceImageUrls { get; set; }
-    public LeaveType? LeaveType { get; set; }
-    public bool IsPaidLeaveRequested { get; set; } = false;
     public DateTime? RequestedCheckInTime { get; set; }
     public DateTime? RequestedCheckOutTime { get; set; }
     public int? RequestedOvertimeMinutes { get; set; }
@@ -20,8 +18,6 @@ public class CreateScheduleApprovalRequestDto
         ScheduleRequestType RequestType,
         string Reason,
         List<string>? EvidenceImageUrls = null,
-        LeaveType? LeaveType = null,
-        bool IsPaidLeaveRequested = false,
         DateTime? RequestedCheckInTime = null,
         DateTime? RequestedCheckOutTime = null,
         int? RequestedOvertimeMinutes = null,
@@ -30,8 +26,6 @@ public class CreateScheduleApprovalRequestDto
         this.RequestType = RequestType;
         this.Reason = Reason;
         this.EvidenceImageUrls = EvidenceImageUrls;
-        this.LeaveType = LeaveType;
-        this.IsPaidLeaveRequested = IsPaidLeaveRequested;
         this.RequestedCheckInTime = RequestedCheckInTime;
         this.RequestedCheckOutTime = RequestedCheckOutTime;
         this.RequestedOvertimeMinutes = RequestedOvertimeMinutes;
@@ -43,7 +37,6 @@ public class ReviewScheduleApprovalRequestDto
 {
     public bool IsApproved { get; set; }
     public string? ReviewNote { get; set; }
-    public bool? IsPaidLeave { get; set; }
     public DateTime? ApprovedCheckInTime { get; set; }
     public DateTime? ApprovedCheckOutTime { get; set; }
     public int? ApprovedOvertimeMinutes { get; set; }
@@ -53,31 +46,15 @@ public class ReviewScheduleApprovalRequestDto
     public ReviewScheduleApprovalRequestDto(
         bool IsApproved,
         string? ReviewNote = null,
-        bool? IsPaidLeave = null,
         DateTime? ApprovedCheckInTime = null,
         DateTime? ApprovedCheckOutTime = null,
         int? ApprovedOvertimeMinutes = null)
     {
         this.IsApproved = IsApproved;
         this.ReviewNote = ReviewNote;
-        this.IsPaidLeave = IsPaidLeave;
         this.ApprovedCheckInTime = ApprovedCheckInTime;
         this.ApprovedCheckOutTime = ApprovedCheckOutTime;
         this.ApprovedOvertimeMinutes = ApprovedOvertimeMinutes;
-    }
-}
-
-public class PeerConfirmShiftSwapDto
-{
-    public bool IsAgreed { get; set; }
-    public string? Note { get; set; }
-
-    public PeerConfirmShiftSwapDto() { }
-
-    public PeerConfirmShiftSwapDto(bool IsAgreed, string? Note = null)
-    {
-        this.IsAgreed = IsAgreed;
-        this.Note = Note;
     }
 }
 
@@ -93,8 +70,6 @@ public record ScheduleApprovalRequestDto(
     ScheduleApprovalStatus Status,
     string Reason,
     IReadOnlyList<string> EvidenceImageUrls,
-    LeaveType? LeaveType,
-    bool IsPaidLeave,
     DateTime? RequestedCheckInTime,
     DateTime? RequestedCheckOutTime,
     DateTime? ApprovedCheckInTime,

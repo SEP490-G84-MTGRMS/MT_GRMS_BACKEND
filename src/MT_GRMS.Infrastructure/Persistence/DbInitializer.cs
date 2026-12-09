@@ -83,6 +83,8 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
         await context.Database.ExecuteSqlRawAsync(Migrations.SimplifyStocktakeSchema.UpSql);
         await context.Database.ExecuteSqlRawAsync(Migrations.SimplifyTransferSchema.UpSql);
         await context.Database.ExecuteSqlRawAsync(Migrations.EnhanceAuditLogsForActivityTracking.UpSql);
+        await ExecuteSqlSafeAsync(context, Migrations.ScopeActiveShiftIndexPerCashierAndTill.UpSql, logger);
+        await ExecuteSqlSafeAsync(context, Migrations.AllowMultipleActiveTillsPerBranch.UpSql, logger);
 
         await EnsureMissingModelSchemaAsync(context, logger);
         await SyncMissingColumnsAsync(context, logger);
@@ -1367,6 +1369,8 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
                     await context.Database.ExecuteSqlRawAsync(Migrations.SimplifyStocktakeSchema.UpSql);
         await context.Database.ExecuteSqlRawAsync(Migrations.SimplifyTransferSchema.UpSql);
         await context.Database.ExecuteSqlRawAsync(Migrations.EnhanceAuditLogsForActivityTracking.UpSql);
+                    await context.Database.ExecuteSqlRawAsync(Migrations.ScopeActiveShiftIndexPerCashierAndTill.UpSql);
+                    await context.Database.ExecuteSqlRawAsync(Migrations.AllowMultipleActiveTillsPerBranch.UpSql);
                 }
                 catch (Exception ex)
                 {

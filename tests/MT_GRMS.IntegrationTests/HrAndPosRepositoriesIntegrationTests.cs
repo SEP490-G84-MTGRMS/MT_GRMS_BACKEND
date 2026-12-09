@@ -812,7 +812,7 @@ public class HrAndPosRepositoriesIntegrationTests
             var hasPending = await repo.HasPendingRequestOfTypeAsync(schedule.Id, ScheduleRequestType.CheckInIncident);
             Assert.True(hasPending);
 
-            var noPending = await repo.HasPendingRequestOfTypeAsync(schedule.Id, ScheduleRequestType.ShiftSwap);
+            var noPending = await repo.HasPendingRequestOfTypeAsync(schedule.Id, ScheduleRequestType.Overtime);
             Assert.False(noPending);
         }
     }

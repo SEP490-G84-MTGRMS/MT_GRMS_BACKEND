@@ -63,11 +63,21 @@ public class ShiftManagementServiceTests
             return Task.FromResult(shift);
         }
 
-        public Task<ShiftZReport?> GetActiveShiftAsync(Guid branchId, Guid? tillId = null, CancellationToken cancellationToken = default)
+        public Task<ShiftZReport?> GetActiveShiftAsync(Guid branchId, Guid? tillId = null, Guid? cashierUserId = null, CancellationToken cancellationToken = default)
         {
             var shift = Shifts.FirstOrDefault(s => s.BranchId == branchId && (s.Status == ShiftState.Open || s.Status == ShiftState.Closing) &&
-                (!tillId.HasValue || tillId.Value == Guid.Empty || s.TillId == tillId.Value));
+                (!tillId.HasValue || tillId.Value == Guid.Empty || s.TillId == tillId.Value) &&
+                (!cashierUserId.HasValue || cashierUserId.Value == Guid.Empty || s.CashierUserId == cashierUserId.Value));
             return Task.FromResult(shift);
+        }
+
+        public Task<IReadOnlyList<ShiftZReport>> GetActiveShiftsByBranchAsync(Guid branchId, CancellationToken cancellationToken = default)
+        {
+            var list = Shifts
+                .Where(s => s.BranchId == branchId && (s.Status == ShiftState.Open || s.Status == ShiftState.Closing))
+                .OrderByDescending(s => s.OpenedAtUtc)
+                .ToList();
+            return Task.FromResult<IReadOnlyList<ShiftZReport>>(list);
         }
 
         public Task<ShiftZReport?> GetLatestClosedShiftAsync(Guid branchId, Guid? tillId = null, CancellationToken cancellationToken = default)
@@ -1083,7 +1093,7 @@ public class ShiftManagementServiceTests
             TenantId = _tenantContext.CurrentTenantId,
             ShiftCode = "CA-TEST",
             OpenedAtUtc = DateTime.UtcNow,
-            CashierUserId = Guid.NewGuid(),
+            CashierUserId = _tenantContext.CurrentUserId,
             OpeningFloat = 1000000m,
             Status = ShiftState.Open
         };

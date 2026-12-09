@@ -62,8 +62,14 @@ public class ShiftZReportConfiguration : IEntityTypeConfiguration<ShiftZReport>
         builder.HasIndex(s => new { s.TenantId, s.BranchId, s.Status });
         builder.HasIndex(s => new { s.TenantId, s.TillId, s.Status });
         builder.HasIndex(s => new { s.TenantId, s.ShiftCode });
-        builder.HasIndex(s => new { s.TenantId, s.BranchId })
-            .HasDatabaseName("IX_ShiftZReports_OneActiveShiftPerBranch")
+        // 1 nhân viên chỉ có tối đa 1 ca đang mở (Open/Closing) tại chi nhánh
+        builder.HasIndex(s => new { s.TenantId, s.BranchId, s.CashierUserId })
+            .HasDatabaseName("IX_ShiftZReports_OneActiveShiftPerCashier")
+            .IsUnique()
+            .HasFilter("\"Status\" IN (1, 3) AND NOT \"IsDeleted\"");
+        // 1 két quầy chỉ có tối đa 1 ca đang mở (Open/Closing) tại cùng thời điểm
+        builder.HasIndex(s => new { s.TenantId, s.BranchId, s.TillId })
+            .HasDatabaseName("IX_ShiftZReports_OneActiveShiftPerTill")
             .IsUnique()
             .HasFilter("\"Status\" IN (1, 3) AND NOT \"IsDeleted\"");
     }

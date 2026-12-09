@@ -70,7 +70,7 @@ public class PosOrderServiceExtendedTests
                 new() { Id = Guid.NewGuid(), BranchId = _branchId, ProductId = _productId, QuantityOnHand = 100m }
             });
 
-        _shiftRepoMock.Setup(s => s.GetActiveShiftAsync(It.IsAny<Guid>(), It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
+        _shiftRepoMock.Setup(s => s.GetActiveShiftAsync(It.IsAny<Guid>(), It.IsAny<Guid?>(), It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new ShiftZReport { Id = Guid.NewGuid(), BranchId = _branchId, Status = ShiftState.Open });
 
         _shiftServiceMock.Setup(s => s.CheckCashierShiftEligibilityAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
@@ -153,7 +153,7 @@ public class PosOrderServiceExtendedTests
     public async Task CreateOrderAsync_ShiftClosing_ThrowsShiftClosingLockdown()
     {
         var shiftId = Guid.NewGuid();
-        _shiftRepoMock.Setup(s => s.GetActiveShiftAsync(_branchId, null, It.IsAny<CancellationToken>()))
+        _shiftRepoMock.Setup(s => s.GetActiveShiftAsync(_branchId, null, It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new ShiftZReport { Id = shiftId, BranchId = _branchId, Status = ShiftState.Closing });
 
         var service = CreateService();
@@ -172,7 +172,7 @@ public class PosOrderServiceExtendedTests
     public async Task CreateOrderAsync_ShiftClosedOrInvalid_ThrowsBusinessException()
     {
         var shiftId = Guid.NewGuid();
-        _shiftRepoMock.Setup(s => s.GetActiveShiftAsync(_branchId, null, It.IsAny<CancellationToken>()))
+        _shiftRepoMock.Setup(s => s.GetActiveShiftAsync(_branchId, null, It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new ShiftZReport { Id = shiftId, BranchId = _branchId, Status = ShiftState.Closed });
 
         var service = CreateService();
@@ -191,7 +191,7 @@ public class PosOrderServiceExtendedTests
     [Fact]
     public async Task CreateOrderAsync_DebtWithoutCustomer_ThrowsInvalidOperation()
     {
-        _shiftRepoMock.Setup(s => s.GetActiveShiftAsync(_branchId, null, It.IsAny<CancellationToken>()))
+        _shiftRepoMock.Setup(s => s.GetActiveShiftAsync(_branchId, null, It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new ShiftZReport { Id = Guid.NewGuid(), BranchId = _branchId, Status = ShiftState.Open });
 
         _orderRepoMock.Setup(r => r.GetBranchStockAsync(_branchId, _productId, null, It.IsAny<CancellationToken>()))
@@ -213,7 +213,7 @@ public class PosOrderServiceExtendedTests
     public async Task CreateOrderAsync_DebtCustomerNotFound_ThrowsInvalidOperation()
     {
         _tenantContextMock.Setup(t => t.CurrentRole).Returns("STORE_OWNER");
-        _shiftRepoMock.Setup(s => s.GetActiveShiftAsync(_branchId, null, It.IsAny<CancellationToken>()))
+        _shiftRepoMock.Setup(s => s.GetActiveShiftAsync(_branchId, null, It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new ShiftZReport { Id = Guid.NewGuid(), BranchId = _branchId, Status = ShiftState.Open });
 
         _orderRepoMock.Setup(r => r.GetBranchStockAsync(_branchId, _productId, null, It.IsAny<CancellationToken>()))
@@ -238,7 +238,7 @@ public class PosOrderServiceExtendedTests
     public async Task CreateOrderAsync_CashierNotAllowedDebt_ThrowsUnauthorizedAccessException()
     {
         _tenantContextMock.Setup(t => t.CurrentRole).Returns("CASHIER");
-        _shiftRepoMock.Setup(s => s.GetActiveShiftAsync(_branchId, null, It.IsAny<CancellationToken>()))
+        _shiftRepoMock.Setup(s => s.GetActiveShiftAsync(_branchId, null, It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new ShiftZReport { Id = Guid.NewGuid(), BranchId = _branchId, Status = ShiftState.Open });
 
         _orderRepoMock.Setup(r => r.GetCustomerByIdAsync(_customerId, It.IsAny<CancellationToken>()))
@@ -321,7 +321,7 @@ public class PosOrderServiceExtendedTests
             BranchId = _branchId,
             Status = ShiftState.Closing
         };
-        _shiftRepoMock.Setup(s => s.GetActiveShiftAsync(_branchId, It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
+        _shiftRepoMock.Setup(s => s.GetActiveShiftAsync(_branchId, It.IsAny<Guid?>(), It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(closingShift);
         _shiftRepoMock.Setup(s => s.GetByIdAsync(shiftId, It.IsAny<CancellationToken>()))
             .ReturnsAsync(closingShift);
@@ -350,7 +350,7 @@ public class PosOrderServiceExtendedTests
             BranchId = _branchId,
             Status = ShiftState.Open
         };
-        _shiftRepoMock.Setup(s => s.GetActiveShiftAsync(_branchId, It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
+        _shiftRepoMock.Setup(s => s.GetActiveShiftAsync(_branchId, It.IsAny<Guid?>(), It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(openShift);
         _shiftRepoMock.Setup(s => s.GetByIdAsync(shiftId, It.IsAny<CancellationToken>()))
             .ReturnsAsync(openShift);
@@ -418,7 +418,7 @@ public class PosOrderServiceExtendedTests
                 It.IsAny<CancellationToken>(),
                 It.IsAny<System.Data.IsolationLevel>()))
             .Returns((Func<CancellationToken, Task<OrderResponse>> op, CancellationToken ct, System.Data.IsolationLevel _) => op(ct));
-        _shiftRepoMock.Setup(s => s.GetActiveShiftAsync(_branchId, It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
+        _shiftRepoMock.Setup(s => s.GetActiveShiftAsync(_branchId, It.IsAny<Guid?>(), It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync((ShiftZReport?)null);
 
         var originalOrderId = Guid.NewGuid();
@@ -497,7 +497,7 @@ public class PosOrderServiceExtendedTests
                 It.IsAny<CancellationToken>(),
                 It.IsAny<System.Data.IsolationLevel>()))
             .Returns((Func<CancellationToken, Task<OrderResponse>> op, CancellationToken ct, System.Data.IsolationLevel _) => op(ct));
-        _shiftRepoMock.Setup(s => s.GetActiveShiftAsync(_branchId, It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
+        _shiftRepoMock.Setup(s => s.GetActiveShiftAsync(_branchId, It.IsAny<Guid?>(), It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync((ShiftZReport?)null);
 
         var parentDtId = Guid.NewGuid();
@@ -620,7 +620,7 @@ public class PosOrderServiceExtendedTests
                 It.IsAny<CancellationToken>(),
                 It.IsAny<System.Data.IsolationLevel>()))
             .Returns((Func<CancellationToken, Task<OrderResponse>> op, CancellationToken ct, System.Data.IsolationLevel _) => op(ct));
-        _shiftRepoMock.Setup(s => s.GetActiveShiftAsync(_branchId, It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
+        _shiftRepoMock.Setup(s => s.GetActiveShiftAsync(_branchId, It.IsAny<Guid?>(), It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync((ShiftZReport?)null);
 
         var originalOrderId = Guid.NewGuid();
