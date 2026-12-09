@@ -572,12 +572,18 @@ public class EmployeeWorkShiftService : IEmployeeWorkShiftService
         await HydrateLiveMetricsAsync(shift, cancellationToken);
 
         decimal discrepancy = request.ActualCashCounted - shift.ExpectedCash;
-        var trimmedNotes = request.Notes?.Trim();
-        if (Math.Abs(discrepancy) >= DiscrepancyReasonThreshold && string.IsNullOrWhiteSpace(trimmedNotes))
+        string? trimmedNotes = request.Notes?.Trim();
+        string? existingOpeningNotes = shift.Notes?.Trim();
+        bool isUnchangedOpeningNote = !string.IsNullOrWhiteSpace(trimmedNotes)
+            && !string.IsNullOrWhiteSpace(existingOpeningNotes)
+            && string.Equals(trimmedNotes, existingOpeningNotes, StringComparison.OrdinalIgnoreCase);
+
+        if (Math.Abs(discrepancy) >= DiscrepancyReasonThreshold
+            && (string.IsNullOrWhiteSpace(trimmedNotes) || isUnchangedOpeningNote))
         {
             throw new BusinessException(
                 "DISCREPANCY_REASON_REQUIRED",
-                "Chênh lệch tiền từ 1.000đ trở lên bắt buộc nhập ghi chú giải trình.");
+                "Chênh lệch tiền từ 1.000đ trở lên bắt buộc nhập ghi chú giải trình cuối ca.");
         }
 
         var closedAtVn = GetVietnamNow();
@@ -761,7 +767,7 @@ public class EmployeeWorkShiftService : IEmployeeWorkShiftService
 
     private async Task HydrateLiveMetricsAsync(ShiftZReport shift, CancellationToken cancellationToken)
     {
-        var (cashSales, bankRevenue, ordersCount) = await _shiftRepository.GetShiftSalesMetricsAsync(shift.Id, cancellationToken);
+        var salesMetrics = await _shiftRepository.GetShiftSalesMetricsAsync(shift.Id, cancellationToken);
         var recordedMovements = shift.CashMovements
             .Where(m => !m.IsDeleted && m.Status == CashMovementStatus.Recorded)
             .ToList();
@@ -774,19 +780,16 @@ public class EmployeeWorkShiftService : IEmployeeWorkShiftService
             .Where(m => m.MovementType == CashMovementType.OUT && m.Category != CashMovementCategory.RETURN_REFUND)
             .ToList();
 
-        shift.TotalCashSales = cashSales;
-        shift.TotalBankRevenue = bankRevenue;
-        shift.TotalOrdersCount = ordersCount;
+        shift.TotalCashSales = salesMetrics.CashSales;
+        shift.TotalBankRevenue = salesMetrics.BankRevenue;
+        shift.TotalOrdersCount = salesMetrics.OrdersCount;
 
-        if (recordedMovements.Count > 0)
-        {
-            shift.CashInCount = cashInMovements.Count;
-            shift.TotalCashIn = cashInMovements.Sum(m => m.Amount);
-            shift.CashOutCount = cashOutMovements.Count;
-            shift.TotalCashOut = cashOutMovements.Sum(m => m.Amount);
-            shift.ReturnOrdersCount = refundMovements.Count;
-            shift.TotalCashRefunds = refundMovements.Sum(m => m.Amount);
-        }
+        shift.CashInCount = cashInMovements.Count;
+        shift.TotalCashIn = cashInMovements.Sum(m => m.Amount);
+        shift.CashOutCount = cashOutMovements.Count;
+        shift.TotalCashOut = cashOutMovements.Sum(m => m.Amount);
+        shift.ReturnOrdersCount = refundMovements.Count;
+        shift.TotalCashRefunds = refundMovements.Sum(m => m.Amount);
 
         shift.ExpectedCash = shift.OpeningFloat
             + shift.TotalCashSales

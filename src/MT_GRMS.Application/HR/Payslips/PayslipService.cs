@@ -73,7 +73,7 @@ public class PayslipService : IPayslipService
             throw new BusinessException("Định dạng kỳ tháng PeriodMonth không hợp lệ. Vui lòng nhập yyyy-MM (VD: 2026-11).");
         }
 
-        IReadOnlyList<Employee> employees = await _employeeRepository.GetActiveEmployeesAsync(request.BranchId, cancellationToken);
+        IReadOnlyList<Employee> employees = await _employeeRepository.GetEmployeesForPayrollAsync(request.BranchId, cancellationToken);
         if (request.SalaryTypeFilter.HasValue)
         {
             employees = employees
@@ -105,8 +105,8 @@ public class PayslipService : IPayslipService
             request.PeriodMonth, request.BranchId, cancellationToken);
         Dictionary<Guid, Payslip> existingPayslipMap = existingPayslips.ToDictionary(p => p.EmployeeId);
 
-        bool hasAnyPaidPayslip = existingPayslips.Any(p => p.Status == PayslipStatus.Paid);
-        if (employeeIdsWithSchedules.Count == 0 && !hasAnyPaidPayslip)
+        bool hasAnyLockedPayslip = existingPayslips.Any(p => p.Status == PayslipStatus.Paid || p.Status == PayslipStatus.Partial);
+        if (employeeIdsWithSchedules.Count == 0 && !hasAnyLockedPayslip)
         {
             throw new BusinessException(
                 "NO_SCHEDULES_IN_PERIOD",
@@ -132,15 +132,22 @@ public class PayslipService : IPayslipService
 
             if (hasExistingPayslip && existingPayslip != null)
             {
-                if (existingPayslip.Status == PayslipStatus.Paid)
+                if (existingPayslip.Status == PayslipStatus.Paid || existingPayslip.Status == PayslipStatus.Partial)
                 {
                     resultList.Add(existingPayslip);
                     continue;
                 }
 
-                // Nếu nhân viên không có bất kỳ ca làm việc nào trong kỳ tháng này thì xóa bỏ phiếu lương chưa thanh toán bị dư (nếu có) và bỏ qua
+                // Nếu nhân viên không có bất kỳ ca làm việc nào trong kỳ tháng này:
+                // chỉ xóa phiếu lương dư khi chưa phát sinh tạm ứng Sổ quỹ (AdvanceDeduction == 0)
                 if (!hasScheduleInPeriod)
                 {
+                    if (existingPayslip.AdvanceDeduction > 0m)
+                    {
+                        resultList.Add(existingPayslip);
+                        continue;
+                    }
+
                     _payslipRepository.Delete(existingPayslip);
                     continue;
                 }
@@ -474,9 +481,14 @@ public class PayslipService : IPayslipService
             throw new NotFoundException("Payslip", id);
         }
 
-        if (payslip.Status == PayslipStatus.Paid)
+        if (payslip.Status == PayslipStatus.Paid || payslip.Status == PayslipStatus.Partial)
         {
-            throw new BusinessException("Không được phép xóa phiếu lương đã ở trạng thái Đã thanh toán (Paid).");
+            throw new BusinessException("Không được phép xóa phiếu lương đã ở trạng thái Đã thanh toán hoặc Thanh toán một phần.");
+        }
+
+        if (payslip.AdvanceDeduction > 0m)
+        {
+            throw new BusinessException("PAYSLIP_HAS_ADVANCE", "Không được phép xóa phiếu lương đã phát sinh tạm ứng trong Sổ quỹ.");
         }
 
         _payslipRepository.Delete(payslip);

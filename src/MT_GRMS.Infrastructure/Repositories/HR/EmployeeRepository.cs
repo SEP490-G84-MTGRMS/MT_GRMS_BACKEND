@@ -200,4 +200,18 @@ public class EmployeeRepository : IEmployeeRepository
 
         return await query.ToListAsync(cancellationToken);
     }
+
+    public async Task<IReadOnlyList<Employee>> GetEmployeesForPayrollAsync(Guid? branchId, CancellationToken cancellationToken = default)
+    {
+        var query = _dbSet
+            .Include(e => e.Branch)
+            .AsQueryable();
+
+        if (branchId.HasValue && branchId.Value != Guid.Empty)
+        {
+            query = query.Where(e => e.BranchId == branchId.Value);
+        }
+
+        return await query.ToListAsync(cancellationToken);
+    }
 }

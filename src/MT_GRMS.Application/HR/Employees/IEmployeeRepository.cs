@@ -23,4 +23,6 @@ public interface IEmployeeRepository
     void Delete(Employee employee);
     Task<bool> HasWorkOrPayrollHistoryAsync(Guid employeeId, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<Employee>> GetActiveEmployeesAsync(Guid? branchId, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<Employee>> GetEmployeesForPayrollAsync(Guid? branchId, CancellationToken cancellationToken = default)
+        => GetActiveEmployeesAsync(branchId, cancellationToken);
 }

@@ -1487,10 +1487,12 @@ public class ScheduleService : IScheduleService
                 break;
 
             case ManualAttendanceType.PaidLeave:
+                await EnsureNoOpenPosShiftBeforeCheckOutAsync(schedule, cancellationToken);
                 ApplyPaidLeaveAttendance(schedule, request);
                 break;
 
             case ManualAttendanceType.UnpaidLeave:
+                await EnsureNoOpenPosShiftBeforeCheckOutAsync(schedule, cancellationToken);
                 ApplyUnpaidLeaveAttendance(schedule, request);
                 break;
 
@@ -1698,7 +1700,11 @@ public class ScheduleService : IScheduleService
         schedule.AdjustmentsJson = null;
         schedule.IsLeave = false;
         schedule.IsPaidLeave = false;
-        schedule.ApprovalType = null;
+        bool isOvertimeShift = string.Equals(schedule.ApprovalType, "OVERTIME_SHIFT", StringComparison.OrdinalIgnoreCase);
+        if (!isOvertimeShift)
+        {
+            schedule.ApprovalType = null;
+        }
         schedule.ApprovalStatus = ScheduleApprovalStatus.None;
         schedule.PayslipId = null;
         schedule.ApprovalReason = hasReason ? trimmedReason : null;
@@ -1732,6 +1738,9 @@ public class ScheduleService : IScheduleService
         ManualAttendanceRequest request,
         Branch? policy)
     {
+        schedule.IsLeave = false;
+        schedule.IsPaidLeave = false;
+
         TimeSpan inTime = request.CheckInTime ?? schedule.PlannedStartTime;
         TimeSpan outTime = request.CheckOutTime ?? schedule.PlannedEndTime;
 
@@ -1739,7 +1748,7 @@ public class ScheduleService : IScheduleService
         DateTime checkInDateTime = workDate.Add(inTime);
         DateTime checkOutDateTime = workDate.Add(outTime);
 
-        if (schedule.IsCheckInNextDay || outTime < inTime)
+        if (outTime < inTime || (outTime == inTime && schedule.IsCheckInNextDay))
         {
             checkOutDateTime = checkOutDateTime.AddDays(1);
         }

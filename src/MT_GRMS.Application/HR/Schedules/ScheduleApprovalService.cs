@@ -89,7 +89,9 @@ public class ScheduleApprovalService : IScheduleApprovalService
                 schedule.LateMinutes = CalculateLateMinutes(schedule, schedule.CheckInTime.Value);
             }
 
-            if (schedule.Status == ScheduleStatus.Scheduled || schedule.Status == ScheduleStatus.Published)
+            if (schedule.Status == ScheduleStatus.Draft
+                || schedule.Status == ScheduleStatus.Scheduled
+                || schedule.Status == ScheduleStatus.Published)
             {
                 schedule.Status = ScheduleStatus.InProgress;
             }
