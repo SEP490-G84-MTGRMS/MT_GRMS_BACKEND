@@ -193,8 +193,7 @@ public class DeepBranchCoverageSuite5Tests
             approvalRepoMock.Object,
             scheduleRepoMock.Object,
             employeeRepoMock.Object,
-            uow,
-            tenantContext);
+            uow);
 
         var scheduleId = Guid.NewGuid();
         var empId = Guid.NewGuid();

@@ -50,19 +50,6 @@ public class ShiftConfigService : IShiftConfigService
         };
     }
 
-    public async Task<IReadOnlyList<ShiftConfigResponse>> GetShiftConfigsByBranchAsync(
-        Guid? branchId,
-        bool? isActive = null,
-        CancellationToken cancellationToken = default)
-    {
-        IEnumerable<ShiftConfig> shifts = await _repository.GetByBranchIdAsync(branchId, isActive, cancellationToken);
-        List<ShiftConfigResponse> responses = shifts
-            .Select(MapToResponse)
-            .ToList();
-
-        return responses;
-    }
-
     public async Task<ShiftConfigResponse> GetShiftConfigByIdAsync(
         Guid id,
         CancellationToken cancellationToken = default)

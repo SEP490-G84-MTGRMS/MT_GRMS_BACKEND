@@ -98,11 +98,6 @@ public class PayslipServiceTests
             return Task.FromResult(((IReadOnlyList<Payslip>)items, total));
         }
 
-        public Task<int> GetCountByPeriodMonthAsync(string periodMonth, CancellationToken ct = default)
-        {
-            return Task.FromResult(Payslips.Count(p => p.PeriodMonth == periodMonth && !p.IsDeleted));
-        }
-
         public Task<int> GetMaxSequenceByPeriodMonthAsync(string periodMonth, CancellationToken ct = default)
         {
             var max = Payslips
@@ -124,12 +119,6 @@ public class PayslipServiceTests
             return Task.CompletedTask;
         }
 
-        public Task AddRangeAsync(IEnumerable<Payslip> payslips, CancellationToken ct = default)
-        {
-            Payslips.AddRange(payslips);
-            return Task.CompletedTask;
-        }
-
         public void Update(Payslip payslip)
         {
             var idx = Payslips.FindIndex(p => p.Id == payslip.Id);
@@ -146,9 +135,9 @@ public class PayslipServiceTests
     {
         public List<Employee> Employees { get; } = new();
 
-        public Task<IReadOnlyList<Employee>> GetActiveEmployeesAsync(Guid? branchId, CancellationToken cancellationToken = default)
+        public Task<IReadOnlyList<Employee>> GetEmployeesForPayrollAsync(Guid? branchId, CancellationToken cancellationToken = default)
         {
-            var query = Employees.Where(e => !e.IsDeleted && e.Status == EmployeeStatus.Active);
+            var query = Employees.Where(e => !e.IsDeleted);
             if (branchId.HasValue && branchId.Value != Guid.Empty)
                 query = query.Where(e => e.BranchId == branchId.Value);
 
@@ -157,15 +146,6 @@ public class PayslipServiceTests
 
         public Task<Employee?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default)
             => Task.FromResult(Employees.FirstOrDefault(e => e.Id == id && !e.IsDeleted));
-
-        public Task<Employee?> GetByCodeAsync(string code, CancellationToken cancellationToken = default)
-            => Task.FromResult(Employees.FirstOrDefault(e => e.EmployeeCode == code && !e.IsDeleted));
-
-        public Task<Employee?> GetByCitizenIdAsync(string citizenId, CancellationToken cancellationToken = default)
-            => Task.FromResult(Employees.FirstOrDefault(e => e.CitizenId == citizenId && !e.IsDeleted));
-
-        public Task<Employee?> GetByPhoneAsync(string phone, CancellationToken cancellationToken = default)
-            => Task.FromResult(Employees.FirstOrDefault(e => e.Phone == phone && !e.IsDeleted));
 
         public Task<Employee?> GetByUserIdAsync(string userId, CancellationToken cancellationToken = default)
             => Task.FromResult(Employees.FirstOrDefault(e => e.UserId == userId && !e.IsDeleted));
@@ -179,6 +159,9 @@ public class PayslipServiceTests
         public Task<bool> ExistsAsync(System.Linq.Expressions.Expression<Func<Employee, bool>> predicate, CancellationToken cancellationToken = default)
             => Task.FromResult(Employees.AsQueryable().Any(predicate));
 
+        public Task<IReadOnlyList<Employee>> GetDeletedDuplicatesAsync(string tenantId, string citizenId, string phone, string? employeeCode = null, Guid? excludeId = null, CancellationToken cancellationToken = default)
+            => Task.FromResult<IReadOnlyList<Employee>>(Array.Empty<Employee>());
+
         public Task AddAsync(Employee employee, CancellationToken cancellationToken = default)
         {
             Employees.Add(employee);
@@ -189,11 +172,6 @@ public class PayslipServiceTests
         {
             var idx = Employees.FindIndex(e => e.Id == employee.Id);
             if (idx >= 0) Employees[idx] = employee;
-        }
-
-        public void Delete(Employee employee)
-        {
-            employee.IsDeleted = true;
         }
 
         public Task<bool> HasWorkOrPayrollHistoryAsync(Guid employeeId, CancellationToken cancellationToken = default) => Task.FromResult(false);

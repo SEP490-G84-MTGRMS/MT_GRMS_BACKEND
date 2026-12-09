@@ -10,10 +10,7 @@ public interface IPayslipRepository
     Task<(IReadOnlyList<Payslip> Items, int TotalCount)> GetPagedListAsync(PayslipQueryFilter filter, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<Payslip>> GetByPeriodAndBranchAsync(string periodMonth, Guid? branchId, CancellationToken cancellationToken = default);
     Task AddAsync(Payslip payslip, CancellationToken cancellationToken = default);
-    Task AddRangeAsync(IEnumerable<Payslip> payslips, CancellationToken cancellationToken = default);
     void Update(Payslip payslip);
     void Delete(Payslip payslip);
-    Task<int> GetCountByPeriodMonthAsync(string periodMonth, CancellationToken cancellationToken = default);
-    Task<int> GetMaxSequenceByPeriodMonthAsync(string periodMonth, CancellationToken cancellationToken = default)
-        => GetCountByPeriodMonthAsync(periodMonth, cancellationToken);
+    Task<int> GetMaxSequenceByPeriodMonthAsync(string periodMonth, CancellationToken cancellationToken = default);
 }

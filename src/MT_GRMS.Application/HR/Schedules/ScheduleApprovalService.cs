@@ -24,7 +24,6 @@ public class ScheduleApprovalService : IScheduleApprovalService
     private readonly IEmployeeRepository _employeeRepository;
     private readonly IPayslipRepository? _payslipRepository;
     private readonly IUnitOfWork _unitOfWork;
-    private readonly ITenantContext _tenantContext;
     private readonly ICloudinaryService? _cloudinaryService;
     private readonly INotificationService? _notificationService;
     private readonly IShiftRepository? _shiftRepository;
@@ -34,7 +33,6 @@ public class ScheduleApprovalService : IScheduleApprovalService
         IScheduleRepository scheduleRepository,
         IEmployeeRepository employeeRepository,
         IUnitOfWork unitOfWork,
-        ITenantContext tenantContext,
         ICloudinaryService? cloudinaryService = null,
         IPayslipRepository? payslipRepository = null,
         INotificationService? notificationService = null,
@@ -44,7 +42,6 @@ public class ScheduleApprovalService : IScheduleApprovalService
         _scheduleRepository = scheduleRepository;
         _employeeRepository = employeeRepository;
         _unitOfWork = unitOfWork;
-        _tenantContext = tenantContext;
         _cloudinaryService = cloudinaryService;
         _payslipRepository = payslipRepository;
         _notificationService = notificationService;

@@ -155,11 +155,6 @@ public class ScheduleApprovalServiceTests
                 .ToList());
         }
 
-        public Task<IReadOnlyList<ScheduleApprovalRequest>> GetPendingAsync(Guid? branchId, ScheduleRequestType? requestType, CancellationToken cancellationToken = default)
-        {
-            return GetRequestsAsync(branchId, requestType, ScheduleApprovalStatus.Pending, cancellationToken);
-        }
-
         public Task<IReadOnlyList<ScheduleApprovalRequest>> GetRequestsAsync(Guid? branchId, ScheduleRequestType? requestType, ScheduleApprovalStatus? status, CancellationToken cancellationToken = default)
         {
             var query = Requests.Where(r => !r.IsDeleted);
@@ -218,8 +213,7 @@ public class ScheduleApprovalServiceTests
             _requestRepo,
             _scheduleRepo,
             _employeeRepoMock.Object,
-            _uow,
-            _tenantContext
+            _uow
         );
     }
 
@@ -904,7 +898,6 @@ public class ScheduleApprovalServiceTests
             _scheduleRepo,
             _employeeRepoMock.Object,
             _uow,
-            _tenantContext,
             shiftRepository: shiftRepoMock.Object);
 
         var dto = new CreateScheduleApprovalRequestDto(
@@ -1466,7 +1459,6 @@ public class ScheduleApprovalServiceTests
             _scheduleRepo,
             _employeeRepoMock.Object,
             new FakeUnitOfWork(),
-            _tenantContext,
             shiftRepository: shiftRepoMock.Object);
 
         var ex = await Assert.ThrowsAsync<BusinessException>(() =>
@@ -1722,7 +1714,6 @@ public class ScheduleApprovalServiceTests
             _scheduleRepo,
             _employeeRepoMock.Object,
             new FakeUnitOfWork(),
-            _tenantContext,
             shiftRepository: shiftRepoMock.Object);
 
         var ex = await Assert.ThrowsAsync<BusinessException>(() =>

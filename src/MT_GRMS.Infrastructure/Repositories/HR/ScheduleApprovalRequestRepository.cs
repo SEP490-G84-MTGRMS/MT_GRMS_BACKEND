@@ -31,11 +31,6 @@ public class ScheduleApprovalRequestRepository : GenericRepository<ScheduleAppro
             .ToListAsync(cancellationToken);
     }
 
-    public async Task<IReadOnlyList<ScheduleApprovalRequest>> GetPendingAsync(Guid? branchId, ScheduleRequestType? requestType, CancellationToken cancellationToken = default)
-    {
-        return await GetRequestsAsync(branchId, requestType, ScheduleApprovalStatus.Pending, cancellationToken);
-    }
-
     public async Task<IReadOnlyList<ScheduleApprovalRequest>> GetRequestsAsync(Guid? branchId, ScheduleRequestType? requestType, ScheduleApprovalStatus? status, CancellationToken cancellationToken = default)
     {
         var query = _dbSet
