@@ -981,27 +981,42 @@ public class ScheduleService : IScheduleService
 
         if (_shiftRepository != null)
         {
-            Guid? employeeUserGuid = null;
-            Employee? schedEmployee = schedule.Employee ?? await _employeeRepository.GetByIdAsync(schedule.EmployeeId, cancellationToken);
-            if (schedEmployee != null && !string.IsNullOrWhiteSpace(schedEmployee.UserId) && Guid.TryParse(schedEmployee.UserId, out Guid parsedUserId))
+            // X2: Kiểm tra trực tiếp theo scheduleId trước để không bị lọt khi nhiều két mở song song hoặc UserId không phải GUID
+            IReadOnlyList<ShiftZReport>? scheduleShifts = await _shiftRepository.GetShiftsByScheduleIdAsync(schedule.Id, cancellationToken);
+            ShiftZReport? linkedOpenShift = null;
+            if (scheduleShifts != null)
             {
-                employeeUserGuid = parsedUserId;
+                linkedOpenShift = scheduleShifts.FirstOrDefault(s =>
+                    s.Status == ShiftState.Open || s.Status == ShiftState.Closing);
             }
 
-            ShiftZReport? activePosShift = await _shiftRepository.GetActiveShiftAsync(
-                schedule.BranchId,
-                tillId: null,
-                cashierUserId: employeeUserGuid,
-                cancellationToken: cancellationToken);
-            bool isLinkedToActivePosShift = activePosShift != null
-                && (activePosShift.Status == ShiftState.Open || activePosShift.Status == ShiftState.Closing)
-                && activePosShift.OpenedScheduleId == schedule.Id;
+            if (linkedOpenShift == null)
+            {
+                Guid? employeeUserGuid = null;
+                Employee? schedEmployee = schedule.Employee ?? await _employeeRepository.GetByIdAsync(schedule.EmployeeId, cancellationToken);
+                if (schedEmployee != null && !string.IsNullOrWhiteSpace(schedEmployee.UserId) && Guid.TryParse(schedEmployee.UserId, out Guid parsedUserId))
+                {
+                    employeeUserGuid = parsedUserId;
+                }
 
-            if (isLinkedToActivePosShift)
+                ShiftZReport? activePosShift = await _shiftRepository.GetActiveShiftAsync(
+                    schedule.BranchId,
+                    tillId: null,
+                    cashierUserId: employeeUserGuid,
+                    cancellationToken: cancellationToken);
+                if (activePosShift != null
+                    && (activePosShift.Status == ShiftState.Open || activePosShift.Status == ShiftState.Closing)
+                    && activePosShift.OpenedScheduleId == schedule.Id)
+                {
+                    linkedOpenShift = activePosShift;
+                }
+            }
+
+            if (linkedOpenShift != null)
             {
                 throw new BusinessException(
                     "POS_SHIFT_STILL_OPEN",
-                    $"Không thể xóa ca làm việc vì đang gắn với ca POS #{activePosShift!.ShiftCode} chưa chốt. Vui lòng chốt ca POS trước.");
+                    $"Không thể xóa ca làm việc vì đang gắn với ca POS #{linkedOpenShift.ShiftCode} chưa chốt. Vui lòng chốt ca POS trước.");
             }
         }
 
@@ -1511,6 +1526,20 @@ public class ScheduleService : IScheduleService
             return;
         }
 
+        // X2: Kiểm tra trực tiếp theo scheduleId trước để không bỏ sót khi mở đa két hoặc UserId không phải GUID
+        IReadOnlyList<ShiftZReport>? scheduleShifts = await _shiftRepository.GetShiftsByScheduleIdAsync(schedule.Id, cancellationToken);
+        if (scheduleShifts != null)
+        {
+            ShiftZReport? openShiftForSchedule = scheduleShifts.FirstOrDefault(s =>
+                s.Status == ShiftState.Open || s.Status == ShiftState.Closing);
+            if (openShiftForSchedule != null)
+            {
+                throw new BusinessException(
+                    "POS_SHIFT_STILL_OPEN",
+                    $"Nhân viên đang có ca POS #{openShiftForSchedule.ShiftCode} chưa chốt. Vui lòng hoàn tất chốt ca và bàn giao két tiền trước khi chấm công ra ca.");
+            }
+        }
+
         Employee? resolvedEmployee = schedule.Employee;
         if (resolvedEmployee == null)
         {
@@ -1594,6 +1623,9 @@ public class ScheduleService : IScheduleService
                 "PAYSLIP_LOCKED",
                 $"Không thể hủy chấm công vì phiếu lương tháng {schedule.WorkDate:MM/yyyy} của nhân viên đã được thanh toán.");
         }
+
+        // X3: Chặn hủy chấm công khi nhân viên vẫn đang mở ca bán hàng POS
+        await EnsureNoOpenPosShiftBeforeCheckOutAsync(schedule, cancellationToken);
 
         bool hasUnpaidPayslip = (periodPayslip != null && periodPayslip.Status == PayslipStatus.Unpaid)
             || (schedule.Payslip != null && schedule.Payslip.Status == PayslipStatus.Unpaid);

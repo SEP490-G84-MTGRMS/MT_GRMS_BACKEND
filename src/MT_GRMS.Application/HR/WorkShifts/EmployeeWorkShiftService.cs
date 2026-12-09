@@ -141,6 +141,11 @@ public class EmployeeWorkShiftService : IEmployeeWorkShiftService
 
         foreach (var s in schedules)
         {
+            if (s.Status == ScheduleStatus.Cancelled)
+            {
+                continue;
+            }
+
             if (s.IsLeave || s.Status == ScheduleStatus.OnLeave)
             {
                 hasLeaveSchedule = true;
@@ -170,7 +175,7 @@ public class EmployeeWorkShiftService : IEmployeeWorkShiftService
                         ApprovedOvertimeMinutes: window.ApprovedOvertimeMinutes);
                 }
 
-                if (nowVn > window.EffectiveEnd)
+                if (nowVn > window.EffectiveEnd && (expiredEffectiveEnd == null || window.EffectiveEnd > expiredEffectiveEnd))
                 {
                     expiredCheckedIn = s;
                     expiredEffectiveEnd = window.EffectiveEnd;
@@ -178,13 +183,19 @@ public class EmployeeWorkShiftService : IEmployeeWorkShiftService
                 continue;
             }
 
-            if (!s.CheckInTime.HasValue)
+            if (!s.CheckInTime.HasValue && !s.CheckOutTime.HasValue && nowVn <= window.EffectiveEnd)
             {
-                pendingCheckIn ??= s;
+                if (pendingCheckIn == null)
+                {
+                    pendingCheckIn = s;
+                }
             }
             else if (s.CheckOutTime.HasValue)
             {
-                checkedOutSchedule ??= s;
+                if (checkedOutSchedule == null)
+                {
+                    checkedOutSchedule = s;
+                }
             }
         }
 
@@ -896,9 +907,22 @@ public class EmployeeWorkShiftService : IEmployeeWorkShiftService
     {
         var workDate = DateTime.SpecifyKind(s.WorkDate.Date, DateTimeKind.Unspecified);
         var plannedStart = workDate.Add(s.PlannedStartTime);
-        var plannedEnd = s.PlannedEndTime <= s.PlannedStartTime
-            ? workDate.AddDays(1).Add(s.PlannedEndTime)
-            : workDate.Add(s.PlannedEndTime);
+        bool isAllDay = s.PlannedEndTime >= new TimeSpan(23, 59, 0);
+        bool isOvernight = !isAllDay && (s.IsCheckInNextDay || (s.PlannedEndTime <= s.PlannedStartTime && s.PlannedStartTime > TimeSpan.Zero));
+
+        DateTime plannedEnd;
+        if (isAllDay)
+        {
+            plannedEnd = workDate.AddDays(1);
+        }
+        else if (isOvernight)
+        {
+            plannedEnd = workDate.AddDays(1).Add(s.PlannedEndTime);
+        }
+        else
+        {
+            plannedEnd = workDate.Add(s.PlannedEndTime);
+        }
 
         int approvedOt = Math.Max(0, s.OvertimeMinutes);
         return new ScheduleWindowVn(

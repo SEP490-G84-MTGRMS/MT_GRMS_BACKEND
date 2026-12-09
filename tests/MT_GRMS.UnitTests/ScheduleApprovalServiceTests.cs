@@ -1656,4 +1656,82 @@ public class ScheduleApprovalServiceTests
         Assert.Equal(90, req.ApprovedOvertimeMinutes);
         Assert.Equal(90, schedule.OvertimeMinutes);
     }
+
+    [Fact]
+    public async Task ReviewRequestAsync_RejectCheckInIncidentWithClosedPosShift_ThrowsLockedByShiftHistory()
+    {
+        var userGuid = Guid.NewGuid();
+        var branchId = _tenantContext.CurrentBranchId ?? Guid.NewGuid();
+        var emp = new Employee
+        {
+            Id = Guid.NewGuid(),
+            UserId = userGuid.ToString(),
+            FullName = "NV Da Chot Ca",
+            TenantId = _tenantContext.CurrentTenantId
+        };
+        _employees.Add(emp);
+
+        var schedule = new EmployeeSchedule
+        {
+            Id = Guid.NewGuid(),
+            TenantId = _tenantContext.CurrentTenantId,
+            EmployeeId = emp.Id,
+            Employee = emp,
+            BranchId = branchId,
+            WorkDate = DateTime.UtcNow.Date,
+            PlannedStartTime = new TimeSpan(8, 0, 0),
+            PlannedEndTime = new TimeSpan(16, 0, 0),
+            CheckInTime = DateTime.UtcNow.Date.AddHours(8),
+            CheckInMethod = "INCIDENT_PENDING",
+            Status = ScheduleStatus.InProgress
+        };
+        _scheduleRepo.Schedules.Add(schedule);
+
+        var request = new ScheduleApprovalRequest
+        {
+            Id = Guid.NewGuid(),
+            TenantId = _tenantContext.CurrentTenantId,
+            ScheduleId = schedule.Id,
+            Schedule = schedule,
+            EmployeeId = emp.Id,
+            Employee = emp,
+            RequestType = ScheduleRequestType.CheckInIncident,
+            Status = ScheduleApprovalStatus.Pending,
+            Reason = "Quen cham cong"
+        };
+        _requestRepo.Requests.Add(request);
+
+        var shiftRepoMock = new Moq.Mock<MT_GRMS.Application.PosShifts.IShiftRepository>();
+        shiftRepoMock
+            .Setup(r => r.GetShiftsByScheduleIdAsync(schedule.Id, Moq.It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[]
+            {
+                new MT_GRMS.Domain.Entities.Finance.ShiftZReport
+                {
+                    Id = Guid.NewGuid(),
+                    ShiftCode = "CA-20261209-09",
+                    BranchId = branchId,
+                    CashierUserId = userGuid,
+                    OpenedScheduleId = schedule.Id,
+                    Status = ShiftState.Closed
+                }
+            });
+
+        var service = new ScheduleApprovalService(
+            _requestRepo,
+            _scheduleRepo,
+            _employeeRepoMock.Object,
+            new FakeUnitOfWork(),
+            _tenantContext,
+            shiftRepository: shiftRepoMock.Object);
+
+        var ex = await Assert.ThrowsAsync<BusinessException>(() =>
+            service.ReviewRequestAsync(
+                request.Id,
+                "owner_1",
+                new ReviewScheduleApprovalRequestDto(IsApproved: false, ReviewNote: "Tu choi")));
+
+        Assert.Equal("CHECKIN_REQUEST_LOCKED_BY_SHIFT_HISTORY", ex.ErrorCode);
+        Assert.NotNull(schedule.CheckInTime);
+    }
 }

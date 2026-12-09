@@ -225,6 +225,20 @@ public class ScheduleApprovalService : IScheduleApprovalService
                 && string.Equals(schedule.CheckInMethod, "INCIDENT_PENDING", StringComparison.OrdinalIgnoreCase))
             {
                 await EnsureNoOpenPosShiftBeforeCheckOutAsync(schedule, request.Employee, cancellationToken);
+
+                // X4: Chặn từ chối đơn vào ca nếu lịch này đã phát sinh ca bán hàng POS (kể cả đã chốt ca)
+                if (_shiftRepository != null)
+                {
+                    IReadOnlyList<ShiftZReport>? linkedShifts = await _shiftRepository.GetShiftsByScheduleIdAsync(schedule.Id, cancellationToken);
+                    ShiftZReport? existingShift = linkedShifts != null ? linkedShifts.FirstOrDefault() : null;
+                    if (existingShift != null)
+                    {
+                        throw new BusinessException(
+                            "CHECKIN_REQUEST_LOCKED_BY_SHIFT_HISTORY",
+                            $"Không thể từ chối phiếu vào ca vì ca làm việc này đã phát sinh ca bán hàng POS #{existingShift.ShiftCode}.");
+                    }
+                }
+
                 schedule.CheckInTime = null;
                 schedule.CheckInMethod = null;
                 schedule.LateMinutes = 0;
@@ -889,6 +903,20 @@ public class ScheduleApprovalService : IScheduleApprovalService
         if (_shiftRepository == null)
         {
             return;
+        }
+
+        // X2: Kiểm tra trực tiếp theo scheduleId trước để không bỏ sót khi mở đa két hoặc UserId không phải GUID
+        IReadOnlyList<ShiftZReport>? scheduleShifts = await _shiftRepository.GetShiftsByScheduleIdAsync(schedule.Id, cancellationToken);
+        if (scheduleShifts != null)
+        {
+            ShiftZReport? openShiftForSchedule = scheduleShifts.FirstOrDefault(s =>
+                s.Status == ShiftState.Open || s.Status == ShiftState.Closing);
+            if (openShiftForSchedule != null)
+            {
+                throw new BusinessException(
+                    "POS_SHIFT_STILL_OPEN",
+                    $"Bạn đang có ca POS #{openShiftForSchedule.ShiftCode} chưa chốt. Vui lòng hoàn tất chốt ca và bàn giao két tiền trước khi chấm công ra ca.");
+            }
         }
 
         Employee? resolvedEmployee = employee ?? schedule.Employee;
