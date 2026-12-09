@@ -97,48 +97,49 @@ public class BranchService : IBranchService
     public async Task<BranchQuotaDto> GetBranchQuotaAsync(CancellationToken cancellationToken = default)
     {
         var tenantId = _tenantContext.CurrentTenantId;
-        var tenant = !string.IsNullOrWhiteSpace(tenantId) && tenantId != "DEFAULT"
-            ? await _tenantRepo.GetByIdAsync(tenantId, cancellationToken)
-            : (await _tenantRepo.GetPagedAsync(pageSize: 1, cancellationToken: cancellationToken)).Items.FirstOrDefault();
+        Tenant? tenant;
+        if (!string.IsNullOrWhiteSpace(tenantId) && tenantId != "DEFAULT")
+        {
+            tenant = await _tenantRepo.GetByIdAsync(tenantId, cancellationToken);
+        }
+        else
+        {
+            var pagedTenants = await _tenantRepo.GetPagedAsync(pageSize: 1, cancellationToken: cancellationToken);
+            tenant = pagedTenants.Items.FirstOrDefault();
+        }
 
         var usedBranches = await _branchRepo.CountTotalAsync(cancellationToken);
-        var maxBranches = 1;
         var planCode = tenant?.CurrentPlan ?? "NO_PLAN";
-        var planName = "Gói Thường (Cửa Hàng Độc Lập)";
+        var extraBranches = tenant?.ExtraBranches ?? 0;
+
+        int baseBranches = 1;
+        string planName = "Gói Thường (Cửa Hàng Độc Lập)";
 
         if (tenant != null && !string.IsNullOrWhiteSpace(tenant.CurrentPlan))
         {
             var plan = await _planRepo.GetByCodeAsync(tenant.CurrentPlan, cancellationToken);
             if (plan != null)
             {
-                maxBranches = plan.MaxBranches + tenant.ExtraBranches;
+                baseBranches = plan.MaxBranches;
                 planName = plan.PlanName;
             }
-            else
+            else if (tenant.CurrentPlan.Equals("PRO", StringComparison.OrdinalIgnoreCase))
             {
-                if (tenant.CurrentPlan.Equals("PRO", StringComparison.OrdinalIgnoreCase))
-                {
-                    maxBranches = 2 + tenant.ExtraBranches;
-                    planName = "Gói Pro (Chuỗi Cửa Hàng)";
-                }
-                else if (tenant.CurrentPlan.Equals("TRIAL", StringComparison.OrdinalIgnoreCase))
-                {
-                    maxBranches = 1 + tenant.ExtraBranches;
-                    planName = "Gói Dùng Thử (Trải Nghiệm)";
-                }
-                else
-                {
-                    maxBranches = 1 + tenant.ExtraBranches;
-                    planName = "Gói Thường (Cửa Hàng Độc Lập)";
-                }
+                baseBranches = 2;
+                planName = "Gói Pro (Chuỗi Cửa Hàng)";
+            }
+            else if (tenant.CurrentPlan.Equals("TRIAL", StringComparison.OrdinalIgnoreCase))
+            {
+                baseBranches = 1;
+                planName = "Gói Dùng Thử (Trải Nghiệm)";
             }
         }
-        else if (tenant != null)
-        {
-            maxBranches = 1 + tenant.ExtraBranches;
-        }
 
-        if (maxBranches <= 0) maxBranches = 1;
+        var maxBranches = baseBranches + extraBranches;
+        if (maxBranches <= 0)
+        {
+            maxBranches = 1;
+        }
 
         return new BranchQuotaDto(
             UsedBranches: usedBranches,

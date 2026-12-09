@@ -28,10 +28,14 @@ public sealed class TenantSubscriptionService(AppDbContext context)
             x.TenantId == tenantId && x.UserId == userId && x.IsActive &&
             (!requireOwner || x.Role == SystemRoles.StoreOwner || x.Role == "StoreOwner"), cancellationToken);
 
-        return hasMembership
-            ? await _context.Tenants.Include(t => t.SubscriptionPlan)
-                .FirstOrDefaultAsync(t => t.Id == tenantId, cancellationToken)
-            : null;
+        if (!hasMembership)
+        {
+            return null;
+        }
+
+        return await _context.Tenants
+            .Include(t => t.SubscriptionPlan)
+            .FirstOrDefaultAsync(t => t.Id == tenantId, cancellationToken);
     }
 
     public readonly record struct OperationResult(int StatusCode, object? Body);
@@ -45,12 +49,19 @@ public sealed class TenantSubscriptionService(AppDbContext context)
     public async Task<OperationResult> GetStaffAddonQuoteAsync(Actor actor, CancellationToken cancellationToken)
     {
         var tenant = await FindTenantAsync(actor, cancellationToken, requireOwner: true);
-        if (tenant == null) return Forbid();
+        if (tenant == null)
+        {
+            return Forbid();
+        }
 
         var now = DateTime.UtcNow;
-        return tenant.CanPurchaseStaffManagementAddon(now)
-            ? Ok(ApiResponse<StaffAddonQuote>.Ok(CreateStaffAddonQuote(tenant.SubscriptionExpiresAt!.Value, now)))
-            : StaffAddonUnavailable();
+        if (!tenant.CanPurchaseStaffManagementAddon(now))
+        {
+            return StaffAddonUnavailable();
+        }
+
+        var quote = CreateStaffAddonQuote(tenant.SubscriptionExpiresAt!.Value, now);
+        return Ok(ApiResponse<StaffAddonQuote>.Ok(quote));
     }
 
     public async Task<OperationResult> PurchaseStaffAddonAsync(Actor actor, StaffAddonPurchaseRequest request, CancellationToken cancellationToken)
@@ -236,29 +247,29 @@ public sealed class TenantSubscriptionService(AppDbContext context)
                     "INVALID_PLAN_CODE", "Mã gói dịch vụ không hợp lệ hoặc không tồn tại."));
             }
 
-            plan = new SubscriptionPlan
+            plan = CreateDefaultPlan(targetCode);
+            if (!preview)
             {
-                Id = targetCode == "PRO" ? "plan_pro" : "plan_standard",
-                PlanCode = targetCode,
-                PlanName = targetCode == "PRO" ? "Gói Pro (Chuỗi Cửa Hàng)" : "Gói Thường (Cửa Hàng Độc Lập)",
-                PriceMonthly = targetCode == "PRO" ? 250000.00m : 100000.00m,
-                PriceYearly = targetCode == "PRO" ? 3000000.00m : 1200000.00m,
-                MaxBranches = targetCode == "PRO" ? 2 : 1,
-                MaxStaff = targetCode == "PRO" ? 100 : 1,
-                EnabledModulesJson = targetCode == "PRO"
-                    ? "[\"Catalog\",\"Pos\",\"Inventory\",\"Supplier\",\"Finance\",\"HR\",\"Tax\",\"MultiBranch\"]"
-                    : "[\"Catalog\",\"Pos\",\"Inventory\",\"Finance\"]",
-                IsActive = true
-            };
-            if (!preview) _context.SubscriptionPlans.Add(plan);
+                _context.SubscriptionPlans.Add(plan);
+            }
         }
 
         var now = DateTime.UtcNow;
-        var isUpgrade = targetCode == "PRO" && currentPlanCode == "STANDARD"
-            && tenant.SubscriptionStatus == "ACTIVE" && tenant.SubscriptionExpiresAt > now;
+        var isUpgrade = targetCode == "PRO"
+            && currentPlanCode == "STANDARD"
+            && tenant.SubscriptionStatus == "ACTIVE"
+            && tenant.SubscriptionExpiresAt > now;
+
         if ((preview || request.QuoteAt.HasValue || request.Months == 0) && !isUpgrade)
+        {
             return UpgradeQuoteChanged();
-        var months = request.Months < 0 ? 12 : request.Months;
+        }
+
+        var months = request.Months;
+        if (months < 0)
+        {
+            months = 12;
+        }
 
         // Validation nghiệp vụ theo gói
         if (plan.PlanCode == "STANDARD" && request.ExtraBranches > 0)
@@ -268,78 +279,172 @@ public sealed class TenantSubscriptionService(AppDbContext context)
                 "Gói Thường cố định 1 chi nhánh và không hỗ trợ mua thêm chi nhánh. Vui lòng nâng cấp lên Gói Pro để mở rộng chuỗi cửa hàng."));
         }
 
-        var branchAddonPrice = plan.PlanCode == "PRO" ? request.ExtraBranches * 80000m : 0m;
-        var staffAddonPrice = plan.PlanCode == "STANDARD" && request.HasStaffManagementAddon ? StaffAddonMonthlyPrice : 0m;
-        var subtotal = (plan.PriceMonthly + branchAddonPrice + staffAddonPrice) * months;
-        var grandTotal = subtotal + Math.Round(subtotal * 0.1m, 0);
-        var bonusMonths = months >= 24 ? 3 : (months >= 12 ? 1 : 0);
-        var totalMonthsAdded = months + bonusMonths;
-        var baseDate = tenant.SubscriptionExpiresAt > now && (targetCode != "PRO" || isUpgrade
-            || (currentPlanCode == "PRO" && tenant.SubscriptionStatus == "ACTIVE"))
-            ? tenant.SubscriptionExpiresAt.Value : now;
-        var newExpiresAt = baseDate.AddMonths(totalMonthsAdded);
-
-        if (isUpgrade)
+        // Tính chi phí cơ bản + tiện ích mở rộng + VAT 10%
+        var branchAddonPrice = 0m;
+        if (plan.PlanCode == "PRO")
         {
-            if (request.Months is not (0 or 3 or 6 or 12))
-                return BadRequest(ApiResponse<object>.Fail("INVALID_UPGRADE_OPTIONS", "Tùy chọn nâng cấp không hợp lệ."));
-            var at = preview ? now : request.QuoteAt;
-            if (!at.HasValue || at > now || now - at.Value > TimeSpan.FromMinutes(5)
-                || (!preview && (request.ExpectedExpiry != baseDate || !request.RequestId.HasValue || request.RequestId == Guid.Empty)))
-                return UpgradeQuoteChanged();
-
-            var remainingDays = (decimal)Math.Max(1, Math.Ceiling((baseDate - at.Value).TotalDays));
-            var remainingMonths = remainingDays / 30m;
-            var remainingPro = RoundToThousand(plan.PriceMonthly * remainingMonths * 1.1m);
-            var credit = await GetUpgradeCreditAsync(tenant, at.Value, cancellationToken);
-            var branches = RoundToThousand(branchAddonPrice * remainingMonths * 1.1m);
-            var termTotal = RoundToThousand(grandTotal);
-            var total = Math.Max(0m, remainingPro - credit) + termTotal + branches;
-            if (preview)
-                return Ok(ApiResponse<ProUpgradeQuote>.Ok(new(at.Value, baseDate, newExpiresAt,
-                    remainingPro, credit, termTotal, branches, total)));
-            if (request.ExpectedTotal != total) return UpgradeQuoteChanged();
-            grandTotal = total;
+            branchAddonPrice = request.ExtraBranches * 80000m;
         }
 
+        var staffAddonPrice = 0m;
+        if (plan.PlanCode == "STANDARD" && request.HasStaffManagementAddon)
+        {
+            staffAddonPrice = StaffAddonMonthlyPrice;
+        }
+
+        var subtotal = (plan.PriceMonthly + branchAddonPrice + staffAddonPrice) * months;
+        var grandTotal = subtotal + Math.Round(subtotal * 0.1m, 0);
+
+        var bonusMonths = GetBonusMonths(months);
+        var totalMonthsAdded = months + bonusMonths;
+
+        // Xác định mốc ngày bắt đầu cộng dồn hạn sử dụng
+        var baseDate = now;
+        if (tenant.SubscriptionExpiresAt.HasValue && tenant.SubscriptionExpiresAt.Value > now)
+        {
+            if (targetCode != "PRO")
+            {
+                baseDate = tenant.SubscriptionExpiresAt.Value;
+            }
+            else if (isUpgrade || (currentPlanCode == "PRO" && tenant.SubscriptionStatus == "ACTIVE"))
+            {
+                baseDate = tenant.SubscriptionExpiresAt.Value;
+            }
+        }
+        var newExpiresAt = baseDate.AddMonths(totalMonthsAdded);
+
+        // Nếu là nâng cấp STANDARD -> PRO còn hạn: tính bù chênh lệch theo số ngày còn lại
+        if (isUpgrade)
+        {
+            if (request.Months != 0 && request.Months != 3 && request.Months != 6 && request.Months != 12)
+            {
+                return BadRequest(ApiResponse<object>.Fail("INVALID_UPGRADE_OPTIONS", "Tùy chọn nâng cấp không hợp lệ."));
+            }
+
+            var quoteTime = preview ? now : request.QuoteAt;
+            if (!quoteTime.HasValue || quoteTime > now || now - quoteTime.Value > TimeSpan.FromMinutes(5))
+            {
+                return UpgradeQuoteChanged();
+            }
+
+            if (!preview)
+            {
+                if (request.ExpectedExpiry != baseDate || !request.RequestId.HasValue || request.RequestId == Guid.Empty)
+                {
+                    return UpgradeQuoteChanged();
+                }
+            }
+
+            var remainingDays = (decimal)Math.Max(1, Math.Ceiling((baseDate - quoteTime.Value).TotalDays));
+            var remainingMonths = remainingDays / 30m;
+            var remainingPro = RoundToThousand(plan.PriceMonthly * remainingMonths * 1.1m);
+            var credit = await GetUpgradeCreditAsync(tenant, quoteTime.Value, cancellationToken);
+            var branchesCost = RoundToThousand(branchAddonPrice * remainingMonths * 1.1m);
+            var termTotal = RoundToThousand(grandTotal);
+            var upgradeTotal = Math.Max(0m, remainingPro - credit) + termTotal + branchesCost;
+
+            if (preview)
+            {
+                var quoteResponse = new ProUpgradeQuote(
+                    quoteTime.Value, baseDate, newExpiresAt,
+                    remainingPro, credit, termTotal, branchesCost, upgradeTotal);
+                return Ok(ApiResponse<ProUpgradeQuote>.Ok(quoteResponse));
+            }
+
+            if (request.ExpectedTotal != upgradeTotal)
+            {
+                return UpgradeQuoteChanged();
+            }
+
+            grandTotal = upgradeTotal;
+        }
+
+        // Kiểm tra và trừ số dư ví
         var balanceBefore = tenant.WalletBalance;
         if (balanceBefore < grandTotal)
+        {
             return BadRequest(ApiResponse<PurchaseSubscriptionResponse>.Fail(
                 "INSUFFICIENT_WALLET_BALANCE",
                 $"Số dư ví không đủ (hiện có {balanceBefore:N0} đ, cần {grandTotal:N0} đ). Vui lòng nạp thêm tiền."));
+        }
 
         tenant.WalletBalance -= grandTotal;
+
+        string txType;
+        string txDescription;
+        DateTime periodStart;
+        if (isUpgrade)
+        {
+            txType = "UPGRADE_PLAN";
+            txDescription = $"Nâng cấp {plan.PlanName}";
+            periodStart = now;
+        }
+        else
+        {
+            txType = "PURCHASE_PLAN";
+            txDescription = $"Thanh toán gói dịch vụ {plan.PlanName} ({months} tháng)";
+            periodStart = baseDate;
+        }
+
+        var creditValue = 0m;
+        if (targetCode == "STANDARD")
+        {
+            creditValue = decimal.Round((plan.PriceMonthly + staffAddonPrice) * months * 1.1m);
+        }
+
         _context.WalletTransactions.Add(new WalletTransaction
         {
             TenantId = tenant.Id,
             TransactionCode = idempotencyCode ?? $"SUB-{now:yyyyMMdd}-{Guid.NewGuid():N}",
-            Type = isUpgrade ? "UPGRADE_PLAN" : "PURCHASE_PLAN",
+            Type = txType,
             Amount = grandTotal,
             BalanceBefore = balanceBefore,
             BalanceAfter = tenant.WalletBalance,
-            Description = isUpgrade ? $"Nâng cấp {plan.PlanName}" : $"Thanh toán gói dịch vụ {plan.PlanName} ({months} tháng)",
+            Description = txDescription,
             PaymentMethod = "WALLET",
             Status = "SUCCESS",
             CreatedAt = now,
-            Metadata = JsonSerializer.Serialize(new PaidPeriod(targetCode, isUpgrade ? now : baseDate, newExpiresAt,
-                targetCode == "STANDARD" ? decimal.Round((plan.PriceMonthly + staffAddonPrice) * months * 1.1m) : 0m))
+            Metadata = JsonSerializer.Serialize(new PaidPeriod(targetCode, periodStart, newExpiresAt, creditValue))
         });
 
         var hasActiveStandardAddon = currentPlanCode == "STANDARD" && tenant.HasStaffManagementAddon && baseDate > now;
 
         tenant.CurrentPlan = plan.PlanCode;
         tenant.SubscriptionPlan = plan;
-        tenant.FirstPaidAt ??= now;
+        if (!tenant.FirstPaidAt.HasValue)
+        {
+            tenant.FirstPaidAt = now;
+        }
         tenant.SubscriptionExpiresAt = newExpiresAt;
         tenant.SubscriptionStatus = "ACTIVE";
         tenant.Status = "ACTIVE";
-        tenant.HasStaffManagementAddon = plan.PlanCode != "STANDARD" || request.HasStaffManagementAddon || hasActiveStandardAddon;
-        if (plan.PlanCode != "STANDARD") tenant.ExtraBranches += request.ExtraBranches;
+
+        if (plan.PlanCode == "STANDARD")
+        {
+            tenant.HasStaffManagementAddon = request.HasStaffManagementAddon || hasActiveStandardAddon;
+        }
+        else
+        {
+            tenant.HasStaffManagementAddon = true;
+            tenant.ExtraBranches += request.ExtraBranches;
+        }
 
         await _context.SaveChangesAsync(cancellationToken);
-        if (transaction != null) await transaction.CommitAsync(cancellationToken);
+        if (transaction != null)
+        {
+            await transaction.CommitAsync(cancellationToken);
+        }
 
         var daysRemaining = (int)Math.Max(0, Math.Ceiling((newExpiresAt - DateTime.UtcNow).TotalDays));
+        string responseMessage;
+        if (isUpgrade)
+        {
+            responseMessage = $"Nâng cấp thành công {plan.PlanName}.";
+        }
+        else
+        {
+            responseMessage = $"Gia hạn thành công {plan.PlanName} thêm {totalMonthsAdded} tháng.";
+        }
 
         var response = new PurchaseSubscriptionResponse(
             PlanCode: plan.PlanCode,
@@ -348,10 +453,49 @@ public sealed class TenantSubscriptionService(AppDbContext context)
             DaysRemaining: daysRemaining,
             TotalAmount: grandTotal,
             PaymentMethod: request.PaymentMethod,
-            Message: isUpgrade ? $"Nâng cấp thành công {plan.PlanName}." : $"Gia hạn thành công {plan.PlanName} thêm {totalMonthsAdded} tháng."
+            Message: responseMessage
         );
 
         return Ok(ApiResponse<PurchaseSubscriptionResponse>.Ok(response, "Thanh toán và gia hạn gói dịch vụ thành công."));
+    }
+
+    private static SubscriptionPlan CreateDefaultPlan(string targetCode)
+    {
+        if (targetCode == "PRO")
+        {
+            return new SubscriptionPlan
+            {
+                Id = "plan_pro",
+                PlanCode = "PRO",
+                PlanName = "Gói Pro (Chuỗi Cửa Hàng)",
+                PriceMonthly = 250000.00m,
+                PriceYearly = 3000000.00m,
+                MaxBranches = 2,
+                MaxStaff = 100,
+                EnabledModulesJson = "[\"Catalog\",\"Pos\",\"Inventory\",\"Supplier\",\"Finance\",\"HR\",\"Tax\",\"MultiBranch\"]",
+                IsActive = true
+            };
+        }
+
+        return new SubscriptionPlan
+        {
+            Id = "plan_standard",
+            PlanCode = "STANDARD",
+            PlanName = "Gói Thường (Cửa Hàng Độc Lập)",
+            PriceMonthly = 100000.00m,
+            PriceYearly = 1200000.00m,
+            MaxBranches = 1,
+            MaxStaff = 1,
+            EnabledModulesJson = "[\"Catalog\",\"Pos\",\"Inventory\",\"Finance\"]",
+            IsActive = true
+        };
+    }
+
+    private static int GetBonusMonths(int months)
+    {
+        if (months >= 24) return 3;
+        if (months >= 12) return 1;
+        return 0;
     }
 
     private sealed record PaidPeriod(string Code, DateTime Start, DateTime End, decimal Credit);
@@ -430,17 +574,50 @@ public sealed class TenantSubscriptionService(AppDbContext context)
         foreach (var order in paidOrders)
         {
             var period = GetPaidPeriod(order, ref cursor);
-            var replaced = period is { Code: "STANDARD" or "STAFF" }
-                && upgradeAt.HasValue && order.CreatedAt <= upgradeAt.Value && period.End > upgradeAt.Value;
-            var isPlanActive = (period?.End ?? tenant.SubscriptionExpiresAt) >= DateTime.UtcNow;
+            var isReplaced = period != null
+                && (period.Code == "STANDARD" || period.Code == "STAFF")
+                && upgradeAt.HasValue
+                && order.CreatedAt <= upgradeAt.Value
+                && period.End > upgradeAt.Value;
+
+            var startDate = period != null ? period.Start : order.CreatedAt;
+            var endDate = period != null
+                ? period.End
+                : (tenant.SubscriptionExpiresAt ?? order.CreatedAt.AddYears(1));
+            var isPlanActive = endDate >= DateTime.UtcNow;
+
+            string statusText;
+            if (isReplaced)
+            {
+                statusText = "Đã chuyển sang Pro";
+            }
+            else if (isPlanActive)
+            {
+                statusText = "Đang hiệu lực";
+            }
+            else
+            {
+                statusText = "Hết hạn";
+            }
+
+            string paymentLabel;
+            if (order.PaymentMethod == "WALLET")
+            {
+                paymentLabel = "Ví MT-GRMS";
+            }
+            else
+            {
+                paymentLabel = order.PaymentMethod;
+            }
+
             list.Add(new SubscriptionOrderHistoryDto(
                 Code: order.TransactionCode,
                 PlanName: order.Description.Replace("Thanh toán gói dịch vụ ", ""),
-                StartDate: (period?.Start ?? order.CreatedAt).ToString("dd/MM/yyyy"),
-                EndDate: (period?.End ?? tenant.SubscriptionExpiresAt)?.ToString("dd/MM/yyyy") ?? order.CreatedAt.AddYears(1).ToString("dd/MM/yyyy"),
+                StartDate: startDate.ToString("dd/MM/yyyy"),
+                EndDate: endDate.ToString("dd/MM/yyyy"),
                 TotalAmount: order.Amount,
-                PaymentMethod: order.PaymentMethod == "WALLET" ? "Ví MT-GRMS" : order.PaymentMethod,
-                Status: replaced ? "Đã chuyển sang Pro" : isPlanActive ? "Đang hiệu lực" : "Hết hạn",
+                PaymentMethod: paymentLabel,
+                Status: statusText,
                 CreatedAt: order.CreatedAt
             ));
         }

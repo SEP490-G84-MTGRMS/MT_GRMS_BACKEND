@@ -90,6 +90,57 @@ public class TenantService : ITenantService
         var (status, _, _) = ComputeStatus(t, now);
         var isNoPlan = string.Equals(t.SubscriptionStatus, "NO_PLAN", StringComparison.OrdinalIgnoreCase);
 
+        string? currentPlan;
+        string planName;
+        if (isNoPlan)
+        {
+            currentPlan = null;
+            planName = "Chưa kích hoạt";
+        }
+        else
+        {
+            currentPlan = t.CurrentPlan;
+            if (t.SubscriptionPlan != null && !string.IsNullOrWhiteSpace(t.SubscriptionPlan.PlanName))
+            {
+                planName = t.SubscriptionPlan.PlanName;
+            }
+            else if (string.Equals(t.CurrentPlan, "TRIAL", StringComparison.OrdinalIgnoreCase))
+            {
+                planName = "Gói Dùng Thử (Trải Nghiệm)";
+            }
+            else if (string.Equals(t.CurrentPlan, "STANDARD", StringComparison.OrdinalIgnoreCase))
+            {
+                planName = "Gói Thường (Cửa Hàng Độc Lập)";
+            }
+            else if (string.Equals(t.CurrentPlan, "PRO", StringComparison.OrdinalIgnoreCase))
+            {
+                planName = "Gói Pro (Chuỗi Cửa Hàng)";
+            }
+            else if (!string.IsNullOrWhiteSpace(t.CurrentPlan))
+            {
+                planName = t.CurrentPlan;
+            }
+            else
+            {
+                planName = "Chưa kích hoạt";
+            }
+        }
+
+        int baseMaxBranches;
+        if (t.SubscriptionPlan != null)
+        {
+            baseMaxBranches = t.SubscriptionPlan.MaxBranches;
+        }
+        else if (string.Equals(t.CurrentPlan, "PRO", StringComparison.OrdinalIgnoreCase))
+        {
+            baseMaxBranches = 2;
+        }
+        else
+        {
+            baseMaxBranches = 1;
+        }
+        var maxBranches = baseMaxBranches + t.ExtraBranches;
+
         return new TenantDetailResponse(
             Id: t.Id,
             Subdomain: t.Subdomain,
@@ -100,8 +151,8 @@ public class TenantService : ITenantService
             Address: t.Address,
             City: t.City,
             Status: status,
-            CurrentPlan: isNoPlan ? null : t.CurrentPlan,
-            PlanName: isNoPlan ? "Chưa kích hoạt" : (t.SubscriptionPlan?.PlanName ?? t.CurrentPlan ?? "Chưa kích hoạt"),
+            CurrentPlan: currentPlan,
+            PlanName: planName,
             SubscriptionExpiresAt: t.SubscriptionExpiresAt,
             GracePeriodExpiresAt: t.GracePeriodExpiresAt,
             LockType: t.LockType,
@@ -109,7 +160,7 @@ public class TenantService : ITenantService
             LockedAt: t.LockedAt,
             LockedBy: t.LockedBy,
             BranchCount: t.Branches.Count,
-            MaxBranches: t.SubscriptionPlan?.MaxBranches ?? 1,
+            MaxBranches: maxBranches,
             StaffCount: t.TenantUsers.Count,
             MaxStaff: t.SubscriptionPlan?.MaxStaff ?? 5,
             Branches: new List<TenantDetailBranchSummaryDto>(),
