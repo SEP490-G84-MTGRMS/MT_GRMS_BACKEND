@@ -66,8 +66,8 @@ public sealed class PendingPaymentExpirationWorker(
         var utcNow = (timeProvider ?? TimeProvider.System).GetUtcNow().UtcDateTime;
         var cutoffUtc = utcNow.AddMinutes(-timeoutMinutes);
 
-        // Bước 1: Quét đơn PendingPayment quá hạn chưa nhận bất kỳ đồng nào (DepositAmount <= 0 và chưa có PaymentTransactions)
-        // Lưu ý: đơn khách chuyển thiếu (PARTIALLY_PAID, DepositAmount > 0) sẽ KHÔNG bị tự hủy để thu ngân thu phần còn thiếu.
+        // Bước 1: Quét đơn PendingPayment quá hạn chưa nhận bất kỳ đồng nào (DepositAmount <= 0)
+        // Lưu ý: đơn đã thanh toán một phần (PARTIALLY_PAID, DepositAmount > 0) sẽ KHÔNG bị tự hủy.
         List<ExpiredPendingOrderCandidate> candidates;
         using (var scanScope = scopes.CreateScope())
         {
@@ -79,9 +79,7 @@ public sealed class PendingPaymentExpirationWorker(
                     && o.Status == "PendingPayment"
                     && o.PaymentStatus == "PENDING_PAYMENT"
                     && o.DepositAmount <= 0m
-                    && o.CreatedAt <= cutoffUtc
-                    && !db.PaymentTransactions.IgnoreQueryFilters()
-                        .Any(tx => !tx.IsDeleted && tx.OrderId == o.Id && tx.AmountIn > 0m))
+                    && o.CreatedAt <= cutoffUtc)
                 .OrderBy(o => o.CreatedAt)
                 .Select(o => new ExpiredPendingOrderCandidate(o.Id, o.TenantId, o.OrderCode))
                 .Take(50)
@@ -140,7 +138,7 @@ public sealed class PendingPaymentExpirationWorker(
                 return false;
             }
 
-            // Kiểm tra lại lần cuối trong transaction phòng trường hợp SePay webhook vừa ghi nhận tiền vào đúng lúc worker quét
+            // Kiểm tra lại lần cuối trong transaction phòng trường hợp thu ngân vừa xác nhận thanh toán đúng lúc worker quét
             var stillEligible = await db.Orders
                 .AsNoTracking()
                 .AnyAsync(o => o.Id == candidate.Id
@@ -148,9 +146,7 @@ public sealed class PendingPaymentExpirationWorker(
                     && o.Status == "PendingPayment"
                     && o.PaymentStatus == "PENDING_PAYMENT"
                     && o.DepositAmount <= 0m
-                    && o.CreatedAt <= cutoffUtc
-                    && !db.PaymentTransactions.IgnoreQueryFilters()
-                        .Any(tx => !tx.IsDeleted && tx.OrderId == o.Id && tx.AmountIn > 0m), token);
+                    && o.CreatedAt <= cutoffUtc, token);
 
             if (!stillEligible)
             {

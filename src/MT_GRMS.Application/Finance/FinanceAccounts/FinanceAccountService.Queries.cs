@@ -1,13 +1,13 @@
-using MT_GRMS.Domain.Enums;
 using MT_GRMS.Domain.Exceptions;
 
 namespace MT_GRMS.Application.Finance.FinanceAccounts;
 
 /// <summary>
-/// Phần truy vấn cho FinanceAccountService: danh sách quỹ, tài khoản VietQR mặc định cho POS và lịch sử đối soát SePay.
+/// Phần truy vấn cho FinanceAccountService: danh sách quỹ và tài khoản VietQR động mặc định cho POS.
 /// </summary>
 public partial class FinanceAccountService
 {
+    /// <summary>Lấy danh sách tất cả tài khoản ngân hàng và két quỹ của gian hàng (kèm trạng thái quyền thao tác).</summary>
     public async Task<List<FinanceAccountDto>> GetAllAsync(Guid? branchId, CancellationToken ct = default)
     {
         RequireOwner();
@@ -20,21 +20,7 @@ public partial class FinanceAccountService
             .ToList();
     }
 
-    public Task<SepayTransactionPageDto> GetSepayTransactionsAsync(
-        SepayTransactionQuery query,
-        CancellationToken ct = default)
-    {
-        RequireOwner();
-        var normalized = new SepayTransactionQuery(
-            query.BranchId,
-            query.FinanceAccountId,
-            string.IsNullOrWhiteSpace(query.Keyword) ? null : query.Keyword.Trim(),
-            Math.Max(1, query.Page),
-            Math.Clamp(query.PageSize, 1, 100));
-
-        return _repo.GetSepayTransactionsPageAsync(normalized, ct);
-    }
-
+    /// <summary>Lấy thông tin tài khoản ngân hàng VietQR động đang hoạt động của một chi nhánh (xác nhận thủ công).</summary>
     public async Task<VietQrAccountDto> GetVietQrDefaultAsync(
         Guid? effectiveBranchId,
         CancellationToken ct = default)
@@ -54,16 +40,12 @@ public partial class FinanceAccountService
         if (account == null)
             throw new NotFoundException("Chi nhánh chưa có tài khoản ngân hàng đang hoạt động để nhận VietQR.");
 
-        var isSepayAuto = await _repo.IsTenantSepayEnabledAsync(branch.TenantId, ct)
-            && account.SepayConnectionStatus == SepayConnectionStatus.Connected;
-
         return new VietQrAccountDto(
             account.Id,
             account.BankCode ?? string.Empty,
             account.BankName ?? string.Empty,
             account.AccountNumber ?? string.Empty,
             account.AccountHolderName ?? string.Empty,
-            isSepayAuto,
-            isSepayAuto ? "SEPAY_AUTO" : "MANUAL");
+            "MANUAL");
     }
 }

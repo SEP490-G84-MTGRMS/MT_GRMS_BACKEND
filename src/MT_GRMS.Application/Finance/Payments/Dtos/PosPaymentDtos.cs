@@ -30,8 +30,7 @@ public record PublicQrConfigResponse(
     string BankAccountNumber,
     string BankAccountName,
     bool IsActive,
-    bool IsSepayEnabled,
-    string VerificationMode
+    string VerificationMode = "MANUAL"
 );
 
 /// <summary>Trạng thái thanh toán của đơn hàng VietQR phục vụ polling tại màn POS.</summary>

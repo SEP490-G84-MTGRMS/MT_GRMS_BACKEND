@@ -15,30 +15,25 @@ public partial class FinanceAccountService : IFinanceAccountService
 {
     private readonly IFinanceAccountRepository _repo;
     private readonly IUnitOfWork _unitOfWork;
-    private readonly ISepayGateway _sepayGateway;
     private readonly ITenantContext? _tenantContext;
     private readonly IValidator<SaveFinanceAccountRequest> _saveValidator;
     private readonly IValidator<RenameFinanceAccountRequest> _renameValidator;
-    private readonly IValidator<ConnectSepayRequest> _sepayValidator;
 
     public FinanceAccountService(
         IFinanceAccountRepository repo,
         IUnitOfWork unitOfWork,
-        ISepayGateway sepayGateway,
         ITenantContext? tenantContext = null,
         IValidator<SaveFinanceAccountRequest>? saveValidator = null,
-        IValidator<RenameFinanceAccountRequest>? renameValidator = null,
-        IValidator<ConnectSepayRequest>? sepayValidator = null)
+        IValidator<RenameFinanceAccountRequest>? renameValidator = null)
     {
         _repo = repo;
         _unitOfWork = unitOfWork;
-        _sepayGateway = sepayGateway;
         _tenantContext = tenantContext;
         _saveValidator = saveValidator ?? new SaveFinanceAccountRequestValidator();
         _renameValidator = renameValidator ?? new RenameFinanceAccountRequestValidator();
-        _sepayValidator = sepayValidator ?? new ConnectSepayRequestValidator();
     }
 
+    /// <summary>Tạo mới tài khoản ngân hàng (theo chi nhánh hoặc dùng chung) hoặc két quỹ vật lý (Till/Safe).</summary>
     public async Task<FinanceAccountDto> CreateAsync(SaveFinanceAccountRequest request, CancellationToken ct = default)
     {
         RequireOwner();
@@ -54,6 +49,7 @@ public partial class FinanceAccountService : IFinanceAccountService
         return await CreateBankAccountAsync(request, ct);
     }
 
+    /// <summary>Đảm bảo chi nhánh đã có đủ 01 Két quầy và 01 Két sắt đang hoạt động (tạo mới nếu còn thiếu).</summary>
     public async Task<EnsureBranchFundsResultDto> EnsureBranchFundsAsync(Guid branchId, CancellationToken ct = default)
     {
         RequireOwner();
@@ -99,6 +95,7 @@ public partial class FinanceAccountService : IFinanceAccountService
         IsActive = true
     };
 
+    /// <summary>Đổi tên hiển thị cho tài khoản ngân hàng hoặc két quỹ (cho phép kể cả khi đã có giao dịch).</summary>
     public async Task<FinanceAccountDto> RenameAsync(
         Guid id,
         RenameFinanceAccountRequest request,
@@ -118,6 +115,7 @@ public partial class FinanceAccountService : IFinanceAccountService
         return FinanceAccountMapper.ToDto(account, await _repo.GetBranchNamesAsync(ct), usedIds.Contains(account.Id));
     }
 
+    /// <summary>Cập nhật thông tin tài khoản ngân hàng / két quỹ kèm kiểm tra quyền sửa danh tính và khóa chi nhánh.</summary>
     public async Task<FinanceAccountDto> UpdateAsync(
         Guid id,
         SaveFinanceAccountRequest request,
@@ -156,6 +154,7 @@ public partial class FinanceAccountService : IFinanceAccountService
         return await UpdateUnusedAccountAsync(account, request, ct);
     }
 
+    /// <summary>Xóa mềm tài khoản ngân hàng hoặc két quỹ (chỉ cho phép khi chưa phát sinh giao dịch và không phải két vật lý đang mở).</summary>
     public async Task DeleteAsync(Guid id, CancellationToken ct = default)
     {
         RequireOwner();
@@ -183,21 +182,20 @@ public partial class FinanceAccountService : IFinanceAccountService
             account.IsDeleted = true;
             account.IsActive = false;
             account.IsDefaultForVietQr = false;
-            account.SepayConnectionStatus = SepayConnectionStatus.NotConfigured;
-            account.SepayLastError = null;
             account.UpdatedAt = DateTime.UtcNow;
 
             if (account.AccountType == FinanceAccountType.Bank)
             {
                 var linkedBranches = await _repo.GetBranchesLinkedToBankAsync(account.Id, token);
-                foreach (var branch in linkedBranches) branch.CurrentBankFinanceAccountId = null;
-                await SyncTenantSepayFlagIfNoOtherConnectedAsync(account.TenantId, account.Id, token);
+                foreach (var branch in linkedBranches)
+                    await PromoteFallbackBranchBankAsync(branch, account.Id, token);
             }
 
             await _unitOfWork.SaveChangesAsync(token);
         }, ct);
     }
 
+    /// <summary>Bật hoặc tạm ngưng trạng thái hoạt động của tài khoản ngân hàng (kiểm tra số dư bằng 0 khi tạm ngưng).</summary>
     public async Task<string> SetStatusAsync(
         Guid id,
         SetFinanceAccountStatusRequest request,
@@ -213,6 +211,33 @@ public partial class FinanceAccountService : IFinanceAccountService
             FinanceAccountType.Bank => await SetBankStatusAsync(account, request.IsActive, ct),
             _ => throw new BusinessException("FINANCE_ACCOUNT_INVALID", "Loại quỹ không hợp lệ.")
         };
+    }
+
+    /// <summary>Đặt một tài khoản ngân hàng đang hoạt động của chi nhánh làm mặc định nhận VietQR tại POS (giữ nguyên trạng thái hoạt động của các tài khoản khác trên Sổ quỹ).</summary>
+    public async Task<string> SetDefaultVietQrAsync(Guid id, CancellationToken ct = default)
+    {
+        RequireOwner();
+        var account = await _repo.GetByIdAsync(id, ct)
+            ?? throw new NotFoundException("Không tìm thấy tài khoản ngân hàng.");
+
+        if (account.AccountType != FinanceAccountType.Bank)
+            throw new BusinessException("FINANCE_ACCOUNT_INVALID", "Chỉ tài khoản ngân hàng mới được đặt làm mặc định nhận VietQR.");
+
+        if (!account.BranchId.HasValue)
+            throw new BusinessException("SHARED_BANK_NOT_VIETQR_DEFAULT", "Tài khoản dùng chung toàn cửa hàng chỉ dùng cho Sổ quỹ và Chuyển quỹ, không gắn nhận VietQR tại POS.");
+
+        if (!account.IsActive)
+            throw new BusinessException("BANK_ACCOUNT_INACTIVE", "Vui lòng kích hoạt tài khoản ngân hàng trước khi chọn làm mặc định nhận VietQR.");
+
+        EnsureCompleteBankIdentity(account);
+
+        await _unitOfWork.ExecuteInTransactionAsync(async token =>
+        {
+            await SyncBranchBankSelectionInTxAsync(account, isActive: true, makeDefault: true, token);
+            await _unitOfWork.SaveChangesAsync(token);
+        }, ct);
+
+        return "Đã đặt làm tài khoản mặc định nhận VietQR cho chi nhánh.";
     }
 
     private async Task<FinanceAccountDto> CreateCashFundAsync(
@@ -254,8 +279,7 @@ public partial class FinanceAccountService : IFinanceAccountService
         var account = new FinanceAccount
         {
             TenantId = _tenantContext?.CurrentTenantId ?? string.Empty,
-            IsActive = request.IsActive,
-            SepayConnectionStatus = SepayConnectionStatus.NotConfigured
+            IsActive = request.IsActive
         };
         ApplyRequestToEntity(account, request, FinanceAccountType.Bank);
 
@@ -268,26 +292,16 @@ public partial class FinanceAccountService : IFinanceAccountService
             return FinanceAccountMapper.ToDto(account, await _repo.GetBranchNamesAsync(ct), hasTransactions: false);
         }
 
-        if (account.IsActive)
-        {
-            account.IsDefaultForVietQr = true;
-            await EnsureOtherBranchBanksZeroBalanceAsync(account.BranchId.Value, account.Id, ct);
-        }
-        else
-        {
-            account.IsDefaultForVietQr = false;
-        }
-
         await _unitOfWork.ExecuteInTransactionAsync(async token =>
         {
-            if (account.IsActive)
-                await DeactivateOtherBranchBanksAsync(account.Id, account.BranchId.Value, token);
-
             _repo.AddAccount(account);
             await _unitOfWork.SaveChangesAsync(token);
 
-            if (account.IsActive)
-                await BindBranchBankAsync(account.BranchId.Value, account.Id, token);
+            await SyncBranchBankSelectionInTxAsync(
+                account,
+                isActive: account.IsActive,
+                makeDefault: account.IsActive && request.IsDefaultForVietQr,
+                token);
 
             await _unitOfWork.SaveChangesAsync(token);
         }, ct);
@@ -304,12 +318,6 @@ public partial class FinanceAccountService : IFinanceAccountService
             await EnsureNoDuplicateBankAsync(request.BankCode, request.AccountNumber, account.Id, ct);
 
         var previousBranchId = account.BranchId;
-        var bankIdentityChanged = account.AccountType == FinanceAccountType.Bank &&
-            (!string.Equals(NormalizeBankCode(account.BankCode), NormalizeBankCode(request.BankCode), StringComparison.OrdinalIgnoreCase) ||
-             !string.Equals(account.AccountNumber ?? string.Empty, NormalizeBankAccountNumber(request.AccountNumber), StringComparison.Ordinal));
-
-        if (account.AccountType == FinanceAccountType.Bank && request.IsActive && request.BranchId.HasValue)
-            await EnsureOtherBranchBanksZeroBalanceAsync(request.BranchId.Value, account.Id, ct);
 
         if (account.AccountType is FinanceAccountType.Till or FinanceAccountType.Safe && request.BranchId != previousBranchId)
         {
@@ -323,7 +331,7 @@ public partial class FinanceAccountService : IFinanceAccountService
             ApplyRequestToEntity(account, request, account.AccountType);
             if (account.AccountType == FinanceAccountType.Bank)
             {
-                await ApplyBankUpdateRelationsAsync(account, request.IsActive, bankIdentityChanged, previousBranchId, token);
+                await ApplyBankUpdateRelationsAsync(account, request.IsActive, request.IsDefaultForVietQr, previousBranchId, token);
             }
 
             account.UpdatedAt = DateTime.UtcNow;
@@ -381,21 +389,13 @@ public partial class FinanceAccountService : IFinanceAccountService
                 "Không thể tạm ngưng tài khoản ngân hàng còn số dư khác 0 đ. Vui lòng chuyển hết số dư trên Sổ quỹ trước.");
         }
 
-        if (isActive && (string.IsNullOrWhiteSpace(account.BankCode) ||
-                         string.IsNullOrWhiteSpace(account.AccountNumber) ||
-                         string.IsNullOrWhiteSpace(account.AccountHolderName)))
-        {
-            throw new BusinessException("FINANCE_ACCOUNT_INVALID", "Tài khoản ngân hàng cần đủ ngân hàng, số tài khoản và chủ tài khoản.");
-        }
-
-        if (isActive && account.BranchId.HasValue)
-            await EnsureOtherBranchBanksZeroBalanceAsync(account.BranchId.Value, account.Id, ct);
+        if (isActive) EnsureCompleteBankIdentity(account);
 
         await _unitOfWork.ExecuteInTransactionAsync(async token =>
         {
             if (account.BranchId.HasValue)
             {
-                await ToggleBranchBankInTxAsync(account, isActive, token);
+                await SyncBranchBankSelectionInTxAsync(account, isActive, makeDefault: false, token);
             }
             else
             {
@@ -410,29 +410,51 @@ public partial class FinanceAccountService : IFinanceAccountService
         if (!isActive) return "Đã tạm ngưng tài khoản ngân hàng.";
         if (!account.BranchId.HasValue) return "Đã kích hoạt tài khoản ngân hàng dùng chung toàn cửa hàng.";
 
-        return account.SepayConnectionStatus switch
-        {
-            SepayConnectionStatus.Connected => "Đã kích hoạt tài khoản ngân hàng nhận VietQR tự động qua SePay.",
-            _ => "Đã kích hoạt tài khoản ngân hàng ở chế độ VietQR xác nhận thủ công."
-        };
+        return account.IsDefaultForVietQr
+            ? "Đã kích hoạt tài khoản ngân hàng và đặt làm mặc định nhận VietQR cho chi nhánh."
+            : "Đã kích hoạt tài khoản ngân hàng của chi nhánh.";
     }
 
-    private async Task ToggleBranchBankInTxAsync(FinanceAccount account, bool isActive, CancellationToken ct)
+    /// <summary>Đồng bộ trạng thái hoạt động và cờ mặc định VietQR của tài khoản ngân hàng thuộc chi nhánh mà không tạm ngưng các tài khoản đang hoạt động khác.</summary>
+    private async Task SyncBranchBankSelectionInTxAsync(
+        FinanceAccount account,
+        bool isActive,
+        bool makeDefault,
+        CancellationToken ct)
     {
-        var branch = await _repo.GetBranchByIdAsync(account.BranchId!.Value, asNoTracking: false, ct);
-        if (isActive)
+        var branchId = account.BranchId!.Value;
+        var branch = await _repo.GetBranchByIdAsync(branchId, asNoTracking: false, ct);
+        var others = await _repo.GetActiveOrDefaultBanksByBranchAsync(branchId, account.Id, ct);
+
+        if (!isActive)
         {
-            await DeactivateOtherBranchBanksAsync(account.Id, account.BranchId.Value, ct);
-            account.IsActive = true;
+            account.IsActive = false;
+            account.IsDefaultForVietQr = false;
+            account.UpdatedAt = DateTime.UtcNow;
+            if (branch != null && branch.CurrentBankFinanceAccountId == account.Id)
+                await PromoteFallbackBranchBankAsync(branch, account.Id, ct);
+            return;
+        }
+
+        account.IsActive = true;
+        var hasOtherDefault = others.Any(x => x.IsActive && x.IsDefaultForVietQr)
+            && branch?.CurrentBankFinanceAccountId is Guid currentId
+            && currentId != account.Id
+            && others.Any(x => x.Id == currentId && x.IsActive);
+
+        if (makeDefault || !hasOtherDefault)
+        {
+            foreach (var other in others.Where(x => x.IsDefaultForVietQr))
+            {
+                other.IsDefaultForVietQr = false;
+                other.UpdatedAt = DateTime.UtcNow;
+            }
             account.IsDefaultForVietQr = true;
             if (branch != null) branch.CurrentBankFinanceAccountId = account.Id;
         }
         else
         {
-            account.IsActive = false;
             account.IsDefaultForVietQr = false;
-            if (branch != null && branch.CurrentBankFinanceAccountId == account.Id)
-                branch.CurrentBankFinanceAccountId = null;
         }
         account.UpdatedAt = DateTime.UtcNow;
     }
@@ -440,24 +462,17 @@ public partial class FinanceAccountService : IFinanceAccountService
     private async Task ApplyBankUpdateRelationsAsync(
         FinanceAccount account,
         bool isActive,
-        bool bankIdentityChanged,
+        bool makeDefault,
         Guid? previousBranchId,
         CancellationToken ct)
     {
         account.IsActive = isActive;
-        if (bankIdentityChanged)
-        {
-            account.SepayConnectionStatus = SepayConnectionStatus.NotConfigured;
-            account.SepayLastVerifiedAtUtc = null;
-            account.SepayLastError = null;
-            await SyncTenantSepayFlagIfNoOtherConnectedAsync(account.TenantId, account.Id, ct);
-        }
 
         if (previousBranchId.HasValue && previousBranchId != account.BranchId)
         {
             var oldBranch = await _repo.GetBranchByIdAsync(previousBranchId.Value, asNoTracking: false, ct);
             if (oldBranch != null && oldBranch.CurrentBankFinanceAccountId == account.Id)
-                oldBranch.CurrentBankFinanceAccountId = null;
+                await PromoteFallbackBranchBankAsync(oldBranch, account.Id, ct);
         }
 
         if (!account.BranchId.HasValue)
@@ -466,7 +481,39 @@ public partial class FinanceAccountService : IFinanceAccountService
             return;
         }
 
-        await ToggleBranchBankInTxAsync(account, isActive, ct);
+        await SyncBranchBankSelectionInTxAsync(account, isActive, makeDefault, ct);
+    }
+
+    /// <summary>Chuyển mặc định VietQR của chi nhánh sang một tài khoản ngân hàng đang hoạt động khác (nếu có) khi tài khoản hiện tại bị tạm ngưng/xóa/chuyển chi nhánh.</summary>
+    private async Task PromoteFallbackBranchBankAsync(
+        Domain.Entities.SaaS.Branch? branch,
+        Guid excludeAccountId,
+        CancellationToken ct)
+    {
+        if (branch == null) return;
+        var remaining = await _repo.GetActiveOrDefaultBanksByBranchAsync(branch.Id, excludeAccountId, ct);
+        var nextDefault = remaining.FirstOrDefault(x => x.IsActive && x.IsDefaultForVietQr)
+            ?? remaining.FirstOrDefault(x => x.IsActive);
+        if (nextDefault != null)
+        {
+            nextDefault.IsDefaultForVietQr = true;
+            nextDefault.UpdatedAt = DateTime.UtcNow;
+            branch.CurrentBankFinanceAccountId = nextDefault.Id;
+        }
+        else
+        {
+            branch.CurrentBankFinanceAccountId = null;
+        }
+    }
+
+    private static void EnsureCompleteBankIdentity(FinanceAccount account)
+    {
+        if (string.IsNullOrWhiteSpace(account.BankCode) ||
+            string.IsNullOrWhiteSpace(account.AccountNumber) ||
+            string.IsNullOrWhiteSpace(account.AccountHolderName))
+        {
+            throw new BusinessException("FINANCE_ACCOUNT_INVALID", "Tài khoản ngân hàng cần đủ ngân hàng, số tài khoản và chủ tài khoản.");
+        }
     }
 
     private async Task EnsureNoBlockingShiftAsync(Guid branchId, Guid? tillId, CancellationToken ct)
@@ -511,34 +558,6 @@ public partial class FinanceAccountService : IFinanceAccountService
         }
 
         throw new BusinessException("DUPLICATE_BANK_ACCOUNT", "Tài khoản ngân hàng này đã tồn tại trong cửa hàng.");
-    }
-
-    private async Task EnsureOtherBranchBanksZeroBalanceAsync(Guid branchId, Guid excludeAccountId, CancellationToken ct)
-    {
-        var others = await _repo.GetActiveOrDefaultBanksByBranchAsync(branchId, excludeAccountId, ct);
-        if (others.Any(x => x.IsActive && x.CurrentBalance != 0m))
-        {
-            throw new BusinessException(
-                "ACCOUNT_HAS_NONZERO_BALANCE",
-                "Tài khoản ngân hàng đang hoạt động của chi nhánh vẫn còn số dư. Vui lòng chuyển hết số dư trên Sổ quỹ về 0 đ trước khi thay thế.");
-        }
-    }
-
-    private async Task DeactivateOtherBranchBanksAsync(Guid excludeId, Guid branchId, CancellationToken ct)
-    {
-        var others = await _repo.GetActiveOrDefaultBanksByBranchAsync(branchId, excludeId, ct);
-        foreach (var other in others)
-        {
-            other.IsActive = false;
-            other.IsDefaultForVietQr = false;
-            other.UpdatedAt = DateTime.UtcNow;
-        }
-    }
-
-    private async Task BindBranchBankAsync(Guid branchId, Guid bankAccountId, CancellationToken ct)
-    {
-        var branch = await _repo.GetBranchByIdAsync(branchId, asNoTracking: false, ct);
-        if (branch != null) branch.CurrentBankFinanceAccountId = bankAccountId;
     }
 
     private static bool HasIdentityChanged(FinanceAccount account, SaveFinanceAccountRequest request)

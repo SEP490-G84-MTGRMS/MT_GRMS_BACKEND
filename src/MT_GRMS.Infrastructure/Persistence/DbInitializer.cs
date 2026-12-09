@@ -87,6 +87,8 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
         await EnsureMissingModelSchemaAsync(context, logger);
         await SyncMissingColumnsAsync(context, logger);
         await ExecuteSqlSafeAsync(context, Migrations.SimplifyCashbookTaxToBool.UpSql, logger);
+        await ExecuteSqlSafeAsync(context, Migrations.ConvertShiftZReportDateTimesToVnTimestamp.UpSql, logger);
+        await ExecuteSqlSafeAsync(context, Migrations.DropPosSepaySchema.UpSql, logger);
 
         // Nới lỏng NOT NULL trên các cột cũ của Suppliers chưa chạy migration xóa cột,
         // tránh lỗi 23502 khi INSERT Supplier mới mà vẫn bảo toàn dữ liệu cũ.
@@ -806,6 +808,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS ""IX_OutboxMessages_TenantId_IdempotencyKey""
         await ExecuteSqlSafeAsync(context, Migrations.SimplifyCashbookTaxToBool.UpSql, logger);
         await ExecuteSqlSafeAsync(context, Migrations.MakeGoodsReceiptSupplierNullable.UpSql, logger);
         await ExecuteSqlSafeAsync(context, Migrations.DropUnusedSalesAndCustomerColumns.UpSql, logger);
+        await ExecuteSqlSafeAsync(context, Migrations.ConvertShiftZReportDateTimesToVnTimestamp.UpSql, logger);
+        await ExecuteSqlSafeAsync(context, Migrations.DropPosSepaySchema.UpSql, logger);
         await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""CashbookEntries"" ADD COLUMN IF NOT EXISTS ""OperationId"" uuid NULL;", logger);
         await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""CashbookEntries"" ADD COLUMN IF NOT EXISTS ""ShiftId"" uuid NULL;", logger);
         await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""CashbookEntries"" ADD COLUMN IF NOT EXISTS ""CategoryName"" character varying(120) NULL;", logger);
@@ -1014,30 +1018,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS ""IX_OutboxMessages_TenantId_IdempotencyKey""
                         ALTER TABLE IF EXISTS ""ShiftCashMovements"" ADD COLUMN IF NOT EXISTS ""IsConfirmedByOwner"" boolean DEFAULT false;
                         ALTER TABLE IF EXISTS ""ShiftCashMovements"" ADD COLUMN IF NOT EXISTS ""ConfirmedByOwnerAtUtc"" timestamp without time zone;
 
-                        CREATE TABLE IF NOT EXISTS ""PaymentTransactions"" (
-                            ""Id"" uuid NOT NULL PRIMARY KEY,
-                            ""TenantId"" text NOT NULL,
-                            ""OrderId"" uuid NULL,
-                            ""BankTransactionId"" character varying(100) NOT NULL DEFAULT '',
-                            ""Gateway"" character varying(50) NOT NULL DEFAULT '',
-                            ""AmountIn"" numeric(18,2) NOT NULL DEFAULT 0,
-                            ""Accumulated"" numeric(18,2) NULL,
-                            ""TransactionContent"" text NOT NULL DEFAULT '',
-                            ""ReferenceNumber"" character varying(100) NULL,
-                            ""TransactionDate"" timestamp without time zone NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                            ""VerifiedBySepayApi"" boolean NOT NULL DEFAULT false,
-                            ""RawPayloadJson"" text NULL,
-                            ""CreatedBy"" uuid,
-                            ""CreatedAt"" timestamp without time zone NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                            ""UpdatedAt"" timestamp without time zone,
-                            ""IsDeleted"" boolean NOT NULL DEFAULT false
-                        );
-
-                        ALTER TABLE IF EXISTS ""PaymentTransactions"" ADD COLUMN IF NOT EXISTS ""BranchId"" uuid;
                         ALTER TABLE IF EXISTS ""FinanceAccounts"" DROP COLUMN IF EXISTS ""PaymentAccountId"";
                         ALTER TABLE IF EXISTS ""FinanceAccounts"" DROP COLUMN IF EXISTS ""Currency"";
-                        CREATE INDEX IF NOT EXISTS ""IX_PaymentTransactions_TenantId_BranchId_TransactionDate""
-                            ON ""PaymentTransactions"" (""TenantId"", ""BranchId"", ""TransactionDate"");
 
                         ALTER TABLE IF EXISTS ""Products"" ADD COLUMN IF NOT EXISTS ""TaxCategory"" text DEFAULT 'STANDARD_1PCT';
                         ALTER TABLE IF EXISTS ""Products"" ADD COLUMN IF NOT EXISTS ""EligibleForVatReduction"" boolean DEFAULT false;

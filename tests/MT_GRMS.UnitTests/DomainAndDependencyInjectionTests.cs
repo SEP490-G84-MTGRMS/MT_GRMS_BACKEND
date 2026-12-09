@@ -87,23 +87,6 @@ public class DomainAndDependencyInjectionTests
         Assert.True(account.IsDefaultForVietQr);
         Assert.True(account.IsActive);
 
-        var tx = new PaymentTransaction
-        {
-            OrderId = Guid.NewGuid(),
-            BranchId = Guid.NewGuid(),
-            BankTransactionId = "BANK-01",
-            Gateway = "VietQR",
-            AmountIn = 50000m,
-            Accumulated = 50000m,
-            TransactionContent = "Order 1",
-            ReferenceNumber = "REF-123",
-            TransactionDate = DateTime.UtcNow,
-            VerifiedBySepayApi = true,
-            RawPayloadJson = "{}"
-        };
-        Assert.Equal("VietQR", tx.Gateway);
-        Assert.True(tx.VerifiedBySepayApi);
-
         var outbox = new OutboxMessage
         {
             Type = "OrderCreated",

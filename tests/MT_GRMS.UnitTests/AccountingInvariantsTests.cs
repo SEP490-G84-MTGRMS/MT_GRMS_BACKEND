@@ -243,21 +243,6 @@ public class AccountingInvariantsTests
     }
 
     [Fact]
-    public void INV_08_SepayWebhookUnclassified_MustBeIsolatedFromTax()
-    {
-        var sepayEntry = new CashbookEntry
-        {
-            SourceType = CashbookSourceTypes.SepayWebhook,
-            CategoryCode = "OTHER_PAYMENT",
-            IsTaxApplicable = false,
-            Amount = 450_000m
-        };
-
-        Assert.Equal(CashbookSourceTypes.SepayWebhook, sepayEntry.SourceType);
-        Assert.False(sepayEntry.IsTaxApplicable);
-    }
-
-    [Fact]
     public async Task INV_09_ImmutableLedger_VoidingEntry_CreatesCompensatingEntry()
     {
         var cashbookRepo = new FakeCashbookRepository();

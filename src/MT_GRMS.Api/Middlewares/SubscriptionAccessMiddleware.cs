@@ -13,7 +13,7 @@ public sealed class SubscriptionAccessMiddleware(RequestDelegate next)
     private static readonly string[] AllowedPrefixes =
     [
         "/api/auth", "/api/tenant/store-info", "/api/tenant/pricing-plans",
-        "/api/tenant/subscriptions", "/api/tenant/wallet", "/api/webhooks/sepay", "/api/payments/sepay-webhook"
+        "/api/tenant/subscriptions", "/api/tenant/wallet", "/api/webhooks/sepay"
     ];
 
     public async Task InvokeAsync(HttpContext context, AppDbContext db)

@@ -1,6 +1,6 @@
 namespace MT_GRMS.Application.Debt.Dtos;
 
-/// <summary>Yêu cầu thu nợ khách hàng (loại quỹ thực được xác định từ FinanceAccounts, chặn Két quầy Till và Bank SePay tự động).</summary>
+/// <summary>Yêu cầu thu nợ khách hàng (loại quỹ thực được xác định từ FinanceAccounts, chặn Két quầy Till).</summary>
 public record RepayDebtRequest(
     Guid CustomerId,
     decimal Amount,
@@ -22,19 +22,6 @@ public record RepaymentResultResponse(
     decimal RepaidAmount,
     decimal BalanceBefore,
     decimal RemainingDebt
-);
-
-/// <summary>Kết quả đối soát tự động giao dịch thu nợ từ SePay Webhook (mẫu THUNO &lt;CustomerCode&gt;).</summary>
-public sealed record SepayDebtRepaymentResult(
-    bool MatchedCustomer,
-    bool IsIdempotentReplay,
-    Guid? CustomerId = null,
-    string? CustomerCode = null,
-    string? CustomerName = null,
-    decimal AppliedAmount = 0m,
-    decimal OverpaidAmount = 0m,
-    decimal RemainingDebt = 0m,
-    string? EntryCode = null
 );
 
 /// <summary>Thông tin hồ sơ khách hàng, điểm tích lũy và tổng công nợ trả về cho FE.</summary>

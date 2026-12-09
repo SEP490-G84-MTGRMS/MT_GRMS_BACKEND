@@ -166,7 +166,7 @@ public class PosSalesApiV1Tests
 
         var repo = new Mock<IPosPaymentRepository>();
         repo.Setup(r => r.GetTenantByIdAsync("tenant_an_nhien_02", It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new Tenant { Id = "tenant_an_nhien_02", IsSepayEnabled = true });
+            .ReturnsAsync(new Tenant { Id = "tenant_an_nhien_02" });
         repo.Setup(r => r.GetBranchByIdAsync("tenant_an_nhien_02", branchId, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new Branch { Id = branchId, TenantId = "tenant_an_nhien_02", CurrentBankFinanceAccountId = bankId });
         repo.Setup(r => r.GetBranchBankAccountAsync("tenant_an_nhien_02", branchId, bankId, true, It.IsAny<CancellationToken>()))
@@ -180,7 +180,6 @@ public class PosSalesApiV1Tests
                 BankName = "MBBank",
                 AccountNumber = "0987654321",
                 AccountHolderName = "NGUYEN VAN A",
-                SepayConnectionStatus = SepayConnectionStatus.Connected,
                 IsActive = true
             });
         repo.Setup(r => r.FindOrderByCodeAsync("HD001", It.IsAny<CancellationToken>()))
@@ -203,7 +202,7 @@ public class PosSalesApiV1Tests
 
         var qr = await service.GetPublicQrConfigAsync(new PublicQrConfigQuery { BranchId = branchId }, null);
         Assert.Equal("AN02", qr.TenantPrefix);
-        Assert.Equal("SEPAY_AUTO", qr.VerificationMode);
+        Assert.Equal("MANUAL", qr.VerificationMode);
         Assert.Equal("MB", qr.BankCode);
 
         // Nhân viên chi nhánh khác không được xem trạng thái đơn

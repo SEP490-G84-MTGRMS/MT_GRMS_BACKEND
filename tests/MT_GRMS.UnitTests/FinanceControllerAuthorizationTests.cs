@@ -16,32 +16,18 @@ public class FinanceControllerAuthorizationTests
     }
 
     [Fact]
-    public void PaymentEndpoints_RequireAuthentication_ExceptWebhook()
+    public void PaymentEndpoints_RequireAuthentication_ExceptPublicQrConfig()
     {
         Assert.NotNull(typeof(PaymentsController).GetCustomAttribute<AuthorizeAttribute>());
         Assert.Null(typeof(PaymentsController).GetCustomAttribute<AllowAnonymousAttribute>());
 
-        var webhook = typeof(PaymentsController).GetMethod(nameof(PaymentsController.HandleSePayWebhook));
-        Assert.NotNull(webhook);
-        Assert.NotNull(webhook!.GetCustomAttribute<AllowAnonymousAttribute>());
+        var publicQr = typeof(PaymentsController).GetMethod(nameof(PaymentsController.GetPublicQrConfig));
+        Assert.NotNull(publicQr);
+        Assert.NotNull(publicQr!.GetCustomAttribute<AllowAnonymousAttribute>());
 
-        var configRead = typeof(PaymentsController).GetMethod(nameof(PaymentsController.GetPaymentConfig));
-        var configWrite = typeof(PaymentsController).GetMethod(nameof(PaymentsController.SavePaymentConfig));
-        Assert.NotNull(configRead);
-        Assert.NotNull(configWrite);
-        Assert.Null(configRead!.GetCustomAttribute<AllowAnonymousAttribute>());
-        Assert.Null(configWrite!.GetCustomAttribute<AllowAnonymousAttribute>());
-    }
-
-    [Fact]
-    public void PaymentConfigActions_ContainOwnerOrAdminRoleGuard()
-    {
-        var source = File.ReadAllText(GetControllerSourcePath());
-
-        Assert.Contains("if (!IsStoreOwnerOrAdmin())", source, StringComparison.Ordinal);
-        Assert.Contains("private bool IsStoreOwnerOrAdmin()", source, StringComparison.Ordinal);
-        Assert.Contains("User.IsInRole(\"STORE_OWNER\")", source, StringComparison.Ordinal);
-        Assert.Contains("User.IsInRole(\"ADMIN\")", source, StringComparison.Ordinal);
+        var checkOrder = typeof(PaymentsController).GetMethod(nameof(PaymentsController.CheckOrderStatus));
+        Assert.NotNull(checkOrder);
+        Assert.Null(checkOrder!.GetCustomAttribute<AllowAnonymousAttribute>());
     }
 
     [Fact]
@@ -68,18 +54,12 @@ public class FinanceControllerAuthorizationTests
         foreach (var ownerAction in new[]
         {
             nameof(FinanceAccountsController.GetAll),
-            nameof(FinanceAccountsController.GetSepayTransactions),
-            nameof(FinanceAccountsController.GetSepayTransactionsByAccount),
             nameof(FinanceAccountsController.Create),
             nameof(FinanceAccountsController.EnsureBranchFunds),
             nameof(FinanceAccountsController.Update),
             nameof(FinanceAccountsController.Rename),
             nameof(FinanceAccountsController.Delete),
-            nameof(FinanceAccountsController.SetStatus),
-            nameof(FinanceAccountsController.ConnectSepay),
-            nameof(FinanceAccountsController.DisconnectSepay),
-            nameof(FinanceAccountsController.ResumeSepay),
-            nameof(FinanceAccountsController.VerifySepay)
+            nameof(FinanceAccountsController.SetStatus)
         })
         {
             var methodAuth = faType.GetMethod(ownerAction)?.GetCustomAttribute<AuthorizeAttribute>();

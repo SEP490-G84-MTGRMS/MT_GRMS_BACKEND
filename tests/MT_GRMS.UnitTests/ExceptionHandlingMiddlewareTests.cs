@@ -125,4 +125,39 @@ public class ExceptionHandlingMiddlewareTests
         Assert.Equal("\"2026-11-24T10:02:44Z\"", serialized);
         Assert.Equal("\"2026-11-24T10:02:44Z\"", serializedNullable);
     }
+
+    [Fact]
+    public async Task HandleWrappedPostgresSerializationConflict_ShouldReturnHttp409InsteadOf503()
+    {
+        var context = new DefaultHttpContext();
+        context.Response.Body = new MemoryStream();
+
+        var pgConflict = new Npgsql.PostgresException(
+            messageText: "could not serialize access due to concurrent update",
+            severity: "ERROR",
+            invariantSeverity: "ERROR",
+            sqlState: "40001");
+        var wrapped = new InvalidOperationException("An exception has been raised that is likely due to a transient failure.", pgConflict);
+
+        var middleware = new ExceptionHandlingMiddleware(
+            next: _ => throw wrapped,
+            logger: NullLogger<ExceptionHandlingMiddleware>.Instance,
+            env: new FakeHostEnvironment { EnvironmentName = Environments.Production }
+        );
+
+        await middleware.InvokeAsync(context);
+
+        Assert.Equal((int)HttpStatusCode.Conflict, context.Response.StatusCode);
+
+        context.Response.Body.Seek(0, SeekOrigin.Begin);
+        using var reader = new StreamReader(context.Response.Body);
+        var json = JsonSerializer.Deserialize<ApiResponse<object>>(
+            await reader.ReadToEndAsync(),
+            new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+
+        Assert.NotNull(json);
+        Assert.False(json.Success);
+        Assert.Equal(409, json.StatusCode);
+        Assert.Equal("CONCURRENT_CONFLICT", json.ErrorCode);
+    }
 }
