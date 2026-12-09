@@ -12,8 +12,8 @@ namespace MT_GRMS.Application.Debt;
 
 /// <summary>
 /// Dịch vụ Khách hàng &amp; Công nợ (tách 2 file partial rõ vai trò):
-/// 1. CustomerDebtService.cs           : Thu nợ thủ công (Luật 2 két + chặn trùng SePay), đối soát SePay THUNO, tra cứu Sổ nợ.
-/// 2. CustomerDebtService.Customers.cs : Danh sách, chi tiết, thêm/sửa hồ sơ và tổng hợp KPI khách hàng.
+/// 1. CustomerDebtService.cs           : Thu nợ khách hàng (Luật 2 két Safe/Bank, chặn Till, khóa FOR UPDATE).
+/// 2. CustomerDebtService.Customers.cs : Danh sách, chi tiết (kèm hóa đơn ghi nợ &amp; lịch sử thu nợ), thêm và sửa hồ sơ.
 /// </summary>
 public partial class CustomerDebtService : ICustomerDebtService
 {

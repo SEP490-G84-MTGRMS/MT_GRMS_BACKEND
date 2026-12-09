@@ -28,10 +28,6 @@ public class CustomerDebtRepository : GenericRepository<Customer>, ICustomerDebt
     public Task<bool> ExistsByPhoneAsync(string tenantId, string phone, CancellationToken ct = default)
         => _context.Customers.AsNoTracking().AnyAsync(c => c.Phone == phone && c.TenantId == tenantId, ct);
 
-    public Task<bool> HasCashbookReferenceAsync(string tenantId, string referenceCode, CancellationToken ct = default)
-        => _context.CashbookEntries.IgnoreQueryFilters().AsNoTracking()
-            .AnyAsync(e => e.TenantId == tenantId && e.ReferenceCode == referenceCode && !e.IsDeleted, ct);
-
     public async Task<Customer?> GetCustomerWithLockAsync(Guid customerId, CancellationToken ct = default)
     {
         if (_context.Database.IsSqlServer())
@@ -49,21 +45,6 @@ public class CustomerDebtRepository : GenericRepository<Customer>, ICustomerDebt
         }
 
         return await _context.Customers.SingleOrDefaultAsync(p => p.Id == customerId, ct);
-    }
-
-    public async Task<Customer?> GetByCodeWithLockAsync(string tenantId, string customerCode, CancellationToken ct = default)
-    {
-        var normalized = customerCode.Trim().ToUpperInvariant();
-        if (_context.Database.ProviderName?.Contains("Npgsql", StringComparison.OrdinalIgnoreCase) == true)
-        {
-            return await _context.Customers
-                .FromSqlInterpolated($@"SELECT * FROM ""Customers"" WHERE ""TenantID"" = {tenantId} AND UPPER(""CustomerCode"") = {normalized} AND NOT ""IsDeleted"" FOR UPDATE")
-                .IgnoreQueryFilters()
-                .SingleOrDefaultAsync(ct);
-        }
-
-        return await _context.Customers.IgnoreQueryFilters()
-            .SingleOrDefaultAsync(c => c.TenantId == tenantId && !c.IsDeleted && c.CustomerCode.ToUpper() == normalized, ct);
     }
 
     public async Task<List<Customer>> QueryCustomersAsync(
@@ -129,32 +110,6 @@ public class CustomerDebtRepository : GenericRepository<Customer>, ICustomerDebt
                 x.PaymentMethod,
                 x.FinalAmount))
             .ToList();
-    }
-
-    public async Task<Dictionary<Guid, CustomerDebtOrderStat>> GetDebtOrderStatsByCustomerAsync(
-        string tenantId,
-        IReadOnlyCollection<Guid> customerIds,
-        CancellationToken ct = default)
-    {
-        if (customerIds.Count == 0)
-            return new Dictionary<Guid, CustomerDebtOrderStat>();
-
-        var rawOrders = await BuildCandidateDebtOrdersQuery(tenantId)
-            .Where(o => o.CustomerId.HasValue && customerIds.Contains(o.CustomerId.Value))
-            .Select(o => new { CustomerId = o.CustomerId!.Value, o.PaymentMethod, o.PaymentSplitsJson, o.FinalAmount })
-            .ToListAsync(ct);
-
-        return rawOrders
-            .Select(o => new
-            {
-                o.CustomerId,
-                DebtAmount = OrderPaymentSplitHelper.GetDebtAmount(o.PaymentMethod, o.PaymentSplitsJson, o.FinalAmount)
-            })
-            .Where(x => x.DebtAmount > 0m)
-            .GroupBy(x => x.CustomerId)
-            .ToDictionary(
-                g => g.Key,
-                g => new CustomerDebtOrderStat(g.Count(), g.Sum(x => x.DebtAmount)));
     }
 
     public async Task<List<CustomerPaymentSummaryResponse>> GetRecentDebtPaymentsAsync(

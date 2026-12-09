@@ -65,7 +65,7 @@ public class TransfersControllerTests
         _mockTransferService.Setup(s => s.GetTransfersAsync(It.IsAny<TransferFilterParams>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(paged);
 
-        var actionResult = await _controller.Get(null, null, null, null, null, null, 1, 20, null, null, null, CancellationToken.None);
+        var actionResult = await _controller.Get(new TransferFilterParams(), CancellationToken.None);
 
         var ok = Assert.IsType<OkObjectResult>(actionResult.Result);
         var resp = Assert.IsType<ApiResponse<PagedResult<TransferDto>>>(ok.Value);

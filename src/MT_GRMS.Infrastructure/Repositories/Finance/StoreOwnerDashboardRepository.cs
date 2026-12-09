@@ -85,21 +85,7 @@ public sealed class StoreOwnerDashboardRepository : IStoreOwnerDashboardReposito
                 .ToListAsync(ct)).ToHashSet();
 
         var summary = await GetOrderSummaryAsync(branchId, activeBranchIds, fromUtc, toUtc, ct);
-        var voidedIds = await LoadVoidedCashbookEntryIdsAsync(ct);
-
-        var offPosQuery = _context.CashbookEntries
-            .AsNoTracking()
-            .Where(e => e.OccurredAtUtc >= fromUtc &&
-                        e.OccurredAtUtc < toUtc &&
-                        e.SourceType == CashbookSourceTypes.Manual &&
-                        e.EntryType == CashbookEntryType.Receipt &&
-                        e.CategoryCode == "OFF_POS_SALE" &&
-                        !voidedIds.Contains(e.Id));
-
-        offPosQuery = ApplyBranchScope(offPosQuery, branchId, activeBranchIds);
-        var offPosSales = await offPosQuery.SumAsync(e => (decimal?)e.Amount, ct) ?? 0m;
-
-        return summary.GrossSales + offPosSales - summary.DiscountAmount - summary.ReturnAmount;
+        return summary.GrossSales - summary.DiscountAmount - summary.ReturnAmount;
     }
 
     public async Task<DashboardCogsSummary> GetCogsSummaryAsync(
@@ -154,8 +140,8 @@ public sealed class StoreOwnerDashboardRepository : IStoreOwnerDashboardReposito
                     itemsWithCost++;
                 }
 
-                // Chỉ dùng ReturnedBase trên đơn gốc lịch sử (khi đơn gốc cũ có ReturnedAmount > 0);
-                // đơn hiện đại lưu ReturnedAmount & ReturnedCogs trực tiếp trên phiếu DT đúng ngày phát sinh.
+                // Legacy fallback: only read ReturnedBase on old origin orders that recorded ReturnedAmount > 0 directly.
+                // Modern POS orders save ReturnedAmount and ReturnedCogs directly on the return slip (DT...) on the return date.
                 if (order.ReturnedAmount > 0m && order.ReturnedCogs <= 0m
                     && CogsCalculationHelper.TryCalculateExplicitLineReturn(item, catalogCost, out _, out var lineRetFefo))
                 {
@@ -212,7 +198,7 @@ public sealed class StoreOwnerDashboardRepository : IStoreOwnerDashboardReposito
         if (itemsWithCost == 0)
         {
             return new DashboardCogsSummary(
-                0m,
+                finalCogs,
                 "MISSING_COST",
                 "Chưa thiết lập giá vốn gốc cho sản phẩm trong kỳ. Hệ thống chỉ tính theo giá gốc thực tế, vui lòng bổ sung giá nhập.");
         }
@@ -324,10 +310,13 @@ public sealed class StoreOwnerDashboardRepository : IStoreOwnerDashboardReposito
             ? activeBranchIds
             : await ResolveAllNonDeletedBranchIdsAsync(activeBranchIds, ct);
 
+        // Exclude OffPosSale stocktakes because off-POS revenue is tracked outside Dashboard P&L (Cashbook & Tax only).
         var stocktakeQuery = _context.Stocktakes
             .AsNoTracking()
             .Include(s => s.Lines)
-            .Where(s => !s.IsDeleted && s.Status == StocktakeStatus.Completed);
+            .Where(s => !s.IsDeleted &&
+                        s.Status == StocktakeStatus.Completed &&
+                        s.ReasonType != StocktakeReasonType.OffPosSale);
 
         if (branchId.HasValue)
             stocktakeQuery = stocktakeQuery.Where(s => s.BranchId == branchId.Value);
@@ -375,54 +364,34 @@ public sealed class StoreOwnerDashboardRepository : IStoreOwnerDashboardReposito
             return 0m;
         }
 
-        var allStocktakeLines = approvedStocktakes.SelectMany(s => s.Lines).Where(l => !l.IsDeleted).ToList();
         var allTransferLines = discrepancyTransfers.SelectMany(t => t.Details).Where(l => !l.IsDeleted).ToList();
         var allReturnLines = completedReturns.SelectMany(r => r.Lines).Where(l => !l.IsDeleted).ToList();
 
-        var missingCostIds = allStocktakeLines.Where(l => l.UnitCost <= 0m).Select(l => l.ProductId)
-            .Distinct()
-            .ToList();
-
-        var missingTransferStockIds = allTransferLines
-            .Where(l => l.UnitCost <= 0m && l.SentQuantity > l.ReceivedQuantity)
-            .Select(l => l.SourceBranchStockId)
-            .Distinct()
-            .ToList();
-
-        var productCostMap = missingCostIds.Count > 0
-            ? await _context.Products.AsNoTracking()
-                .Where(p => missingCostIds.Contains(p.Id))
-                .ToDictionaryAsync(p => p.Id, p => p.CostPrice ?? 0m, ct)
-            : new Dictionary<Guid, decimal>();
-
-        var fallbackTransferStockCostMap = missingTransferStockIds.Count > 0
-            ? await _context.BranchStocks.AsNoTracking()
-                .IgnoreQueryFilters()
-                .Where(s => missingTransferStockIds.Contains(s.Id))
-                .Select(s => new { s.Id, Cost = s.Product != null ? (s.Product.CostPrice ?? 0m) : 0m })
-                .ToDictionaryAsync(x => x.Id, x => x.Cost, ct)
-            : new Dictionary<Guid, decimal>();
-
         decimal totalLoss = 0m;
 
-        foreach (var line in allStocktakeLines)
+        // Group by (Stocktake, Product) so split/merge lot adjustments (-10 / +10) net to 0 instead of fake shrinkage.
+        foreach (var stocktake in approvedStocktakes)
         {
-            var totalLossQty = line.VarianceQty < 0 ? Math.Abs(line.VarianceQty) : 0m;
-            if (totalLossQty <= 0m) continue;
+            var netValueByProduct = stocktake.Lines
+                .Where(l => !l.IsDeleted && l.UnitCost > 0m)
+                .GroupBy(l => l.ProductId)
+                .Select(g => g.Sum(l => l.VarianceQty * l.UnitCost));
 
-            var unitCost = line.UnitCost > 0m ? line.UnitCost : productCostMap.GetValueOrDefault(line.ProductId, 0m);
-            totalLoss += totalLossQty * unitCost;
+            foreach (var netValue in netValueByProduct)
+            {
+                if (netValue < 0m)
+                {
+                    totalLoss += Math.Abs(netValue);
+                }
+            }
         }
 
         foreach (var line in allTransferLines)
         {
             var inTransitLossQty = Math.Max(0m, line.SentQuantity - line.ReceivedQuantity);
-            if (inTransitLossQty <= 0m) continue;
+            if (inTransitLossQty <= 0m || line.UnitCost <= 0m) continue;
 
-            var unitCost = line.UnitCost > 0m
-                ? line.UnitCost
-                : fallbackTransferStockCostMap.GetValueOrDefault(line.SourceBranchStockId, 0m);
-            totalLoss += inTransitLossQty * unitCost;
+            totalLoss += inTransitLossQty * line.UnitCost;
         }
 
         foreach (var line in allReturnLines)
@@ -493,20 +462,6 @@ public sealed class StoreOwnerDashboardRepository : IStoreOwnerDashboardReposito
             })
             .ToListAsync(ct);
 
-        var voidedIds = await LoadVoidedCashbookEntryIdsAsync(ct);
-        var offPosQuery = _context.CashbookEntries
-            .AsNoTracking()
-            .Where(e => e.OccurredAtUtc >= fromUtc &&
-                        e.OccurredAtUtc < toUtc &&
-                        e.SourceType == CashbookSourceTypes.Manual &&
-                        e.EntryType == CashbookEntryType.Receipt &&
-                        e.CategoryCode == "OFF_POS_SALE" &&
-                        !voidedIds.Contains(e.Id));
-        offPosQuery = ApplyBranchScope(offPosQuery, branchId, scopedBranchIds);
-        var offPosReceipts = await offPosQuery
-            .Select(e => new { e.OccurredAtUtc, e.Amount })
-            .ToListAsync(ct);
-
         // Chỉ khử trùng với đơn bán gốc cũ (không phải phiếu DT...) từng ghi trùng ReturnedAmount với phiếu DT con;
         // chuỗi đổi/trả tiếp (HD01 -> DT02 -> DT03) vẫn giữ đủ ReturnedAmount của từng lần trả.
         var returnedOrderCodes = orders
@@ -527,10 +482,6 @@ public sealed class StoreOwnerDashboardRepository : IStoreOwnerDashboardReposito
                 var ret = !string.IsNullOrEmpty(originCode) && returnedOrderCodes.Contains(originCode) ? 0m : o.ReturnedAmount;
                 netByHour[hour] += o.TotalAmount - o.DiscountAmount - ret;
             }
-            foreach (var r in offPosReceipts)
-            {
-                netByHour[ToVnTime(r.OccurredAtUtc).Hour] += r.Amount;
-            }
 
             var startDayVn = ToVnTime(fromUtc).Date;
             return Enumerable.Range(0, 24)
@@ -547,11 +498,6 @@ public sealed class StoreOwnerDashboardRepository : IStoreOwnerDashboardReposito
             var originCode = CogsCalculationHelper.ExtractExchangeOriginOrderCode(o.OrderCode, o.Note);
             var ret = !string.IsNullOrEmpty(originCode) && returnedOrderCodes.Contains(originCode) ? 0m : o.ReturnedAmount;
             netByDay[day] = netByDay.GetValueOrDefault(day, 0m) + o.TotalAmount - o.DiscountAmount - ret;
-        }
-        foreach (var r in offPosReceipts)
-        {
-            var day = ToVnTime(r.OccurredAtUtc).Date;
-            netByDay[day] = netByDay.GetValueOrDefault(day, 0m) + r.Amount;
         }
 
         var startDateVn = ToVnTime(fromUtc).Date;
@@ -582,39 +528,55 @@ public sealed class StoreOwnerDashboardRepository : IStoreOwnerDashboardReposito
         var orders = await BuildScopedOrdersQuery(branchId, scopedBranchIds, fromUtc, toUtc, includeDetails: true)
             .ToListAsync(ct);
 
-        var allDetails = orders.SelectMany(o => o.Details).ToList();
-        if (allDetails.Count == 0)
+        var returnedOriginCodesInPeriod = orders
+            .Where(o => o.ReturnedAmount > 0m)
+            .Select(o => CogsCalculationHelper.ExtractExchangeOriginOrderCode(o.OrderCode, o.Note))
+            .Where(code => !string.IsNullOrEmpty(code))
+            .Select(code => code!)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        var detailEntries = orders
+            .SelectMany(o => o.Details.Select(d => new
+            {
+                Detail = d,
+                ShouldApplyExplicitReturn = o.ReturnedAmount > 0m || returnedOriginCodesInPeriod.Contains(o.OrderCode)
+            }))
+            .ToList();
+
+        if (detailEntries.Count == 0)
         {
             return Array.Empty<DashboardTopProductDto>();
         }
 
-        var productIds = allDetails.Select(d => d.ProductId).Distinct().ToList();
+        var productIds = detailEntries.Select(x => x.Detail.ProductId).Distinct().ToList();
         var productMap = await _context.Products
             .AsNoTracking()
             .Where(p => productIds.Contains(p.Id))
             .Select(p => new { p.Id, p.Name, CostPrice = p.CostPrice ?? 0m })
             .ToDictionaryAsync(p => p.Id, p => new { p.Name, p.CostPrice }, ct);
 
-        return allDetails
-            .GroupBy(d => d.ProductId)
+        return detailEntries
+            .GroupBy(x => x.Detail.ProductId)
             .Select(g =>
             {
                 var prodInfo = productMap.GetValueOrDefault(g.Key);
                 var name = !string.IsNullOrWhiteSpace(prodInfo?.Name)
                     ? prodInfo.Name
-                    : (g.FirstOrDefault(x => !string.IsNullOrWhiteSpace(x.ProductName))?.ProductName ?? "Sản phẩm bán lẻ");
+                    : (g.FirstOrDefault(x => !string.IsNullOrWhiteSpace(x.Detail.ProductName))?.Detail.ProductName ?? "Sản phẩm bán lẻ");
 
                 decimal netQty = 0m;
                 decimal netRev = 0m;
 
-                foreach (var item in g)
+                foreach (var entry in g)
                 {
+                    var item = entry.Detail;
                     var convRate = CogsCalculationHelper.GetEffectiveConversionRate(item);
                     var catalogCost = prodInfo?.CostPrice ?? 0m;
                     var lineRev = CogsCalculationHelper.CalculateLineNetRevenue(item);
                     var lineQty = item.Qty;
 
-                    if (CogsCalculationHelper.TryCalculateExplicitLineReturn(item, catalogCost, out var retBaseQty, out _))
+                    if (entry.ShouldApplyExplicitReturn &&
+                        CogsCalculationHelper.TryCalculateExplicitLineReturn(item, catalogCost, out var retBaseQty, out _))
                     {
                         var retSoldQty = Math.Min(item.Qty, retBaseQty / convRate);
                         lineQty = Math.Max(0m, item.Qty - retSoldQty);

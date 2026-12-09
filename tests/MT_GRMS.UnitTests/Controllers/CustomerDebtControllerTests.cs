@@ -41,7 +41,6 @@ public class CustomerDebtControllerTests
     [InlineData("INVALID_AMOUNT")]
     [InlineData("REPAYMENT_EXCEEDS_DEBT")]
     [InlineData("TILL_DEBT_REPAYMENT_DENIED")]
-    [InlineData("SEPAY_BANK_MANUAL_REPAYMENT_BLOCKED")]
     public async Task RepayDebt_PropagatesBusinessFailure(string errorCode)
     {
         var request = new RepayDebtRequest(Guid.NewGuid(), 200_000m, Guid.NewGuid(), null, null);

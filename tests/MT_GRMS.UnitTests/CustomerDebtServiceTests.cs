@@ -38,15 +38,10 @@ public class CustomerDebtServiceTests
     private sealed class Customers : ICustomerDebtRepository
     {
         public Customer? Customer { get; set; }
-        public HashSet<string> RecordedRefs { get; } = new(StringComparer.Ordinal);
         public Task<Customer?> GetByIdReadOnlyAsync(Guid id, CancellationToken ct = default)
             => Task.FromResult(Customer?.Id == id ? Customer : null);
         public Task<Customer?> GetCustomerWithLockAsync(Guid id, CancellationToken ct = default)
             => Task.FromResult(Customer?.Id == id ? Customer : null);
-        public Task<Customer?> GetByCodeWithLockAsync(string tenantId, string customerCode, CancellationToken ct = default)
-            => Task.FromResult(Customer != null && string.Equals(Customer.CustomerCode, customerCode, StringComparison.OrdinalIgnoreCase) ? Customer : null);
-        public Task<bool> HasCashbookReferenceAsync(string tenantId, string referenceCode, CancellationToken ct = default)
-            => Task.FromResult(RecordedRefs.Contains(referenceCode));
         public Task<Customer?> GetByIdAsync(Guid id, CancellationToken ct = default) => GetCustomerWithLockAsync(id, ct);
         public Task<IReadOnlyList<Customer>> GetAllAsync(CancellationToken ct = default) => Task.FromResult<IReadOnlyList<Customer>>(Customer == null ? [] : [Customer]);
         public Task<IReadOnlyList<Customer>> FindAsync(Expression<Func<Customer, bool>> predicate, CancellationToken ct = default) => Task.FromResult<IReadOnlyList<Customer>>(Customer == null ? [] : [Customer]);

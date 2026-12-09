@@ -30,7 +30,7 @@ public class EInvoiceServiceTests
         public void SetRole(string? role) => CurrentRole = role ?? string.Empty;
     }
 
-    private static (AppDbContext Db, EInvoiceService Service, TaxExportService ExportService, Branch Branch, Order Order) CreateSut()
+    private static (AppDbContext Db, EInvoiceService Service, Branch Branch, Order Order) CreateSut()
     {
         var tenantCtx = new TestTenantContext();
         var db = new AppDbContext(
@@ -77,15 +77,13 @@ public class EInvoiceServiceTests
         var eInvRepo = new EInvoiceRepository(db);
         var uow = new UnitOfWork(db);
         var service = new EInvoiceService(eInvRepo, taxRepo, tenantCtx, uow);
-        var taxService = new HouseholdTaxService(taxRepo, new TaxPeriodLockGuard(taxRepo), tenantCtx, uow);
-        var exportService = new TaxExportService(taxService, service);
-        return (db, service, exportService, branch, order);
+        return (db, service, branch, order);
     }
 
     [Fact]
     public async Task CreateExportAdjustAndImmutableAfterSubmitted_FollowsSePayRules()
     {
-        var (db, service, exportService, _, order) = CreateSut();
+        var (db, service, _, order) = CreateSut();
 
         // 1. Tạo HĐ gốc từ đơn POS (tự chuẩn hóa BANK -> CK, IsGift -> line_type=2)
         var created = await service.CreateFromOrderAsync(new CreateEInvoiceFromOrderRequest(
@@ -134,15 +132,16 @@ public class EInvoiceServiceTests
             AdjustmentReason: "Bổ sung số lượng thiếu"));
         Assert.Equal("HD-260201-001-DC2", adjInc.ReferenceCode);
 
-        var adjExcel = await exportService.ExportEInvoicesExcelAsync(new ExportEInvoicesRequest(InvoiceIds: [adjInfo.Id, adjInc.Id], SubmissionStatus: null));
-        Assert.True(adjExcel.Length > 0);
+        var adjBundle = await service.ExportSePayJsonBundleAsync(new ExportEInvoicesRequest(InvoiceIds: [adjInfo.Id, adjInc.Id], SubmissionStatus: null));
+        Assert.Empty(adjBundle.CreatePayloads);
+        Assert.Equal(2, adjBundle.AdjustPayloads.Count);
         Assert.Equal(3, await db.EInvoices.CountAsync());
     }
 
     [Fact]
     public async Task SePayValidator_HardBlocksExportWhenCompanyMissingAddressOrTaxCodeOrBadSeriesYear()
     {
-        var (_, service, exportService, _, order) = CreateSut();
+        var (_, service, _, order) = CreateSut();
 
         var invalid = await service.CreateFromOrderAsync(new CreateEInvoiceFromOrderRequest(
             OrderId: order.Id,
@@ -163,10 +162,6 @@ public class EInvoiceServiceTests
             service.ExportSePayJsonBundleAsync(new ExportEInvoicesRequest(InvoiceIds: [invalid.Id], SubmissionStatus: null)));
         Assert.Equal("EINVOICE_VALIDATION_FAILED", jsonEx.ErrorCode);
 
-        var excelEx = await Assert.ThrowsAsync<BusinessException>(() =>
-            exportService.ExportEInvoicesExcelAsync(new ExportEInvoicesRequest(InvoiceIds: [invalid.Id], SubmissionStatus: null)));
-        Assert.Equal("EINVOICE_VALIDATION_FAILED", excelEx.ErrorCode);
-
         // Chặn đánh dấu Đã nộp khi hóa đơn còn lỗi kiểm duyệt
         var submitInvalidEx = await Assert.ThrowsAsync<BusinessException>(() =>
             service.MarkSubmittedAsync(new MarkEInvoicesSubmittedRequest([new MarkEInvoiceSubmittedItem(invalid.Id, "00000019")])));
@@ -181,7 +176,7 @@ public class EInvoiceServiceTests
     [Fact]
     public async Task GetPageAsync_InvalidQuarterOrDateRange_ThrowsBusinessException()
     {
-        var (_, service, _, _, _) = CreateSut();
+        var (_, service, _, _) = CreateSut();
 
         var qEx = await Assert.ThrowsAsync<BusinessException>(() =>
             service.GetPageAsync(new EInvoiceQuery(Year: 2026, Quarter: 5)));
@@ -195,7 +190,7 @@ public class EInvoiceServiceTests
     [Fact]
     public async Task ExportSePayJsonBundleAsync_BatchesOrderDetailsInSingleQuery()
     {
-        var (_, _, _, branch, order) = CreateSut();
+        var (_, _, branch, order) = CreateSut();
         var inv1 = new EInvoice
         {
             Id = Guid.NewGuid(), TenantId = TenantId, BranchId = branch.Id, OrderId = order.Id,
@@ -244,7 +239,7 @@ public class EInvoiceServiceTests
     [Fact]
     public async Task CreateFromOrder_CompanyWithoutName_DoesNotFallbackToRetailName_AndFailsValidation()
     {
-        var (_, service, _, _, order) = CreateSut();
+        var (_, service, _, order) = CreateSut();
 
         var created = await service.CreateFromOrderAsync(new CreateEInvoiceFromOrderRequest(
             OrderId: order.Id,
@@ -260,7 +255,7 @@ public class EInvoiceServiceTests
     [Fact]
     public async Task CreateAdjustment_AfterSoftDeletingFirstDraft_GeneratesNextSequenceWithoutCollision()
     {
-        var (_, service, _, _, order) = CreateSut();
+        var (_, service, _, order) = CreateSut();
 
         var origin = await service.CreateFromOrderAsync(new CreateEInvoiceFromOrderRequest(
             OrderId: order.Id,
@@ -292,7 +287,7 @@ public class EInvoiceServiceTests
     [Fact]
     public async Task GetPage_WithInvalidEnumFilter_ThrowsInvalidFilter()
     {
-        var (_, service, _, _, _) = CreateSut();
+        var (_, service, _, _) = CreateSut();
 
         var ex = await Assert.ThrowsAsync<BusinessException>(() =>
             service.GetPageAsync(new EInvoiceQuery(SubmissionStatus: (EInvoiceSubmissionStatus)99)));

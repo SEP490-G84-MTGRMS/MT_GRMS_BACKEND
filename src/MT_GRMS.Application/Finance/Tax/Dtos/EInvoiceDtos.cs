@@ -156,7 +156,7 @@ public sealed record MarkEInvoicesSubmittedRequest(
     IReadOnlyList<MarkEInvoiceSubmittedItem> Items
 );
 
-/// <summary>Yêu cầu xuất gói JSON / Excel chuẩn SePay eInvoice Sandbox API v1 (khớp bộ lọc UI).</summary>
+/// <summary>Yêu cầu xuất gói JSON chuẩn SePay eInvoice Sandbox API v1 (khớp bộ lọc UI).</summary>
 public sealed record ExportEInvoicesRequest(
     IReadOnlyList<Guid>? InvoiceIds = null,
     int? Year = null,
