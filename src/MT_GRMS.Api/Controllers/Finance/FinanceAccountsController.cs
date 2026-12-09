@@ -46,27 +46,44 @@ public class FinanceAccountsController : BaseApiController
         [FromQuery] Guid? branchId,
         CancellationToken ct)
     {
-        var effectiveBranchId = branchId;
-        var isOwner = User?.IsInRole(SystemRoles.StoreOwner) == true ||
-                      string.Equals(_tenantContext?.CurrentRole, SystemRoles.StoreOwner, StringComparison.OrdinalIgnoreCase);
-
-        if (!isOwner)
-        {
-            var isStaffOrEmployee = User?.IsInRole(SystemRoles.Staff) == true ||
-                                    User?.IsInRole(SystemRoles.Employee) == true ||
-                                    string.Equals(_tenantContext?.CurrentRole, SystemRoles.Staff, StringComparison.OrdinalIgnoreCase) ||
-                                    string.Equals(_tenantContext?.CurrentRole, SystemRoles.Employee, StringComparison.OrdinalIgnoreCase);
-            if (!isStaffOrEmployee) return Forbid();
-
-            var staffBranchId = ResolveCallerBranchId();
-            if (!staffBranchId.HasValue || staffBranchId.Value == Guid.Empty) return Forbid();
-            if (branchId.HasValue && branchId.Value != staffBranchId.Value) return Forbid();
-
-            effectiveBranchId = staffBranchId.Value;
-        }
+        var (allowed, effectiveBranchId) = ResolveVietQrBranchScope(branchId);
+        if (!allowed) return Forbid();
 
         var dto = await _service.GetVietQrDefaultAsync(effectiveBranchId, ct);
         return Ok(ApiResponse<VietQrAccountDto>.Ok(dto));
+    }
+
+    /// <summary>Lấy danh sách tài khoản ngân hàng đang hoạt động (chi nhánh hiện tại + toàn cửa hàng) cho dropdown thanh toán POS.</summary>
+    [HttpGet("vietqr-options")]
+    [Authorize(Roles = SystemRoles.HrAllStaffAndOwner)]
+    public async Task<ActionResult<ApiResponse<List<VietQrOptionDto>>>> GetVietQrOptions(
+        [FromQuery] Guid? branchId,
+        CancellationToken ct)
+    {
+        var (allowed, effectiveBranchId) = ResolveVietQrBranchScope(branchId);
+        if (!allowed) return Forbid();
+
+        var items = await _service.GetVietQrOptionsAsync(effectiveBranchId, ct);
+        return Ok(ApiResponse<List<VietQrOptionDto>>.Ok(items));
+    }
+
+    private (bool Allowed, Guid? EffectiveBranchId) ResolveVietQrBranchScope(Guid? requestedBranchId)
+    {
+        var isOwner = User?.IsInRole(SystemRoles.StoreOwner) == true ||
+                      string.Equals(_tenantContext?.CurrentRole, SystemRoles.StoreOwner, StringComparison.OrdinalIgnoreCase);
+        if (isOwner) return (true, requestedBranchId);
+
+        var isStaffOrEmployee = User?.IsInRole(SystemRoles.Staff) == true ||
+                                User?.IsInRole(SystemRoles.Employee) == true ||
+                                string.Equals(_tenantContext?.CurrentRole, SystemRoles.Staff, StringComparison.OrdinalIgnoreCase) ||
+                                string.Equals(_tenantContext?.CurrentRole, SystemRoles.Employee, StringComparison.OrdinalIgnoreCase);
+        if (!isStaffOrEmployee) return (false, null);
+
+        var staffBranchId = ResolveCallerBranchId();
+        if (!staffBranchId.HasValue || staffBranchId.Value == Guid.Empty) return (false, null);
+        if (requestedBranchId.HasValue && requestedBranchId.Value != staffBranchId.Value) return (false, null);
+
+        return (true, staffBranchId.Value);
     }
 
     /// <summary>Tạo mới tài khoản ngân hàng hoặc két quỹ chi nhánh.</summary>

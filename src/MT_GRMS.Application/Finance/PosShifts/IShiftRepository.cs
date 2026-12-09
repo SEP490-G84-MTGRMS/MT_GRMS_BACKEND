@@ -15,6 +15,18 @@ public interface IShiftRepository
     Task<IReadOnlyList<ShiftZReport>> GetActiveShiftsByBranchAsync(Guid branchId, CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<ShiftZReport>>(Array.Empty<ShiftZReport>());
     Task<ShiftZReport?> GetLatestClosedShiftAsync(Guid branchId, Guid? tillId = null, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<ShiftZReport>> GetHistoryAsync(Guid branchId, DateTime? fromUtc = null, DateTime? toUtc = null, CancellationToken cancellationToken = default);
+
+    /// <summary>Tra cứu lịch sử ca của riêng một thu ngân tại chi nhánh (cách ly lịch sử ca giữa các nhân viên).</summary>
+    async Task<IReadOnlyList<ShiftZReport>> GetHistoryByCashierAsync(
+        Guid branchId,
+        Guid cashierUserId,
+        DateTime? fromUtc = null,
+        DateTime? toUtc = null,
+        CancellationToken cancellationToken = default)
+    {
+        var all = await GetHistoryAsync(branchId, fromUtc, toUtc, cancellationToken);
+        return all.Where(s => s.CashierUserId == cashierUserId).ToList();
+    }
     Task AddShiftAsync(ShiftZReport shift, CancellationToken cancellationToken = default);
     Task AddCashMovementAsync(ShiftCashMovement movement, CancellationToken cancellationToken = default);
     Task<(decimal CashSales, decimal BankRevenue, int OrdersCount)> GetShiftSalesMetricsAsync(Guid shiftId, CancellationToken cancellationToken = default);

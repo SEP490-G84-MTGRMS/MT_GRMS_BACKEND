@@ -56,6 +56,10 @@ public class Order : ITenantEntity
     [Range(0, double.MaxValue)]
     public decimal ReturnedAmount { get; set; } = 0.00m;
 
+    /// <summary>Tổng giá vốn đích danh của hàng khách trả (chỉ ghi trên phiếu đổi/trả DT... để hạch toán COGS chuẩn theo ngày phát sinh).</summary>
+    [Range(0, double.MaxValue)]
+    public decimal ReturnedCogs { get; set; } = 0.00m;
+
     /// <summary>Số tiền hoàn trả được cấn trừ trực tiếp vào công nợ khách hàng.</summary>
     [Range(0, double.MaxValue)]
     public decimal DebtOffsetAmount { get; set; } = 0.00m;

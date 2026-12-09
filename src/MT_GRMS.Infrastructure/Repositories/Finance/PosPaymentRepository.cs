@@ -53,7 +53,7 @@ public class PosPaymentRepository : IPosPaymentRepository
                 cancellationToken);
     }
 
-    /// <summary>Lấy tài khoản ngân hàng (AccountType = Bank) đang gắn với chi nhánh hoặc đơn hàng.</summary>
+    /// <summary>Lấy tài khoản ngân hàng (AccountType = Bank) thuộc chi nhánh hiện tại hoặc dùng chung toàn cửa hàng.</summary>
     public async Task<FinanceAccount?> GetBranchBankAccountAsync(
         string tenantId,
         Guid branchId,
@@ -66,7 +66,7 @@ public class PosPaymentRepository : IPosPaymentRepository
             .Where(a =>
                 a.Id == financeAccountId
                 && a.TenantId == tenantId
-                && a.BranchId == branchId
+                && (a.BranchId == branchId || a.BranchId == null)
                 && a.AccountType == FinanceAccountType.Bank
                 && !a.IsDeleted);
 
@@ -76,6 +76,28 @@ public class PosPaymentRepository : IPosPaymentRepository
         }
 
         return await query.FirstOrDefaultAsync(cancellationToken);
+    }
+
+    /// <summary>Lấy tài khoản ngân hàng đang hoạt động dự phòng cho chi nhánh (ưu tiên chi nhánh hiện tại → dùng chung toàn cửa hàng).</summary>
+    public async Task<FinanceAccount?> GetFallbackBankAccountAsync(
+        string tenantId,
+        Guid branchId,
+        CancellationToken cancellationToken = default)
+    {
+        return await _context.FinanceAccounts
+            .AsNoTracking()
+            .Where(a =>
+                a.TenantId == tenantId
+                && (a.BranchId == branchId || a.BranchId == null)
+                && a.AccountType == FinanceAccountType.Bank
+                && a.IsActive
+                && !a.IsDeleted
+                && !string.IsNullOrWhiteSpace(a.BankCode)
+                && !string.IsNullOrWhiteSpace(a.AccountNumber))
+            .OrderByDescending(a => a.BranchId == branchId)
+            .ThenByDescending(a => a.IsDefaultForVietQr)
+            .ThenBy(a => a.CreatedAt)
+            .FirstOrDefaultAsync(cancellationToken);
     }
 
     /// <summary>Tìm đơn hàng theo mã đơn chuẩn hóa (hỗ trợ cả dạng có và không có tiền tố HD).</summary>

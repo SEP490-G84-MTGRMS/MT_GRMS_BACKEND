@@ -62,5 +62,10 @@ public interface IFinanceAccountRepository
         Guid branchId,
         CancellationToken ct = default);
 
+    Task<List<FinanceAccount>> GetActiveBanksForBranchAsync(
+        string tenantId,
+        Guid branchId,
+        CancellationToken ct = default);
+
     void AddAccount(FinanceAccount account);
 }

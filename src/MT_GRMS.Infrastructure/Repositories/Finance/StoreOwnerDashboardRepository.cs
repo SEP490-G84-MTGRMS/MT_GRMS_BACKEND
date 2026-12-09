@@ -134,7 +134,7 @@ public sealed class StoreOwnerDashboardRepository : IStoreOwnerDashboardReposito
         int itemsWithCost = 0;
         int totalItemsCount = 0;
 
-        var orderCodeSet = orders.Select(o => o.OrderCode).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var legacyOriginHandledCodes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var order in orders)
         {
@@ -154,8 +154,10 @@ public sealed class StoreOwnerDashboardRepository : IStoreOwnerDashboardReposito
                     itemsWithCost++;
                 }
 
-                // Phương án B: ưu tiên trừ giá vốn đích danh theo lô trả (StockAllocationsJson.ReturnedBase)
-                if (CogsCalculationHelper.TryCalculateExplicitLineReturn(item, catalogCost, out _, out var lineRetFefo))
+                // Chỉ dùng ReturnedBase trên đơn gốc lịch sử (khi đơn gốc cũ có ReturnedAmount > 0);
+                // đơn hiện đại lưu ReturnedAmount & ReturnedCogs trực tiếp trên phiếu DT đúng ngày phát sinh.
+                if (order.ReturnedAmount > 0m && order.ReturnedCogs <= 0m
+                    && CogsCalculationHelper.TryCalculateExplicitLineReturn(item, catalogCost, out _, out var lineRetFefo))
                 {
                     hasExplicitReturn = true;
                     orderExplicitRetFefo += lineRetFefo;
@@ -164,14 +166,19 @@ public sealed class StoreOwnerDashboardRepository : IStoreOwnerDashboardReposito
 
             actualCogs += orderActualCogs;
 
-            if (hasExplicitReturn)
+            if (order.ReturnedCogs > 0m)
+            {
+                returnCogs += order.ReturnedCogs;
+            }
+            else if (hasExplicitReturn)
             {
                 returnCogs += Math.Min(orderActualCogs, orderExplicitRetFefo);
+                legacyOriginHandledCodes.Add(order.OrderCode);
             }
             else if (order.ReturnedAmount > 0m)
             {
                 var originCode = CogsCalculationHelper.ExtractExchangeOriginOrderCode(order.OrderCode, order.Note);
-                if (!string.IsNullOrEmpty(originCode) && orderCodeSet.Contains(originCode))
+                if (!string.IsNullOrEmpty(originCode) && legacyOriginHandledCodes.Contains(originCode))
                 {
                     continue;
                 }
@@ -188,14 +195,14 @@ public sealed class StoreOwnerDashboardRepository : IStoreOwnerDashboardReposito
             }
         }
 
-        // Fallback cho phiếu trả hàng từ đơn kỳ trước chưa có thông tin lô
+        // Fallback cho phiếu trả hàng lịch sử chưa có cột ReturnedCogs từ đơn kỳ trước
         var totalPostDiscountRevenue = orders.Sum(o => Math.Max(0m, o.TotalAmount - o.DiscountAmount));
         if (orphanReturns > 0m && totalPostDiscountRevenue > 0m)
         {
             returnCogs += CogsCalculationHelper.CalculateFallbackReturnCogs(orphanReturns, totalPostDiscountRevenue, actualCogs);
         }
 
-        var finalCogs = Math.Max(0m, Math.Round(actualCogs - returnCogs, 0, MidpointRounding.AwayFromZero));
+        var finalCogs = Math.Round(actualCogs - returnCogs, 0, MidpointRounding.AwayFromZero);
 
         if (totalItemsCount == 0)
         {
@@ -320,7 +327,7 @@ public sealed class StoreOwnerDashboardRepository : IStoreOwnerDashboardReposito
         var stocktakeQuery = _context.Stocktakes
             .AsNoTracking()
             .Include(s => s.Lines)
-            .Where(s => !s.IsDeleted && (s.Status == "COMPLETED" || s.Status == "APPROVED"));
+            .Where(s => !s.IsDeleted && s.Status == StocktakeStatus.Completed);
 
         if (branchId.HasValue)
             stocktakeQuery = stocktakeQuery.Where(s => s.BranchId == branchId.Value);
@@ -500,8 +507,10 @@ public sealed class StoreOwnerDashboardRepository : IStoreOwnerDashboardReposito
             .Select(e => new { e.OccurredAtUtc, e.Amount })
             .ToListAsync(ct);
 
+        // Chỉ khử trùng với đơn bán gốc cũ (không phải phiếu DT...) từng ghi trùng ReturnedAmount với phiếu DT con;
+        // chuỗi đổi/trả tiếp (HD01 -> DT02 -> DT03) vẫn giữ đủ ReturnedAmount của từng lần trả.
         var returnedOrderCodes = orders
-            .Where(o => o.ReturnedAmount > 0m)
+            .Where(o => o.ReturnedAmount > 0m && !o.OrderCode.StartsWith("DT", StringComparison.OrdinalIgnoreCase))
             .Select(o => o.OrderCode)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
@@ -684,7 +693,12 @@ public sealed class StoreOwnerDashboardRepository : IStoreOwnerDashboardReposito
         var all = orders.Where(o => o.ReturnedAmount > 0m).ToList();
         if (all.Count == 0) return 0m;
 
-        var returnedCodes = all.Select(o => o.OrderCode).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        // Chỉ khử trùng với đơn bán gốc cũ (không phải phiếu DT...) từng ghi trùng ReturnedAmount với phiếu DT con;
+        // chuỗi đổi/trả tiếp (HD01 -> DT02 -> DT03) vẫn giữ đủ ReturnedAmount của từng lần trả.
+        var returnedCodes = all
+            .Where(o => !o.OrderCode.StartsWith("DT", StringComparison.OrdinalIgnoreCase))
+            .Select(o => o.OrderCode)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
         decimal total = 0m;
         foreach (var o in all)
         {

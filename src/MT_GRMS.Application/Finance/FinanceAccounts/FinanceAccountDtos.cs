@@ -55,3 +55,14 @@ public record VietQrAccountDto(
     string AccountNumber,
     string AccountHolderName,
     string VerificationMode = "MANUAL");
+
+/// <summary>Tùy chọn tài khoản ngân hàng đang hoạt động (chi nhánh hoặc dùng chung toàn cửa hàng) cho dropdown POS.</summary>
+public record VietQrOptionDto(
+    Guid Id,
+    string AccountName,
+    string BankCode,
+    string BankName,
+    string AccountNumber,
+    string AccountHolderName,
+    string Scope,
+    bool IsDefaultForVietQr);

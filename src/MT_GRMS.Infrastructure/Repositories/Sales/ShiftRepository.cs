@@ -89,11 +89,28 @@ public class ShiftRepository : GenericRepository<ShiftZReport>, IShiftRepository
     }
 
     /// <summary>[Mở ca / Lịch sử ca] Tra cứu danh sách ca của chi nhánh theo khoảng thời gian (dùng kiểm tra đã chốt ca trong ngày).</summary>
-    public async Task<IReadOnlyList<ShiftZReport>> GetHistoryAsync(
+    public Task<IReadOnlyList<ShiftZReport>> GetHistoryAsync(
         Guid branchId,
         DateTime? fromUtc = null,
         DateTime? toUtc = null,
         CancellationToken cancellationToken = default)
+        => QueryHistoryAsync(branchId, null, fromUtc, toUtc, cancellationToken);
+
+    /// <summary>[Lịch sử ca] Tra cứu lịch sử ca của riêng một thu ngân trực tiếp tại Database (chống rò rỉ lịch sử giữa các nhân viên).</summary>
+    public Task<IReadOnlyList<ShiftZReport>> GetHistoryByCashierAsync(
+        Guid branchId,
+        Guid cashierUserId,
+        DateTime? fromUtc = null,
+        DateTime? toUtc = null,
+        CancellationToken cancellationToken = default)
+        => QueryHistoryAsync(branchId, cashierUserId, fromUtc, toUtc, cancellationToken);
+
+    private async Task<IReadOnlyList<ShiftZReport>> QueryHistoryAsync(
+        Guid branchId,
+        Guid? cashierUserId,
+        DateTime? fromUtc,
+        DateTime? toUtc,
+        CancellationToken cancellationToken)
     {
         var query = _context.ShiftZReports
             .Include(s => s.CashMovements)
@@ -101,6 +118,9 @@ public class ShiftRepository : GenericRepository<ShiftZReport>, IShiftRepository
             .Include(s => s.TillAccount)
             .Include(s => s.PrevShift)
             .Where(s => s.BranchId == branchId);
+
+        if (cashierUserId.HasValue)
+            query = query.Where(s => s.CashierUserId == cashierUserId.Value);
 
         if (fromUtc.HasValue)
         {

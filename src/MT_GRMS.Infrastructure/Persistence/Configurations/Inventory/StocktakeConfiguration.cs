@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
 using MT_GRMS.Domain.Entities.Inventory;
+using MT_GRMS.Domain.Enums;
 
 namespace MT_GRMS.Infrastructure.Persistence.Configurations.Inventory;
 
@@ -17,7 +18,12 @@ public class StocktakeConfiguration : IEntityTypeConfiguration<Stocktake>
         builder.Property(x => x.BranchId).IsRequired();
         builder.Property(x => x.Scope).HasMaxLength(50).HasDefaultValue("LOT");
         builder.Property(x => x.ReasonType).HasMaxLength(50).HasDefaultValue("PERIODIC");
-        builder.Property(x => x.Status).HasMaxLength(50).HasDefaultValue("DRAFT");
+        builder.Property(x => x.Status)
+            .HasConversion(
+                v => v.ToApiString(),
+                v => StocktakeStatusExtensions.ParseOrDefault(v))
+            .HasMaxLength(50)
+            .HasDefaultValue(StocktakeStatus.Draft);
         builder.Property(x => x.CreatedByName).HasMaxLength(150);
         builder.Property(x => x.Note).HasMaxLength(1000);
 
