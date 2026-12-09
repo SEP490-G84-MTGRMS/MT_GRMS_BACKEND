@@ -43,6 +43,7 @@ public class EmployeeWorkShiftService : IEmployeeWorkShiftService
     private readonly IScheduleRepository _scheduleRepository;
     private readonly ICashbookService? _cashbookService;
     private readonly INotificationService? _notificationService;
+    private readonly IScheduleApprovalRequestRepository? _approvalRequestRepository;
     private readonly Func<DateTime> _utcNowProvider;
 
     public EmployeeWorkShiftService(
@@ -53,7 +54,8 @@ public class EmployeeWorkShiftService : IEmployeeWorkShiftService
         IScheduleRepository scheduleRepository,
         ICashbookService? cashbookService = null,
         INotificationService? notificationService = null,
-        Func<DateTime>? utcNowProvider = null)
+        Func<DateTime>? utcNowProvider = null,
+        IScheduleApprovalRequestRepository? approvalRequestRepository = null)
     {
         _shiftRepository = shiftRepository;
         _unitOfWork = unitOfWork;
@@ -62,6 +64,7 @@ public class EmployeeWorkShiftService : IEmployeeWorkShiftService
         _scheduleRepository = scheduleRepository;
         _cashbookService = cashbookService;
         _notificationService = notificationService;
+        _approvalRequestRepository = approvalRequestRepository;
         _utcNowProvider = utcNowProvider ?? (() => DateTime.UtcNow);
     }
 
@@ -187,17 +190,28 @@ public class EmployeeWorkShiftService : IEmployeeWorkShiftService
 
         if (expiredCheckedIn != null)
         {
+            bool hasPendingOtRequest = _approvalRequestRepository != null
+                && await _approvalRequestRepository.HasPendingRequestOfTypeAsync(
+                    expiredCheckedIn.Id,
+                    ScheduleRequestType.Overtime,
+                    cancellationToken);
+
+            string expiredReasonCode = hasPendingOtRequest ? "SHIFT_EXPIRED_OT_PENDING" : "SHIFT_EXPIRED_NEED_OT";
+            string expiredReason = hasPendingOtRequest
+                ? $"Ca '{expiredCheckedIn.ShiftName}' đã hết giờ hiệu lực ({expiredEffectiveEnd:HH:mm}). Đơn tăng ca (OT) của bạn đang chờ Chủ cửa hàng phê duyệt — vui lòng đợi duyệt để bán tiếp hoặc chốt ca bàn giao két."
+                : $"Ca '{expiredCheckedIn.ShiftName}' đã hết giờ hiệu lực ({expiredEffectiveEnd:HH:mm}). Vui lòng gửi đơn OT để bán tiếp hoặc chốt ca bàn giao két.";
+
             return new CashierShiftEligibilityDto(
                 IsAllowed: false,
                 IsExempt: false,
                 Role: role,
                 EmployeeName: employee.FullName,
-                Reason: $"Ca '{expiredCheckedIn.ShiftName}' đã hết giờ hiệu lực ({expiredEffectiveEnd:HH:mm}). Vui lòng gửi đơn OT để bán tiếp hoặc chốt ca bàn giao két.",
+                Reason: expiredReason,
                 ActiveSchedule: ToShiftInfo(expiredCheckedIn),
                 CanOpenShift: false,
                 CanSell: false,
                 CanCloseShift: true,
-                ReasonCode: "SHIFT_EXPIRED_NEED_OT",
+                ReasonCode: expiredReasonCode,
                 EffectiveEndAtVn: expiredEffectiveEnd,
                 ApprovedOvertimeMinutes: Math.Max(0, expiredCheckedIn.OvertimeMinutes));
         }

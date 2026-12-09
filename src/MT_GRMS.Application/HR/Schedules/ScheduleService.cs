@@ -2241,15 +2241,12 @@ public class ScheduleService : IScheduleService
         }
 
         // Không tự tiện tính OT khi check-in sớm hoặc về muộn khi chưa có đơn xin OT được duyệt (ScheduleRequestType.Overtime).
-        // Chỉ khi có đơn OT được Chủ cửa hàng phê duyệt thì thời gian đi sớm / về muộn dôi ra ngoài khung ca mới được tính OT,
+        // Đơn OT của nhân viên áp dụng cho thời gian kéo dài SAU giờ kết thúc ca kế hoạch (OT trước ca / nguyên buổi dùng OVERTIME_SHIFT),
         // và tổng Giờ làm + OT không vượt quá 12h (720 phút)/ngày.
-        int earlyExtraMinutes = actualCheckIn < plannedStart
-            ? (int)(plannedStart - actualCheckIn).TotalMinutes
-            : 0;
         int lateExtraMinutes = actualCheckOut > plannedEnd
             ? (int)(actualCheckOut - plannedEnd).TotalMinutes
             : 0;
-        int extraOutsideMinutes = Math.Max(0, earlyExtraMinutes + lateExtraMinutes);
+        int extraOutsideMinutes = Math.Max(0, lateExtraMinutes);
 
         int approvedOtMinutes = 0;
         bool hasApprovedOvertime = schedule.ApprovalType == "OVERTIME"

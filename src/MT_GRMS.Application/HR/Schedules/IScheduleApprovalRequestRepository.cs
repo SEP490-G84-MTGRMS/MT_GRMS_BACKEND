@@ -11,5 +11,10 @@ public interface IScheduleApprovalRequestRepository : IRepository<ScheduleApprov
     Task<IReadOnlyList<ScheduleApprovalRequest>> GetPendingAsync(Guid? branchId, ScheduleRequestType? requestType, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<ScheduleApprovalRequest>> GetRequestsAsync(Guid? branchId, ScheduleRequestType? requestType, ScheduleApprovalStatus? status, CancellationToken cancellationToken = default);
     Task<bool> HasPendingRequestOfTypeAsync(Guid scheduleId, ScheduleRequestType requestType, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<ScheduleApprovalRequest>> GetPendingOvertimeRequestsForEmployeeDateAsync(
+        Guid employeeId,
+        DateTime workDate,
+        CancellationToken cancellationToken = default)
+        => Task.FromResult<IReadOnlyList<ScheduleApprovalRequest>>(Array.Empty<ScheduleApprovalRequest>());
 }
 

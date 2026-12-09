@@ -68,5 +68,22 @@ public class ScheduleApprovalRequestRepository : GenericRepository<ScheduleAppro
     {
         return await _dbSet.AnyAsync(r => r.ScheduleId == scheduleId && r.RequestType == requestType && r.Status == ScheduleApprovalStatus.Pending, cancellationToken);
     }
+
+    public async Task<IReadOnlyList<ScheduleApprovalRequest>> GetPendingOvertimeRequestsForEmployeeDateAsync(
+        Guid employeeId,
+        DateTime workDate,
+        CancellationToken cancellationToken = default)
+    {
+        DateTime targetDate = workDate.Date;
+        return await _dbSet
+            .Include(r => r.Schedule)
+            .Where(r => !r.IsDeleted
+                && r.EmployeeId == employeeId
+                && r.RequestType == ScheduleRequestType.Overtime
+                && r.Status == ScheduleApprovalStatus.Pending
+                && r.Schedule != null
+                && r.Schedule.WorkDate.Date == targetDate)
+            .ToListAsync(cancellationToken);
+    }
 }
 

@@ -78,11 +78,13 @@ public class ScheduleApprovalService : IScheduleApprovalService
 
         if (dto.RequestType == ScheduleRequestType.CheckInIncident)
         {
-            // Tự động ghi nhận giờ vào theo UTC+7 để nhân viên đủ điều kiện mở phiên POS ngay lập tức
+            await ValidateCreateCheckInIncidentAsync(schedule, currentEmployee, cancellationToken);
+
+            // Tự động ghi nhận giờ vào theo UTC+7 để nhân viên đủ điều kiện mở phiên POS ngay lập tức (Phương án A)
             if (!schedule.CheckInTime.HasValue)
             {
                 DateTime? requestedCheckInVn = VietnamTime.Normalize(dto.RequestedCheckInTime);
-            schedule.CheckInTime = requestedCheckInVn ?? VnNow;
+                schedule.CheckInTime = requestedCheckInVn ?? VnNow;
                 schedule.CheckInMethod = "INCIDENT_PENDING";
                 schedule.LateMinutes = CalculateLateMinutes(schedule, schedule.CheckInTime.Value);
             }
@@ -109,7 +111,7 @@ public class ScheduleApprovalService : IScheduleApprovalService
         else if (dto.RequestType == ScheduleRequestType.Overtime)
         {
             int requestedOtMinutes = dto.RequestedOvertimeMinutes ?? CalculateExtraMinutesOutsideShift(schedule);
-            await ValidateDailyWorkAndOvertimeLimitAsync(schedule, requestedOtMinutes, null, cancellationToken);
+            await ValidateOvertimeRequestAsync(schedule, requestedOtMinutes, null, cancellationToken);
         }
 
         List<string> imageUrls = await ResolveEvidenceImagesAsync(scheduleId, dto, cancellationToken);
@@ -369,10 +371,13 @@ public class ScheduleApprovalService : IScheduleApprovalService
                     overtimeMinutes = request.RequestedOvertimeMinutes ?? 0;
                 }
 
-                await ValidateDailyWorkAndOvertimeLimitAsync(schedule, overtimeMinutes, request.Id, cancellationToken);
+                await ValidateOvertimeRequestAsync(schedule, overtimeMinutes, request.Id, cancellationToken);
                 request.ApprovedOvertimeMinutes = overtimeMinutes;
                 schedule.OvertimeMinutes += overtimeMinutes;
-                schedule.ApprovalType = "OVERTIME";
+                if (string.IsNullOrWhiteSpace(schedule.ApprovalType))
+                {
+                    schedule.ApprovalType = "OVERTIME";
+                }
                 break;
         }
 
@@ -406,6 +411,17 @@ public class ScheduleApprovalService : IScheduleApprovalService
             throw new InvalidOperationException("Không thể thay đổi loại yêu cầu khi chỉnh sửa phiếu.");
         }
 
+        Employee? currentEmployeeForUpdate = isOwnerOrAdmin
+            ? request.Employee
+            : await ResolveEmployeeAsync(currentUserId, cancellationToken);
+
+        await ValidateModifyOrCancelPendingCheckInAsync(
+            request,
+            schedule,
+            currentEmployeeForUpdate,
+            "chỉnh sửa",
+            cancellationToken);
+
         if (schedule != null)
         {
             if (request.RequestType == ScheduleRequestType.CheckInIncident &&
@@ -426,7 +442,7 @@ public class ScheduleApprovalService : IScheduleApprovalService
             else if (request.RequestType == ScheduleRequestType.Overtime)
             {
                 int requestedOtMinutes = dto.RequestedOvertimeMinutes ?? CalculateExtraMinutesOutsideShift(schedule);
-                await ValidateDailyWorkAndOvertimeLimitAsync(schedule, requestedOtMinutes, request.Id, cancellationToken);
+                await ValidateOvertimeRequestAsync(schedule, requestedOtMinutes, request.Id, cancellationToken);
             }
         }
 
@@ -450,12 +466,23 @@ public class ScheduleApprovalService : IScheduleApprovalService
         CancellationToken cancellationToken = default)
     {
         ScheduleApprovalRequest request = await LoadModifiablePendingRequestAsync(
-            requestId, currentUserId, isOwnerOrAdmin, "xóa", cancellationToken);
+            requestId, currentUserId, isOwnerOrAdmin, "hủy", cancellationToken);
         EmployeeSchedule? schedule = request.Schedule;
+        Employee? currentEmployee = isOwnerOrAdmin
+            ? request.Employee
+            : await ResolveEmployeeAsync(currentUserId, cancellationToken);
+
+        await ValidateModifyOrCancelPendingCheckInAsync(
+            request,
+            schedule,
+            currentEmployee,
+            "hủy",
+            cancellationToken);
 
         if (schedule != null)
         {
-            if (request.RequestType == ScheduleRequestType.CheckInIncident && schedule.CheckInMethod == "INCIDENT_PENDING")
+            if (request.RequestType == ScheduleRequestType.CheckInIncident
+                && string.Equals(schedule.CheckInMethod, "INCIDENT_PENDING", StringComparison.OrdinalIgnoreCase))
             {
                 schedule.CheckInTime = null;
                 schedule.CheckInMethod = null;
@@ -466,7 +493,8 @@ public class ScheduleApprovalService : IScheduleApprovalService
                 }
                 _scheduleRepository.Update(schedule);
             }
-            else if (request.RequestType == ScheduleRequestType.CheckOutIncident && schedule.CheckOutMethod == "INCIDENT_PENDING")
+            else if (request.RequestType == ScheduleRequestType.CheckOutIncident
+                && string.Equals(schedule.CheckOutMethod, "INCIDENT_PENDING", StringComparison.OrdinalIgnoreCase))
             {
                 schedule.CheckOutTime = null;
                 schedule.CheckOutMethod = null;
@@ -474,7 +502,15 @@ public class ScheduleApprovalService : IScheduleApprovalService
             }
         }
 
-        _approvalRepository.Delete(request);
+        // Bảo toàn lịch sử audit bằng trạng thái Cancelled thay vì xóa cứng bản ghi
+        request.Status = ScheduleApprovalStatus.Cancelled;
+        request.ApprovedBy = currentUserId;
+        request.ApprovedAt = VnNow;
+        request.ReviewNote = isOwnerOrAdmin
+            ? "Quản lý hủy phiếu yêu cầu khi đang chờ duyệt."
+            : "Nhân viên tự hủy phiếu yêu cầu khi chưa được duyệt.";
+
+        _approvalRepository.Update(request);
         await _unitOfWork.SaveChangesAsync(cancellationToken);
         return true;
     }
@@ -600,13 +636,205 @@ public class ScheduleApprovalService : IScheduleApprovalService
 
         decimal totalPlannedHours = activeDaySchedules.Sum(GetSchedulePlannedHours);
         int existingApprovedOtMinutes = activeDaySchedules.Sum(s => s.OvertimeMinutes);
-        decimal totalHoursWithOt = totalPlannedHours + ((existingApprovedOtMinutes + additionalOvertimeMinutes) / 60m);
+
+        int existingPendingOtMinutes = 0;
+        IReadOnlyList<ScheduleApprovalRequest> pendingOtRequests =
+            await _approvalRepository.GetPendingOvertimeRequestsForEmployeeDateAsync(
+                targetSchedule.EmployeeId,
+                targetSchedule.WorkDate.Date,
+                cancellationToken);
+
+        if (pendingOtRequests != null)
+        {
+            foreach (ScheduleApprovalRequest pendingOt in pendingOtRequests)
+            {
+                if (excludeRequestId.HasValue && pendingOt.Id == excludeRequestId.Value)
+                {
+                    continue;
+                }
+
+                int pendingMinutes = pendingOt.RequestedOvertimeMinutes
+                    ?? (pendingOt.Schedule != null ? CalculateExtraMinutesOutsideShift(pendingOt.Schedule) : 0);
+                if (pendingMinutes > 0)
+                {
+                    existingPendingOtMinutes += pendingMinutes;
+                }
+            }
+        }
+
+        decimal totalHoursWithOt = totalPlannedHours + ((existingApprovedOtMinutes + existingPendingOtMinutes + additionalOvertimeMinutes) / 60m);
 
         if (totalHoursWithOt > MaxDailyWorkAndOtHours)
         {
             throw new InvalidOperationException(
                 $"Tổng giờ làm việc và làm thêm giờ (OT) trong ngày {targetSchedule.WorkDate:dd/MM/yyyy} là {totalHoursWithOt:0.##}h, vượt quá giới hạn tối đa 12 giờ/ngày.");
         }
+    }
+
+    private async Task ValidateCreateCheckInIncidentAsync(
+        EmployeeSchedule schedule,
+        Employee? currentEmployee,
+        CancellationToken cancellationToken)
+    {
+        if (_shiftRepository == null)
+        {
+            return;
+        }
+
+        Guid? employeeUserGuid = ResolveEmployeeUserGuid(schedule, currentEmployee);
+        if (employeeUserGuid.HasValue)
+        {
+            ShiftZReport? activeShift = await _shiftRepository.GetActiveShiftAsync(
+                schedule.BranchId,
+                tillId: null,
+                cashierUserId: employeeUserGuid.Value,
+                cancellationToken: cancellationToken);
+
+            if (activeShift != null)
+            {
+                throw new BusinessException(
+                    "POS_SHIFT_ALREADY_OPEN",
+                    $"Bạn đang có ca bán hàng '{activeShift.ShiftCode}' chưa chốt tại chi nhánh này. Vui lòng chốt ca POS trước khi gửi yêu cầu vào ca mới.");
+            }
+        }
+
+        IReadOnlyList<ShiftZReport> linkedShifts = await _shiftRepository.GetShiftsByScheduleIdAsync(
+            schedule.Id,
+            cancellationToken);
+
+        if (linkedShifts != null && linkedShifts.Count > 0)
+        {
+            ShiftZReport latestShift = linkedShifts[0];
+            throw new BusinessException(
+                "SCHEDULE_ALREADY_HAS_POS_SHIFT",
+                $"Ca làm việc này đã phát sinh phiên bán hàng POS '{latestShift.ShiftCode}'. Không thể tạo lại phiếu yêu cầu vào ca; vui lòng liên hệ Chủ cửa hàng nếu cần điều chỉnh.");
+        }
+    }
+
+    private async Task ValidateModifyOrCancelPendingCheckInAsync(
+        ScheduleApprovalRequest request,
+        EmployeeSchedule? schedule,
+        Employee? currentEmployee,
+        string actionVerb,
+        CancellationToken cancellationToken)
+    {
+        if (request.RequestType != ScheduleRequestType.CheckInIncident || schedule == null || _shiftRepository == null)
+        {
+            return;
+        }
+
+        Guid? employeeUserGuid = ResolveEmployeeUserGuid(schedule, currentEmployee ?? request.Employee);
+        if (employeeUserGuid.HasValue)
+        {
+            ShiftZReport? activeShift = await _shiftRepository.GetActiveShiftAsync(
+                schedule.BranchId,
+                tillId: null,
+                cashierUserId: employeeUserGuid.Value,
+                cancellationToken: cancellationToken);
+
+            if (activeShift != null && activeShift.OpenedScheduleId == schedule.Id)
+            {
+                throw new BusinessException(
+                    "CHECKIN_REQUEST_LOCKED_BY_OPEN_SHIFT",
+                    $"Không thể {actionVerb} phiếu yêu cầu vào ca vì bạn đang mở ca bán hàng '{activeShift.ShiftCode}' từ phiếu này. Vui lòng liên hệ Chủ cửa hàng để xử lý.");
+            }
+        }
+
+        IReadOnlyList<ShiftZReport> linkedShifts = await _shiftRepository.GetShiftsByScheduleIdAsync(
+            schedule.Id,
+            cancellationToken);
+
+        if (linkedShifts != null && linkedShifts.Count > 0)
+        {
+            ShiftZReport latestShift = linkedShifts[0];
+            throw new BusinessException(
+                "CHECKIN_REQUEST_LOCKED_BY_SHIFT_HISTORY",
+                $"Không thể {actionVerb} phiếu yêu cầu vào ca vì ca làm việc này đã phát sinh phiên bán hàng POS '{latestShift.ShiftCode}'. Phiếu phải được giữ lại để Chủ cửa hàng đối soát và phê duyệt.");
+        }
+    }
+
+    private async Task ValidateOvertimeRequestAsync(
+        EmployeeSchedule schedule,
+        int requestedOrApprovedMinutes,
+        Guid? excludeRequestId,
+        CancellationToken cancellationToken)
+    {
+        if (string.Equals(schedule.ApprovalType, "OVERTIME_SHIFT", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new BusinessException(
+                "OVERTIME_NOT_ALLOWED_ON_OVERTIME_SHIFT",
+                "Ca làm việc này đã được phân công là ca tăng ca (OVERTIME_SHIFT). Không thể gửi thêm đơn tăng ca trùng lặp.");
+        }
+
+        if (!schedule.CheckInTime.HasValue)
+        {
+            throw new BusinessException(
+                "OVERTIME_REQUIRES_CHECKIN",
+                "Bạn chưa ghi nhận giờ vào ca nên chưa thể gửi yêu cầu tăng ca (OT).");
+        }
+
+        if (requestedOrApprovedMinutes <= 0)
+        {
+            throw new BusinessException(
+                "INVALID_OVERTIME_MINUTES",
+                "Số phút tăng ca (OT) phải lớn hơn 0 phút.");
+        }
+
+        await ValidateNoOverlapWithNextScheduleAsync(schedule, requestedOrApprovedMinutes, cancellationToken);
+        await ValidateDailyWorkAndOvertimeLimitAsync(schedule, requestedOrApprovedMinutes, excludeRequestId, cancellationToken);
+    }
+
+    private async Task ValidateNoOverlapWithNextScheduleAsync(
+        EmployeeSchedule targetSchedule,
+        int additionalOvertimeMinutes,
+        CancellationToken cancellationToken)
+    {
+        IReadOnlyList<EmployeeSchedule> daySchedules = await _scheduleRepository.GetByEmployeeAndDateRangeAsync(
+            targetSchedule.EmployeeId,
+            targetSchedule.WorkDate.Date,
+            targetSchedule.WorkDate.Date,
+            cancellationToken);
+
+        if (daySchedules == null || daySchedules.Count == 0)
+        {
+            return;
+        }
+
+        DateTime workDate = DateTime.SpecifyKind(targetSchedule.WorkDate.Date, DateTimeKind.Unspecified);
+        DateTime targetPlannedEnd = targetSchedule.PlannedEndTime <= targetSchedule.PlannedStartTime
+            ? workDate.AddDays(1).Add(targetSchedule.PlannedEndTime)
+            : workDate.Add(targetSchedule.PlannedEndTime);
+        DateTime projectedOtEnd = targetPlannedEnd.AddMinutes(Math.Max(0, targetSchedule.OvertimeMinutes) + additionalOvertimeMinutes);
+
+        foreach (EmployeeSchedule other in daySchedules)
+        {
+            if (other.Id == targetSchedule.Id
+                || other.IsLeave
+                || other.Status == ScheduleStatus.OnLeave
+                || other.Status == ScheduleStatus.Cancelled)
+            {
+                continue;
+            }
+
+            DateTime otherStart = workDate.Add(other.PlannedStartTime);
+            if (otherStart >= targetPlannedEnd && otherStart < projectedOtEnd)
+            {
+                throw new BusinessException(
+                    "OVERTIME_OVERLAPS_NEXT_SCHEDULE",
+                    $"Thời gian tăng ca (đến {projectedOtEnd:HH:mm}) bị chồng lấn với ca '{other.ShiftName}' (bắt đầu lúc {otherStart:HH:mm}). Vui lòng giảm số phút OT.");
+            }
+        }
+    }
+
+    private static Guid? ResolveEmployeeUserGuid(EmployeeSchedule schedule, Employee? employee)
+    {
+        string? rawUserId = employee?.UserId ?? schedule.Employee?.UserId;
+        if (!string.IsNullOrWhiteSpace(rawUserId) && Guid.TryParse(rawUserId, out Guid parsedUserId))
+        {
+            return parsedUserId;
+        }
+
+        return null;
     }
 
     private async Task EnsureScheduleNotLockedByPaidPayslipAsync(
@@ -758,6 +986,10 @@ public class ScheduleApprovalService : IScheduleApprovalService
         return Math.Round((decimal)inShiftMinutes / 60m, 2);
     }
 
+    /// <summary>
+    /// Tính số phút làm thêm thực tế SAU giờ kết thúc ca kế hoạch (OT kéo dài sau ca đang trực).
+    /// OT trước ca / nguyên buổi được phân công riêng bằng ca OVERTIME_SHIFT do Chủ cửa hàng tạo.
+    /// </summary>
     private static int CalculateExtraMinutesOutsideShift(EmployeeSchedule schedule)
     {
         if (!schedule.CheckInTime.HasValue || !schedule.CheckOutTime.HasValue)
@@ -770,22 +1002,13 @@ public class ScheduleApprovalService : IScheduleApprovalService
             return 0;
         }
 
-        DateTime plannedStart = GetPlannedStartDateTime(schedule);
         DateTime plannedEnd = GetPlannedEndDateTime(schedule);
-
-        int earlyExtraMinutes = 0;
-        if (schedule.CheckInTime.Value < plannedStart)
-        {
-            earlyExtraMinutes = Math.Max(0, (int)(plannedStart - schedule.CheckInTime.Value).TotalMinutes);
-        }
-
-        int lateExtraMinutes = 0;
         if (schedule.CheckOutTime.Value > plannedEnd)
         {
-            lateExtraMinutes = Math.Max(0, (int)(schedule.CheckOutTime.Value - plannedEnd).TotalMinutes);
+            return Math.Max(0, (int)(schedule.CheckOutTime.Value - plannedEnd).TotalMinutes);
         }
 
-        return earlyExtraMinutes + lateExtraMinutes;
+        return 0;
     }
 
     private static decimal GetSchedulePlannedHours(EmployeeSchedule schedule)
