@@ -36,7 +36,7 @@ public class SubscriptionPlanService : ISubscriptionPlanService
             if (tenantCounts.TryGetValue(plan.PlanCode, out var c1)) count = c1;
             else if (tenantCounts.TryGetValue(plan.Id, out var c2)) count = c2;
 
-            var (description, quotas, features) = ParseModulesJson(plan.EnabledModulesJson, plan.MaxBranches, plan.MaxStaff);
+            var (description, quotas, features) = ParseModulesJson(plan.EnabledModulesJson, plan.MaxBranches, plan.MaxStaff, plan.PlanCode);
             if (quotas.MaxStorageGb <= 0) quotas = quotas with { MaxStorageGb = 2 };
 
             result.Add(new PlanSummaryResponse(
@@ -96,7 +96,7 @@ public class SubscriptionPlanService : ISubscriptionPlanService
 
         var tenantCount = await _planRepository.CountActiveTenantsByPlanIdAsync(id, cancellationToken);
         var planTenants = await _planRepository.GetTenantsByPlanIdAsync(id, cancellationToken);
-        var (description, quotas, features) = ParseModulesJson(plan.EnabledModulesJson, plan.MaxBranches, plan.MaxStaff);
+        var (description, quotas, features) = ParseModulesJson(plan.EnabledModulesJson, plan.MaxBranches, plan.MaxStaff, plan.PlanCode);
         if (quotas.MaxStorageGb <= 0) quotas = quotas with { MaxStorageGb = 2 };
 
         return new PlanDetailResponse(
@@ -212,7 +212,48 @@ public class SubscriptionPlanService : ISubscriptionPlanService
         return JsonSerializer.Serialize(payload, JsonOptions);
     }
 
-    private static (string Description, PlanQuotaDto Quotas, PlanFeatureDto Features) ParseModulesJson(string? json, int maxBranches, int maxStaff)
+    private static PlanFeatureDto ApplyPlanFeatureDefaults(PlanFeatureDto? parsed, string planCode)
+    {
+        var code = (planCode ?? string.Empty).Trim().ToUpperInvariant();
+        var defaultIncludeStaff = true;
+        var defaultAllowStaffAddon = false;
+        var defaultAllowBranchAddon = false;
+
+        if (code == "STANDARD")
+        {
+            defaultIncludeStaff = false;
+            defaultAllowStaffAddon = true;
+            defaultAllowBranchAddon = false;
+        }
+        else if (code == "PRO")
+        {
+            defaultIncludeStaff = true;
+            defaultAllowStaffAddon = false;
+            defaultAllowBranchAddon = true;
+        }
+
+        var baseFeatures = parsed ?? new PlanFeatureDto();
+        var includeStaff = baseFeatures.IncludeStaffManagement ?? defaultIncludeStaff;
+        var allowStaffAddon = includeStaff ? false : (baseFeatures.AllowStaffManagementAddon ?? defaultAllowStaffAddon);
+        var staffPrice = baseFeatures.StaffAddonMonthlyPrice ?? 100_000m;
+        var allowBranchAddon = baseFeatures.AllowBranchAddon ?? defaultAllowBranchAddon;
+        var branchPrice = baseFeatures.BranchAddonMonthlyPrice ?? 80_000m;
+
+        return baseFeatures with
+        {
+            IncludeStaffManagement = includeStaff,
+            AllowStaffManagementAddon = allowStaffAddon,
+            StaffAddonMonthlyPrice = staffPrice,
+            AllowBranchAddon = allowBranchAddon,
+            BranchAddonMonthlyPrice = branchPrice
+        };
+    }
+
+    private static (string Description, PlanQuotaDto Quotas, PlanFeatureDto Features) ParseModulesJson(
+        string? json,
+        int maxBranches,
+        int maxStaff,
+        string planCode)
     {
         var defaultQuotas = new PlanQuotaDto(
             MaxBranches: maxBranches > 0 ? maxBranches : 1,
@@ -221,7 +262,7 @@ public class SubscriptionPlanService : ISubscriptionPlanService
             BackupFrequency: "Weekly"
         );
 
-        var defaultFeatures = new PlanFeatureDto();
+        var defaultFeatures = ApplyPlanFeatureDefaults(null, planCode);
 
         if (string.IsNullOrWhiteSpace(json))
         {
@@ -249,7 +290,7 @@ public class SubscriptionPlanService : ISubscriptionPlanService
                     f = JsonSerializer.Deserialize<PlanFeatureDto>(featuresProp.GetRawText(), JsonOptions);
                 }
 
-                return (desc, q ?? defaultQuotas, f ?? defaultFeatures);
+                return (desc, q ?? defaultQuotas, ApplyPlanFeatureDefaults(f, planCode));
             }
         }
         catch

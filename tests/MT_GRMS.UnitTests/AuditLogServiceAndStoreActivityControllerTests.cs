@@ -207,4 +207,110 @@ public class AuditLogServiceAndStoreActivityControllerTests
         Assert.Equal("HD-A1", b1Items[0].GetProperty("targetId").GetString());
         Assert.Equal("Chi nhánh 1", b1Items[0].GetProperty("branchName").GetString());
     }
+
+    [Fact]
+    public async Task StoreActivityLogsController_ReturnsBothOwnerAndStaffLogs_AndListsOwnerFirstInActors()
+    {
+        var tenantId = "tenant-owner-staff";
+        var ownerId = "usr-owner-01";
+        var staffId = "usr-staff-01";
+
+        var tenantCtx = new TenantContext();
+        tenantCtx.SetContext(tenantId, TenantContext.ResolveDeterministicGuid(ownerId), null);
+        tenantCtx.SetRawUserId(ownerId);
+        tenantCtx.SetRole("STORE_OWNER");
+
+        await using var db = CreateDb($"store-owner-staff-{Guid.NewGuid():N}", tenantCtx);
+        db.Tenants.Add(new Tenant { Id = tenantId, Name = "Cửa hàng Chủ & NV", Subdomain = "owner-staff" });
+        db.Users.AddRange(
+            new User
+            {
+                Id = ownerId,
+                UserName = "owner.shop",
+                FullName = "Nguyễn Chủ Shop",
+                Email = "owner@shop.vn",
+                NormalizedEmail = "OWNER@SHOP.VN",
+                PasswordHash = "hash"
+            },
+            new User
+            {
+                Id = staffId,
+                UserName = "staff.shop",
+                FullName = "Trần Nhân Viên",
+                Email = "staff@shop.vn",
+                NormalizedEmail = "STAFF@SHOP.VN",
+                PasswordHash = "hash"
+            });
+        db.TenantUsers.AddRange(
+            new TenantUser { TenantId = tenantId, UserId = ownerId, Role = "STORE_OWNER" },
+            new TenantUser { TenantId = tenantId, UserId = staffId, Role = "STAFF" });
+
+        db.AuditLogs.AddRange(
+            new AuditLog
+            {
+                TenantId = tenantId,
+                BranchId = null,
+                ActorId = ownerId,
+                ActorName = "Nguyễn Chủ Shop",
+                ActorRole = "STORE_OWNER",
+                Module = AuditModules.Tenant,
+                Scope = AuditScopes.Tenant,
+                ActionType = "TENANT_UPDATED",
+                TargetEntity = "Tenant",
+                TargetId = tenantId,
+                Description = "Cập nhật thông tin cửa hàng"
+            },
+            new AuditLog
+            {
+                TenantId = tenantId,
+                BranchId = null,
+                ActorId = staffId,
+                ActorName = "Trần Nhân Viên",
+                ActorRole = "STAFF",
+                Module = AuditModules.Order,
+                Scope = AuditScopes.Tenant,
+                ActionType = "ORDER_CREATED",
+                TargetEntity = "Order",
+                TargetId = "HD-099",
+                Description = "Tạo hóa đơn HD-099"
+            });
+        await db.SaveChangesAsync();
+
+        var controller = new StoreActivityLogsController(db, tenantCtx)
+        {
+            ControllerContext = new ControllerContext
+            {
+                HttpContext = new DefaultHttpContext
+                {
+                    User = new ClaimsPrincipal(new ClaimsIdentity(new[]
+                    {
+                        new Claim(ClaimTypes.NameIdentifier, ownerId),
+                        new Claim("tenant_id", tenantId),
+                        new Claim(ClaimTypes.Role, "STORE_OWNER")
+                    }, "Test"))
+                }
+            }
+        };
+
+        var result = Assert.IsType<OkObjectResult>(await controller.Get(null, null, null, null, null, "all", 1, 20));
+        using var doc = JsonDocument.Parse(JsonSerializer.Serialize(result.Value));
+        var data = doc.RootElement.GetProperty("data");
+
+        var items = data.GetProperty("items");
+        Assert.Equal(2, items.GetArrayLength());
+
+        var actors = data.GetProperty("filters").GetProperty("actors");
+        Assert.Equal(2, actors.GetArrayLength());
+        Assert.Equal(ownerId, actors[0].GetProperty("id").GetString());
+        Assert.True(actors[0].GetProperty("isCurrentUser").GetBoolean());
+        Assert.Equal("Chủ cửa hàng", actors[0].GetProperty("roleLabel").GetString());
+        Assert.Equal(staffId, actors[1].GetProperty("id").GetString());
+        Assert.False(actors[1].GetProperty("isCurrentUser").GetBoolean());
+
+        var ownerOnly = Assert.IsType<OkObjectResult>(await controller.Get(null, null, ownerId, null, null, "all", 1, 20));
+        using var ownerDoc = JsonDocument.Parse(JsonSerializer.Serialize(ownerOnly.Value));
+        var ownerItems = ownerDoc.RootElement.GetProperty("data").GetProperty("items");
+        Assert.Equal(1, ownerItems.GetArrayLength());
+        Assert.Equal("TENANT_UPDATED", ownerItems[0].GetProperty("actionType").GetString());
+    }
 }
