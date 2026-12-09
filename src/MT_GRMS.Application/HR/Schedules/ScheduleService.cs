@@ -913,6 +913,10 @@ public class ScheduleService : IScheduleService
         {
             schedule.DurationHours = shiftConfig.DurationHours;
         }
+        else
+        {
+            schedule.DurationHours = newDurationHours;
+        }
 
         if (request.Status.HasValue)
         {

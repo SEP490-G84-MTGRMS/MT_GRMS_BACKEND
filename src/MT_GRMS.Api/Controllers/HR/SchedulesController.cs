@@ -151,7 +151,7 @@ public class SchedulesController : BaseApiController
     /// <summary>
     /// Lấy thông tin chuỗi ca lặp lại hàng tuần của nhân viên
     /// </summary>
-    [Authorize(Roles = SystemRoles.StoreOwner + "," + SystemRoles.Employee)]
+    [Authorize(Roles = SystemRoles.HrAllStaffAndOwner)]
     [HttpGet("recurring-series")]
     public Task<IActionResult> GetRecurringSeries(
         [FromQuery] Guid employeeId,

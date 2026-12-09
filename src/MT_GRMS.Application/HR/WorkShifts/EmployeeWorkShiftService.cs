@@ -875,9 +875,13 @@ public class EmployeeWorkShiftService : IEmployeeWorkShiftService
 
     private static bool IsExemptRole(string? role)
     {
-        if (string.IsNullOrWhiteSpace(role)) return false;
-        var upper = role.ToUpperInvariant();
-        return upper.Contains("OWNER") || upper.Contains("ADMIN") || upper.Contains("MANAGER");
+        if (string.IsNullOrWhiteSpace(role))
+        {
+            return false;
+        }
+
+        string upper = role.Trim().ToUpperInvariant();
+        return upper == "STORE_OWNER" || upper == "STOREOWNER";
     }
 
     private static CashierShiftEligibilityDto Denied(

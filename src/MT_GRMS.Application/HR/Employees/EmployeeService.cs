@@ -654,23 +654,26 @@ public class EmployeeService : IEmployeeService
         Guid? excludeId,
         CancellationToken cancellationToken)
     {
-        Employee? deletedMatch = await _employeeRepository.GetDeletedDuplicateAsync(
+        IReadOnlyList<Employee> deletedMatches = await _employeeRepository.GetDeletedDuplicatesAsync(
             tenantId, citizenId, phone, employeeCode, excludeId, cancellationToken);
 
-        while (deletedMatch != null)
+        foreach (Employee deletedMatch in deletedMatches)
         {
             string suffix = $"_del_{deletedMatch.Id.ToString("N")[..6]}";
             if (deletedMatch.CitizenId == citizenId)
+            {
                 deletedMatch.CitizenId = Truncate(deletedMatch.CitizenId + suffix, 20);
+            }
             if (deletedMatch.Phone == phone)
+            {
                 deletedMatch.Phone = Truncate(deletedMatch.Phone + suffix, 20);
+            }
             if (!string.IsNullOrEmpty(employeeCode) && deletedMatch.EmployeeCode == employeeCode)
+            {
                 deletedMatch.EmployeeCode = Truncate(deletedMatch.EmployeeCode + suffix, 30);
+            }
 
             _employeeRepository.Update(deletedMatch);
-
-            deletedMatch = await _employeeRepository.GetDeletedDuplicateAsync(
-                tenantId, citizenId, phone, employeeCode, deletedMatch.Id, cancellationToken);
         }
     }
 

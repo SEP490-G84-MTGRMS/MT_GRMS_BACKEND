@@ -18,6 +18,15 @@ public interface IEmployeeRepository
         => ExistsAsync(predicate, cancellationToken);
     Task<Employee?> GetDeletedDuplicateAsync(string tenantId, string citizenId, string phone, string? employeeCode = null, Guid? excludeId = null, CancellationToken cancellationToken = default)
         => Task.FromResult<Employee?>(null);
+    async Task<IReadOnlyList<Employee>> GetDeletedDuplicatesAsync(string tenantId, string citizenId, string phone, string? employeeCode = null, Guid? excludeId = null, CancellationToken cancellationToken = default)
+    {
+        Employee? single = await GetDeletedDuplicateAsync(tenantId, citizenId, phone, employeeCode, excludeId, cancellationToken);
+        if (single == null)
+        {
+            return Array.Empty<Employee>();
+        }
+        return new[] { single };
+    }
     Task AddAsync(Employee employee, CancellationToken cancellationToken = default);
     void Update(Employee employee);
     void Delete(Employee employee);

@@ -661,8 +661,22 @@ public class ScheduleApprovalService : IScheduleApprovalService
             activeDaySchedules.Add(targetSchedule);
         }
 
-        decimal totalPlannedHours = activeDaySchedules.Sum(GetSchedulePlannedHours);
-        int existingApprovedOtMinutes = activeDaySchedules.Sum(s => s.OvertimeMinutes);
+        decimal totalPlannedHours = 0m;
+        int existingApprovedOtMinutes = 0;
+        foreach (EmployeeSchedule s in activeDaySchedules)
+        {
+            bool isOvertimeShift = string.Equals(s.ApprovalType, "OVERTIME_SHIFT", StringComparison.OrdinalIgnoreCase);
+            if (isOvertimeShift && s.OvertimeMinutes > 0)
+            {
+                // Ca OVERTIME_SHIFT đã quy đổi toàn bộ giờ vào OvertimeMinutes nên không cộng trùng vào totalPlannedHours
+                existingApprovedOtMinutes += s.OvertimeMinutes;
+            }
+            else
+            {
+                totalPlannedHours += GetSchedulePlannedHours(s);
+                existingApprovedOtMinutes += s.OvertimeMinutes;
+            }
+        }
 
         int existingPendingOtMinutes = 0;
         IReadOnlyList<ScheduleApprovalRequest> pendingOtRequests =
@@ -816,24 +830,30 @@ public class ScheduleApprovalService : IScheduleApprovalService
         int additionalOvertimeMinutes,
         CancellationToken cancellationToken)
     {
-        IReadOnlyList<EmployeeSchedule> daySchedules = await _scheduleRepository.GetByEmployeeAndDateRangeAsync(
+        IReadOnlyList<EmployeeSchedule> candidateSchedules = await _scheduleRepository.GetByEmployeeAndDateRangeAsync(
             targetSchedule.EmployeeId,
             targetSchedule.WorkDate.Date,
-            targetSchedule.WorkDate.Date,
+            targetSchedule.WorkDate.Date.AddDays(1),
             cancellationToken);
 
-        if (daySchedules == null || daySchedules.Count == 0)
+        if (candidateSchedules == null || candidateSchedules.Count == 0)
         {
             return;
         }
 
         DateTime workDate = DateTime.SpecifyKind(targetSchedule.WorkDate.Date, DateTimeKind.Unspecified);
-        DateTime targetPlannedEnd = targetSchedule.PlannedEndTime <= targetSchedule.PlannedStartTime
-            ? workDate.AddDays(1).Add(targetSchedule.PlannedEndTime)
-            : workDate.Add(targetSchedule.PlannedEndTime);
+        DateTime targetPlannedEnd;
+        if (targetSchedule.PlannedEndTime <= targetSchedule.PlannedStartTime)
+        {
+            targetPlannedEnd = workDate.AddDays(1).Add(targetSchedule.PlannedEndTime);
+        }
+        else
+        {
+            targetPlannedEnd = workDate.Add(targetSchedule.PlannedEndTime);
+        }
         DateTime projectedOtEnd = targetPlannedEnd.AddMinutes(Math.Max(0, targetSchedule.OvertimeMinutes) + additionalOvertimeMinutes);
 
-        foreach (EmployeeSchedule other in daySchedules)
+        foreach (EmployeeSchedule other in candidateSchedules)
         {
             if (other.Id == targetSchedule.Id
                 || other.IsLeave
@@ -843,7 +863,8 @@ public class ScheduleApprovalService : IScheduleApprovalService
                 continue;
             }
 
-            DateTime otherStart = workDate.Add(other.PlannedStartTime);
+            DateTime otherDate = DateTime.SpecifyKind(other.WorkDate.Date, DateTimeKind.Unspecified);
+            DateTime otherStart = otherDate.Add(other.PlannedStartTime);
             if (otherStart >= targetPlannedEnd && otherStart < projectedOtEnd)
             {
                 throw new BusinessException(

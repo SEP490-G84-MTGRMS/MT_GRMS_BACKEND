@@ -153,6 +153,19 @@ public class EmployeeRepository : IEmployeeRepository
                 cancellationToken);
     }
 
+    public async Task<IReadOnlyList<Employee>> GetDeletedDuplicatesAsync(string tenantId, string citizenId, string phone, string? employeeCode = null, Guid? excludeId = null, CancellationToken cancellationToken = default)
+    {
+        return await _dbSet
+            .IgnoreQueryFilters()
+            .Where(e => e.TenantId == tenantId
+                && e.IsDeleted
+                && (!excludeId.HasValue || e.Id != excludeId.Value)
+                && (e.CitizenId == citizenId
+                    || e.Phone == phone
+                    || (!string.IsNullOrEmpty(employeeCode) && e.EmployeeCode == employeeCode)))
+            .ToListAsync(cancellationToken);
+    }
+
     public async Task AddAsync(Employee employee, CancellationToken cancellationToken = default)
     {
         await _dbSet.AddAsync(employee, cancellationToken);
