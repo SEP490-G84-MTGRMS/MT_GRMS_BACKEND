@@ -9,7 +9,6 @@ namespace MT_GRMS.Infrastructure.Repositories;
 
 /// <summary>
 /// Repository thuần truy vấn EF Core cho phân hệ Tài khoản ngân hàng & Két quỹ.
-/// Toàn bộ lọc, tìm kiếm từ khóa và phân trang lịch sử SePay được đẩy trực tiếp xuống SQL.
 /// </summary>
 public class FinanceAccountRepository : IFinanceAccountRepository
 {
@@ -103,18 +102,6 @@ public class FinanceAccountRepository : IFinanceAccountRepository
     public Task<Tenant?> GetTenantByIdAsync(string tenantId, CancellationToken ct = default) =>
         _db.Tenants.FirstOrDefaultAsync(x => x.Id == tenantId && !x.IsDeleted, ct);
 
-    public Task<bool> IsTenantSepayEnabledAsync(string tenantId, CancellationToken ct = default) =>
-        _db.Tenants.AsNoTracking().AnyAsync(x => x.Id == tenantId && x.IsSepayEnabled && !x.IsDeleted, ct);
-
-    public Task<bool> HasOtherConnectedSepayBankAsync(string tenantId, Guid excludeAccountId, CancellationToken ct = default) =>
-        _db.FinanceAccounts.AsNoTracking().AnyAsync(
-            x => x.TenantId == tenantId &&
-                 x.Id != excludeAccountId &&
-                 !x.IsDeleted &&
-                 x.AccountType == FinanceAccountType.Bank &&
-                 x.SepayConnectionStatus == SepayConnectionStatus.Connected,
-            ct);
-
     public async Task<BranchShiftBlockStatus> GetBranchShiftBlockStatusAsync(
         Guid branchId,
         Guid? tillId = null,
@@ -123,7 +110,9 @@ public class FinanceAccountRepository : IFinanceAccountRepository
         var shifts = await _db.ShiftZReports.AsNoTracking()
             .Where(s =>
                 !s.IsDeleted &&
-                (s.BranchId == branchId || (tillId.HasValue && s.TillId == tillId.Value)) &&
+                (tillId.HasValue && tillId.Value != Guid.Empty
+                    ? s.TillId == tillId.Value
+                    : s.BranchId == branchId) &&
                 (s.Status == ShiftState.Open ||
                  s.Status == ShiftState.Closing ||
                  ((s.Status == ShiftState.Closed || s.Status == ShiftState.ForceClosed) &&
@@ -156,11 +145,6 @@ public class FinanceAccountRepository : IFinanceAccountRepository
             .Where(e => ids.Contains(e.AccountId))
             .Select(e => e.AccountId).Distinct().ToListAsync(ct);
         used.UnionWith(cashbookIds);
-
-        var paymentTxIds = await _db.PaymentTransactions.AsNoTracking()
-            .Where(tx => tx.FinanceAccountId.HasValue && ids.Contains(tx.FinanceAccountId.Value))
-            .Select(tx => tx.FinanceAccountId!.Value).Distinct().ToListAsync(ct);
-        used.UnionWith(paymentTxIds);
 
         var orderIds = await _db.Orders.AsNoTracking()
             .Where(o => o.FinanceAccountId.HasValue && ids.Contains(o.FinanceAccountId.Value))
@@ -201,7 +185,7 @@ public class FinanceAccountRepository : IFinanceAccountRepository
         }
     }
 
-    public Task<FinanceAccount?> GetActiveBankForBranchAsync(
+    public async Task<FinanceAccount?> GetActiveBankForBranchAsync(
         Guid? bankId,
         string tenantId,
         Guid branchId,
@@ -209,140 +193,45 @@ public class FinanceAccountRepository : IFinanceAccountRepository
     {
         var query = _db.FinanceAccounts.AsNoTracking().Where(x =>
             x.TenantId == tenantId &&
-            x.BranchId == branchId &&
+            (x.BranchId == branchId || x.BranchId == null) &&
             x.AccountType == FinanceAccountType.Bank &&
             x.IsActive &&
-            !x.IsDeleted);
+            !x.IsDeleted &&
+            !string.IsNullOrWhiteSpace(x.BankCode) &&
+            !string.IsNullOrWhiteSpace(x.AccountNumber));
 
         if (bankId.HasValue)
-            return query.FirstOrDefaultAsync(x => x.Id == bankId.Value, ct);
+        {
+            var matched = await query.FirstOrDefaultAsync(x => x.Id == bankId.Value, ct);
+            if (matched != null) return matched;
+        }
 
-        return query
-            .OrderByDescending(x => x.IsDefaultForVietQr)
+        return await query
+            .OrderByDescending(x => x.BranchId == branchId)
+            .ThenByDescending(x => x.IsDefaultForVietQr)
+            .ThenBy(x => x.CreatedAt)
             .FirstOrDefaultAsync(ct);
     }
 
-    public async Task<SepayTransactionPageDto> GetSepayTransactionsPageAsync(
-        SepayTransactionQuery query,
+    public Task<List<FinanceAccount>> GetActiveBanksForBranchAsync(
+        string tenantId,
+        Guid branchId,
         CancellationToken ct = default)
     {
-        var txQuery = BuildSepayTransactionsQuery(query);
-        var totalCount = await txQuery.CountAsync(ct);
-        var rawItems = await txQuery
-            .OrderByDescending(x => x.TransactionDate)
-            .ThenByDescending(x => x.Id)
-            .Skip((query.Page - 1) * query.PageSize)
-            .Take(query.PageSize)
-            .Select(x => new RawSepayTxRow(
-                x.Id, x.OrderId, x.BranchId, x.FinanceAccountId,
-                x.BankTransactionId, x.TransactionDate, x.AmountIn,
-                x.TransactionContent, x.ReferenceNumber, x.Gateway, x.VerifiedBySepayApi))
+        return _db.FinanceAccounts.AsNoTracking()
+            .Where(x =>
+                x.TenantId == tenantId &&
+                (x.BranchId == branchId || x.BranchId == null) &&
+                x.AccountType == FinanceAccountType.Bank &&
+                x.IsActive &&
+                !x.IsDeleted &&
+                !string.IsNullOrWhiteSpace(x.BankCode) &&
+                !string.IsNullOrWhiteSpace(x.AccountNumber))
+            .OrderByDescending(x => x.BranchId == branchId)
+            .ThenByDescending(x => x.IsDefaultForVietQr)
+            .ThenBy(x => x.CreatedAt)
             .ToListAsync(ct);
-
-        var items = await HydrateSepayTransactionItemsAsync(rawItems, ct);
-        return new SepayTransactionPageDto(items, totalCount, query.Page, query.PageSize);
     }
-
-    private IQueryable<PaymentTransaction> BuildSepayTransactionsQuery(SepayTransactionQuery query)
-    {
-        var txQuery = _db.PaymentTransactions.AsNoTracking();
-        if (query.FinanceAccountId.HasValue && query.FinanceAccountId.Value != Guid.Empty)
-            txQuery = txQuery.Where(x => x.FinanceAccountId == query.FinanceAccountId.Value);
-        else if (query.BranchId.HasValue && query.BranchId.Value != Guid.Empty)
-            txQuery = txQuery.Where(x => x.BranchId == query.BranchId.Value);
-
-        if (string.IsNullOrWhiteSpace(query.Keyword)) return txQuery;
-
-        var kw = query.Keyword.Trim().ToLower();
-        var matchingOrderIds = _db.Orders.AsNoTracking()
-            .Where(o => o.OrderCode.ToLower().Contains(kw))
-            .Select(o => o.Id);
-        var matchingAccountIds = _db.FinanceAccounts.AsNoTracking()
-            .Where(a => a.AccountName.ToLower().Contains(kw))
-            .Select(a => a.Id);
-
-        return txQuery.Where(x =>
-            x.BankTransactionId.ToLower().Contains(kw) ||
-            x.TransactionContent.ToLower().Contains(kw) ||
-            (x.OrderId.HasValue && matchingOrderIds.Contains(x.OrderId.Value)) ||
-            (x.FinanceAccountId.HasValue && matchingAccountIds.Contains(x.FinanceAccountId.Value)));
-    }
-
-    private async Task<List<SepayTransactionItemDto>> HydrateSepayTransactionItemsAsync(
-        List<RawSepayTxRow> rawItems,
-        CancellationToken ct)
-    {
-        if (rawItems.Count == 0) return [];
-
-        var orderIds = rawItems.Where(x => x.OrderId.HasValue).Select(x => x.OrderId!.Value).Distinct().ToList();
-        var orderCodes = orderIds.Count == 0
-            ? new Dictionary<Guid, string>()
-            : await _db.Orders.AsNoTracking().Where(o => orderIds.Contains(o.Id)).ToDictionaryAsync(o => o.Id, o => o.OrderCode, ct);
-
-        var accountIds = rawItems.Where(x => x.FinanceAccountId.HasValue).Select(x => x.FinanceAccountId!.Value).Distinct().ToList();
-        var accountsList = accountIds.Count == 0
-            ? []
-            : await _db.FinanceAccounts.AsNoTracking().Where(a => accountIds.Contains(a.Id))
-                .Select(a => new RawAccountMeta(a.Id, a.AccountName, a.AccountNumber, a.AccountHolderName, a.BankName, a.BankCode, a.BranchId))
-                .ToListAsync(ct);
-        var accountDict = accountsList.ToDictionary(a => a.Id);
-
-        var branchIds = rawItems.Where(x => x.BranchId.HasValue).Select(x => x.BranchId!.Value)
-            .Union(accountsList.Where(a => a.BranchId.HasValue).Select(a => a.BranchId!.Value))
-            .Distinct().ToList();
-        var branchNames = branchIds.Count == 0
-            ? new Dictionary<Guid, string>()
-            : await _db.Branches.AsNoTracking().Where(b => branchIds.Contains(b.Id)).ToDictionaryAsync(b => b.Id, b => b.Name, ct);
-
-        return rawItems.Select(x => MapSepayItem(x, orderCodes, accountDict, branchNames)).ToList();
-    }
-
-    private static SepayTransactionItemDto MapSepayItem(
-        RawSepayTxRow x,
-        IReadOnlyDictionary<Guid, string> orderCodes,
-        IReadOnlyDictionary<Guid, RawAccountMeta> accountDict,
-        IReadOnlyDictionary<Guid, string> branchNames)
-    {
-        accountDict.TryGetValue(x.FinanceAccountId ?? Guid.Empty, out var foundAcc);
-        string? accBranchName = null;
-        if (foundAcc != null)
-        {
-            if (!foundAcc.BranchId.HasValue)
-                accBranchName = "Toàn cửa hàng";
-            else if (branchNames.TryGetValue(foundAcc.BranchId.Value, out var name))
-                accBranchName = name;
-        }
-
-        var orderCode = x.OrderId.HasValue && orderCodes.TryGetValue(x.OrderId.Value, out var code) ? code : null;
-        var orderBranchName = x.BranchId.HasValue && branchNames.TryGetValue(x.BranchId.Value, out var bName) ? bName : null;
-
-        return new SepayTransactionItemDto(
-            x.Id, x.OrderId, orderCode, x.BranchId, orderBranchName,
-            x.FinanceAccountId, foundAcc?.AccountName, foundAcc?.AccountNumber,
-            foundAcc?.AccountHolderName, foundAcc?.BankName, foundAcc?.BankCode,
-            foundAcc?.BranchId, accBranchName, x.BankTransactionId,
-            NormalizeUtcDateTime(x.TransactionDate), x.AmountIn, x.TransactionContent,
-            x.ReferenceNumber, x.Gateway, x.VerifiedBySepayApi);
-    }
-
-    private sealed record RawSepayTxRow(
-        Guid Id, Guid? OrderId, Guid? BranchId, Guid? FinanceAccountId,
-        string BankTransactionId, DateTime TransactionDate, decimal AmountIn,
-        string TransactionContent, string? ReferenceNumber, string Gateway, bool VerifiedBySepayApi);
-
-    private sealed record RawAccountMeta(
-        Guid Id, string AccountName, string? AccountNumber, string? AccountHolderName,
-        string? BankName, string? BankCode, Guid? BranchId);
 
     public void AddAccount(FinanceAccount account) => _db.FinanceAccounts.Add(account);
-
-    private static DateTime NormalizeUtcDateTime(DateTime value)
-    {
-        return value.Kind switch
-        {
-            DateTimeKind.Utc => value,
-            DateTimeKind.Local => value.ToUniversalTime(),
-            _ => DateTime.SpecifyKind(value, DateTimeKind.Utc)
-        };
-    }
 }

@@ -63,11 +63,21 @@ public class ShiftManagementServiceTests
             return Task.FromResult(shift);
         }
 
-        public Task<ShiftZReport?> GetActiveShiftAsync(Guid branchId, Guid? tillId = null, CancellationToken cancellationToken = default)
+        public Task<ShiftZReport?> GetActiveShiftAsync(Guid branchId, Guid? tillId = null, Guid? cashierUserId = null, CancellationToken cancellationToken = default)
         {
             var shift = Shifts.FirstOrDefault(s => s.BranchId == branchId && (s.Status == ShiftState.Open || s.Status == ShiftState.Closing) &&
-                (!tillId.HasValue || tillId.Value == Guid.Empty || s.TillId == tillId.Value));
+                (!tillId.HasValue || tillId.Value == Guid.Empty || s.TillId == tillId.Value) &&
+                (!cashierUserId.HasValue || cashierUserId.Value == Guid.Empty || s.CashierUserId == cashierUserId.Value));
             return Task.FromResult(shift);
+        }
+
+        public Task<IReadOnlyList<ShiftZReport>> GetActiveShiftsByBranchAsync(Guid branchId, CancellationToken cancellationToken = default)
+        {
+            var list = Shifts
+                .Where(s => s.BranchId == branchId && (s.Status == ShiftState.Open || s.Status == ShiftState.Closing))
+                .OrderByDescending(s => s.OpenedAtUtc)
+                .ToList();
+            return Task.FromResult<IReadOnlyList<ShiftZReport>>(list);
         }
 
         public Task<ShiftZReport?> GetLatestClosedShiftAsync(Guid branchId, Guid? tillId = null, CancellationToken cancellationToken = default)
@@ -705,6 +715,7 @@ public class ShiftManagementServiceTests
     public async Task GetShiftHistoryAsync_ReturnsShiftsWithParticipantSnapshot()
     {
         // Arrange (REQ-SHIFT-HIST-01)
+        _tenantContext.SetRole("STORE_OWNER");
         var branchId = Guid.NewGuid();
         var shift = new ShiftZReport
         {
@@ -1083,7 +1094,7 @@ public class ShiftManagementServiceTests
             TenantId = _tenantContext.CurrentTenantId,
             ShiftCode = "CA-TEST",
             OpenedAtUtc = DateTime.UtcNow,
-            CashierUserId = Guid.NewGuid(),
+            CashierUserId = _tenantContext.CurrentUserId,
             OpeningFloat = 1000000m,
             Status = ShiftState.Open
         };
@@ -1113,6 +1124,7 @@ public class ShiftManagementServiceTests
         var shiftTime = DateTime.UtcNow;
         var shiftDateVn = shiftTime.AddHours(7).Date;
 
+        _tenantContext.SetRole("STORE_OWNER");
         var recordedParticipant = new ShiftParticipantDto(Guid.NewGuid(), shiftId, Guid.NewGuid(),
             "cashier", "Recorded cashier", shiftTime, shiftTime.AddHours(4));
         var shift = new ShiftZReport
@@ -1473,6 +1485,7 @@ public class ShiftManagementServiceTests
     [Fact]
     public async Task GetShiftHistoryAsync_ForOpenShift_ComputesLiveTotalCashSalesAndExpectedCash()
     {
+        _tenantContext.SetRole("STORE_OWNER");
         var branchId = Guid.NewGuid();
         var shiftId = Guid.NewGuid();
         _shiftRepository.Shifts.Add(new ShiftZReport
@@ -1606,6 +1619,47 @@ public class ShiftManagementServiceTests
         Assert.True(result.CanCloseShift);
         Assert.Equal(120, result.ApprovedOvertimeMinutes);
         Assert.NotNull(result.EffectiveEndAtVn);
+    }
+
+    [Fact]
+    public async Task GetShiftHistoryAsync_WhenCallerIsStaff_ReturnsOnlyOwnShifts_WhileOwnerSeesAll()
+    {
+        var branchId = Guid.NewGuid();
+        var staffA = Guid.NewGuid();
+        var staffB = Guid.NewGuid();
+
+        _shiftRepository.Shifts.Add(new ShiftZReport
+        {
+            Id = Guid.NewGuid(),
+            TenantId = _tenantContext.CurrentTenantId,
+            BranchId = branchId,
+            ShiftCode = "CA-20261209-01",
+            CashierUserId = staffA,
+            Status = ShiftState.Closed,
+            OpenedAtUtc = DateTime.UtcNow.AddHours(-4)
+        });
+        _shiftRepository.Shifts.Add(new ShiftZReport
+        {
+            Id = Guid.NewGuid(),
+            TenantId = _tenantContext.CurrentTenantId,
+            BranchId = branchId,
+            ShiftCode = "CA-20261209-02",
+            CashierUserId = staffB,
+            Status = ShiftState.Closed,
+            OpenedAtUtc = DateTime.UtcNow.AddHours(-2)
+        });
+
+        // Nhân viên B chỉ được xem lịch sử ca của chính mình
+        _tenantContext.SetRole("STAFF");
+        _tenantContext.CurrentUserId = staffB;
+        var staffHistory = await _service.GetShiftHistoryAsync(branchId);
+        var ownShift = Assert.Single(staffHistory);
+        Assert.Equal("CA-20261209-02", ownShift.ShiftCode);
+
+        // Chủ cửa hàng xem được toàn bộ ca trong chi nhánh
+        _tenantContext.SetRole("STORE_OWNER");
+        var ownerHistory = await _service.GetShiftHistoryAsync(branchId);
+        Assert.Equal(2, ownerHistory.Count);
     }
 }
 

@@ -89,29 +89,30 @@ public class TenantRepository : ITenantRepository
         if (!string.IsNullOrWhiteSpace(status))
         {
             var st = status.Trim().ToUpperInvariant();
-            switch (st)
+            if (st == "ACTIVE")
             {
-                case "ACTIVE":
-                    query = query.Where(t => t.Status == "ACTIVE" && t.LockType == null && (t.SubscriptionExpiresAt == null || t.SubscriptionExpiresAt > now));
-                    break;
-                case "EXPIRING":
-                    var weekAhead = now.AddDays(7);
-                    query = query.Where(t => t.SubscriptionExpiresAt != null && t.SubscriptionExpiresAt > now && t.SubscriptionExpiresAt <= weekAhead);
-                    break;
-                case "GRACE":
-                case "GRACE_PERIOD":
-                    query = query.Where(t => t.Status == "GRACE_PERIOD" || (t.SubscriptionExpiresAt != null && t.SubscriptionExpiresAt <= now && (t.GracePeriodExpiresAt == null || t.GracePeriodExpiresAt >= now)));
-                    break;
-                case "LOCKED":
-                    query = query.Where(t => t.Status == "LOCKED" || t.LockType != null);
-                    break;
-                case "PENDING":
-                case "NO_PLAN":
-                    query = query.Where(t => (t.Status == "PENDING" || t.Status == "NO_PLAN") && t.LockType == null);
-                    break;
-                case "INACTIVE":
-                    query = query.Where(t => t.Status == "INACTIVE");
-                    break;
+                query = query.Where(t => t.Status == "ACTIVE" && t.LockType == null && (t.SubscriptionExpiresAt == null || t.SubscriptionExpiresAt > now));
+            }
+            else if (st == "EXPIRING")
+            {
+                var weekAhead = now.AddDays(7);
+                query = query.Where(t => t.SubscriptionExpiresAt != null && t.SubscriptionExpiresAt > now && t.SubscriptionExpiresAt <= weekAhead);
+            }
+            else if (st == "GRACE" || st == "GRACE_PERIOD")
+            {
+                query = query.Where(t => t.Status == "GRACE_PERIOD" || (t.SubscriptionExpiresAt != null && t.SubscriptionExpiresAt <= now && (t.GracePeriodExpiresAt == null || t.GracePeriodExpiresAt >= now)));
+            }
+            else if (st == "LOCKED")
+            {
+                query = query.Where(t => t.Status == "LOCKED" || t.LockType != null);
+            }
+            else if (st == "PENDING" || st == "NO_PLAN")
+            {
+                query = query.Where(t => (t.Status == "PENDING" || t.Status == "NO_PLAN") && t.LockType == null);
+            }
+            else if (st == "INACTIVE")
+            {
+                query = query.Where(t => t.Status == "INACTIVE");
             }
         }
 

@@ -20,7 +20,6 @@ using MT_GRMS.Application.Suppliers;
 using MT_GRMS.Infrastructure.Persistence;
 using MT_GRMS.Infrastructure.Repositories;
 using MT_GRMS.Infrastructure.Services;
-using MT_GRMS.Infrastructure.Services.SePay;
 using MT_GRMS.Infrastructure.Workers;
 
 namespace MT_GRMS.Infrastructure;
@@ -136,9 +135,8 @@ public static class DependencyInjection
         services.AddHostedService<OperationalReminderWorker>();
         services.AddHostedService<PendingPaymentExpirationWorker>();
 
-        // Cấu hình SePay & Dịch vụ Ví gian hàng
+        // Cấu hình SePay & Dịch vụ Ví gian hàng (chỉ phục vụ luồng nạp ví gia hạn gói SaaS)
         services.Configure<MT_GRMS.Application.Common.SePaySettings>(configuration.GetSection(MT_GRMS.Application.Common.SePaySettings.SectionName));
-        services.AddScoped<MT_GRMS.Application.Finance.FinanceAccounts.ISepayGateway, SepayGatewayAdapter>();
         services.AddScoped<MT_GRMS.Application.SaaS.Services.IWalletService, Services.WalletService>();
 
         // Cấu hình Email & Dịch vụ gửi thư điện tử OTP (Đăng nhập 2FA, Đăng ký & Khôi phục mật khẩu)

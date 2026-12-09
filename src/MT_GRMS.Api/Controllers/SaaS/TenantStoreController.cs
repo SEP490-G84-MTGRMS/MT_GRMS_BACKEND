@@ -53,15 +53,15 @@ public class TenantStoreController : BaseApiController
             .FirstOrDefaultAsync(t => t.Id == tenantId, cancellationToken);
     }
 
-    private IActionResult SubscriptionResponse(TenantSubscriptionService.OperationResult result) => result.StatusCode switch
+    private IActionResult SubscriptionResponse(TenantSubscriptionService.OperationResult result)
     {
-        200 => Ok(result.Body),
-        400 => BadRequest(result.Body),
-        403 => Forbid(),
-        404 => NotFound(result.Body),
-        409 => Conflict(result.Body),
-        _ => StatusCode(result.StatusCode, result.Body)
-    };
+        if (result.StatusCode == 200) return Ok(result.Body);
+        if (result.StatusCode == 400) return BadRequest(result.Body);
+        if (result.StatusCode == 403) return Forbid();
+        if (result.StatusCode == 404) return NotFound(result.Body);
+        if (result.StatusCode == 409) return Conflict(result.Body);
+        return StatusCode(result.StatusCode, result.Body);
+    }
 
     [HttpGet("subscriptions/staff-addon/quote")]
     [Authorize(Roles = SystemRoles.StoreOwner)]
@@ -387,25 +387,60 @@ public class TenantStoreController : BaseApiController
     private static object ToTrialStatus(Tenant tenant, MT_GRMS.Domain.Entities.Identity.User user)
     {
         var now = DateTime.UtcNow;
-        var hasPaidRecord = tenant.FirstPaidAt.HasValue || string.Equals(tenant.SubscriptionStatus, "ACTIVE", StringComparison.OrdinalIgnoreCase);
-        var isPaidExpired = hasPaidRecord && tenant.SubscriptionExpiresAt.HasValue && tenant.SubscriptionExpiresAt.Value <= now;
+        var hasPaidRecord = tenant.FirstPaidAt.HasValue
+            || string.Equals(tenant.SubscriptionStatus, "ACTIVE", StringComparison.OrdinalIgnoreCase);
+        var isPaidExpired = hasPaidRecord
+            && tenant.SubscriptionExpiresAt.HasValue
+            && tenant.SubscriptionExpiresAt.Value <= now;
         var isExplicitExpired = string.Equals(tenant.SubscriptionStatus, "EXPIRED", StringComparison.OrdinalIgnoreCase);
-        var trialExpiry = tenant.TrialExpiresAt ?? (string.Equals(tenant.SubscriptionStatus, "TRIAL", StringComparison.OrdinalIgnoreCase) ? tenant.SubscriptionExpiresAt : null);
+
+        DateTime? trialExpiry = tenant.TrialExpiresAt;
+        if (!trialExpiry.HasValue && string.Equals(tenant.SubscriptionStatus, "TRIAL", StringComparison.OrdinalIgnoreCase))
+        {
+            trialExpiry = tenant.SubscriptionExpiresAt;
+        }
+
         var isTrialExpired = !hasPaidRecord && trialExpiry.HasValue && trialExpiry.Value <= now;
         var isExpired = isExplicitExpired || isPaidExpired || isTrialExpired;
-
-        var state = isExpired
-            ? "EXPIRED"
-            : hasPaidRecord
-                ? "PAID"
-                : tenant.TrialStartedAt.HasValue
-                    ? "ACTIVE"
-                    : !user.TrialConsumedAt.HasValue && string.Equals(tenant.SubscriptionStatus, "NO_PLAN", StringComparison.OrdinalIgnoreCase)
-                        ? "ELIGIBLE"
-                        : "REVIEW_REQUIRED";
-
         var isNoPlan = string.Equals(tenant.SubscriptionStatus, "NO_PLAN", StringComparison.OrdinalIgnoreCase);
+
+        string state;
+        if (isExpired)
+        {
+            state = "EXPIRED";
+        }
+        else if (hasPaidRecord)
+        {
+            state = "PAID";
+        }
+        else if (tenant.TrialStartedAt.HasValue)
+        {
+            state = "ACTIVE";
+        }
+        else if (!user.TrialConsumedAt.HasValue && isNoPlan)
+        {
+            state = "ELIGIBLE";
+        }
+        else
+        {
+            state = "REVIEW_REQUIRED";
+        }
+
         var isLocked = state == "EXPIRED" || state == "ELIGIBLE" || state == "REVIEW_REQUIRED";
+
+        string destination;
+        if (state == "ACTIVE" || state == "PAID")
+        {
+            destination = "DASHBOARD";
+        }
+        else if (state == "ELIGIBLE")
+        {
+            destination = "CONFIRM";
+        }
+        else
+        {
+            destination = "SUBSCRIPTIONS";
+        }
 
         return new
         {
@@ -418,7 +453,7 @@ public class TenantStoreController : BaseApiController
             isExpired,
             isNoPlan,
             isLocked,
-            destination = state == "ACTIVE" || state == "PAID" ? "DASHBOARD" : state == "ELIGIBLE" ? "CONFIRM" : "SUBSCRIPTIONS"
+            destination
         };
     }
 

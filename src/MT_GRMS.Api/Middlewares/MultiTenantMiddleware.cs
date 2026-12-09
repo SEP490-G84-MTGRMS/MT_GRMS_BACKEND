@@ -43,6 +43,29 @@ public class MultiTenantMiddleware
             {
                 tenantId = string.Empty;
                 branchId = null;
+
+                var path = context.Request.Path.Value ?? string.Empty;
+                var isApiRequest = path.StartsWith("/api/", StringComparison.OrdinalIgnoreCase);
+                var isAllowedAdminApi =
+                    path.StartsWith("/api/admin", StringComparison.OrdinalIgnoreCase) ||
+                    path.StartsWith("/api/auth", StringComparison.OrdinalIgnoreCase) ||
+                    path.StartsWith("/api/platform", StringComparison.OrdinalIgnoreCase) ||
+                    path.StartsWith("/api/public", StringComparison.OrdinalIgnoreCase);
+
+                if (isApiRequest && !isAllowedAdminApi)
+                {
+                    tenantContext.SetContext(string.Empty, userId, null);
+                    tenantContext.SetRole(role);
+                    context.Response.StatusCode = StatusCodes.Status403Forbidden;
+                    context.Response.ContentType = "application/json";
+                    await context.Response.WriteAsJsonAsync(new
+                    {
+                        success = false,
+                        errorCode = "ADMIN_STORE_ACCESS_FORBIDDEN",
+                        message = "Tài khoản quản trị hệ thống không được phép truy cập chức năng của cửa hàng."
+                    });
+                    return;
+                }
             }
 
             if (!string.IsNullOrWhiteSpace(tenantId))

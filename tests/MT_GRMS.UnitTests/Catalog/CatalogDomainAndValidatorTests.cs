@@ -324,5 +324,64 @@ public class CatalogDomainAndValidatorTests
         Assert.False(result.IsValid);
         Assert.Contains(result.Errors, e => e.PropertyName == nameof(ProductCreateRequest.BaseUnit));
     }
+
+    [Theory]
+    [InlineData(0, 0)]
+    [InlineData(0, 10000)]
+    [InlineData(8000, 0)]
+    public void Validate_WithInitialStockAndZeroCostOrSellingPrice_FailsValidation(decimal costPrice, decimal sellingPrice)
+    {
+        var request = new ProductCreateRequest(
+            Name: "Sản phẩm có tồn đầu",
+            CategoryId: Guid.NewGuid(),
+            SellingPrice: sellingPrice,
+            CostPrice: costPrice,
+            BaseUnit: "Hộp",
+            InitialStock: 10m
+        );
+
+        var result = _validator.Validate(request);
+
+        Assert.False(result.IsValid);
+    }
+
+    [Fact]
+    public void Validate_WithInitialLotsAndNullCostPrice_FailsValidation()
+    {
+        var request = new ProductCreateRequest(
+            Name: "Sản phẩm lô HSD có tồn đầu",
+            CategoryId: Guid.NewGuid(),
+            SellingPrice: 20000m,
+            CostPrice: null,
+            BaseUnit: "Hộp",
+            HasBatches: true,
+            InitialLots: new List<ProductInitialLotRequest>
+            {
+                new(DateTime.UtcNow.Date.AddMonths(3), 5m)
+            }
+        );
+
+        var result = _validator.Validate(request);
+
+        Assert.False(result.IsValid);
+        Assert.Contains(result.Errors, e => e.PropertyName == nameof(ProductCreateRequest.CostPrice));
+    }
+
+    [Fact]
+    public void Validate_WithoutInitialStock_AllowsZeroCostAndSellingPrice()
+    {
+        var request = new ProductCreateRequest(
+            Name: "Sản phẩm chưa nhập tồn đầu",
+            CategoryId: Guid.NewGuid(),
+            SellingPrice: 0m,
+            CostPrice: 0m,
+            BaseUnit: "Hộp",
+            InitialStock: 0m
+        );
+
+        var result = _validator.Validate(request);
+
+        Assert.True(result.IsValid);
+    }
 }
 

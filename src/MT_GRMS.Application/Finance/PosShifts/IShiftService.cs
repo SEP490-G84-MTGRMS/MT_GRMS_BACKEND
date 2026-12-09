@@ -9,9 +9,15 @@ namespace MT_GRMS.Application.PosShifts;
 public interface IShiftService
 {
     /// <summary>
-    /// Lấy thông tin ca làm việc đang mở của chi nhánh / quầy thu ngân.
+    /// Lấy thông tin ca làm việc đang mở của chi nhánh / quầy thu ngân / tài khoản thu ngân.
     /// </summary>
-    Task<ShiftDetailResponse?> GetCurrentShiftAsync(Guid branchId, Guid? tillId = null, CancellationToken cancellationToken = default);
+    Task<ShiftDetailResponse?> GetCurrentShiftAsync(Guid branchId, Guid? tillId = null, Guid? cashierUserId = null, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Lấy danh sách tất cả các ca đang mở (Open/Closing) tại chi nhánh (dành cho Chủ cửa hàng / Quản trị).
+    /// </summary>
+    Task<IReadOnlyList<ShiftDetailResponse>> GetActiveShiftsAsync(Guid branchId, CancellationToken cancellationToken = default)
+        => Task.FromResult<IReadOnlyList<ShiftDetailResponse>>(Array.Empty<ShiftDetailResponse>());
 
     /// <summary>
     /// Lấy chi tiết ca làm việc theo ID.

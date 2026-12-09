@@ -271,7 +271,7 @@ public class ProductsController : BaseApiController
     }
 
     /// <summary>
-    /// Tải file mẫu Excel (.xlsx) nhập danh mục hàng hóa & tồn kho ban đầu (10 cột, không filter)
+    /// Tải file mẫu Excel (.xlsx) nhập danh mục hàng hóa & tồn kho ban đầu (14 cột, không filter)
     /// </summary>
     [HttpGet("initial-import-template")]
     [Authorize(Roles = SystemRoles.StoreOwner)]
@@ -326,6 +326,25 @@ public class ProductsController : BaseApiController
             await using var stream = file.OpenReadStream();
             var result = await _productExcelService.ImportInitialInventoryAsync(
                 stream, file.FileName, branchId, previewOnly, options, cancellationToken);
+            if (!previewOnly && (result.CreateCount > 0 || result.UpdateCount > 0))
+            {
+                await TryAuditAsync(new AuditLogEntry(
+                    Module: AuditModules.Product,
+                    ActionType: "PRODUCT_INITIAL_IMPORT",
+                    TargetEntity: "Product",
+                    TargetId: branchId.ToString(),
+                    Description: $"Nhập Excel tồn kho ban đầu ({result.FileName}): {result.CreateCount} tạo mới, {result.UpdateCount} ghi đè, {result.ErrorCount} lỗi",
+                    BranchId: branchId,
+                    NewValues: new
+                    {
+                        result.FileName,
+                        result.CreateCount,
+                        result.UpdateCount,
+                        result.ErrorCount,
+                        result.TotalInitialStockQty,
+                        result.TotalInitialStockValue
+                    }), cancellationToken);
+            }
             var msg = previewOnly
                 ? $"Đã kiểm tra {result.Rows.Count} dòng: {result.CreateCount} tạo mới, {result.UpdateCount} ghi đè, {result.ErrorCount} lỗi."
                 : $"Đã nhập hoàn tất: {result.CreateCount} tạo mới, {result.UpdateCount} ghi đè, {result.ErrorCount} lỗi.";

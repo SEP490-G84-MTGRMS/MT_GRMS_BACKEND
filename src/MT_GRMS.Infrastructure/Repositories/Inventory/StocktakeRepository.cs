@@ -9,6 +9,7 @@ using MT_GRMS.Application.Stocktakes;
 using MT_GRMS.Application.Stocktakes.Dtos;
 using MT_GRMS.Domain.Entities.Catalog;
 using MT_GRMS.Domain.Entities.Inventory;
+using MT_GRMS.Domain.Enums;
 using MT_GRMS.Infrastructure.Persistence;
 
 namespace MT_GRMS.Infrastructure.Repositories;
@@ -39,7 +40,26 @@ public class StocktakeRepository : GenericRepository<Stocktake>, IStocktakeRepos
 
         if (!string.IsNullOrWhiteSpace(query.Status) && !query.Status.Equals("ALL", StringComparison.OrdinalIgnoreCase))
         {
-            dbQuery = dbQuery.Where(s => s.Status == query.Status);
+            if (StocktakeStatusExtensions.TryParseApiStatus(query.Status, out var statusFilter))
+            {
+                dbQuery = dbQuery.Where(s => s.Status == statusFilter);
+            }
+            else
+            {
+                dbQuery = dbQuery.Where(_ => false);
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(query.ReasonType) && !query.ReasonType.Equals("ALL", StringComparison.OrdinalIgnoreCase))
+        {
+            if (StocktakeReasonTypeExtensions.TryParseApiReason(query.ReasonType, out var reasonFilter))
+            {
+                dbQuery = dbQuery.Where(s => s.ReasonType == reasonFilter);
+            }
+            else
+            {
+                dbQuery = dbQuery.Where(_ => false);
+            }
         }
 
         if (!string.IsNullOrWhiteSpace(query.Keyword))
@@ -71,8 +91,8 @@ public class StocktakeRepository : GenericRepository<Stocktake>, IStocktakeRepos
             BranchCode: s.Branch?.BranchCode ?? string.Empty,
             BranchName: s.Branch?.Name ?? "Chi nhánh",
             Scope: s.Scope,
-            ReasonType: s.ReasonType,
-            Status: s.Status,
+            ReasonType: s.ReasonType.ToApiString(),
+            Status: s.Status.ToApiString(),
             CreatedByName: ResolveStocktakeDisplayName(s.CreatedByName, s.CreatedBy, userNames),
             StartedAt: s.StartedAt,
             CompletedAt: s.CompletedAt,
@@ -159,8 +179,8 @@ public class StocktakeRepository : GenericRepository<Stocktake>, IStocktakeRepos
             BranchCode: entity.Branch?.BranchCode ?? string.Empty,
             BranchName: entity.Branch?.Name ?? "Chi nhánh",
             Scope: entity.Scope,
-            ReasonType: entity.ReasonType,
-            Status: entity.Status,
+            ReasonType: entity.ReasonType.ToApiString(),
+            Status: entity.Status.ToApiString(),
             CreatedByName: ResolveStocktakeDisplayName(entity.CreatedByName, entity.CreatedBy, userNames),
             StartedAt: entity.StartedAt,
             CompletedAt: entity.CompletedAt,

@@ -5,6 +5,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.EntityFrameworkCore;
 using MT_GRMS.Application.PosShifts;
+using MT_GRMS.Domain.Common;
 using MT_GRMS.Domain.Entities.Finance;
 using MT_GRMS.Domain.Entities.HR;
 using MT_GRMS.Domain.Entities.Sales;
@@ -19,21 +20,25 @@ public class ShiftRepository : GenericRepository<ShiftZReport>, IShiftRepository
     {
     }
 
-    /// <summary>[Đóng ca / Phiếu bàn giao] Lấy chi tiết ca làm việc kèm danh sách thu chi két và thông tin chi nhánh.</summary>
+    /// <summary>[Đóng ca / Phiếu bàn giao] Lấy chi tiết ca làm việc kèm danh sách thu chi két, két quầy và thông tin chi nhánh.</summary>
     public override async Task<ShiftZReport?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default)
     {
         return await _context.ShiftZReports
             .Include(s => s.CashMovements)
             .Include(s => s.Branch)
+            .Include(s => s.TillAccount)
+            .Include(s => s.PrevShift)
             .FirstOrDefaultAsync(s => s.Id == id, cancellationToken);
     }
 
-    /// <summary>[Mở ca & Ca hiện tại] Lấy ca đang mở (Open/Closing) của chi nhánh để chặn mở trùng ca hoặc hiển thị ca hiện hành.</summary>
-    public async Task<ShiftZReport?> GetActiveShiftAsync(Guid branchId, Guid? tillId = null, CancellationToken cancellationToken = default)
+    /// <summary>[Mở ca & Ca hiện tại] Lấy ca đang mở (Open/Closing) theo chi nhánh, két quầy hoặc tài khoản thu ngân.</summary>
+    public async Task<ShiftZReport?> GetActiveShiftAsync(Guid branchId, Guid? tillId = null, Guid? cashierUserId = null, CancellationToken cancellationToken = default)
     {
         var query = _context.ShiftZReports
             .Include(s => s.CashMovements)
             .Include(s => s.Branch)
+            .Include(s => s.TillAccount)
+            .Include(s => s.PrevShift)
             .Where(s => s.BranchId == branchId && (s.Status == ShiftState.Open || s.Status == ShiftState.Closing));
 
         if (tillId.HasValue && tillId.Value != Guid.Empty)
@@ -41,7 +46,24 @@ public class ShiftRepository : GenericRepository<ShiftZReport>, IShiftRepository
             query = query.Where(s => s.TillId == tillId.Value);
         }
 
+        if (cashierUserId.HasValue && cashierUserId.Value != Guid.Empty)
+        {
+            query = query.Where(s => s.CashierUserId == cashierUserId.Value);
+        }
+
         return await query.OrderByDescending(s => s.OpenedAtUtc).FirstOrDefaultAsync(cancellationToken);
+    }
+
+    /// <summary>[Quản lý ca / Chọn két quầy] Lấy toàn bộ các ca đang mở (Open/Closing) của chi nhánh.</summary>
+    public async Task<IReadOnlyList<ShiftZReport>> GetActiveShiftsByBranchAsync(Guid branchId, CancellationToken cancellationToken = default)
+    {
+        return await _context.ShiftZReports
+            .Include(s => s.CashMovements)
+            .Include(s => s.Branch)
+            .Include(s => s.TillAccount)
+            .Where(s => s.BranchId == branchId && (s.Status == ShiftState.Open || s.Status == ShiftState.Closing))
+            .OrderByDescending(s => s.OpenedAtUtc)
+            .ToListAsync(cancellationToken);
     }
 
     public async Task<TimeSpan> GetBusinessDayStartTimeAsync(Guid branchId, CancellationToken cancellationToken = default)
@@ -55,7 +77,7 @@ public class ShiftRepository : GenericRepository<ShiftZReport>, IShiftRepository
     public async Task<ShiftZReport?> GetLatestClosedShiftAsync(Guid branchId, Guid? tillId = null, CancellationToken cancellationToken = default)
     {
         var query = _context.ShiftZReports
-            .Where(s => s.BranchId == branchId && s.Status == ShiftState.Closed);
+            .Where(s => s.BranchId == branchId && (s.Status == ShiftState.Closed || s.Status == ShiftState.ForceClosed));
 
         if (tillId.HasValue && tillId.Value != Guid.Empty)
         {
@@ -67,25 +89,49 @@ public class ShiftRepository : GenericRepository<ShiftZReport>, IShiftRepository
     }
 
     /// <summary>[Mở ca / Lịch sử ca] Tra cứu danh sách ca của chi nhánh theo khoảng thời gian (dùng kiểm tra đã chốt ca trong ngày).</summary>
-    public async Task<IReadOnlyList<ShiftZReport>> GetHistoryAsync(
+    public Task<IReadOnlyList<ShiftZReport>> GetHistoryAsync(
         Guid branchId,
         DateTime? fromUtc = null,
         DateTime? toUtc = null,
         CancellationToken cancellationToken = default)
+        => QueryHistoryAsync(branchId, null, fromUtc, toUtc, cancellationToken);
+
+    /// <summary>[Lịch sử ca] Tra cứu lịch sử ca của riêng một thu ngân trực tiếp tại Database (chống rò rỉ lịch sử giữa các nhân viên).</summary>
+    public Task<IReadOnlyList<ShiftZReport>> GetHistoryByCashierAsync(
+        Guid branchId,
+        Guid cashierUserId,
+        DateTime? fromUtc = null,
+        DateTime? toUtc = null,
+        CancellationToken cancellationToken = default)
+        => QueryHistoryAsync(branchId, cashierUserId, fromUtc, toUtc, cancellationToken);
+
+    private async Task<IReadOnlyList<ShiftZReport>> QueryHistoryAsync(
+        Guid branchId,
+        Guid? cashierUserId,
+        DateTime? fromUtc,
+        DateTime? toUtc,
+        CancellationToken cancellationToken)
     {
         var query = _context.ShiftZReports
             .Include(s => s.CashMovements)
             .Include(s => s.Branch)
+            .Include(s => s.TillAccount)
+            .Include(s => s.PrevShift)
             .Where(s => s.BranchId == branchId);
+
+        if (cashierUserId.HasValue)
+            query = query.Where(s => s.CashierUserId == cashierUserId.Value);
 
         if (fromUtc.HasValue)
         {
-            query = query.Where(s => s.OpenedAtUtc >= fromUtc.Value);
+            var fromVn = VietnamTime.Normalize(fromUtc.Value);
+            query = query.Where(s => s.OpenedAtUtc >= fromVn);
         }
 
         if (toUtc.HasValue)
         {
-            query = query.Where(s => s.OpenedAtUtc <= toUtc.Value);
+            var toVn = VietnamTime.Normalize(toUtc.Value);
+            query = query.Where(s => s.OpenedAtUtc <= toVn);
         }
 
         return await query.OrderByDescending(s => s.OpenedAtUtc).ToListAsync(cancellationToken);
@@ -142,13 +188,13 @@ public class ShiftRepository : GenericRepository<ShiftZReport>, IShiftRepository
     /// <summary>[Mở ca] Sinh mã ca kế tiếp trong ngày theo giờ Việt Nam (định dạng CA-yyyyMMdd-NN).</summary>
     public async Task<string> GenerateNextShiftCodeAsync(Guid branchId, CancellationToken cancellationToken = default)
     {
-        var vnNow = DateTime.UtcNow.AddHours(7);
-        var vnTodayStartUtc = DateTime.SpecifyKind(vnNow.Date.AddHours(-7), DateTimeKind.Utc);
-        var vnTomorrowStartUtc = vnTodayStartUtc.AddDays(1);
+        var vnNow = VietnamTime.Now;
+        var vnTodayStart = vnNow.Date;
+        var vnTomorrowStart = vnTodayStart.AddDays(1);
         var datePrefix = vnNow.ToString("yyyyMMdd");
 
         var countToday = await _context.ShiftZReports
-            .CountAsync(s => s.OpenedAtUtc >= vnTodayStartUtc && s.OpenedAtUtc < vnTomorrowStartUtc, cancellationToken);
+            .CountAsync(s => s.OpenedAtUtc >= vnTodayStart && s.OpenedAtUtc < vnTomorrowStart, cancellationToken);
 
         return $"CA-{datePrefix}-{(countToday + 1):D2}";
     }
@@ -275,6 +321,27 @@ public class ShiftRepository : GenericRepository<ShiftZReport>, IShiftRepository
         await _context.FinanceAccounts.AddAsync(till, cancellationToken);
         await _context.SaveChangesAsync(cancellationToken);
         return till.Id;
+    }
+
+    /// <summary>[Mở ca] Lấy danh sách toàn bộ két quầy (Till) đang hoạt động của chi nhánh; tự khởi tạo Két quầy chính nếu chưa có.</summary>
+    public async Task<IReadOnlyList<FinanceAccount>> GetBranchTillsAsync(Guid branchId, CancellationToken cancellationToken = default)
+    {
+        var tills = await _context.FinanceAccounts
+            .AsNoTracking()
+            .Where(a => a.BranchId == branchId && a.AccountType == FinanceAccountType.Till && a.IsActive && !a.IsDeleted)
+            .OrderBy(a => a.CreatedAt)
+            .ThenBy(a => a.AccountName)
+            .ToListAsync(cancellationToken);
+
+        if (tills.Count > 0) return tills;
+
+        var createdId = await GetOrCreateBranchTillIdAsync(branchId, "Két quầy chính", cancellationToken);
+        if (!createdId.HasValue) return Array.Empty<FinanceAccount>();
+
+        return await _context.FinanceAccounts
+            .AsNoTracking()
+            .Where(a => a.Id == createdId.Value)
+            .ToListAsync(cancellationToken);
     }
 
     /// <summary>[Đóng ca] Lấy ID két sắt (Safe) của chi nhánh để gán ShiftZReport.DestinationFundId khi nộp tiền về két sắt.</summary>

@@ -76,21 +76,34 @@ public class PosPaymentService : IPosPaymentService
         {
             selectedBankId = order.FinanceAccountId;
         }
+        else if (query.FinanceAccountId.HasValue && query.FinanceAccountId.Value != Guid.Empty)
+        {
+            selectedBankId = query.FinanceAccountId.Value;
+        }
         else if (branch != null)
         {
             selectedBankId = branch.CurrentBankFinanceAccountId;
         }
 
         FinanceAccount? bank = null;
-        if (branch != null && selectedBankId.HasValue)
+        if (branch != null)
         {
             var requireActive = order == null;
-            bank = await _repository.GetBranchBankAccountAsync(
-                resolvedTenantId,
-                branch.Id,
-                selectedBankId.Value,
-                requireActive,
-                cancellationToken);
+            if (selectedBankId.HasValue)
+            {
+                bank = await _repository.GetBranchBankAccountAsync(
+                    resolvedTenantId,
+                    branch.Id,
+                    selectedBankId.Value,
+                    requireActive,
+                    cancellationToken);
+            }
+
+            // Chỉ fallback sang TK hoạt động khác của chi nhánh / toàn cửa hàng khi không chỉ định đích danh đơn hàng hay TK cụ thể
+            if (bank == null && order == null && !query.FinanceAccountId.HasValue)
+            {
+                bank = await _repository.GetFallbackBankAccountAsync(resolvedTenantId, branch.Id, cancellationToken);
+            }
         }
 
         if (bank == null)
@@ -100,20 +113,6 @@ public class PosPaymentService : IPosPaymentService
                 throw new NotFoundException("Chi nhánh chưa được cấu hình tài khoản nhận chuyển khoản.");
             }
             throw new NotFoundException("Cửa hàng chưa cấu hình tài khoản ngân hàng nhận VietQR.");
-        }
-
-        var isSepayAuto = tenant != null
-            && tenant.IsSepayEnabled
-            && bank.SepayConnectionStatus == SepayConnectionStatus.Connected;
-
-        string verificationMode;
-        if (isSepayAuto)
-        {
-            verificationMode = "SEPAY_AUTO";
-        }
-        else
-        {
-            verificationMode = "MANUAL";
         }
 
         return new PublicQrConfigResponse(
@@ -127,8 +126,7 @@ public class PosPaymentService : IPosPaymentService
             BankAccountNumber: bank.AccountNumber ?? string.Empty,
             BankAccountName: bank.AccountHolderName ?? string.Empty,
             IsActive: true,
-            IsSepayEnabled: isSepayAuto,
-            VerificationMode: verificationMode
+            VerificationMode: "MANUAL"
         );
     }
 
@@ -207,7 +205,7 @@ public class PosPaymentService : IPosPaymentService
         return string.Empty;
     }
 
-    /// <summary>Sinh tiền tố 4 ký tự đại diện gian hàng gắn vào nội dung chuyển khoản VietQR (dùng chung cho POS và Webhook SePay).</summary>
+    /// <summary>Sinh tiền tố 4 ký tự đại diện gian hàng gắn vào nội dung chuyển khoản VietQR động.</summary>
     public static string GetTenantPrefix(string tenantId)
     {
         if (string.IsNullOrWhiteSpace(tenantId))

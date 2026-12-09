@@ -1191,7 +1191,7 @@ public class PosOrderServiceTests
     {
         // Arrange
         var mockShiftRepo = new Moq.Mock<IShiftRepository>();
-        mockShiftRepo.Setup(r => r.GetActiveShiftAsync(_branchId, Moq.It.IsAny<Guid?>(), Moq.It.IsAny<CancellationToken>()))
+        mockShiftRepo.Setup(r => r.GetActiveShiftAsync(_branchId, Moq.It.IsAny<Guid?>(), Moq.It.IsAny<Guid?>(), Moq.It.IsAny<CancellationToken>()))
             .ReturnsAsync(new ShiftZReport
             {
                 Id = Guid.NewGuid(),
@@ -1232,7 +1232,7 @@ public class PosOrderServiceTests
         var mockShiftRepo = new Moq.Mock<IShiftRepository>();
         var shiftServiceMock = new Moq.Mock<IShiftService>();
 
-        mockShiftRepo.Setup(r => r.GetActiveShiftAsync(_branchId, Moq.It.IsAny<Guid?>(), Moq.It.IsAny<CancellationToken>()))
+        mockShiftRepo.Setup(r => r.GetActiveShiftAsync(_branchId, Moq.It.IsAny<Guid?>(), Moq.It.IsAny<Guid?>(), Moq.It.IsAny<CancellationToken>()))
             .ReturnsAsync(new ShiftZReport
             {
                 Id = shiftId,
@@ -2268,7 +2268,7 @@ public class PosOrderServiceTests
 
         var shiftId = Guid.NewGuid();
         var mockShiftRepo = new Moq.Mock<IShiftRepository>();
-        mockShiftRepo.Setup(r => r.GetActiveShiftAsync(_branchId, Moq.It.IsAny<Guid?>(), Moq.It.IsAny<CancellationToken>()))
+        mockShiftRepo.Setup(r => r.GetActiveShiftAsync(_branchId, Moq.It.IsAny<Guid?>(), Moq.It.IsAny<Guid?>(), Moq.It.IsAny<CancellationToken>()))
             .ReturnsAsync(new ShiftZReport
             {
                 Id = shiftId,
@@ -2322,7 +2322,7 @@ public class PosOrderServiceTests
         };
 
         var mockShiftRepo = new Moq.Mock<IShiftRepository>();
-        mockShiftRepo.Setup(r => r.GetActiveShiftAsync(_branchId, Moq.It.IsAny<Guid?>(), Moq.It.IsAny<CancellationToken>()))
+        mockShiftRepo.Setup(r => r.GetActiveShiftAsync(_branchId, Moq.It.IsAny<Guid?>(), Moq.It.IsAny<Guid?>(), Moq.It.IsAny<CancellationToken>()))
             .ReturnsAsync(shift);
         mockShiftRepo.Setup(r => r.GetShiftSalesMetricsAsync(shiftId, Moq.It.IsAny<CancellationToken>()))
             .ReturnsAsync((50000m, 0m, 1));
@@ -2595,7 +2595,7 @@ public class PosOrderServiceTests
             ExpectedCash = 500_000m,
             TotalCashOut = 0m
         };
-        mockShiftRepo.Setup(r => r.GetActiveShiftAsync(_branchId, null, It.IsAny<CancellationToken>()))
+        mockShiftRepo.Setup(r => r.GetActiveShiftAsync(_branchId, null, It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(openShift);
 
         // 1. Owner refund
@@ -2779,7 +2779,7 @@ public class PosOrderServiceTests
         };
         mockShiftRepo.Setup(r => r.GetByIdAsync(closingShift.Id, It.IsAny<CancellationToken>()))
             .ReturnsAsync(closingShift);
-        mockShiftRepo.Setup(r => r.GetActiveShiftAsync(_branchId, null, It.IsAny<CancellationToken>()))
+        mockShiftRepo.Setup(r => r.GetActiveShiftAsync(_branchId, null, It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(closingShift);
 
         var staffContext = new FakeTenantContext();

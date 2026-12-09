@@ -212,9 +212,9 @@ public class PromotionService : IPromotionService
             }
         }
 
-        var giftPriceLookup = potentialGiftProductIds.Count > 0
+        var giftPriceLookup = (potentialGiftProductIds.Count > 0
             ? await _promotionRepository.GetProductSellingPricesAsync(potentialGiftProductIds, cancellationToken)
-            : new Dictionary<Guid, decimal>();
+            : null) ?? new Dictionary<Guid, decimal>();
 
         var promoCandidates = new List<(
             Guid PromoId,
@@ -379,7 +379,7 @@ public class PromotionService : IPromotionService
                 request.CouponCode,
                 request.SubTotal,
                 request.CustomerId,
-                HasOtherPromotions: totalDiscount > 0m
+                HasOtherPromotions: totalDiscount > 0m || giftItems.Count > 0
             ), cancellationToken);
 
             if (voucherResult.IsValid && voucherResult.DiscountAmount > 0)
@@ -482,16 +482,30 @@ public class PromotionService : IPromotionService
         Guid giftProductId,
         Product? navProduct,
         List<CartItemDto> cartItems,
-        Dictionary<Guid, decimal> giftPriceLookup)
+        Dictionary<Guid, decimal>? giftPriceLookup,
+        string? giftUnitName = null,
+        string? giftProductName = null)
     {
+        if (navProduct?.Units != null && !string.IsNullOrWhiteSpace(giftUnitName))
+        {
+            var matchedUnit = navProduct.Units.FirstOrDefault(
+                u => !u.IsDeleted && string.Equals(u.UnitName, giftUnitName.Trim(), StringComparison.OrdinalIgnoreCase));
+            if (matchedUnit != null && matchedUnit.Price > 0m)
+                return matchedUnit.Price;
+        }
+
         var navBasePrice = navProduct?.GetBaseSellingPrice() ?? 0m;
         if (navBasePrice > 0m)
             return navBasePrice;
 
-        if (giftProductId != Guid.Empty && giftPriceLookup.TryGetValue(giftProductId, out var dbPrice) && dbPrice > 0m)
+        if (giftProductId != Guid.Empty && giftPriceLookup != null && giftPriceLookup.TryGetValue(giftProductId, out var dbPrice) && dbPrice > 0m)
             return dbPrice;
 
-        var inCart = cartItems.FirstOrDefault(i => i.ProductId == giftProductId);
+        var inCart = giftProductId != Guid.Empty
+            ? cartItems.FirstOrDefault(i => i.ProductId == giftProductId)
+            : (!string.IsNullOrWhiteSpace(giftProductName)
+                ? cartItems.FirstOrDefault(i => string.Equals(i.ProductName, giftProductName.Trim(), StringComparison.OrdinalIgnoreCase))
+                : null);
         if (inCart != null && inCart.UnitPrice > 0m)
             return inCart.UnitPrice;
 
@@ -543,8 +557,12 @@ public class PromotionService : IPromotionService
             {
                 var t = qualifyingTier.Tier;
                 var giftProdId = t.GiftProductId ?? Guid.Empty;
-                var condMatch = promo.Conditions.FirstOrDefault(c => c.ProductRole == "GIFT" && c.ProductId == giftProdId);
-                decimal unitPrice = ResolveGiftUnitPrice(giftProdId, condMatch?.Product, cartItems, giftPriceLookup);
+                var condMatch = promo.Conditions.FirstOrDefault(c => c.ProductRole == "GIFT" && (giftProdId == Guid.Empty || c.ProductId == giftProdId));
+                if (giftProdId == Guid.Empty && condMatch != null)
+                {
+                    giftProdId = condMatch.ProductId;
+                }
+                decimal unitPrice = ResolveGiftUnitPrice(giftProdId, condMatch?.Product, cartItems, giftPriceLookup, t.GiftUnit, t.GiftProductName);
                 decimal rawGiftQty = qualifyingTier.Multiple * Math.Max(1m, t.GiftQty ?? 1m);
 
                 if (budgetLeft.HasValue && unitPrice > 0m)
@@ -904,6 +922,9 @@ public class PromotionService : IPromotionService
         return new PagedResult<VoucherCodeDto> { Items = dtos, Page = pageIndex, PageSize = pageSize, TotalItems = totalCount };
     }
 
+    /// <summary>
+    /// Kiểm tra hợp lệ mã voucher theo trạng thái, hiệu lực ngày VN (UTC+7), khách hàng, giá trị đơn tối thiểu và quy tắc cộng dồn.
+    /// </summary>
     public async Task<ValidateVoucherResponse> ValidateVoucherAsync(ValidateVoucherRequest request, CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(request.Code))
@@ -924,13 +945,14 @@ public class PromotionService : IPromotionService
             return new ValidateVoucherResponse(false, "Chương trình ưu đãi của voucher này đã bị ngưng", 0, codeEntity.Code);
 
         var now = DateTime.UtcNow;
-        var todayLocal = now.AddHours(7).Date;
-        if (todayLocal < promo.StartDate.Date && now < promo.StartDate)
-            return new ValidateVoucherResponse(false, $"Voucher chỉ có hiệu lực từ ngày {promo.StartDate:dd/MM/yyyy}", 0, codeEntity.Code);
+        var vnToday = now.AddHours(7).Date;
+        var startOfVnDayUtc = DateTime.SpecifyKind(vnToday.AddHours(-7), DateTimeKind.Utc);
+        var endOfVnDayUtc = startOfVnDayUtc.AddDays(1).AddTicks(-1);
+        if (promo.StartDate > endOfVnDayUtc)
+            return new ValidateVoucherResponse(false, $"Voucher chỉ có hiệu lực từ ngày {promo.StartDate.AddHours(7):dd/MM/yyyy}", 0, codeEntity.Code);
 
-        var endOfExpiry = promo.EndDate.Date.AddDays(1).AddTicks(-1);
-        if (now > endOfExpiry && promo.EndDate > DateTime.MinValue)
-            return new ValidateVoucherResponse(false, $"Voucher đã hết hạn từ ngày {promo.EndDate:dd/MM/yyyy}", 0, codeEntity.Code);
+        if (promo.EndDate > DateTime.MinValue && promo.EndDate < startOfVnDayUtc)
+            return new ValidateVoucherResponse(false, $"Voucher đã hết hạn từ ngày {promo.EndDate.AddHours(7):dd/MM/yyyy}", 0, codeEntity.Code);
 
         if (codeEntity.CustomerId.HasValue)
         {

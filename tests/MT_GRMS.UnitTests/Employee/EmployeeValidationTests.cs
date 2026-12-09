@@ -651,22 +651,15 @@ public class EmployeeValidationTests
     [Fact]
     public void ScheduleApproval_APP_VAL_01_05_AllRequestTypesAndEvidenceLimit_ValidateCorrectly()
     {
-        // 1. ShiftSwap lý do ngắn (< 5 ký tự) -> Fail
-        var invalidShiftSwap = new CreateScheduleApprovalRequestDto(
-            RequestType: ScheduleRequestType.ShiftSwap,
-            Reason: "Đổi"
+        // 1. CheckOutIncident lý do ngắn (< 5 ký tự) -> Fail
+        var invalidShortReason = new CreateScheduleApprovalRequestDto(
+            RequestType: ScheduleRequestType.CheckOutIncident,
+            Reason: "Ngắn",
+            RequestedCheckOutTime: DateTime.Now
         );
-        Assert.False(_approvalValidator.Validate(invalidShiftSwap).IsValid);
+        Assert.False(_approvalValidator.Validate(invalidShortReason).IsValid);
 
-        // 2. LeaveRequest thiếu LeaveType -> Fail
-        var invalidLeave = new CreateScheduleApprovalRequestDto(
-            RequestType: ScheduleRequestType.LeaveRequest,
-            Reason: "Xin nghỉ phép giải quyết việc gia đình",
-            LeaveType: null
-        );
-        Assert.False(_approvalValidator.Validate(invalidLeave).IsValid);
-
-        // 3. CheckOutIncident thiếu RequestedCheckOutTime -> Fail
+        // 2. CheckOutIncident thiếu RequestedCheckOutTime -> Fail
         var invalidCheckOut = new CreateScheduleApprovalRequestDto(
             RequestType: ScheduleRequestType.CheckOutIncident,
             Reason: "Quên chấm công ra ca do mất điện",
@@ -674,7 +667,7 @@ public class EmployeeValidationTests
         );
         Assert.False(_approvalValidator.Validate(invalidCheckOut).IsValid);
 
-        // 4. EvidenceImageUrls vượt quá 8 ảnh -> Fail
+        // 3. EvidenceImageUrls vượt quá 8 ảnh -> Fail
         var tooManyImages = new CreateScheduleApprovalRequestDto(
             RequestType: ScheduleRequestType.Overtime,
             Reason: "Tăng ca kiểm kê hàng hóa cuối kỳ",

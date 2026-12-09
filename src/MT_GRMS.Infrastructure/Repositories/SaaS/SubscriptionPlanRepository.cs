@@ -89,17 +89,28 @@ public class SubscriptionPlanRepository : ISubscriptionPlanRepository
             .OrderByDescending(t => t.CreatedAt)
             .ToListAsync(cancellationToken);
 
-        return tenants.Select(t =>
+        var result = new List<PlanTenantSummaryDto>();
+        foreach (var t in tenants)
         {
-            var status = (t.LockType != null || t.Status == "LOCKED")
-                ? "LOCKED"
-                : (t.Status == "GRACE_PERIOD" || (t.SubscriptionExpiresAt != null && t.SubscriptionExpiresAt <= now && (t.GracePeriodExpiresAt == null || t.GracePeriodExpiresAt >= now)))
-                    ? "GRACE"
-                    : (t.SubscriptionExpiresAt != null && t.SubscriptionExpiresAt > now && t.SubscriptionExpiresAt <= now.AddDays(7))
-                        ? "EXPIRING"
-                        : t.Status;
+            string status;
+            if (t.LockType != null || t.Status == "LOCKED")
+            {
+                status = "LOCKED";
+            }
+            else if (t.Status == "GRACE_PERIOD" || (t.SubscriptionExpiresAt != null && t.SubscriptionExpiresAt <= now && (t.GracePeriodExpiresAt == null || t.GracePeriodExpiresAt >= now)))
+            {
+                status = "GRACE";
+            }
+            else if (t.SubscriptionExpiresAt != null && t.SubscriptionExpiresAt > now && t.SubscriptionExpiresAt <= now.AddDays(7))
+            {
+                status = "EXPIRING";
+            }
+            else
+            {
+                status = t.Status;
+            }
 
-            return new PlanTenantSummaryDto(
+            result.Add(new PlanTenantSummaryDto(
                 Id: t.Id,
                 Name: t.Name,
                 Subdomain: t.Subdomain,
@@ -108,8 +119,10 @@ public class SubscriptionPlanRepository : ISubscriptionPlanRepository
                 JoinedDate: t.CreatedAt,
                 ExpiryDate: t.SubscriptionExpiresAt,
                 Status: status
-            );
-        }).ToList();
+            ));
+        }
+
+        return result;
     }
 
     public async Task<Dictionary<string, int>> GetActiveTenantCountsAsync(CancellationToken cancellationToken = default)

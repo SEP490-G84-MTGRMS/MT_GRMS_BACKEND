@@ -9,6 +9,7 @@ namespace MT_GRMS.Domain.Entities.Inventory;
 /// <summary>
 /// Minimal 3NF header for inter-branch stock transfers initiated by Store Owner.
 /// </summary>
+[Table("Transfers")]
 public class Transfer : ITenantEntity
 {
     [Key]
@@ -32,6 +33,7 @@ public class Transfer : ITenantEntity
     [MaxLength(500)]
     public string? Note { get; set; }
 
+    [ConcurrencyCheck]
     public int RowVersion { get; set; } = 1;
 
     public Guid? CreatedBy { get; set; }

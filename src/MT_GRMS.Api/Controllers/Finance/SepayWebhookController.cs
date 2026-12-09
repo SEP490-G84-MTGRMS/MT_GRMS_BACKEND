@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Options;
 using MT_GRMS.Application.Common;
@@ -44,10 +46,15 @@ public class SepayWebhookController : ControllerBase
         }
 
         var authHeader = Request.Headers.Authorization.ToString();
-        if (!System.Net.Http.Headers.AuthenticationHeaderValue.TryParse(authHeader, out var authorization)
-            || !(authorization.Scheme.Equals("Apikey", StringComparison.OrdinalIgnoreCase)
-                || authorization.Scheme.Equals("Bearer", StringComparison.OrdinalIgnoreCase))
-            || !string.Equals(authorization.Parameter, _sepaySettings.ApiKey, StringComparison.Ordinal))
+        if (!System.Net.Http.Headers.AuthenticationHeaderValue.TryParse(authHeader, out var authorization))
+        {
+            _logger.LogWarning("[SePay Webhook] Xác thực token thất bại.");
+            return Unauthorized(new { success = false, message = "Mã xác thực SePay không hợp lệ." });
+        }
+
+        var isSupportedScheme = authorization.Scheme.Equals("Apikey", StringComparison.OrdinalIgnoreCase)
+            || authorization.Scheme.Equals("Bearer", StringComparison.OrdinalIgnoreCase);
+        if (!isSupportedScheme || !IsValidApiKey(authorization.Parameter, _sepaySettings.ApiKey))
         {
             _logger.LogWarning("[SePay Webhook] Xác thực token thất bại.");
             return Unauthorized(new { success = false, message = "Mã xác thực SePay không hợp lệ." });
@@ -79,6 +86,19 @@ public class SepayWebhookController : ControllerBase
             tenantId = result.TenantId,
             amount = result.Amount
         });
+    }
+
+    private static bool IsValidApiKey(string? providedKey, string expectedKey)
+    {
+        if (string.IsNullOrEmpty(providedKey) || string.IsNullOrEmpty(expectedKey))
+        {
+            return false;
+        }
+
+        var providedBytes = Encoding.UTF8.GetBytes(providedKey);
+        var expectedBytes = Encoding.UTF8.GetBytes(expectedKey);
+        return providedBytes.Length == expectedBytes.Length
+            && CryptographicOperations.FixedTimeEquals(providedBytes, expectedBytes);
     }
 }
 

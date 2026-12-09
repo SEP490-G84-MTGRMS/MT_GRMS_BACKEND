@@ -16,6 +16,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Moq;
 using MT_GRMS.Api.Controllers;
+using MT_GRMS.Domain.Enums;
 using MT_GRMS.Application.Admin.Dtos;
 using MT_GRMS.Application.Admin.Services;
 using MT_GRMS.Application.Catalog;
@@ -62,225 +63,6 @@ public class AdvancedOperationsBranchCoverageTests
             CurrentRole = role ?? "STORE_OWNER";
         }
     }
-    // =========================================================================
-    // SECTION 1: PaymentsController Qr, Revoke & Order Status Branches
-    // =========================================================================
-
-    [Fact]
-    public async Task PaymentsController_GetPublicQrConfig_And_RevokeKey_And_CheckStatus_Branches()
-    {
-        var tenantId = "tenant-adv-pay";
-        var tenantContext = new FakeTenantContext { CurrentTenantId = tenantId };
-
-        var options = new DbContextOptionsBuilder<AppDbContext>()
-            .UseInMemoryDatabase(databaseName: $"AdvPaymentsDb_{Guid.NewGuid()}")
-            .Options;
-        using var dbContext = new AppDbContext(options, tenantContext);
-
-        var mockFactory = new Mock<IHttpClientFactory>();
-        var mockConfig = new Mock<IConfiguration>();
-        var mockLogger = new Mock<ILogger<PaymentsController>>();
-
-        var controller = PaymentTestSupport.CreateController(dbContext, mockFactory.Object, mockConfig.Object, mockLogger.Object, tenantContext);
-        var claims = new List<Claim>
-        {
-            new(ClaimTypes.Role, SystemRoles.StoreOwner),
-            new("tenant_id", tenantId)
-        };
-        controller.ControllerContext = new ControllerContext
-        {
-            HttpContext = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity(claims, "TestAuth")) }
-        };
-
-        // 1. GetPublicQrConfig: branchId specified but branch has no payment account -> BRANCH_PAYMENT_ACCOUNT_NOT_CONFIGURED (404)
-        var branchId = Guid.NewGuid();
-        var resNoAcc = await controller.GetPublicQrConfig(tenantId, branchId, null, CancellationToken.None);
-        var notFoundAcc = Assert.IsType<NotFoundObjectResult>(resNoAcc);
-        Assert.NotNull(notFoundAcc.Value);
-
-        // 2. GetPublicQrConfig: no branch, no config -> 404
-        var resNoConfig = await controller.GetPublicQrConfig(tenantId, null, null, CancellationToken.None);
-        var notFoundConfig = Assert.IsType<NotFoundObjectResult>(resNoConfig);
-        Assert.NotNull(notFoundConfig.Value);
-
-        var paymentConfig = PaymentTestSupport.AddTenant(dbContext, tenantId, enabled: true,
-            apiKey: "sample-api-key", secret: "whsec_test123");
-        var bank = PaymentTestSupport.AddBank(dbContext, tenantId, "1234567890");
-        await dbContext.SaveChangesAsync();
-
-        // 3. The QR configuration comes from the branch's selected Bank account.
-        var qr = Assert.IsType<OkObjectResult>(await controller.GetPublicQrConfig(tenantId, bank.BranchId, null, CancellationToken.None));
-        Assert.Equal(bank.Id, PaymentTestSupport.Json(qr).GetProperty("financeAccountId").GetGuid());
-
-        // 4. RevokeSePayApiKey: as non-owner -> 403 Forbidden
-        var staffClaims = new List<Claim>
-        {
-            new(ClaimTypes.Role, "STAFF"),
-            new("tenant_id", tenantId)
-        };
-        controller.ControllerContext.HttpContext.User = new ClaimsPrincipal(new ClaimsIdentity(staffClaims, "TestAuth"));
-        var resForbidden = await controller.RevokeSePayApiKey(CancellationToken.None);
-        var objectResult = Assert.IsType<ObjectResult>(resForbidden);
-        Assert.Equal(StatusCodes.Status403Forbidden, objectResult.StatusCode);
-
-        // 5. RevokeSePayApiKey: as store owner -> 200 Ok and clears key
-        controller.ControllerContext.HttpContext.User = new ClaimsPrincipal(new ClaimsIdentity(claims, "TestAuth"));
-        var resRevokeOk = await controller.RevokeSePayApiKey(CancellationToken.None);
-        var okRevoke = Assert.IsType<OkObjectResult>(resRevokeOk);
-        Assert.NotNull(okRevoke.Value);
-        Assert.Equal(string.Empty, paymentConfig.SepayApiKeyEncrypted);
-
-        // 6. CheckOrderStatus: order does not exist -> 404
-        var resOrderNotFound = await controller.CheckOrderStatus("ORD-NONEXISTENT", CancellationToken.None);
-        Assert.IsType<NotFoundObjectResult>(resOrderNotFound);
-
-        // 7. CheckOrderStatus: order exists and is PAID
-        var paidOrder = new Order
-        {
-            Id = Guid.NewGuid(),
-            OrderCode = "HD1001",
-            TenantId = tenantId,
-            FinalAmount = 150000m,
-            PaymentStatus = "PAID",
-            Status = "Completed",
-            CreatedAt = DateTime.UtcNow
-        };
-        dbContext.Orders.Add(paidOrder);
-        await dbContext.SaveChangesAsync();
-
-        var resPaid = await controller.CheckOrderStatus("1001", CancellationToken.None);
-        var okPaid = Assert.IsType<OkObjectResult>(resPaid);
-        Assert.NotNull(okPaid.Value);
-
-        // 8. CheckOrderStatus: order exists and is UNPAID
-        var unpaidOrder = new Order
-        {
-            Id = Guid.NewGuid(),
-            OrderCode = "ORD-UNPAID-01",
-            TenantId = tenantId,
-            FinalAmount = 250000m,
-            PaymentStatus = "UNPAID",
-            Status = "PendingPayment",
-            CreatedAt = DateTime.UtcNow
-        };
-        dbContext.Orders.Add(unpaidOrder);
-        await dbContext.SaveChangesAsync();
-
-        var resUnpaid = await controller.CheckOrderStatus("ORD-UNPAID-01", CancellationToken.None);
-        var okUnpaid = Assert.IsType<OkObjectResult>(resUnpaid);
-        Assert.NotNull(okUnpaid.Value);
-    }
-
-    // =========================================================================
-    // SECTION 2: PaymentsController HandleSePayWebhook Security Layers Branches
-    // =========================================================================
-
-    [Fact]
-    public async Task PaymentsController_HandleSePayWebhook_SecurityLayers_Branches()
-    {
-        var tenantId = "tenant-webhook-01";
-        var tenantContext = new FakeTenantContext { CurrentTenantId = tenantId };
-
-        var options = new DbContextOptionsBuilder<AppDbContext>()
-            .UseInMemoryDatabase(databaseName: $"AdvWebhookDb_{Guid.NewGuid()}")
-            .Options;
-        using var dbContext = new AppDbContext(options, tenantContext);
-
-        var mockFactory = new Mock<IHttpClientFactory>();
-        var mockConfig = new Mock<IConfiguration>();
-        var mockLogger = new Mock<ILogger<PaymentsController>>();
-
-        var controller = PaymentTestSupport.CreateController(dbContext, mockFactory.Object, mockConfig.Object, mockLogger.Object, tenantContext, Environments.Production);
-        var httpContext = new DefaultHttpContext();
-        httpContext.Connection.RemoteIpAddress = System.Net.IPAddress.Parse("10.99.88.77");
-        controller.ControllerContext = new ControllerContext { HttpContext = httpContext };
-
-        var payload = new SePayWebhookPayload
-        {
-            Id = 999901,
-            AmountIn = 200000m,
-            AccountNumber = "1234567890",
-            TransactionContent = "HD5001 chuyen tien",
-            TransactionDate = DateTime.UtcNow.ToString("O")
-        };
-
-        // 1. Missing Authorization header -> 401 Unauthorized
-        var resNoAuth = await controller.HandleSePayWebhook(payload, CancellationToken.None);
-        Assert.IsType<UnauthorizedObjectResult>(resNoAuth);
-
-        // 2. Empty Authorization token -> 401
-        httpContext.Request.Headers["Authorization"] = "Bearer   ";
-        var resEmptyAuth = await controller.HandleSePayWebhook(payload, CancellationToken.None);
-        Assert.IsType<UnauthorizedObjectResult>(resEmptyAuth);
-
-        // 3. An orderless ping with an invalid key -> 401 Unauthorized
-        httpContext.Request.Headers["Authorization"] = "Apikey whsec_secret123";
-        payload.TransactionContent = "a b c";
-        var resNoCode = await controller.HandleSePayWebhook(payload, CancellationToken.None);
-        Assert.IsType<UnauthorizedObjectResult>(resNoCode);
-
-        // 4. Unknown order returns a non-success acknowledgement
-        payload.TransactionContent = "HD9999 mua hang";
-        var resNotFound = await controller.HandleSePayWebhook(payload, CancellationToken.None);
-        Assert.False(PaymentTestSupport.Json(Assert.IsType<OkObjectResult>(resNotFound)).GetProperty("success").GetBoolean());
-
-        // Seed order
-        var order = new Order
-        {
-            Id = Guid.NewGuid(),
-            OrderCode = "HD5001",
-            TenantId = tenantId,
-            FinalAmount = 200000m,
-            PaymentStatus = "UNPAID",
-            Status = "PendingPayment",
-            CreatedAt = DateTime.UtcNow
-        };
-        dbContext.Orders.Add(order);
-
-        PaymentTestSupport.AddTenant(dbContext, tenantId, enabled: true, secret: "whsec_correct_secret");
-        var bank = PaymentTestSupport.AddBank(dbContext, tenantId, "1234567890");
-        order.BranchId = bank.BranchId!.Value;
-        order.FinanceAccountId = bank.Id;
-        await dbContext.SaveChangesAsync();
-
-        // 5. Invalid token vs store secret -> 401 Unauthorized
-        payload.TransactionContent = "HD5001 thanh toan";
-        httpContext.Request.Headers["Authorization"] = "Apikey whsec_wrong_secret";
-        var resWrongSecret = await controller.HandleSePayWebhook(payload, CancellationToken.None);
-        Assert.IsType<UnauthorizedObjectResult>(resWrongSecret);
-
-        // 6. Wrong bank account number in payload -> 400 BadRequest
-        httpContext.Request.Headers["Authorization"] = "Apikey whsec_correct_secret";
-        payload.AccountNumber = "9999999999";
-        var resWrongAcc = await controller.HandleSePayWebhook(payload, CancellationToken.None);
-        Assert.IsType<BadRequestObjectResult>(resWrongAcc);
-
-        // 7. Replay attack: transaction ID already processed -> 200 with isIdempotentReplay = true
-        payload.AccountNumber = "1234567890";
-        dbContext.PaymentTransactions.Add(new PaymentTransaction
-        {
-            Id = Guid.NewGuid(),
-            TenantId = tenantId,
-            OrderId = order.Id,
-            BankTransactionId = "999901",
-            AmountIn = 200000m,
-            Gateway = "VIETQR",
-            CreatedAt = DateTime.UtcNow
-        });
-        await dbContext.SaveChangesAsync();
-
-        var resReplay = await controller.HandleSePayWebhook(payload, CancellationToken.None);
-        Assert.True(PaymentTestSupport.Json(Assert.IsType<OkObjectResult>(resReplay)).GetProperty("isIdempotentReplay").GetBoolean());
-
-        // 8. A production webhook cannot settle a new transaction without a real SePay API key.
-        payload.Id = 999902;
-        var unavailable = Assert.IsType<ObjectResult>(await controller.HandleSePayWebhook(payload, CancellationToken.None));
-        Assert.Equal(StatusCodes.Status503ServiceUnavailable, unavailable.StatusCode);
-        Assert.Equal("UNPAID", order.PaymentStatus);
-        Assert.Equal(0m, bank.CurrentBalance);
-        Assert.Single(await dbContext.PaymentTransactions.ToListAsync());
-    }
-
     // =========================================================================
     // SECTION 3: TenantStoreController Purchase Subscription Branches
     // =========================================================================
@@ -340,14 +122,7 @@ public class AdvancedOperationsBranchCoverageTests
             HttpContext = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity(claims, "TestAuth")) }
         };
 
-        // 1. ExtraStorageGb < 0 or > 100 -> 400
-        var reqStorageNeg = new PurchaseSubscriptionRequest("PRO", 12, ExtraStorageGb: -1);
-        var resStorageNeg = await controller.PurchaseSubscription(reqStorageNeg, CancellationToken.None);
-        Assert.IsType<BadRequestObjectResult>(resStorageNeg);
-
-        var reqStorageOver = new PurchaseSubscriptionRequest("PRO", 12, ExtraStorageGb: 105);
-        var resStorageOver = await controller.PurchaseSubscription(reqStorageOver, CancellationToken.None);
-        Assert.IsType<BadRequestObjectResult>(resStorageOver);
+        // 1. Invalid PlanCode -> 400 INVALID_PLAN_CODE
 
         // 2. PlanCode contains TRIAL -> 400 TRIAL_ENDPOINT_REQUIRED
         var reqTrial = new PurchaseSubscriptionRequest("TRIAL", 12);
@@ -369,8 +144,7 @@ public class AdvancedOperationsBranchCoverageTests
             PlanCode: "PRO",
             Months: 24,
             PaymentMethod: "WALLET",
-            ExtraBranches: 2,
-            ExtraStorageGb: 10
+            ExtraBranches: 2
         );
 
         var resPro24 = await controller.PurchaseSubscription(reqPro24, CancellationToken.None);
@@ -379,7 +153,6 @@ public class AdvancedOperationsBranchCoverageTests
         Assert.True(apiResPro24.Success);
         Assert.Equal("PRO", tenant.CurrentPlan);
         Assert.Equal(2, tenant.ExtraBranches);
-        Assert.Equal(10, tenant.ExtraStorageGb);
         Assert.True(tenant.WalletBalance < 20000000m);
 
         // 6. Idempotency test: same RequestId -> returns existing transaction
@@ -535,7 +308,7 @@ public class AdvancedOperationsBranchCoverageTests
             Id = stId,
             TenantId = "tenant-stk-cov",
             BranchId = Guid.NewGuid(),
-            Status = "COMPLETED"
+            Status = StocktakeStatus.Completed
         };
         stRepoMock.Setup(r => r.GetByIdAsync("tenant-stk-cov", stId, It.IsAny<CancellationToken>()))
             .ReturnsAsync(completedStk);
@@ -548,7 +321,7 @@ public class AdvancedOperationsBranchCoverageTests
             Id = stId,
             TenantId = "tenant-stk-cov",
             BranchId = branchId,
-            Status = "DRAFT",
+            Status = StocktakeStatus.Draft,
             Lines = new List<StocktakeDetail>()
         };
         stRepoMock.Setup(r => r.GetByIdAsync("tenant-stk-cov", stId, It.IsAny<CancellationToken>()))
@@ -569,7 +342,7 @@ public class AdvancedOperationsBranchCoverageTests
 
         var completeRes = await service.CompleteAsync(stId);
         Assert.NotNull(completeRes);
-        Assert.Equal("COMPLETED", draftStk.Status);
+        Assert.Equal(StocktakeStatus.Completed, draftStk.Status);
         Assert.NotNull(draftStk.CompletedAt);
     }
 

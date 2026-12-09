@@ -1,6 +1,6 @@
 namespace MT_GRMS.Application.Debt.Dtos;
 
-/// <summary>Yêu cầu thu nợ khách hàng (loại quỹ thực được xác định từ FinanceAccounts, chặn Két quầy Till và Bank SePay tự động).</summary>
+/// <summary>Yêu cầu thu nợ khách hàng (loại quỹ thực được xác định từ FinanceAccounts, chặn Két quầy Till).</summary>
 public record RepayDebtRequest(
     Guid CustomerId,
     decimal Amount,
@@ -24,19 +24,6 @@ public record RepaymentResultResponse(
     decimal RemainingDebt
 );
 
-/// <summary>Kết quả đối soát tự động giao dịch thu nợ từ SePay Webhook (mẫu THUNO &lt;CustomerCode&gt;).</summary>
-public sealed record SepayDebtRepaymentResult(
-    bool MatchedCustomer,
-    bool IsIdempotentReplay,
-    Guid? CustomerId = null,
-    string? CustomerCode = null,
-    string? CustomerName = null,
-    decimal AppliedAmount = 0m,
-    decimal OverpaidAmount = 0m,
-    decimal RemainingDebt = 0m,
-    string? EntryCode = null
-);
-
 /// <summary>Thông tin hồ sơ khách hàng, điểm tích lũy và tổng công nợ trả về cho FE.</summary>
 public record CustomerResponse(
     Guid Id,
@@ -51,9 +38,7 @@ public record CustomerResponse(
     string Status,
     DateTime CreatedAt,
     List<CustomerInvoiceSummaryResponse>? Invoices = null,
-    List<CustomerPaymentSummaryResponse>? Payments = null,
-    int DebtOrderCount = 0,
-    decimal TotalDebtPurchased = 0m
+    List<CustomerPaymentSummaryResponse>? Payments = null
 );
 
 public record CustomerInvoiceSummaryResponse(
@@ -87,10 +72,4 @@ public record UpdateCustomerRequest(
     string? FullName,
     string? Email,
     string? Address
-);
-
-/// <summary>Thống kê phát sinh công nợ theo từng khách hàng (gom từ các hóa đơn có phần ghi nợ &gt; 0).</summary>
-public sealed record CustomerDebtOrderStat(
-    int OrderCount,
-    decimal TotalDebtPurchased
 );

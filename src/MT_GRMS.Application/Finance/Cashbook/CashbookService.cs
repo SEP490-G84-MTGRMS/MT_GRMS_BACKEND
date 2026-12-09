@@ -43,7 +43,8 @@ public partial class CashbookService : ICashbookService
         string? CustomEntryCode = null,
         DateTime? OccurredAtUtc = null,
         string? InsufficientFundsErrorCode = null,
-        Guid? BranchId = null);
+        Guid? BranchId = null,
+        bool AllowInactiveAccount = false);
 
     private readonly ICashbookRepository _cashbookRepo;
     private readonly IRepository<FinanceAccount> _accountRepo;
@@ -107,7 +108,7 @@ public partial class CashbookService : ICashbookService
     }
 
     /// <summary>
-    /// Ghi nhận một khoản THU tự động có đầy đủ đối tượng nộp và kiểm soát Luật 2 két / SePay tự động.
+    /// Ghi nhận một khoản THU tự động có đầy đủ đối tượng nộp và kiểm soát Luật 2 két.
     /// </summary>
     public async Task<CashbookEntryResponse> ReceiveCashAsync(
         SystemCashReceiptRequest request,
@@ -128,15 +129,6 @@ public partial class CashbookService : ICashbookService
                     "Két quầy chỉ dùng cho bán hàng trong ca nhân viên. Vui lòng chọn Két sắt chi nhánh hoặc Tài khoản ngân hàng để thu nợ.");
             }
 
-            if (request.DisallowConnectedSepayBank
-                && account.AccountType == FinanceAccountType.Bank
-                && account.SepayConnectionStatus == SepayConnectionStatus.Connected)
-            {
-                throw new BusinessException(
-                    "SEPAY_BANK_MANUAL_REPAYMENT_BLOCKED",
-                    "Tài khoản ngân hàng này đang bật đối soát tự động SePay. Khách chỉ cần quét mã VietQR để hệ thống tự gạch nợ, tránh ghi trùng giao dịch.");
-            }
-
             var movement = new CashMovementInput(
                 EntryType: CashbookEntryType.Receipt,
                 Amount: request.Amount,
@@ -146,7 +138,8 @@ public partial class CashbookService : ICashbookService
                 SourceId: request.SourceId,
                 CounterpartyType: request.CounterpartyType,
                 CounterpartyName: request.CounterpartyName,
-                OccurredAtUtc: request.OccurredAtUtc);
+                OccurredAtUtc: request.OccurredAtUtc,
+                AllowInactiveAccount: request.AllowInactiveAccount);
             var entry = await RecordCashMovementAsync(account, movement, token);
             await _unitOfWork.SaveChangesAsync(token);
             var creatorName = await ResolveCreatorDisplayNameAsync(entry, token);
@@ -201,7 +194,7 @@ public partial class CashbookService : ICashbookService
         CashMovementInput input,
         CancellationToken ct)
     {
-        if (!account.IsActive || account.IsDeleted)
+        if (account.IsDeleted || (!account.IsActive && !input.AllowInactiveAccount))
         {
             throw new BusinessException("ACCOUNT_INACTIVE", "Tài khoản quỹ đã ngừng hoạt động, không thể ghi sổ.");
         }
@@ -302,6 +295,16 @@ public partial class CashbookService : ICashbookService
         await _accountRepo.AddAsync(till, ct);
         await _unitOfWork.SaveChangesAsync(ct);
         return till;
+    }
+
+    public async Task<FinanceAccount?> GetTillByIdAsync(Guid tillId, Guid branchId, CancellationToken ct = default)
+    {
+        RequireOwner();
+        if (tillId == Guid.Empty) return null;
+
+        return (await FindAccountsReadOnlyAsync(
+            t => t.Id == tillId && t.BranchId == branchId && t.AccountType == FinanceAccountType.Till && !t.IsDeleted, ct))
+            .FirstOrDefault();
     }
 
     public async Task<FinanceAccount> GetOrCreateSafeAsync(Guid branchId, CancellationToken ct = default)

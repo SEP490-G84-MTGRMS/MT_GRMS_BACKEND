@@ -11,13 +11,16 @@ public class TenantService : ITenantService
 {
     private readonly ITenantRepository _tenantRepository;
     private readonly IUnitOfWork _unitOfWork;
+    private readonly ISubscriptionPlanRepository? _planRepository;
 
     public TenantService(
         ITenantRepository tenantRepository,
-        IUnitOfWork unitOfWork)
+        IUnitOfWork unitOfWork,
+        ISubscriptionPlanRepository? planRepository = null)
     {
         _tenantRepository = tenantRepository;
         _unitOfWork = unitOfWork;
+        _planRepository = planRepository;
     }
 
     public async Task<PagedResult<TenantSummaryResponse>> GetTenantsAsync(TenantFilterRequest filter, CancellationToken cancellationToken = default)
@@ -35,19 +38,61 @@ public class TenantService : ITenantService
         );
 
         var now = DateTime.UtcNow;
-        var dtos = items.Select(t =>
+        var dtos = new List<TenantSummaryResponse>();
+
+        foreach (var t in items)
         {
             var owner = t.TenantUsers.FirstOrDefault(tu => tu.Role == "STORE_OWNER" || tu.Role == "TENANT_ADMIN")?.User
                         ?? t.TenantUsers.FirstOrDefault()?.User;
 
-            var ownerName = !string.IsNullOrWhiteSpace(owner?.FullName) ? owner.FullName : (owner?.UserName ?? t.Name);
+            string ownerName;
+            if (owner != null && !string.IsNullOrWhiteSpace(owner.FullName))
+            {
+                ownerName = owner.FullName;
+            }
+            else if (owner != null && !string.IsNullOrWhiteSpace(owner.UserName))
+            {
+                ownerName = owner.UserName;
+            }
+            else
+            {
+                ownerName = t.Name;
+            }
+
             var ownerEmail = owner?.Email ?? string.Empty;
-            var ownerPhone = !string.IsNullOrWhiteSpace(owner?.Phone) ? owner.Phone : (t.Hotline ?? string.Empty);
+
+            string ownerPhone;
+            if (owner != null && !string.IsNullOrWhiteSpace(owner.Phone))
+            {
+                ownerPhone = owner.Phone;
+            }
+            else
+            {
+                ownerPhone = t.Hotline ?? string.Empty;
+            }
 
             var (status, graceDaysRemaining, daysUntilExpiry) = ComputeStatus(t, now);
             var isNoPlan = string.Equals(t.SubscriptionStatus, "NO_PLAN", StringComparison.OrdinalIgnoreCase);
 
-            return new TenantSummaryResponse(
+            string planLabel;
+            if (isNoPlan)
+            {
+                planLabel = "Chưa kích hoạt";
+            }
+            else if (t.SubscriptionPlan != null && !string.IsNullOrWhiteSpace(t.SubscriptionPlan.PlanName))
+            {
+                planLabel = t.SubscriptionPlan.PlanName;
+            }
+            else if (!string.IsNullOrWhiteSpace(t.CurrentPlan))
+            {
+                planLabel = t.CurrentPlan;
+            }
+            else
+            {
+                planLabel = "Chưa kích hoạt";
+            }
+
+            dtos.Add(new TenantSummaryResponse(
                 Id: t.Id,
                 Subdomain: t.Subdomain,
                 Name: t.Name,
@@ -56,7 +101,7 @@ public class TenantService : ITenantService
                 OwnerName: ownerName,
                 OwnerEmail: ownerEmail,
                 OwnerPhone: ownerPhone,
-                Plan: isNoPlan ? "Chưa kích hoạt" : (t.SubscriptionPlan?.PlanName ?? t.CurrentPlan ?? "Chưa kích hoạt"),
+                Plan: planLabel,
                 BranchCount: t.Branches.Count,
                 MaxBranches: t.SubscriptionPlan?.MaxBranches ?? 1,
                 StaffCount: t.TenantUsers.Count,
@@ -66,8 +111,8 @@ public class TenantService : ITenantService
                 LockType: t.LockType,
                 GraceDaysRemaining: graceDaysRemaining,
                 DaysUntilExpiry: daysUntilExpiry
-            );
-        }).ToList();
+            ));
+        }
 
         return new PagedResult<TenantSummaryResponse>
         {
@@ -90,6 +135,57 @@ public class TenantService : ITenantService
         var (status, _, _) = ComputeStatus(t, now);
         var isNoPlan = string.Equals(t.SubscriptionStatus, "NO_PLAN", StringComparison.OrdinalIgnoreCase);
 
+        string? currentPlan;
+        string planName;
+        if (isNoPlan)
+        {
+            currentPlan = null;
+            planName = "Chưa kích hoạt";
+        }
+        else
+        {
+            currentPlan = t.CurrentPlan;
+            if (t.SubscriptionPlan != null && !string.IsNullOrWhiteSpace(t.SubscriptionPlan.PlanName))
+            {
+                planName = t.SubscriptionPlan.PlanName;
+            }
+            else if (string.Equals(t.CurrentPlan, "TRIAL", StringComparison.OrdinalIgnoreCase))
+            {
+                planName = "Gói Dùng Thử (Trải Nghiệm)";
+            }
+            else if (string.Equals(t.CurrentPlan, "STANDARD", StringComparison.OrdinalIgnoreCase))
+            {
+                planName = "Gói Thường (Cửa Hàng Độc Lập)";
+            }
+            else if (string.Equals(t.CurrentPlan, "PRO", StringComparison.OrdinalIgnoreCase))
+            {
+                planName = "Gói Pro (Chuỗi Cửa Hàng)";
+            }
+            else if (!string.IsNullOrWhiteSpace(t.CurrentPlan))
+            {
+                planName = t.CurrentPlan;
+            }
+            else
+            {
+                planName = "Chưa kích hoạt";
+            }
+        }
+
+        int baseMaxBranches;
+        if (t.SubscriptionPlan != null)
+        {
+            baseMaxBranches = t.SubscriptionPlan.MaxBranches;
+        }
+        else if (string.Equals(t.CurrentPlan, "PRO", StringComparison.OrdinalIgnoreCase))
+        {
+            baseMaxBranches = 2;
+        }
+        else
+        {
+            baseMaxBranches = 1;
+        }
+        var maxBranches = baseMaxBranches + t.ExtraBranches;
+
         return new TenantDetailResponse(
             Id: t.Id,
             Subdomain: t.Subdomain,
@@ -100,8 +196,8 @@ public class TenantService : ITenantService
             Address: t.Address,
             City: t.City,
             Status: status,
-            CurrentPlan: isNoPlan ? null : t.CurrentPlan,
-            PlanName: isNoPlan ? "Chưa kích hoạt" : (t.SubscriptionPlan?.PlanName ?? t.CurrentPlan ?? "Chưa kích hoạt"),
+            CurrentPlan: currentPlan,
+            PlanName: planName,
             SubscriptionExpiresAt: t.SubscriptionExpiresAt,
             GracePeriodExpiresAt: t.GracePeriodExpiresAt,
             LockType: t.LockType,
@@ -109,7 +205,7 @@ public class TenantService : ITenantService
             LockedAt: t.LockedAt,
             LockedBy: t.LockedBy,
             BranchCount: t.Branches.Count,
-            MaxBranches: t.SubscriptionPlan?.MaxBranches ?? 1,
+            MaxBranches: maxBranches,
             StaffCount: t.TenantUsers.Count,
             MaxStaff: t.SubscriptionPlan?.MaxStaff ?? 5,
             Branches: new List<TenantDetailBranchSummaryDto>(),
@@ -185,9 +281,14 @@ public class TenantService : ITenantService
         var now = DateTime.UtcNow;
         if (tenant.SubscriptionExpiresAt != null && tenant.SubscriptionExpiresAt <= now)
         {
-            tenant.Status = (tenant.GracePeriodExpiresAt != null && tenant.GracePeriodExpiresAt >= now)
-                ? "GRACE_PERIOD"
-                : "EXPIRED";
+            if (tenant.GracePeriodExpiresAt != null && tenant.GracePeriodExpiresAt >= now)
+            {
+                tenant.Status = "GRACE_PERIOD";
+            }
+            else
+            {
+                tenant.Status = "EXPIRED";
+            }
         }
         else
         {
@@ -202,7 +303,7 @@ public class TenantService : ITenantService
     {
         if (request.AdditionalDays <= 0)
         {
-            throw new ArgumentException("Số ngày gia hạn ân hạn phải lớn hơn 0.", nameof(request.AdditionalDays));
+            throw new ArgumentException("Số ngày gia hạn phải lớn hơn 0.", nameof(request.AdditionalDays));
         }
 
         var tenant = await _tenantRepository.GetByIdAsync(id, cancellationToken);
@@ -212,14 +313,61 @@ public class TenantService : ITenantService
         }
 
         var now = DateTime.UtcNow;
-        var baseDate = (tenant.GracePeriodExpiresAt != null && tenant.GracePeriodExpiresAt > now)
-            ? tenant.GracePeriodExpiresAt.Value
-            : now;
 
-        tenant.GracePeriodExpiresAt = baseDate.AddDays(request.AdditionalDays);
-        if (tenant.LockType == null)
+        if (!string.IsNullOrWhiteSpace(request.PlanCode))
         {
-            tenant.Status = "GRACE_PERIOD";
+            var requestedCode = request.PlanCode.Trim().ToUpperInvariant();
+            SubscriptionPlan? targetPlan = null;
+            if (_planRepository != null)
+            {
+                targetPlan = await _planRepository.GetByCodeAsync(requestedCode, cancellationToken);
+                if (targetPlan == null)
+                {
+                    throw new ArgumentException($"Không tìm thấy gói dịch vụ '{requestedCode}'.", nameof(request.PlanCode));
+                }
+            }
+
+            var isSamePlan = string.Equals(tenant.CurrentPlan, requestedCode, StringComparison.OrdinalIgnoreCase);
+            if (isSamePlan && tenant.SubscriptionExpiresAt != null && tenant.SubscriptionExpiresAt > now)
+            {
+                tenant.SubscriptionExpiresAt = tenant.SubscriptionExpiresAt.Value.AddDays(request.AdditionalDays);
+            }
+            else
+            {
+                tenant.SubscriptionExpiresAt = now.AddDays(request.AdditionalDays);
+            }
+
+            tenant.CurrentPlan = targetPlan != null ? targetPlan.PlanCode : requestedCode;
+            tenant.SubscriptionStatus = "ACTIVE";
+            if (tenant.CurrentPlan == "PRO")
+            {
+                tenant.HasStaffManagementAddon = true;
+            }
+
+            tenant.GracePeriodExpiresAt = null;
+            tenant.LockType = null;
+            tenant.LockReason = null;
+            tenant.LockedAt = null;
+            tenant.LockedBy = null;
+            tenant.Status = "ACTIVE";
+        }
+        else
+        {
+            DateTime baseDate;
+            if (tenant.GracePeriodExpiresAt != null && tenant.GracePeriodExpiresAt > now)
+            {
+                baseDate = tenant.GracePeriodExpiresAt.Value;
+            }
+            else
+            {
+                baseDate = now;
+            }
+
+            tenant.GracePeriodExpiresAt = baseDate.AddDays(request.AdditionalDays);
+            if (tenant.LockType == null)
+            {
+                tenant.Status = "GRACE_PERIOD";
+            }
         }
 
         _tenantRepository.Update(tenant);

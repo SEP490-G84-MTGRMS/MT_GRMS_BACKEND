@@ -223,7 +223,7 @@ public class ScheduleApprovalServiceTests
     }
 
     [Fact]
-    public async Task CreateRequestAsync_WhenValidLeaveRequest_CreatesRequestSuccessfully()
+    public async Task CreateRequestAsync_WhenValidOvertimeRequest_CreatesRequestSuccessfully()
     {
         // Arrange
         var service = CreateService();
@@ -245,16 +245,16 @@ public class ScheduleApprovalServiceTests
             BranchId = _tenantContext.CurrentBranchId ?? Guid.NewGuid(),
             WorkDate = DateTime.UtcNow.Date.AddDays(2),
             PlannedStartTime = new TimeSpan(8, 0, 0),
-            PlannedEndTime = new TimeSpan(17, 0, 0),
+            PlannedEndTime = new TimeSpan(16, 0, 0),
+            DurationHours = 8m,
             Status = ScheduleStatus.Published
         };
         _scheduleRepo.Schedules.Add(schedule);
 
         var dto = new CreateScheduleApprovalRequestDto(
-            RequestType: ScheduleRequestType.LeaveRequest,
-            Reason: "Xin nghi phep nam vi viec gia dinh",
-            LeaveType: LeaveType.AnnualLeave,
-            IsPaidLeaveRequested: true
+            RequestType: ScheduleRequestType.Overtime,
+            Reason: "Dang ky tang ca kiem ke hang hoa",
+            RequestedOvertimeMinutes: 60
         );
 
         // Act
@@ -262,7 +262,7 @@ public class ScheduleApprovalServiceTests
 
         // Assert
         Assert.NotNull(result);
-        Assert.Equal(ScheduleRequestType.LeaveRequest, result.RequestType);
+        Assert.Equal(ScheduleRequestType.Overtime, result.RequestType);
         Assert.Equal(ScheduleApprovalStatus.Pending, result.Status);
         Assert.Equal(emp.Id, result.EmployeeId);
         Assert.Single(_requestRepo.Requests);
@@ -341,177 +341,20 @@ public class ScheduleApprovalServiceTests
         {
             Id = Guid.NewGuid(),
             ScheduleId = schedule.Id,
-            RequestType = ScheduleRequestType.LeaveRequest,
+            RequestType = ScheduleRequestType.Overtime,
             Status = ScheduleApprovalStatus.Pending,
             EmployeeId = emp.Id,
             TenantId = _tenantContext.CurrentTenantId
         });
 
         var dto = new CreateScheduleApprovalRequestDto(
-            RequestType: ScheduleRequestType.LeaveRequest,
-            Reason: "Xin nghi om",
-            LeaveType: LeaveType.SickLeave
+            RequestType: ScheduleRequestType.Overtime,
+            Reason: "Xin tang ca lan 2",
+            RequestedOvertimeMinutes: 60
         );
 
         // Act & Assert
         await Assert.ThrowsAsync<InvalidOperationException>(() => service.CreateRequestAsync(schedule.Id, emp.UserId, dto));
-    }
-
-    [Fact]
-    public async Task ReviewRequestAsync_ApproveLeaveRequest_UpdatesScheduleToOnLeave()
-    {
-        // Arrange
-        var service = CreateService();
-        var emp = new Employee
-        {
-            Id = Guid.NewGuid(),
-            FullName = "Nguyen Van A",
-            EmployeeCode = "NV001",
-            TenantId = _tenantContext.CurrentTenantId
-        };
-        _employees.Add(emp);
-
-        var schedule = new EmployeeSchedule
-        {
-            Id = Guid.NewGuid(),
-            TenantId = _tenantContext.CurrentTenantId,
-            EmployeeId = emp.Id,
-            BranchId = _tenantContext.CurrentBranchId ?? Guid.NewGuid(),
-            WorkDate = DateTime.UtcNow.Date.AddDays(1),
-            PlannedStartTime = new TimeSpan(8, 0, 0),
-            PlannedEndTime = new TimeSpan(17, 0, 0),
-            Status = ScheduleStatus.Published
-        };
-        _scheduleRepo.Schedules.Add(schedule);
-
-        var request = new ScheduleApprovalRequest
-        {
-            Id = Guid.NewGuid(),
-            TenantId = _tenantContext.CurrentTenantId,
-            ScheduleId = schedule.Id,
-            Schedule = schedule,
-            EmployeeId = emp.Id,
-            RequestType = ScheduleRequestType.LeaveRequest,
-            LeaveType = LeaveType.AnnualLeave,
-            Status = ScheduleApprovalStatus.Pending,
-            Reason = "Nghi phep"
-        };
-        _requestRepo.Requests.Add(request);
-
-        var reviewDto = new ReviewScheduleApprovalRequestDto(
-            IsApproved: true,
-            ReviewNote: "Dong y cho phep nghi",
-            IsPaidLeave: true
-        );
-
-        // Act
-        var result = await service.ReviewRequestAsync(request.Id, Guid.NewGuid().ToString(), reviewDto);
-
-        // Assert
-        Assert.True(result);
-        Assert.Equal(ScheduleApprovalStatus.Approved, request.Status);
-        Assert.Equal(ScheduleStatus.OnLeave, schedule.Status);
-        Assert.True(schedule.IsLeave);
-        Assert.True(schedule.IsPaidLeave); // AnnualLeave is paid leave
-    }
-
-    [Fact]
-    public async Task ReviewRequestAsync_ApproveCrossSwap_SwapsEmployeeIdsCorrectly()
-    {
-        // Arrange
-        var service = CreateService();
-        var emp1 = new Employee { Id = Guid.NewGuid(), FullName = "NV A", TenantId = _tenantContext.CurrentTenantId };
-        var emp2 = new Employee { Id = Guid.NewGuid(), FullName = "NV B", TenantId = _tenantContext.CurrentTenantId };
-        _employees.AddRange(new[] { emp1, emp2 });
-
-        var schedule1 = new EmployeeSchedule
-        {
-            Id = Guid.NewGuid(),
-            TenantId = _tenantContext.CurrentTenantId,
-            EmployeeId = emp1.Id,
-            BranchId = _tenantContext.CurrentBranchId ?? Guid.NewGuid(),
-            WorkDate = DateTime.UtcNow.Date.AddDays(1),
-            PlannedStartTime = new TimeSpan(8, 0, 0),
-            PlannedEndTime = new TimeSpan(12, 0, 0),
-            Status = ScheduleStatus.Published
-        };
-        var schedule2 = new EmployeeSchedule
-        {
-            Id = Guid.NewGuid(),
-            TenantId = _tenantContext.CurrentTenantId,
-            EmployeeId = emp2.Id,
-            BranchId = schedule1.BranchId,
-            WorkDate = DateTime.UtcNow.Date.AddDays(1),
-            PlannedStartTime = new TimeSpan(13, 0, 0),
-            PlannedEndTime = new TimeSpan(17, 0, 0),
-            Status = ScheduleStatus.Published
-        };
-        _scheduleRepo.Schedules.AddRange(new[] { schedule1, schedule2 });
-
-        var request = new ScheduleApprovalRequest
-        {
-            Id = Guid.NewGuid(),
-            TenantId = _tenantContext.CurrentTenantId,
-            ScheduleId = schedule1.Id,
-            Schedule = schedule1,
-            EmployeeId = emp1.Id,
-            RequestType = ScheduleRequestType.ShiftSwap,
-            Status = ScheduleApprovalStatus.Pending,
-            Reason = "Doi ca chieu"
-        };
-        _requestRepo.Requests.Add(request);
-
-        var reviewDto = new ReviewScheduleApprovalRequestDto(
-            IsApproved: true,
-            ReviewNote: "Duyet doi ca"
-        );
-
-        // Act
-        var result = await service.ReviewRequestAsync(request.Id, Guid.NewGuid().ToString(), reviewDto);
-
-        // Assert: Chỉ đánh dấu duyệt đơn đổi ca, không tự động đổi EmployeeId của các ca
-        Assert.True(result);
-        Assert.Equal(ScheduleApprovalStatus.Approved, request.Status);
-        Assert.Equal("SHIFT_SWAP", schedule1.ApprovalType);
-        Assert.Equal(emp1.Id, schedule1.EmployeeId);
-        Assert.Equal(emp2.Id, schedule2.EmployeeId);
-    }
-
-    [Fact]
-    public async Task CreateRequestAsync_ShiftSwap_WithOnlyScheduleAndReason_CreatesPendingRequest()
-    {
-        // Arrange
-        var service = CreateService();
-        var userId = Guid.NewGuid().ToString();
-        var emp = new Employee { Id = Guid.NewGuid(), UserId = userId, FullName = "NV Xin Đổi Ca", TenantId = _tenantContext.CurrentTenantId };
-        _employees.Add(emp);
-
-        var schedule = new EmployeeSchedule
-        {
-            Id = Guid.NewGuid(),
-            TenantId = _tenantContext.CurrentTenantId,
-            EmployeeId = emp.Id,
-            BranchId = _tenantContext.CurrentBranchId ?? Guid.NewGuid(),
-            WorkDate = DateTime.UtcNow.Date.AddDays(1),
-            ShiftName = "Ca Sáng",
-            PlannedStartTime = new TimeSpan(8, 0, 0),
-            PlannedEndTime = new TimeSpan(12, 0, 0),
-            Status = ScheduleStatus.Published
-        };
-        _scheduleRepo.Schedules.Add(schedule);
-
-        var dto = new CreateScheduleApprovalRequestDto(
-            RequestType: ScheduleRequestType.ShiftSwap,
-            Reason: "Xin đổi từ Ca Sáng sang Ca Chiều ngày mai do bận việc gia đình"
-        );
-
-        // Act
-        var created = await service.CreateRequestAsync(schedule.Id, userId, dto);
-
-        // Assert
-        Assert.Equal(ScheduleRequestType.ShiftSwap, created.RequestType);
-        Assert.Equal(ScheduleApprovalStatus.Pending, created.Status);
-        Assert.Equal("Xin đổi từ Ca Sáng sang Ca Chiều ngày mai do bận việc gia đình", created.Reason);
     }
 
     [Fact]
@@ -651,28 +494,25 @@ public class ScheduleApprovalServiceTests
             Schedule = schedule,
             EmployeeId = emp.Id,
             Employee = emp,
-            RequestType = ScheduleRequestType.LeaveRequest,
-            LeaveType = LeaveType.SickLeave,
-            IsPaidLeave = false,
+            RequestType = ScheduleRequestType.Overtime,
+            RequestedOvertimeMinutes = 60,
             Status = ScheduleApprovalStatus.Pending,
             Reason = "Lý do cũ"
         };
         _requestRepo.Requests.Add(request);
 
         var dto = new CreateScheduleApprovalRequestDto(
-            RequestType: ScheduleRequestType.LeaveRequest,
-            Reason: "Cập nhật lý do xin nghỉ phép năm",
-            LeaveType: LeaveType.AnnualLeave,
-            IsPaidLeaveRequested: true
+            RequestType: ScheduleRequestType.Overtime,
+            Reason: "Cập nhật lý do đăng ký tăng ca",
+            RequestedOvertimeMinutes: 120
         );
 
         // Act
         var updated = await service.UpdateRequestAsync(request.Id, userId, isOwnerOrAdmin: false, dto);
 
         // Assert
-        Assert.Equal("Cập nhật lý do xin nghỉ phép năm", updated.Reason);
-        Assert.Equal(LeaveType.AnnualLeave, updated.LeaveType);
-        Assert.True(updated.IsPaidLeave);
+        Assert.Equal("Cập nhật lý do đăng ký tăng ca", updated.Reason);
+        Assert.Equal(120, updated.RequestedOvertimeMinutes);
     }
 
     [Fact]
@@ -690,16 +530,16 @@ public class ScheduleApprovalServiceTests
             TenantId = _tenantContext.CurrentTenantId,
             ScheduleId = Guid.NewGuid(),
             EmployeeId = emp.Id,
-            RequestType = ScheduleRequestType.LeaveRequest,
+            RequestType = ScheduleRequestType.Overtime,
             Status = ScheduleApprovalStatus.Approved,
             Reason = "Đã duyệt"
         };
         _requestRepo.Requests.Add(request);
 
         var dto = new CreateScheduleApprovalRequestDto(
-            RequestType: ScheduleRequestType.LeaveRequest,
+            RequestType: ScheduleRequestType.Overtime,
             Reason: "Thử sửa lại sau khi đã duyệt",
-            LeaveType: LeaveType.SickLeave
+            RequestedOvertimeMinutes: 60
         );
 
         // Act & Assert
@@ -772,7 +612,7 @@ public class ScheduleApprovalServiceTests
             TenantId = _tenantContext.CurrentTenantId,
             ScheduleId = Guid.NewGuid(),
             EmployeeId = emp.Id,
-            RequestType = ScheduleRequestType.ShiftSwap,
+            RequestType = ScheduleRequestType.Overtime,
             Status = ScheduleApprovalStatus.Rejected,
             Reason = "Đã bị từ chối"
         };
@@ -781,143 +621,6 @@ public class ScheduleApprovalServiceTests
         // Act & Assert
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
             service.DeleteRequestAsync(request.Id, userId, isOwnerOrAdmin: false));
-    }
-
-    [Fact]
-    public async Task CreateRequestAsync_OvertimeWhenLeaveRequestPending_ThrowsInvalidOperationException()
-    {
-        // Arrange
-        var service = CreateService();
-        var userId = Guid.NewGuid().ToString();
-        var emp = new Employee { Id = Guid.NewGuid(), UserId = userId, FullName = "NV A", TenantId = _tenantContext.CurrentTenantId };
-        _employees.Add(emp);
-
-        var schedule = new EmployeeSchedule
-        {
-            Id = Guid.NewGuid(),
-            TenantId = _tenantContext.CurrentTenantId,
-            EmployeeId = emp.Id,
-            BranchId = _tenantContext.CurrentBranchId ?? Guid.NewGuid(),
-            WorkDate = DateTime.UtcNow.Date.AddDays(1),
-            PlannedStartTime = new TimeSpan(8, 0, 0),
-            PlannedEndTime = new TimeSpan(17, 0, 0),
-            Status = ScheduleStatus.Published
-        };
-        _scheduleRepo.Schedules.Add(schedule);
-
-        _requestRepo.Requests.Add(new ScheduleApprovalRequest
-        {
-            Id = Guid.NewGuid(),
-            TenantId = _tenantContext.CurrentTenantId,
-            ScheduleId = schedule.Id,
-            EmployeeId = emp.Id,
-            RequestType = ScheduleRequestType.LeaveRequest,
-            LeaveType = LeaveType.AnnualLeave,
-            Status = ScheduleApprovalStatus.Pending,
-            Reason = "Xin nghỉ phép"
-        });
-
-        var overtimeDto = new CreateScheduleApprovalRequestDto(
-            RequestType: ScheduleRequestType.Overtime,
-            Reason: "Đăng ký làm thêm 60 phút",
-            RequestedOvertimeMinutes: 60
-        );
-
-        // Act & Assert
-        await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            service.CreateRequestAsync(schedule.Id, userId, overtimeDto));
-    }
-
-    [Fact]
-    public async Task CreateRequestAsync_LeaveRequestWhenOvertimeExists_ThrowsInvalidOperationException()
-    {
-        // Arrange
-        var service = CreateService();
-        var userId = Guid.NewGuid().ToString();
-        var emp = new Employee { Id = Guid.NewGuid(), UserId = userId, FullName = "NV A", TenantId = _tenantContext.CurrentTenantId };
-        _employees.Add(emp);
-
-        var schedule = new EmployeeSchedule
-        {
-            Id = Guid.NewGuid(),
-            TenantId = _tenantContext.CurrentTenantId,
-            EmployeeId = emp.Id,
-            BranchId = _tenantContext.CurrentBranchId ?? Guid.NewGuid(),
-            WorkDate = DateTime.UtcNow.Date.AddDays(1),
-            PlannedStartTime = new TimeSpan(8, 0, 0),
-            PlannedEndTime = new TimeSpan(17, 0, 0),
-            Status = ScheduleStatus.Published
-        };
-        _scheduleRepo.Schedules.Add(schedule);
-
-        _requestRepo.Requests.Add(new ScheduleApprovalRequest
-        {
-            Id = Guid.NewGuid(),
-            TenantId = _tenantContext.CurrentTenantId,
-            ScheduleId = schedule.Id,
-            EmployeeId = emp.Id,
-            RequestType = ScheduleRequestType.Overtime,
-            RequestedOvertimeMinutes = 60,
-            Status = ScheduleApprovalStatus.Pending,
-            Reason = "Đăng ký OT"
-        });
-
-        var leaveDto = new CreateScheduleApprovalRequestDto(
-            RequestType: ScheduleRequestType.LeaveRequest,
-            Reason: "Xin nghỉ phép năm",
-            LeaveType: LeaveType.AnnualLeave
-        );
-
-        // Act & Assert
-        await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            service.CreateRequestAsync(schedule.Id, userId, leaveDto));
-    }
-
-    [Fact]
-    public async Task CreateRequestAsync_LeaveRequestWhenShiftSwapApproved_CreatesPendingRequest()
-    {
-        // Arrange
-        var service = CreateService();
-        var userId = Guid.NewGuid().ToString();
-        var emp = new Employee { Id = Guid.NewGuid(), UserId = userId, FullName = "NV A", TenantId = _tenantContext.CurrentTenantId };
-        _employees.Add(emp);
-
-        var schedule = new EmployeeSchedule
-        {
-            Id = Guid.NewGuid(),
-            TenantId = _tenantContext.CurrentTenantId,
-            EmployeeId = emp.Id,
-            BranchId = _tenantContext.CurrentBranchId ?? Guid.NewGuid(),
-            WorkDate = DateTime.UtcNow.Date.AddDays(1),
-            PlannedStartTime = new TimeSpan(8, 0, 0),
-            PlannedEndTime = new TimeSpan(17, 0, 0),
-            Status = ScheduleStatus.Published
-        };
-        _scheduleRepo.Schedules.Add(schedule);
-
-        _requestRepo.Requests.Add(new ScheduleApprovalRequest
-        {
-            Id = Guid.NewGuid(),
-            TenantId = _tenantContext.CurrentTenantId,
-            ScheduleId = schedule.Id,
-            EmployeeId = emp.Id,
-            RequestType = ScheduleRequestType.ShiftSwap,
-            Status = ScheduleApprovalStatus.Approved,
-            Reason = "Đổi ca đã được duyệt"
-        });
-
-        var leaveDto = new CreateScheduleApprovalRequestDto(
-            RequestType: ScheduleRequestType.LeaveRequest,
-            Reason: "Có việc đột xuất nên xin nghỉ ca sau khi đã đổi ca",
-            LeaveType: LeaveType.AnnualLeave
-        );
-
-        // Act
-        var created = await service.CreateRequestAsync(schedule.Id, userId, leaveDto);
-
-        // Assert
-        Assert.Equal(ScheduleRequestType.LeaveRequest, created.RequestType);
-        Assert.Equal(ScheduleApprovalStatus.Pending, created.Status);
     }
 
     [Fact]
@@ -1011,7 +714,7 @@ public class ScheduleApprovalServiceTests
     }
 
     [Fact]
-    public async Task GetRequests_And_ReviewLeave_And_Update_Delete_Lifecycle()
+    public async Task GetRequests_And_Update_Delete_Lifecycle()
     {
         var service = CreateService();
         var emp = new Employee { Id = Guid.NewGuid(), FullName = "NV Test", TenantId = _tenantContext.CurrentTenantId };
@@ -1024,6 +727,7 @@ public class ScheduleApprovalServiceTests
             EmployeeId = emp.Id,
             BranchId = _tenantContext.CurrentBranchId ?? Guid.NewGuid(),
             WorkDate = DateTime.UtcNow.Date.AddDays(1),
+            DurationHours = 8m,
             Status = ScheduleStatus.Published
         };
         _scheduleRepo.Schedules.Add(schedule);
@@ -1035,10 +739,10 @@ public class ScheduleApprovalServiceTests
             ScheduleId = schedule.Id,
             Schedule = schedule,
             EmployeeId = emp.Id,
-            RequestType = ScheduleRequestType.LeaveRequest,
-            IsPaidLeave = true,
+            RequestType = ScheduleRequestType.Overtime,
+            RequestedOvertimeMinutes = 60,
             Status = ScheduleApprovalStatus.Pending,
-            Reason = "Xin nghỉ phép"
+            Reason = "Xin tăng ca"
         };
         _requestRepo.Requests.Add(req);
 
@@ -1056,9 +760,9 @@ public class ScheduleApprovalServiceTests
 
         // Update request
         var updated = await service.UpdateRequestAsync(req.Id, emp.UserId, true, new CreateScheduleApprovalRequestDto(
-            RequestType: ScheduleRequestType.LeaveRequest,
+            RequestType: ScheduleRequestType.Overtime,
             Reason: "Lý do cập nhật",
-            IsPaidLeaveRequested: true
+            RequestedOvertimeMinutes: 90
         ));
         Assert.Equal("Lý do cập nhật", updated.Reason);
 
@@ -1073,7 +777,7 @@ public class ScheduleApprovalServiceTests
 
         // Cannot update non-pending
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            service.UpdateRequestAsync(req.Id, emp.UserId, true, new CreateScheduleApprovalRequestDto(ScheduleRequestType.LeaveRequest, "Lý do")));
+            service.UpdateRequestAsync(req.Id, emp.UserId, true, new CreateScheduleApprovalRequestDto(ScheduleRequestType.Overtime, "Lý do", RequestedOvertimeMinutes: 60)));
 
         // Cannot delete non-pending
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
@@ -1085,30 +789,13 @@ public class ScheduleApprovalServiceTests
             Id = Guid.NewGuid(),
             ScheduleId = schedule.Id,
             EmployeeId = emp.Id,
+            RequestType = ScheduleRequestType.Overtime,
             Status = ScheduleApprovalStatus.Pending,
             Reason = "Xóa"
         };
         _requestRepo.Requests.Add(reqToDelete);
         Assert.True(await service.DeleteRequestAsync(reqToDelete.Id, emp.UserId, true));
         Assert.True(reqToDelete.IsDeleted);
-
-        // Review leave approved (PaidLeave)
-        var reqLeave = new ScheduleApprovalRequest
-        {
-            Id = Guid.NewGuid(),
-            ScheduleId = schedule.Id,
-            Schedule = schedule,
-            EmployeeId = emp.Id,
-            RequestType = ScheduleRequestType.LeaveRequest,
-            IsPaidLeave = true,
-            Status = ScheduleApprovalStatus.Pending,
-            Reason = "Nghỉ phép hưởng lương"
-        };
-        _requestRepo.Requests.Add(reqLeave);
-        var approveLeave = await service.ReviewRequestAsync(reqLeave.Id, Guid.NewGuid().ToString(), new ReviewScheduleApprovalRequestDto(true, "Đồng ý", IsPaidLeave: true));
-        Assert.True(approveLeave);
-        Assert.Equal(ScheduleStatus.OnLeave, schedule.Status);
-        Assert.True(schedule.IsPaidLeave);
     }
 
     [Fact]
@@ -1192,7 +879,7 @@ public class ScheduleApprovalServiceTests
 
         var shiftRepoMock = new Moq.Mock<MT_GRMS.Application.PosShifts.IShiftRepository>();
         shiftRepoMock
-            .Setup(r => r.GetActiveShiftAsync(branchId, null, Moq.It.IsAny<CancellationToken>()))
+            .Setup(r => r.GetActiveShiftAsync(branchId, null, Moq.It.IsAny<Guid?>(), Moq.It.IsAny<CancellationToken>()))
             .ReturnsAsync(new MT_GRMS.Domain.Entities.Finance.ShiftZReport
             {
                 Id = Guid.NewGuid(),
@@ -1275,50 +962,6 @@ public class ScheduleApprovalServiceTests
     }
 
     [Fact]
-    public async Task ReviewRequestAsync_ShiftSwap_ApprovesShiftSwap()
-    {
-        var service = CreateService();
-        var emp = new Employee { Id = Guid.NewGuid(), FullName = "NV Doi Ca", TenantId = _tenantContext.CurrentTenantId };
-        _employees.Add(emp);
-
-        var schedule = new EmployeeSchedule
-        {
-            Id = Guid.NewGuid(),
-            TenantId = _tenantContext.CurrentTenantId,
-            EmployeeId = emp.Id,
-            BranchId = _tenantContext.CurrentBranchId ?? Guid.NewGuid(),
-            WorkDate = DateTime.UtcNow.Date.AddDays(2),
-            PlannedStartTime = TimeSpan.FromHours(8),
-            PlannedEndTime = TimeSpan.FromHours(16),
-            Status = ScheduleStatus.Published
-        };
-        _scheduleRepo.Schedules.Add(schedule);
-
-        var req = new ScheduleApprovalRequest
-        {
-            Id = Guid.NewGuid(),
-            TenantId = _tenantContext.CurrentTenantId,
-            ScheduleId = schedule.Id,
-            Schedule = schedule,
-            EmployeeId = emp.Id,
-            RequestType = ScheduleRequestType.ShiftSwap,
-            Status = ScheduleApprovalStatus.Pending,
-            Reason = "Đổi ca với bạn cùng phòng"
-        };
-        _requestRepo.Requests.Add(req);
-
-        var reviewerId = Guid.NewGuid().ToString();
-        var reviewDto = new ReviewScheduleApprovalRequestDto(true, "Đã duyệt đổi ca");
-
-        var result = await service.ReviewRequestAsync(req.Id, reviewerId, reviewDto);
-
-        Assert.True(result);
-        Assert.Equal(ScheduleApprovalStatus.Approved, req.Status);
-        Assert.Equal("SHIFT_SWAP", schedule.ApprovalType);
-        Assert.Equal(ScheduleApprovalStatus.Approved, schedule.ApprovalStatus);
-    }
-
-    [Fact]
     public async Task CreateRequestAsync_CancelledSchedule_ThrowsInvalidOperationException()
     {
         var service = CreateService();
@@ -1337,66 +980,13 @@ public class ScheduleApprovalServiceTests
         _scheduleRepo.Schedules.Add(schedule);
 
         var dto = new CreateScheduleApprovalRequestDto(
-            RequestType: ScheduleRequestType.LeaveRequest,
-            Reason: "Xin nghi ca da huy"
+            RequestType: ScheduleRequestType.Overtime,
+            Reason: "Xin tang ca da huy",
+            RequestedOvertimeMinutes: 60
         );
 
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => service.CreateRequestAsync(schedule.Id, emp.UserId, dto));
         Assert.Contains("Không thể gửi yêu cầu cho ca làm việc đã hủy", ex.Message);
-    }
-
-    [Fact]
-    public async Task CreateRequestAsync_LeaveRequestOnCompletedSchedule_ThrowsInvalidOperationException()
-    {
-        var service = CreateService();
-        var emp = new Employee { Id = Guid.NewGuid(), FullName = "NV Done", TenantId = _tenantContext.CurrentTenantId, UserId = "user_done" };
-        _employees.Add(emp);
-
-        var schedule = new EmployeeSchedule
-        {
-            Id = Guid.NewGuid(),
-            TenantId = _tenantContext.CurrentTenantId,
-            EmployeeId = emp.Id,
-            BranchId = _tenantContext.CurrentBranchId ?? Guid.NewGuid(),
-            WorkDate = DateTime.UtcNow.Date,
-            Status = ScheduleStatus.Completed
-        };
-        _scheduleRepo.Schedules.Add(schedule);
-
-        var dto = new CreateScheduleApprovalRequestDto(
-            RequestType: ScheduleRequestType.LeaveRequest,
-            Reason: "Xin nghi ca da xong"
-        );
-
-        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => service.CreateRequestAsync(schedule.Id, emp.UserId, dto));
-        Assert.Contains("Không thể xin nghỉ cho ca đã chấm công, đang làm việc hoặc đã kết thúc", ex.Message);
-    }
-
-    [Fact]
-    public async Task CreateRequestAsync_ShiftSwapOnCompletedSchedule_ThrowsInvalidOperationException()
-    {
-        var service = CreateService();
-        var emp = new Employee { Id = Guid.NewGuid(), FullName = "NV Done Swap", TenantId = _tenantContext.CurrentTenantId, UserId = "user_swap_done" };
-        _employees.Add(emp);
-
-        var schedule = new EmployeeSchedule
-        {
-            Id = Guid.NewGuid(),
-            TenantId = _tenantContext.CurrentTenantId,
-            EmployeeId = emp.Id,
-            BranchId = _tenantContext.CurrentBranchId ?? Guid.NewGuid(),
-            WorkDate = DateTime.UtcNow.Date,
-            Status = ScheduleStatus.Completed
-        };
-        _scheduleRepo.Schedules.Add(schedule);
-
-        var dto = new CreateScheduleApprovalRequestDto(
-            RequestType: ScheduleRequestType.ShiftSwap,
-            Reason: "Xin doi ca da xong"
-        );
-
-        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => service.CreateRequestAsync(schedule.Id, emp.UserId, dto));
-        Assert.Contains("Chỉ có thể xin đổi ca khi ca chưa bắt đầu và chưa chấm công", ex.Message);
     }
 
     [Fact]
@@ -1671,14 +1261,14 @@ public class ScheduleApprovalServiceTests
             ScheduleId = schedule.Id,
             Schedule = schedule,
             EmployeeId = emp.Id,
-            RequestType = ScheduleRequestType.LeaveRequest,
+            RequestType = ScheduleRequestType.CheckInIncident,
             Status = ScheduleApprovalStatus.Pending,
-            Reason = "Xin nghi phep ban dau"
+            Reason = "Giai trinh vao ca ban dau"
         };
         _requestRepo.Requests.Add(req);
 
         var updateDto = new CreateScheduleApprovalRequestDto(
-            RequestType: ScheduleRequestType.Overtime, // Changed from LeaveRequest
+            RequestType: ScheduleRequestType.Overtime, // Changed from CheckInIncident
             Reason: "Doi sang xin OT"
         );
 
@@ -1713,9 +1303,9 @@ public class ScheduleApprovalServiceTests
             ScheduleId = schedule.Id,
             Schedule = schedule,
             EmployeeId = emp1.Id,
-            RequestType = ScheduleRequestType.LeaveRequest,
+            RequestType = ScheduleRequestType.Overtime,
             Status = ScheduleApprovalStatus.Pending,
-            Reason = "Xin nghi cua user 1"
+            Reason = "Xin tang ca cua user 1"
         };
         _requestRepo.Requests.Add(req);
 

@@ -17,21 +17,9 @@ public sealed class TransfersController(ITransferService service) : BaseApiContr
     /// <summary>Lists inter-branch transfers with pagination and branch/status/date filters.</summary>
     [HttpGet]
     public async Task<ActionResult<ApiResponse<PagedResult<TransferDto>>>> Get(
-        [FromQuery] string? search,
-        [FromQuery] Guid? fromBranchId,
-        [FromQuery] Guid? toBranchId,
-        [FromQuery] TransferStatus? status,
-        [FromQuery] DateTime? fromDate,
-        [FromQuery] DateTime? toDate,
-        [FromQuery] int page = 1,
-        [FromQuery] int pageSize = 20,
-        [FromQuery] List<TransferStatus>? statuses = null,
-        [FromQuery] string? dateField = null,
-        [FromQuery] string? receiveStatus = null,
+        [FromQuery] TransferFilterParams query,
         CancellationToken ct = default)
-        => Ok(ApiResponse<PagedResult<TransferDto>>.Ok(await service.GetTransfersAsync(
-            new TransferFilterParams(search, fromBranchId, toBranchId, status, fromDate, toDate, page, pageSize, statuses, dateField, receiveStatus),
-            ct)));
+        => Ok(ApiResponse<PagedResult<TransferDto>>.Ok(await service.GetTransfersAsync(query, ct)));
 
     /// <summary>Gets details of a single transfer by ID.</summary>
     [HttpGet("{id:guid}")]

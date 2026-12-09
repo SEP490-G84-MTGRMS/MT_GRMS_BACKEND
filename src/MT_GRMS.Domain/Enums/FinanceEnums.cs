@@ -108,15 +108,3 @@ public enum CounterpartyType
     INTERNAL = 5,      // Nội bộ cửa hàng (chuyển két, chuyển quỹ, bàn giao ca)
     OTHER = 6          // Đối tượng khác
 }
-
-/// <summary>
-/// Trạng thái kết nối tự động đối soát chuyển khoản SePay của tài khoản Ngân hàng
-/// (lưu dạng chuỗi trong DB qua HasConversion&lt;string&gt; để tương thích dữ liệu cũ).
-/// </summary>
-public enum SepayConnectionStatus
-{
-    NotConfigured = 0, // Chưa cấu hình (dùng VietQR xác nhận thủ công)
-    Connected = 1,     // Đã xác minh token, đối soát tự động qua webhook SePay
-    Paused = 2,        // Tạm ngưng đối soát tự động, vẫn giữ cấu hình để bật lại
-    Error = 3          // Lỗi xác minh token / kết nối SePay gián đoạn
-}

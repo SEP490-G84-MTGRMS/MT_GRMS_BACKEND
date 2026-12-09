@@ -52,7 +52,7 @@ public class ExceptionHandlingMiddleware
         ["UX_EInvoices_Tenant_OrderId_Original"] = "Đơn hàng này đã có hóa đơn điện tử gốc. Vui lòng xem lại hoặc lập hóa đơn điều chỉnh.",
         ["UX_EInvoices_Tenant_Symbol_Number"] = "Số hóa đơn và ký hiệu hóa đơn này đã tồn tại trong cửa hàng.",
         ["UX_TaxPeriodFilings_Tenant_Year_Quarter"] = "Trạng thái nộp tờ khai cho kỳ tính thuế này đã được ghi nhận trước đó.",
-        ["IX_FinanceAccounts_OneActiveCashFundPerBranch"] = "Chi nhánh đã có két quỹ loại này đang hoạt động. Mỗi chi nhánh chỉ duy trì đúng 01 Két quầy và 01 Két sắt.",
+        ["IX_FinanceAccounts_OneActiveCashFundPerBranch"] = "Chi nhánh đã có Két sắt đang hoạt động. Mỗi chi nhánh chỉ duy trì đúng 01 Két sắt.",
         ["UX_BranchStocks_UniqueLot"] = "Lô tồn kho này đã được cập nhật đồng thời bởi giao dịch khác. Vui lòng thử lại.",
         ["UX_Transfers_Tenant_Code"] = "Mã phiếu điều chuyển bị trùng lặp. Vui lòng thử lại.",
         ["UX_TransferDetails_Transfer_SourceStock"] = "Mỗi lô tồn kho chỉ được xuất hiện một lần trong cùng phiếu điều chuyển.",
@@ -117,6 +117,15 @@ public class ExceptionHandlingMiddleware
                 statusCode = ResolveBusinessExceptionStatusCode(businessEx.ErrorCode);
                 apiResponse = ApiResponse<object>.Fail(businessEx.ErrorCode, businessEx.Message, statusCode);
                 _logger.LogWarning(businessEx, "Business exception occurred: {Message}", businessEx.Message);
+                break;
+
+            case Exception ex when TryFindPostgresConflict(ex, out var pgConflictEx):
+                statusCode = (int)HttpStatusCode.Conflict;
+                apiResponse = ApiResponse<object>.Fail(
+                    "CONCURRENT_CONFLICT",
+                    "Dữ liệu đang được xử lý đồng thời bởi một giao dịch khác. Vui lòng thử lại.",
+                    statusCode);
+                _logger.LogWarning(ex, "PostgreSQL serialization/deadlock conflict ({SqlState})", pgConflictEx!.SqlState);
                 break;
 
             case Npgsql.NpgsqlException npgsqlEx:
@@ -249,6 +258,20 @@ public class ExceptionHandlingMiddleware
         }
 
         return "Dữ liệu bị trùng lặp trong hệ thống (vi phạm ràng buộc duy nhất).";
+    }
+
+    private static bool TryFindPostgresConflict(Exception exception, out Npgsql.PostgresException? pgEx)
+    {
+        for (var current = exception; current != null; current = current.InnerException)
+        {
+            if (current is Npgsql.PostgresException postgresEx && postgresEx.SqlState is "40001" or "40P01")
+            {
+                pgEx = postgresEx;
+                return true;
+            }
+        }
+        pgEx = null;
+        return false;
     }
 
     private static bool IsTransientDatabaseFailure(Exception exception)

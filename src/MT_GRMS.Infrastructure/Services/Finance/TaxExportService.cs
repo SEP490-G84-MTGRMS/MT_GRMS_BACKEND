@@ -9,17 +9,14 @@ namespace MT_GRMS.Infrastructure.Services;
 /// Service xuất Excel tối giản chuẩn nghiệp vụ 2026:
 /// - Sheet 1: Tờ khai 01/TKN-CNKD (Nhóm 1) hoặc 01/CNKD (Nhóm 2).
 /// - Sheet 2: Sổ chi tiết doanh thu S1a-HKD hoặc S2a-HKD (TT 152/2025/TT-BTC).
-/// - Xuất bảng kê Hóa đơn điện tử chuẩn các cột SePay Sandbox mẫu 2.
 /// </summary>
 public sealed class TaxExportService : ITaxExportService
 {
     private readonly IHouseholdTaxService _taxService;
-    private readonly IEInvoiceService _eInvoiceService;
 
-    public TaxExportService(IHouseholdTaxService taxService, IEInvoiceService eInvoiceService)
+    public TaxExportService(IHouseholdTaxService taxService)
     {
         _taxService = taxService;
-        _eInvoiceService = eInvoiceService;
     }
 
     public async Task<byte[]> ExportTaxReportExcelAsync(
@@ -142,77 +139,12 @@ public sealed class TaxExportService : ITaxExportService
         return ms.ToArray();
     }
 
-    public async Task<byte[]> ExportEInvoicesExcelAsync(
-        ExportEInvoicesRequest request,
-        CancellationToken cancellationToken = default)
-    {
-        // Dùng chung luồng kiểm duyệt Hard-Block và tải toàn bộ bản ghi không giới hạn 200 dòng
-        var items = await _eInvoiceService.GetValidatedListForExportAsync(request, cancellationToken);
-
-        using var wb = new XLWorkbook();
-        var ws = wb.Worksheets.Add("BangKe_HDDT_SePay");
-        ws.Cell(1, 1).Value = "BẢNG KÊ HÓA ĐƠN ĐIỆN TỬ BÁN HÀNG (MẪU 2 — CHUẨN SEPAY SANDBOX)";
-        ws.Cell(1, 1).Style.Font.Bold = true;
-
-        string[] headers = ["Mã tham chiếu", "Ký hiệu", "Số hóa đơn", "Ngày hóa đơn", "Tính chất", "Loại điều chỉnh", "Hóa đơn gốc", "Tổng tiền", "Hình thức TT", "Loại khách", "Tên khách / Đơn vị", "MST bên mua", "CCCD bên mua", "Địa chỉ", "Trạng thái nộp", "Lý do điều chỉnh"];
-        for (var i = 0; i < headers.Length; i++)
-        {
-            var cell = ws.Cell(3, i + 1);
-            cell.Value = headers[i];
-            cell.Style.Font.Bold = true;
-            cell.Style.Fill.BackgroundColor = XLColor.FromArgb(235, 241, 250);
-        }
-
-        var row = 4;
-        foreach (var inv in items)
-        {
-            ws.Cell(row, 1).Value = inv.ReferenceCode;
-            ws.Cell(row, 2).Value = inv.InvoiceSymbol;
-            ws.Cell(row, 3).Value = inv.InvoiceNumber ?? string.Empty;
-            ws.Cell(row, 4).Value = inv.InvoiceDate.ToString("yyyy-MM-dd");
-            ws.Cell(row, 5).Value = inv.Nature == EInvoiceNature.Original ? "Hóa đơn gốc" : "Hóa đơn điều chỉnh";
-            ws.Cell(row, 6).Value = inv.AdjustmentType switch
-            {
-                EInvoiceAdjustmentType.Increase => "Điều chỉnh tăng",
-                EInvoiceAdjustmentType.Decrease => "Điều chỉnh giảm",
-                EInvoiceAdjustmentType.Info => "Điều chỉnh thông tin",
-                _ => string.Empty
-            };
-            ws.Cell(row, 7).Value = inv.OriginalReferenceCode ?? string.Empty;
-            ws.Cell(row, 8).Value = inv.Amount;
-            ws.Cell(row, 8).Style.NumberFormat.Format = "#,##0";
-            ws.Cell(row, 9).Value = MapPaymentMethodLabel(inv.PaymentMethod);
-            ws.Cell(row, 10).Value = inv.BuyerType == EInvoiceBuyerType.Company ? "Doanh nghiệp" : "Cá nhân";
-            ws.Cell(row, 11).Value = inv.BuyerLegalName ?? inv.BuyerName ?? string.Empty;
-            ws.Cell(row, 12).Value = inv.BuyerTaxCode ?? string.Empty;
-            ws.Cell(row, 13).Value = inv.BuyerNationalId ?? string.Empty;
-            ws.Cell(row, 14).Value = inv.BuyerAddress ?? string.Empty;
-            ws.Cell(row, 15).Value = inv.SubmissionStatus == EInvoiceSubmissionStatus.Submitted ? "Đã nộp" : "Chưa nộp";
-            ws.Cell(row, 16).Value = inv.AdjustmentReason ?? string.Empty;
-            row++;
-        }
-
-        ws.Columns().AdjustToContents();
-        using var ms = new MemoryStream();
-        wb.SaveAs(ms);
-        return ms.ToArray();
-    }
-
     private static string MapSourceKindLabel(string sourceKind) => sourceKind switch
     {
         "POS_ORDER" => "Đơn bán hàng POS",
         "CASHBOOK_RECEIPT" => "Thu ngoài POS (Sổ quỹ)",
         "EINVOICE_ADJUSTMENT" => "Điều chỉnh hóa đơn điện tử",
         _ => sourceKind
-    };
-
-    private static string MapPaymentMethodLabel(string? paymentMethod) => paymentMethod?.Trim().ToUpperInvariant() switch
-    {
-        "TM" => "Tiền mặt",
-        "CK" => "Chuyển khoản",
-        "TM/CK" => "Tiền mặt / Chuyển khoản",
-        "KHAC" => "Khác",
-        _ => paymentMethod ?? string.Empty
     };
 
     private static string MapEInvoiceStatusLabel(EInvoiceSubmissionStatus? status) => status switch

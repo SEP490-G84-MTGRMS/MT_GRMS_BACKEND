@@ -175,40 +175,6 @@ public class BranchesControllerTests
     }
 
     [Theory]
-    [InlineData(true, "Đã kích hoạt hoạt động chi nhánh.")]
-    [InlineData(false, "Đã tạm dừng hoạt động chi nhánh.")]
-    public async Task ToggleStatus_ReturnsOkWithExpectedMessage(bool isActive, string expectedMsg)
-    {
-        var id = Guid.NewGuid();
-        var request = new UpdateBranchStatusRequest { IsActive = isActive };
-        var updated = new BranchDto { Id = id, Status = isActive ? "Active" : "Inactive" };
-        _mockBranchService.Setup(s => s.ToggleBranchStatusAsync(id, request, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(updated);
-
-        var result = await _controller.ToggleStatus(id, request, CancellationToken.None);
-
-        var ok = Assert.IsType<OkObjectResult>(result);
-        var resp = Assert.IsType<ApiResponse<BranchDto>>(ok.Value);
-        Assert.True(resp.Success);
-        Assert.Equal(expectedMsg, resp.Message);
-    }
-
-    [Fact]
-    public async Task Delete_ReturnsOk()
-    {
-        var id = Guid.NewGuid();
-        _mockBranchService.Setup(s => s.DeleteBranchAsync(id, It.IsAny<CancellationToken>()))
-            .Returns(Task.CompletedTask);
-
-        var result = await _controller.Delete(id, CancellationToken.None);
-
-        var ok = Assert.IsType<OkObjectResult>(result);
-        var resp = Assert.IsType<ApiResponse<bool>>(ok.Value);
-        Assert.True(resp.Success);
-        Assert.True(resp.Data);
-    }
-
-    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public async Task GetAllBranchProducts_ReturnsOk(bool hasBranchId)

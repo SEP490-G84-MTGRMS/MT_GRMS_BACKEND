@@ -6,6 +6,7 @@ using System.Threading.Tasks;
 using FluentValidation;
 using Moq;
 using MT_GRMS.Application.Common;
+using MT_GRMS.Application.Cashbook;
 using MT_GRMS.Application.PosOrders;
 using MT_GRMS.Application.PosOrders.Dtos;
 using MT_GRMS.Application.PosShifts;
@@ -55,6 +56,7 @@ public class PosOrderServiceExtendedTests
         {
             Id = _productId,
             TenantId = "tenant-01",
+            BranchId = _branchId,
             ProductCode = "P01",
             Name = "Test Product",
             Units = { new ProductUnit { UnitName = "Cái", ConversionRate = 1m, Price = 10000m, IsBaseUnit = true } },
@@ -70,7 +72,7 @@ public class PosOrderServiceExtendedTests
                 new() { Id = Guid.NewGuid(), BranchId = _branchId, ProductId = _productId, QuantityOnHand = 100m }
             });
 
-        _shiftRepoMock.Setup(s => s.GetActiveShiftAsync(It.IsAny<Guid>(), It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
+        _shiftRepoMock.Setup(s => s.GetActiveShiftAsync(It.IsAny<Guid>(), It.IsAny<Guid?>(), It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new ShiftZReport { Id = Guid.NewGuid(), BranchId = _branchId, Status = ShiftState.Open });
 
         _shiftServiceMock.Setup(s => s.CheckCashierShiftEligibilityAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
@@ -103,12 +105,12 @@ public class PosOrderServiceExtendedTests
             });
     }
 
-    private OrderService CreateService()
+    private OrderService CreateService(ICashbookService? cashbookService = null)
     {
         return new OrderService(
             _orderRepoMock.Object,
             _uowMock.Object,
-            cashbookService: null,
+            cashbookService: cashbookService,
             validator: null,
             shiftRepository: _shiftRepoMock.Object,
             tenantContext: _tenantContextMock.Object,
@@ -153,7 +155,7 @@ public class PosOrderServiceExtendedTests
     public async Task CreateOrderAsync_ShiftClosing_ThrowsShiftClosingLockdown()
     {
         var shiftId = Guid.NewGuid();
-        _shiftRepoMock.Setup(s => s.GetActiveShiftAsync(_branchId, null, It.IsAny<CancellationToken>()))
+        _shiftRepoMock.Setup(s => s.GetActiveShiftAsync(_branchId, null, It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new ShiftZReport { Id = shiftId, BranchId = _branchId, Status = ShiftState.Closing });
 
         var service = CreateService();
@@ -172,7 +174,7 @@ public class PosOrderServiceExtendedTests
     public async Task CreateOrderAsync_ShiftClosedOrInvalid_ThrowsBusinessException()
     {
         var shiftId = Guid.NewGuid();
-        _shiftRepoMock.Setup(s => s.GetActiveShiftAsync(_branchId, null, It.IsAny<CancellationToken>()))
+        _shiftRepoMock.Setup(s => s.GetActiveShiftAsync(_branchId, null, It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new ShiftZReport { Id = shiftId, BranchId = _branchId, Status = ShiftState.Closed });
 
         var service = CreateService();
@@ -191,7 +193,7 @@ public class PosOrderServiceExtendedTests
     [Fact]
     public async Task CreateOrderAsync_DebtWithoutCustomer_ThrowsInvalidOperation()
     {
-        _shiftRepoMock.Setup(s => s.GetActiveShiftAsync(_branchId, null, It.IsAny<CancellationToken>()))
+        _shiftRepoMock.Setup(s => s.GetActiveShiftAsync(_branchId, null, It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new ShiftZReport { Id = Guid.NewGuid(), BranchId = _branchId, Status = ShiftState.Open });
 
         _orderRepoMock.Setup(r => r.GetBranchStockAsync(_branchId, _productId, null, It.IsAny<CancellationToken>()))
@@ -213,7 +215,7 @@ public class PosOrderServiceExtendedTests
     public async Task CreateOrderAsync_DebtCustomerNotFound_ThrowsInvalidOperation()
     {
         _tenantContextMock.Setup(t => t.CurrentRole).Returns("STORE_OWNER");
-        _shiftRepoMock.Setup(s => s.GetActiveShiftAsync(_branchId, null, It.IsAny<CancellationToken>()))
+        _shiftRepoMock.Setup(s => s.GetActiveShiftAsync(_branchId, null, It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new ShiftZReport { Id = Guid.NewGuid(), BranchId = _branchId, Status = ShiftState.Open });
 
         _orderRepoMock.Setup(r => r.GetBranchStockAsync(_branchId, _productId, null, It.IsAny<CancellationToken>()))
@@ -238,7 +240,7 @@ public class PosOrderServiceExtendedTests
     public async Task CreateOrderAsync_CashierNotAllowedDebt_ThrowsUnauthorizedAccessException()
     {
         _tenantContextMock.Setup(t => t.CurrentRole).Returns("CASHIER");
-        _shiftRepoMock.Setup(s => s.GetActiveShiftAsync(_branchId, null, It.IsAny<CancellationToken>()))
+        _shiftRepoMock.Setup(s => s.GetActiveShiftAsync(_branchId, null, It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new ShiftZReport { Id = Guid.NewGuid(), BranchId = _branchId, Status = ShiftState.Open });
 
         _orderRepoMock.Setup(r => r.GetCustomerByIdAsync(_customerId, It.IsAny<CancellationToken>()))
@@ -321,7 +323,7 @@ public class PosOrderServiceExtendedTests
             BranchId = _branchId,
             Status = ShiftState.Closing
         };
-        _shiftRepoMock.Setup(s => s.GetActiveShiftAsync(_branchId, It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
+        _shiftRepoMock.Setup(s => s.GetActiveShiftAsync(_branchId, It.IsAny<Guid?>(), It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(closingShift);
         _shiftRepoMock.Setup(s => s.GetByIdAsync(shiftId, It.IsAny<CancellationToken>()))
             .ReturnsAsync(closingShift);
@@ -350,7 +352,7 @@ public class PosOrderServiceExtendedTests
             BranchId = _branchId,
             Status = ShiftState.Open
         };
-        _shiftRepoMock.Setup(s => s.GetActiveShiftAsync(_branchId, It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
+        _shiftRepoMock.Setup(s => s.GetActiveShiftAsync(_branchId, It.IsAny<Guid?>(), It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(openShift);
         _shiftRepoMock.Setup(s => s.GetByIdAsync(shiftId, It.IsAny<CancellationToken>()))
             .ReturnsAsync(openShift);
@@ -418,7 +420,7 @@ public class PosOrderServiceExtendedTests
                 It.IsAny<CancellationToken>(),
                 It.IsAny<System.Data.IsolationLevel>()))
             .Returns((Func<CancellationToken, Task<OrderResponse>> op, CancellationToken ct, System.Data.IsolationLevel _) => op(ct));
-        _shiftRepoMock.Setup(s => s.GetActiveShiftAsync(_branchId, It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
+        _shiftRepoMock.Setup(s => s.GetActiveShiftAsync(_branchId, It.IsAny<Guid?>(), It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync((ShiftZReport?)null);
 
         var originalOrderId = Guid.NewGuid();
@@ -497,7 +499,7 @@ public class PosOrderServiceExtendedTests
                 It.IsAny<CancellationToken>(),
                 It.IsAny<System.Data.IsolationLevel>()))
             .Returns((Func<CancellationToken, Task<OrderResponse>> op, CancellationToken ct, System.Data.IsolationLevel _) => op(ct));
-        _shiftRepoMock.Setup(s => s.GetActiveShiftAsync(_branchId, It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
+        _shiftRepoMock.Setup(s => s.GetActiveShiftAsync(_branchId, It.IsAny<Guid?>(), It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync((ShiftZReport?)null);
 
         var parentDtId = Guid.NewGuid();
@@ -577,8 +579,8 @@ public class PosOrderServiceExtendedTests
     public async Task CreatePosOrder_GiftItem_UsesProductCostPrice()
     {
         var giftProductId = Guid.NewGuid();
-        var prod = new Product { Id = _productId, TenantId = "tenant-01", ProductCode = "P01", Name = "Main Item", Units = { new ProductUnit { UnitName = "Cái", ConversionRate = 1m, Price = 20000m, IsBaseUnit = true } }, CostPrice = 15000m, BaseUnit = "Lon", Status = ProductStatus.Active };
-        var giftProd = new Product { Id = giftProductId, TenantId = "tenant-01", ProductCode = "G01", Name = "Gift Item", Units = { new ProductUnit { UnitName = "Cái", ConversionRate = 1m, Price = 10000m, IsBaseUnit = true } }, CostPrice = 7500m, BaseUnit = "Lon", Status = ProductStatus.Active };
+        var prod = new Product { Id = _productId, TenantId = "tenant-01", BranchId = _branchId, ProductCode = "P01", Name = "Main Item", Units = { new ProductUnit { UnitName = "Cái", ConversionRate = 1m, Price = 20000m, IsBaseUnit = true } }, CostPrice = 15000m, BaseUnit = "Lon", Status = ProductStatus.Active };
+        var giftProd = new Product { Id = giftProductId, TenantId = "tenant-01", BranchId = _branchId, ProductCode = "G01", Name = "Gift Item", Units = { new ProductUnit { UnitName = "Cái", ConversionRate = 1m, Price = 10000m, IsBaseUnit = true } }, CostPrice = 7500m, BaseUnit = "Lon", Status = ProductStatus.Active };
 
         _orderRepoMock.Setup(r => r.GetProductsByIdsAsync(It.IsAny<IEnumerable<Guid>>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new Dictionary<Guid, Product> { { _productId, prod }, { giftProductId, giftProd } });
@@ -620,14 +622,14 @@ public class PosOrderServiceExtendedTests
                 It.IsAny<CancellationToken>(),
                 It.IsAny<System.Data.IsolationLevel>()))
             .Returns((Func<CancellationToken, Task<OrderResponse>> op, CancellationToken ct, System.Data.IsolationLevel _) => op(ct));
-        _shiftRepoMock.Setup(s => s.GetActiveShiftAsync(_branchId, It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
+        _shiftRepoMock.Setup(s => s.GetActiveShiftAsync(_branchId, It.IsAny<Guid?>(), It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync((ShiftZReport?)null);
 
         var originalOrderId = Guid.NewGuid();
         var detailId = Guid.NewGuid();
         var batchId = Guid.NewGuid();
         var newProductId = Guid.NewGuid();
-        var newProd = new Product { Id = newProductId, TenantId = "tenant-01", ProductCode = "N01", Name = "New Exchange Item", Units = { new ProductUnit { UnitName = "Cái", ConversionRate = 1m, Price = 15000m, IsBaseUnit = true } }, CostPrice = 11200m, BaseUnit = "Chai", Status = ProductStatus.Active };
+        var newProd = new Product { Id = newProductId, TenantId = "tenant-01", BranchId = _branchId, ProductCode = "N01", Name = "New Exchange Item", Units = { new ProductUnit { UnitName = "Cái", ConversionRate = 1m, Price = 15000m, IsBaseUnit = true } }, CostPrice = 11200m, BaseUnit = "Chai", Status = ProductStatus.Active };
 
         var originalOrder = new Order
         {
@@ -685,5 +687,215 @@ public class PosOrderServiceExtendedTests
         Assert.Equal(0m, originalOrder.ReturnedAmount);
         var exchangedDetail = Assert.Single(capturedExchangeOrder.Details);
         Assert.Equal(11200m, exchangedDetail.CostPriceAtSale);
+    }
+
+    [Fact]
+    public async Task ProcessReturnExchangeAsync_ExtraVietQr_UsesSelectedActiveBankAndRejectsInvalidBank()
+    {
+        _tenantContextMock.Setup(t => t.CurrentRole).Returns("STORE_OWNER");
+        var originalOrderId = Guid.NewGuid();
+        var detailId = Guid.NewGuid();
+        var batchId = Guid.NewGuid();
+        var newProductId = Guid.NewGuid();
+        var sharedBankId = Guid.NewGuid();
+        var otherBranchBankId = Guid.NewGuid();
+
+        var newProd = new Product
+        {
+            Id = newProductId,
+            TenantId = "tenant-01",
+            BranchId = _branchId,
+            ProductCode = "N02",
+            Name = "Món đổi mới",
+            Units = { new ProductUnit { UnitName = "Cái", ConversionRate = 1m, Price = 15000m, IsBaseUnit = true } },
+            CostPrice = 10000m,
+            BaseUnit = "Cái",
+            Status = ProductStatus.Active
+        };
+
+        var originalOrder = new Order
+        {
+            Id = originalOrderId,
+            BranchId = _branchId,
+            TenantId = "tenant-01",
+            OrderCode = "HD261209001",
+            Status = "Completed",
+            PaymentMethod = "CASH",
+            FinalAmount = 10000m,
+            Details = new List<OrderDetail>
+            {
+                new()
+                {
+                    Id = detailId,
+                    OrderId = originalOrderId,
+                    ProductId = _productId,
+                    ProductName = "Món cũ",
+                    BatchId = batchId,
+                    BatchCode = "LOT-OLD",
+                    Quantity = 1,
+                    UnitPrice = 10000m,
+                    ActualPrice = 10000m,
+                    UnitName = "Cái",
+                    ConversionRate = 1m
+                }
+            }
+        };
+
+        _orderRepoMock.Setup(r => r.GetOrderWithDetailsAsync(originalOrderId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(originalOrder);
+        _orderRepoMock.Setup(r => r.GetBranchStockByIdAsync(_branchId, _productId, batchId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new BranchStock { Id = batchId, BranchId = _branchId, ProductId = _productId, BatchCode = "LOT-OLD", QuantityOnHand = 5m });
+        _orderRepoMock.Setup(r => r.GetProductsByIdsAsync(It.IsAny<IEnumerable<Guid>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new Dictionary<Guid, Product> { { newProductId, newProd } });
+        _orderRepoMock.Setup(r => r.GetBranchStocksForProductFefoAsync(_branchId, newProductId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<BranchStock> { new() { Id = Guid.NewGuid(), BranchId = _branchId, ProductId = newProductId, BatchCode = "LOT-NEW", QuantityOnHand = 10m } });
+        _orderRepoMock.Setup(r => r.ResolveActiveBankAccountIdForBranchAsync("tenant-01", _branchId, sharedBankId, null, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(sharedBankId);
+        _orderRepoMock.Setup(r => r.ResolveActiveBankAccountIdForBranchAsync("tenant-01", _branchId, otherBranchBankId, null, It.IsAny<CancellationToken>()))
+            .ReturnsAsync((Guid?)null);
+
+        Order? capturedExchangeOrder = null;
+        _orderRepoMock.Setup(r => r.AddAsync(It.IsAny<Order>(), It.IsAny<CancellationToken>()))
+            .Callback<Order, CancellationToken>((o, _) => capturedExchangeOrder = o)
+            .Returns(Task.CompletedTask);
+
+        var cashbookMock = new Mock<ICashbookService>();
+        var service = CreateService(cashbookMock.Object);
+
+        // 1. Tài khoản không thuộc chi nhánh / tạm ngưng phải bị chặn trước khi ghi nhận
+        var ex = await Assert.ThrowsAsync<BusinessException>(() => service.ProcessReturnExchangeAsync(
+            originalOrderId,
+            new ReturnExchangeRequest(
+                ReturnedItems: new List<ReturnItemDto> { new(_productId, 1, 10000m, OrderDetailId: detailId) },
+                NewItems: new List<OrderItemCreateDto> { new(newProductId, 1, 15000m) },
+                SettlementMethod: "VIETQR",
+                CashFundSource: "SAFE",
+                FinanceAccountId: otherBranchBankId)));
+        Assert.Equal("INVALID_FINANCE_ACCOUNT", ex.ErrorCode);
+        cashbookMock.Verify(c => c.ReceiveCashAsync(It.IsAny<Guid>(), It.IsAny<FinanceAccountType>(), It.IsAny<decimal>(), It.IsAny<string>(), It.IsAny<Guid?>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+
+        // 2. Tài khoản hợp lệ (kể cả TK dùng chung) được cộng đúng tài khoản đã chọn
+        await service.ProcessReturnExchangeAsync(
+            originalOrderId,
+            new ReturnExchangeRequest(
+                ReturnedItems: new List<ReturnItemDto> { new(_productId, 1, 10000m, OrderDetailId: detailId) },
+                NewItems: new List<OrderItemCreateDto> { new(newProductId, 1, 15000m) },
+                SettlementMethod: "VIETQR",
+                CashFundSource: "SAFE",
+                FinanceAccountId: sharedBankId));
+
+        Assert.NotNull(capturedExchangeOrder);
+        Assert.Equal(sharedBankId, capturedExchangeOrder!.FinanceAccountId);
+        cashbookMock.Verify(c => c.ReceiveCashAsync(
+            sharedBankId,
+            FinanceAccountType.Bank,
+            5000m,
+            "EXCHANGE_EXTRA",
+            capturedExchangeOrder.Id,
+            capturedExchangeOrder.OrderCode,
+            It.IsAny<string>(),
+            It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task ProcessReturnExchangeAsync_LocksNewExchangeItemPriceToCatalog_IgnoringTamperedClientPrice()
+    {
+        _tenantContextMock.Setup(t => t.CurrentRole).Returns("STORE_OWNER");
+        var originalOrderId = Guid.NewGuid();
+        var detailId = Guid.NewGuid();
+        var batchId = Guid.NewGuid();
+        var newProductId = Guid.NewGuid();
+
+        var newProd = new Product
+        {
+            Id = newProductId,
+            TenantId = "tenant-01",
+            BranchId = _branchId,
+            ProductCode = "HEINEKEN-330",
+            Name = "Bia Heineken Silver lon 330ml",
+            Units = { new ProductUnit { UnitName = "Lon", ConversionRate = 1m, Price = 21000m, IsBaseUnit = true } },
+            CostPrice = 17500m,
+            BaseUnit = "Lon",
+            Status = ProductStatus.Active
+        };
+
+        var originalOrder = new Order
+        {
+            Id = originalOrderId,
+            BranchId = _branchId,
+            TenantId = "tenant-01",
+            OrderCode = "HD261209002",
+            Status = "Completed",
+            PaymentMethod = "CASH",
+            FinalAmount = 20000m,
+            Details = new List<OrderDetail>
+            {
+                new()
+                {
+                    Id = detailId,
+                    OrderId = originalOrderId,
+                    ProductId = _productId,
+                    ProductName = "Coca-Cola 320ml",
+                    BatchId = batchId,
+                    BatchCode = "LOT-COCA",
+                    Quantity = 2,
+                    UnitPrice = 10000m,
+                    ActualPrice = 10000m,
+                    UnitName = "Lon",
+                    ConversionRate = 1m
+                }
+            }
+        };
+
+        _orderRepoMock.Setup(r => r.GetOrderWithDetailsAsync(originalOrderId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(originalOrder);
+        _orderRepoMock.Setup(r => r.GetBranchStockByIdAsync(_branchId, _productId, batchId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new BranchStock { Id = batchId, BranchId = _branchId, ProductId = _productId, BatchCode = "LOT-COCA", QuantityOnHand = 5m });
+        _orderRepoMock.Setup(r => r.GetProductsByIdsAsync(It.IsAny<IEnumerable<Guid>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new Dictionary<Guid, Product> { { newProductId, newProd } });
+        _orderRepoMock.Setup(r => r.GetBranchStocksForProductFefoAsync(_branchId, newProductId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<BranchStock> { new() { Id = Guid.NewGuid(), BranchId = _branchId, ProductId = newProductId, BatchCode = "LOT-HEI", QuantityOnHand = 10m } });
+
+        Order? capturedExchangeOrder = null;
+        _orderRepoMock.Setup(r => r.AddAsync(It.IsAny<Order>(), It.IsAny<CancellationToken>()))
+            .Callback<Order, CancellationToken>((o, _) => capturedExchangeOrder = o)
+            .Returns(Task.CompletedTask);
+
+        var safeId = Guid.NewGuid();
+        var cashbookMock = new Mock<ICashbookService>();
+        cashbookMock.Setup(c => c.GetOrCreateSafeAsync(_branchId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new FinanceAccount { Id = safeId, BranchId = _branchId, AccountType = FinanceAccountType.Safe, CurrentBalance = 1_000_000m });
+        var service = CreateService(cashbookMock.Object);
+
+        // Client cố tình gửi unitPrice = 1 đ cho sản phẩm niêm yết 21.000 đ
+        var response = await service.ProcessReturnExchangeAsync(
+            originalOrderId,
+            new ReturnExchangeRequest(
+                ReturnedItems: new List<ReturnItemDto> { new(_productId, 1, 10000m, OrderDetailId: detailId) },
+                NewItems: new List<OrderItemCreateDto> { new(newProductId, 1, 1m, UnitName: "Lon") },
+                SettlementMethod: "CASH",
+                CashFundSource: "SAFE"));
+
+        Assert.NotNull(capturedExchangeOrder);
+        var exchangedDetail = Assert.Single(capturedExchangeOrder!.Details);
+        Assert.Equal(21000m, exchangedDetail.UnitPrice);
+        Assert.Equal(21000m, exchangedDetail.ActualPrice);
+        Assert.Equal(21000m, capturedExchangeOrder.TotalAmount);
+        Assert.Equal(11000m, capturedExchangeOrder.FinalAmount);
+        Assert.Equal(0m, response.ChangeAmount);
+        // Phải thu thêm +11.000 đ vào Két sắt, tuyệt đối không chi hoàn 9.999 đ
+        cashbookMock.Verify(c => c.ReceiveCashAsync(
+            safeId,
+            FinanceAccountType.Safe,
+            11000m,
+            "EXCHANGE_EXTRA",
+            capturedExchangeOrder.Id,
+            capturedExchangeOrder.OrderCode,
+            It.IsAny<string>(),
+            It.IsAny<CancellationToken>()), Times.Once);
+        cashbookMock.Verify(c => c.DisburseCashAsync(
+            It.IsAny<Guid>(), It.IsAny<FinanceAccountType>(), It.IsAny<decimal>(),
+            It.IsAny<string>(), It.IsAny<Guid?>(), It.IsAny<string>(), It.IsAny<string>(),
+            It.IsAny<CancellationToken>()), Times.Never);
     }
 }

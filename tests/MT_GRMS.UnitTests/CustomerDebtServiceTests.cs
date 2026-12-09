@@ -38,15 +38,10 @@ public class CustomerDebtServiceTests
     private sealed class Customers : ICustomerDebtRepository
     {
         public Customer? Customer { get; set; }
-        public HashSet<string> RecordedRefs { get; } = new(StringComparer.Ordinal);
         public Task<Customer?> GetByIdReadOnlyAsync(Guid id, CancellationToken ct = default)
             => Task.FromResult(Customer?.Id == id ? Customer : null);
         public Task<Customer?> GetCustomerWithLockAsync(Guid id, CancellationToken ct = default)
             => Task.FromResult(Customer?.Id == id ? Customer : null);
-        public Task<Customer?> GetByCodeWithLockAsync(string tenantId, string customerCode, CancellationToken ct = default)
-            => Task.FromResult(Customer != null && string.Equals(Customer.CustomerCode, customerCode, StringComparison.OrdinalIgnoreCase) ? Customer : null);
-        public Task<bool> HasCashbookReferenceAsync(string tenantId, string referenceCode, CancellationToken ct = default)
-            => Task.FromResult(RecordedRefs.Contains(referenceCode));
         public Task<Customer?> GetByIdAsync(Guid id, CancellationToken ct = default) => GetCustomerWithLockAsync(id, ct);
         public Task<IReadOnlyList<Customer>> GetAllAsync(CancellationToken ct = default) => Task.FromResult<IReadOnlyList<Customer>>(Customer == null ? [] : [Customer]);
         public Task<IReadOnlyList<Customer>> FindAsync(Expression<Func<Customer, bool>> predicate, CancellationToken ct = default) => Task.FromResult<IReadOnlyList<Customer>>(Customer == null ? [] : [Customer]);
@@ -60,14 +55,11 @@ public class CustomerDebtServiceTests
         public decimal Received { get; private set; }
         public SystemCashReceiptRequest? LastRequest { get; private set; }
         public FinanceAccountType SimulatedAccountType { get; set; } = FinanceAccountType.Safe;
-        public SepayConnectionStatus SimulatedSepayStatus { get; set; } = SepayConnectionStatus.NotConfigured;
 
         public Task<CashbookEntryResponse> ReceiveCashAsync(SystemCashReceiptRequest request, CancellationToken ct = default)
         {
             if (request.DisallowTill && SimulatedAccountType == FinanceAccountType.Till)
                 throw new BusinessException("TILL_DEBT_REPAYMENT_DENIED", "Két quầy chỉ dùng cho bán hàng trong ca nhân viên.");
-            if (request.DisallowConnectedSepayBank && SimulatedAccountType == FinanceAccountType.Bank && SimulatedSepayStatus == SepayConnectionStatus.Connected)
-                throw new BusinessException("SEPAY_BANK_MANUAL_REPAYMENT_BLOCKED", "Tài khoản đang bật SePay tự động.");
 
             LastRequest = request;
             Received += request.Amount;
@@ -103,7 +95,6 @@ public class CustomerDebtServiceTests
         Assert.Equal(CounterpartyType.CUSTOMER, cashbook.LastRequest?.CounterpartyType);
         Assert.Equal("Nguyễn Văn A", cashbook.LastRequest?.CounterpartyName);
         Assert.True(cashbook.LastRequest?.DisallowTill);
-        Assert.True(cashbook.LastRequest?.DisallowConnectedSepayBank);
         Assert.Equal(450_000m, result.RemainingDebt);
         Assert.Equal(1, uow.SaveCount);
     }
@@ -120,55 +111,6 @@ public class CustomerDebtServiceTests
 
         Assert.Equal("TILL_DEBT_REPAYMENT_DENIED", ex.ErrorCode);
         Assert.Equal(0m, cashbook.Received);
-    }
-
-    [Fact]
-    public async Task ManualRepayment_ToConnectedSepayBank_IsBlockedToPreventDoubleCounting()
-    {
-        var customer = new Customer { Id = Guid.NewGuid(), Name = "Khách", TotalDebt = 500_000m };
-        var cashbook = new Cashbook
-        {
-            SimulatedAccountType = FinanceAccountType.Bank,
-            SimulatedSepayStatus = SepayConnectionStatus.Connected
-        };
-        var service = new CustomerDebtService(new Customers { Customer = customer }, cashbook, new Tenant(), new UnitOfWork());
-
-        var ex = await Assert.ThrowsAsync<BusinessException>(() =>
-            service.RepayDebtAsync(new RepayDebtRequest(customer.Id, 200_000m, Guid.NewGuid())));
-
-        Assert.Equal("SEPAY_BANK_MANUAL_REPAYMENT_BLOCKED", ex.ErrorCode);
-        Assert.Equal(0m, cashbook.Received);
-    }
-
-    [Fact]
-    public async Task SepayAutoRepayment_AppliesDebtAndSeparatesOverpaymentAndBlocksReplay()
-    {
-        var customer = new Customer { Id = Guid.NewGuid(), CustomerCode = "KH001", Name = "Nguyễn Văn A", TotalDebt = 300_000m };
-        var repo = new Customers { Customer = customer };
-        var cashbook = new Cashbook
-        {
-            SimulatedAccountType = FinanceAccountType.Bank,
-            SimulatedSepayStatus = SepayConnectionStatus.Connected
-        };
-        var service = new CustomerDebtService(repo, cashbook, new Tenant(), new UnitOfWork());
-
-        var result = await service.ApplySepayDebtRepaymentAsync(
-            "tenant-test", Guid.NewGuid(), "KH001", 450_000m, "SEPAY-IN-999", "SePay thu nợ", DateTime.UtcNow);
-
-        Assert.True(result.MatchedCustomer);
-        Assert.False(result.IsIdempotentReplay);
-        Assert.Equal(300_000m, result.AppliedAmount);
-        Assert.Equal(150_000m, result.OverpaidAmount);
-        Assert.Equal(0m, result.RemainingDebt);
-        Assert.Equal(0m, customer.TotalDebt);
-        Assert.Equal(300_000m, cashbook.Received);
-
-        // Replay cùng mã giao dịch SePay -> bỏ qua an toàn
-        repo.RecordedRefs.Add("SEPAY-IN-999");
-        var replay = await service.ApplySepayDebtRepaymentAsync(
-            "tenant-test", Guid.NewGuid(), "KH001", 450_000m, "SEPAY-IN-999", "SePay thu nợ", DateTime.UtcNow);
-        Assert.True(replay.IsIdempotentReplay);
-        Assert.Equal(300_000m, cashbook.Received);
     }
 
     [Fact]

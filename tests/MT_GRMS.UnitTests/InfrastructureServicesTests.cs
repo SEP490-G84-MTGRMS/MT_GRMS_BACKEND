@@ -183,19 +183,22 @@ public class InfrastructureServicesTests
 
         var service = new StoreOwnerDashboardService(mockRepo.Object, mockInv.Object, tenantContext);
 
-        // 1. Period "today" (toàn bộ chi nhánh -> gồm cả NH dùng chung)
+        // 1. Period "today" (toàn bộ chi nhánh -> gồm cả NH dùng chung; P&L thuần POS và hiện cảnh báo OFF_POS_SALE)
         var resToday = await service.GetAsync("today", null);
         Assert.NotNull(resToday);
-        Assert.Equal(11_000_000m, resToday!.Finance.GrossSales);
+        Assert.Equal(10_500_000m, resToday!.Finance.GrossSales);
         Assert.Equal(500_000m, resToday.Finance.RevenueDeductions);
-        Assert.Equal(10_500_000m, resToday.Finance.NetRevenue);
-        Assert.Equal(4_500_000m, resToday.Finance.GrossProfit);
+        Assert.Equal(10_000_000m, resToday.Finance.NetRevenue);
+        Assert.Equal(4_000_000m, resToday.Finance.GrossProfit);
         Assert.Equal(450_000m, resToday.Finance.OperatingExpenses);
         Assert.Contains(resToday.Finance.ExpenseBreakdown, x => x.Label == "Hao hụt kiểm kho & điều chuyển" && x.Amount == 50_000m);
         Assert.Equal(100_000m, resToday.Finance.OtherIncome);
-        Assert.Equal(4_150_000m, resToday.Finance.NetProfit);
+        Assert.Equal(3_650_000m, resToday.Finance.NetProfit);
         Assert.Equal(14_000_000m, resToday.Finance.TotalFundBalance);
         Assert.Equal(10_000_000m, resToday.Finance.SharedBankBalance);
+        Assert.Equal(
+            "Không gồm 500.000 ₫ thu bán hàng ngoài POS (theo dõi riêng tại Sổ quỹ & Thuế HKD).",
+            resToday.Finance.CogsWarningNotice);
 
         // 2. Period "yesterday" theo 1 chi nhánh -> Bank dùng chung không cộng vào Tổng chi nhánh nhưng giữ SharedBankBalance để UI note
         var resYesterday = await service.GetAsync("yesterday", branch.Id);

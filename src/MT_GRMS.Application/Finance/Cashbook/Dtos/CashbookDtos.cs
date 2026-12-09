@@ -48,12 +48,11 @@ public record CashAccountResponse(
     string? BankCode = null,
     string? AccountHolderName = null,
     bool IsDefaultForVietQr = false,
-    string? SepayConnectionStatus = null,
     string? TenantPrefix = null
 );
 
 /// <summary>
-/// Yêu cầu ghi khoản thu tự động từ phân hệ gốc (Công nợ, SePay...) kèm đối tượng nộp và kiểm soát Luật 2 két.
+/// Yêu cầu ghi khoản thu tự động từ phân hệ gốc (Công nợ, Bán hàng...) kèm đối tượng nộp và kiểm soát Luật 2 két.
 /// </summary>
 public sealed record SystemCashReceiptRequest(
     Guid AccountId,
@@ -65,8 +64,8 @@ public sealed record SystemCashReceiptRequest(
     CounterpartyType? CounterpartyType = null,
     string? CounterpartyName = null,
     bool DisallowTill = false,
-    bool DisallowConnectedSepayBank = false,
-    DateTime? OccurredAtUtc = null
+    DateTime? OccurredAtUtc = null,
+    bool AllowInactiveAccount = false
 );
 
 /// <summary>

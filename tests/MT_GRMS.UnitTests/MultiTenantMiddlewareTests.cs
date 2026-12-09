@@ -84,6 +84,52 @@ public class MultiTenantMiddlewareTests
         Assert.Equal("ADMIN", tenantContext.CurrentRole);
     }
 
+    [Fact]
+    public async Task InvokeAsync_WhenAdminCallsStoreOwnerApi_Returns403AndBlocksRequest()
+    {
+        var tenantContext = new TenantContext();
+        var nextCalled = false;
+        var httpContext = CreateAuthenticatedContext(
+            new Claim(ClaimTypes.NameIdentifier, Guid.NewGuid().ToString()),
+            new Claim(ClaimTypes.Role, "ADMIN"),
+            new Claim("is_admin", "true"));
+        httpContext.Request.Path = "/api/tenant/store-info";
+
+        var middleware = new MultiTenantMiddleware(_ =>
+        {
+            nextCalled = true;
+            return Task.CompletedTask;
+        });
+
+        await middleware.InvokeAsync(httpContext, tenantContext);
+
+        Assert.False(nextCalled);
+        Assert.Equal(StatusCodes.Status403Forbidden, httpContext.Response.StatusCode);
+    }
+
+    [Fact]
+    public async Task InvokeAsync_WhenAdminCallsAdminApi_AllowsRequest()
+    {
+        var tenantContext = new TenantContext();
+        var nextCalled = false;
+        var httpContext = CreateAuthenticatedContext(
+            new Claim(ClaimTypes.NameIdentifier, Guid.NewGuid().ToString()),
+            new Claim(ClaimTypes.Role, "ADMIN"),
+            new Claim("is_admin", "true"));
+        httpContext.Request.Path = "/api/admin/dashboard/overview";
+
+        var middleware = new MultiTenantMiddleware(_ =>
+        {
+            nextCalled = true;
+            return Task.CompletedTask;
+        });
+
+        await middleware.InvokeAsync(httpContext, tenantContext);
+
+        Assert.True(nextCalled);
+        Assert.Equal(StatusCodes.Status200OK, httpContext.Response.StatusCode);
+    }
+
     private static DefaultHttpContext CreateAuthenticatedContext(params Claim[] claims)
     {
         var context = new DefaultHttpContext();

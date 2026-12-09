@@ -12,7 +12,6 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Moq;
 using MT_GRMS.Api.Controllers;
-using MT_GRMS.Infrastructure.Services.SePay;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Application.Finance.FinanceAccounts;
 using MT_GRMS.Domain.Constants;
@@ -49,19 +48,11 @@ public class FinanceAccountsControllerTests
 
     private static FinanceAccountsController BuildController(
         AppDbContext db,
-        IHttpClientFactory? httpClientFactory = null,
-        IDataProtectionProvider? dataProtectionProvider = null,
-        IConfiguration? configuration = null,
         ITenantContext? tenantContext = null)
     {
-        var gateway = new SepayGatewayAdapter(
-            httpClientFactory ?? Mock.Of<IHttpClientFactory>(),
-            dataProtectionProvider ?? DataProtectionProvider.Create("MT_GRMS.UnitTests"),
-            configuration ?? new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>()).Build());
-
         var repo = new FinanceAccountRepository(db);
         var uow = new UnitOfWork(db);
-        var service = new FinanceAccountService(repo, uow, gateway, tenantContext);
+        var service = new FinanceAccountService(repo, uow, tenantContext);
         return new FinanceAccountsController(service, tenantContext)
         {
             ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
@@ -86,8 +77,7 @@ public class FinanceAccountsControllerTests
             Id = tenant.CurrentTenantId,
             Name = "QA Store",
             Code = "QAS",
-            Subdomain = "qa",
-            IsSepayEnabled = true
+            Subdomain = "qa"
         });
         db.Branches.Add(new Branch
         {
@@ -111,13 +101,8 @@ public class FinanceAccountsControllerTests
         var controller = BuildController(db, tenantContext: tenant);
 
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() => controller.GetAll(null, CancellationToken.None));
-        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => controller.GetSepayTransactions(new SepayTransactionQuery(), CancellationToken.None));
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() => controller.EnsureBranchFunds(branchId, CancellationToken.None));
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() => controller.Rename(Guid.NewGuid(), new RenameFinanceAccountRequest("A"), CancellationToken.None));
-        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => controller.ConnectSepay(Guid.NewGuid(), new ConnectSepayRequest("tok"), CancellationToken.None));
-        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => controller.DisconnectSepay(Guid.NewGuid(), CancellationToken.None));
-        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => controller.ResumeSepay(Guid.NewGuid(), CancellationToken.None));
-        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => controller.VerifySepay(Guid.NewGuid(), CancellationToken.None));
     }
 
     [Fact]
@@ -137,8 +122,7 @@ public class FinanceAccountsControllerTests
             BankName = "Vietcombank",
             AccountNumber = "0123456789",
             AccountHolderName = "CHU CUA HANG",
-            IsActive = true,
-            SepayConnectionStatus = SepayConnectionStatus.Connected
+            IsActive = true
         };
         db.FinanceAccounts.Add(bankAccount);
         var branch = await db.Branches.FirstAsync(b => b.Id == branchId);
@@ -191,33 +175,75 @@ public class FinanceAccountsControllerTests
     }
 
     [Fact]
-    public async Task CashFund_BlocksDuplicateCreation_AndBlocksDeactivatingOrDeletingActiveFund()
+    public async Task CashFund_SafeRemainsSinglePerBranch_AndTillAllowsMultipleWithMinOneActive()
     {
         var (db, tenant, branchId) = CreateSeededContext();
         await using var _ = db;
         var controller = BuildController(db, tenantContext: tenant);
 
-        var createResp = await controller.Create(
-            new SaveFinanceAccountRequest("Két quầy 1", "Till", branchId, "VCB", "Vietcombank", "999999", "OWNER", true, true),
+        // 1. Safe cố định 1:1 — cấm tạo Két sắt thứ 2, cấm tắt/xóa Két sắt đang hoạt động
+        var safeResp = await controller.Create(
+            new SaveFinanceAccountRequest("Két sắt 1", "Safe", branchId, "VCB", "Vietcombank", "999999", "OWNER", true, true),
             CancellationToken.None);
-        var created = Assert.IsType<ApiResponse<FinanceAccountDto>>(Assert.IsType<OkObjectResult>(createResp.Result).Value).Data!;
-        Assert.Null(created.BankCode);
-        Assert.False(created.IsDefaultForVietQr);
+        var safe1 = Assert.IsType<ApiResponse<FinanceAccountDto>>(Assert.IsType<OkObjectResult>(safeResp.Result).Value).Data!;
+        Assert.Null(safe1.BankCode);
+        Assert.False(safe1.IsDefaultForVietQr);
 
-        // BR-FA-02: Cấm tạo két quầy thứ 2 khi chi nhánh đã có két đang hoạt động
-        var dupEx = await Assert.ThrowsAsync<BusinessException>(() => controller.Create(
-            new SaveFinanceAccountRequest("Két quầy 2", "Till", branchId, null, null, null, null, false, true),
+        var dupSafeEx = await Assert.ThrowsAsync<BusinessException>(() => controller.Create(
+            new SaveFinanceAccountRequest("Két sắt 2", "Safe", branchId, null, null, null, null, false, true),
             CancellationToken.None));
-        Assert.Equal("CASH_FUND_ALREADY_EXISTS", dupEx.ErrorCode);
+        Assert.Equal("CASH_FUND_ALREADY_EXISTS", dupSafeEx.ErrorCode);
 
-        // BR-FA-03: Cấm tạm ngưng và cấm xóa két chính đang hoạt động
-        var deactivateEx = await Assert.ThrowsAsync<BusinessException>(() =>
-            controller.SetStatus(created.Id, new SetFinanceAccountStatusRequest(false), CancellationToken.None));
-        Assert.Equal("CASH_FUND_CANNOT_DEACTIVATE", deactivateEx.ErrorCode);
+        var deactivateSafeEx = await Assert.ThrowsAsync<BusinessException>(() =>
+            controller.SetStatus(safe1.Id, new SetFinanceAccountStatusRequest(false), CancellationToken.None));
+        Assert.Equal("CASH_FUND_CANNOT_DEACTIVATE", deactivateSafeEx.ErrorCode);
 
-        var deleteEx = await Assert.ThrowsAsync<BusinessException>(() =>
-            controller.Delete(created.Id, CancellationToken.None));
-        Assert.Equal("CASH_FUND_CANNOT_DEACTIVATE", deleteEx.ErrorCode);
+        var deleteSafeEx = await Assert.ThrowsAsync<BusinessException>(() =>
+            controller.Delete(safe1.Id, CancellationToken.None));
+        Assert.Equal("CASH_FUND_CANNOT_DEACTIVATE", deleteSafeEx.ErrorCode);
+
+        // 2. Till cho phép 1..N két hoạt động song song; chỉ chặn tắt/xóa khi chỉ còn 1 két quầy hoạt động
+        var till1Resp = await controller.Create(
+            new SaveFinanceAccountRequest("Két quầy 1", "Till", branchId, null, null, null, null, false, true),
+            CancellationToken.None);
+        var till1 = Assert.IsType<ApiResponse<FinanceAccountDto>>(Assert.IsType<OkObjectResult>(till1Resp.Result).Value).Data!;
+
+        var deactivateLastTillEx = await Assert.ThrowsAsync<BusinessException>(() =>
+            controller.SetStatus(till1.Id, new SetFinanceAccountStatusRequest(false), CancellationToken.None));
+        Assert.Equal("CASH_FUND_CANNOT_DEACTIVATE", deactivateLastTillEx.ErrorCode);
+
+        var till2Resp = await controller.Create(
+            new SaveFinanceAccountRequest("Két quầy 2", "Till", branchId, null, null, null, null, false, true),
+            CancellationToken.None);
+        var till2 = Assert.IsType<ApiResponse<FinanceAccountDto>>(Assert.IsType<OkObjectResult>(till2Resp.Result).Value).Data!;
+        Assert.True(till2.IsActive);
+        Assert.True(till2.CanToggleStatus);
+        Assert.True(till2.CanDelete);
+
+        // Ca mở trên Két quầy 1 không được chặn tạm ngưng Két quầy 2 (số dư = 0, vẫn còn Két quầy 1 active)
+        db.ShiftZReports.Add(new ShiftZReport
+        {
+            Id = Guid.NewGuid(),
+            TenantId = tenant.CurrentTenantId,
+            BranchId = branchId,
+            TillId = till1.Id,
+            CashierUserId = Guid.NewGuid(),
+            ShiftCode = "CA-TILL1-OPEN",
+            Status = ShiftState.Open,
+            HandoverStatus = HandoverStatus.PENDING
+        });
+        await db.SaveChangesAsync();
+
+        var pauseTill2Resp = await controller.SetStatus(till2.Id, new SetFinanceAccountStatusRequest(false), CancellationToken.None);
+        Assert.IsType<OkObjectResult>(pauseTill2Resp.Result);
+        Assert.False((await db.FinanceAccounts.FindAsync(till2.Id))!.IsActive);
+        Assert.True((await db.FinanceAccounts.FindAsync(till1.Id))!.IsActive);
+
+        // Kích hoạt lại Két quầy 2 không tắt Két quầy 1
+        var resumeTill2Resp = await controller.SetStatus(till2.Id, new SetFinanceAccountStatusRequest(true), CancellationToken.None);
+        Assert.IsType<OkObjectResult>(resumeTill2Resp.Result);
+        Assert.True((await db.FinanceAccounts.FindAsync(till2.Id))!.IsActive);
+        Assert.True((await db.FinanceAccounts.FindAsync(till1.Id))!.IsActive);
     }
 
     [Fact]
@@ -376,11 +402,26 @@ public class FinanceAccountsControllerTests
             controller.SetStatus(bank1.Id, new SetFinanceAccountStatusRequest(false), CancellationToken.None));
         Assert.Equal("ACCOUNT_HAS_NONZERO_BALANCE", deactivateEx.ErrorCode);
 
-        // BR-FA-06: Chặn tạo Bank mới kích hoạt ngay đè lên Bank cũ còn số dư
-        var replaceEx = await Assert.ThrowsAsync<BusinessException>(() => controller.Create(
+        // Cho phép tạo Bank mới nhận VietQR cho cùng chi nhánh ngay cả khi Bank cũ còn số dư (Bank cũ vẫn giữ IsActive = true trên Sổ quỹ)
+        var bank2Resp = await controller.Create(
             new SaveFinanceAccountRequest("MB Mới", "Bank", branchId, "MB", "MBBank", "9876543210", "CHU CUA HANG", true, true),
-            CancellationToken.None));
-        Assert.Equal("ACCOUNT_HAS_NONZERO_BALANCE", replaceEx.ErrorCode);
+            CancellationToken.None);
+        var bank2 = Assert.IsType<ApiResponse<FinanceAccountDto>>(Assert.IsType<OkObjectResult>(bank2Resp.Result).Value).Data!;
+        Assert.True(bank2.IsActive);
+        Assert.True(bank2.IsDefaultForVietQr);
+
+        var refreshedBank1 = await db.FinanceAccounts.FindAsync(bank1.Id);
+        Assert.True(refreshedBank1!.IsActive);
+        Assert.False(refreshedBank1.IsDefaultForVietQr);
+        Assert.Equal(bank2.Id, (await db.Branches.FindAsync(branchId))!.CurrentBankFinanceAccountId);
+
+        // Đổi nhanh mặc định VietQR ngược lại sang Bank 1 bằng SetDefaultVietQr mà không tạm ngưng Bank 2
+        var switchResp = await controller.SetDefaultVietQr(bank1.Id, CancellationToken.None);
+        Assert.IsType<OkObjectResult>(switchResp.Result);
+        Assert.True((await db.FinanceAccounts.FindAsync(bank1.Id))!.IsDefaultForVietQr);
+        Assert.True((await db.FinanceAccounts.FindAsync(bank2.Id))!.IsActive);
+        Assert.False((await db.FinanceAccounts.FindAsync(bank2.Id))!.IsDefaultForVietQr);
+        Assert.Equal(bank1.Id, (await db.Branches.FindAsync(branchId))!.CurrentBankFinanceAccountId);
     }
 
     [Fact]
@@ -440,7 +481,7 @@ public class FinanceAccountsControllerTests
 
         var controller = BuildController(db, tenantContext: tenant);
         var ex = await Assert.ThrowsAsync<BusinessException>(() => controller.Create(
-            new SaveFinanceAccountRequest("Két quầy mới", "Till", branchId, null, null, null, null, false, true),
+            new SaveFinanceAccountRequest("Két sắt mới", "Safe", branchId, null, null, null, null, false, true),
             CancellationToken.None));
         Assert.Equal(expectedErrorCode, ex.ErrorCode);
     }
@@ -482,125 +523,6 @@ public class FinanceAccountsControllerTests
         Assert.DoesNotContain("Bank", badTypeEx.Message);
     }
 
-    // --- SePay Connect / Disconnect / Resume / Verify ---
-
-    [Fact]
-    public async Task DisconnectAndResumeSepay_PreservesToken_AndReturnsFriendlyErrorOnFailure()
-    {
-        var (db, tenant, branchId) = CreateSeededContext();
-        await using var _ = db;
-        var verifiedAt = DateTime.UtcNow.AddDays(-1);
-        var dataProtection = new EphemeralDataProtectionProvider();
-        var protector = dataProtection.CreateProtector("MT_GRMS.SePay.ApiToken.v1");
-        var seededTenant = await db.Tenants.FindAsync(tenant.CurrentTenantId);
-        seededTenant!.SepayApiKeyEncrypted = "DP:" + protector.Protect("valid-sepay-token-123");
-
-        var bank = new FinanceAccount
-        {
-            Id = Guid.NewGuid(),
-            TenantId = tenant.CurrentTenantId,
-            BranchId = branchId,
-            AccountName = "MB SePay",
-            AccountType = FinanceAccountType.Bank,
-            BankCode = "MB",
-            AccountNumber = "0999888777",
-            AccountHolderName = "NGUYEN VAN A",
-            SepayConnectionStatus = SepayConnectionStatus.Connected,
-            SepayLastVerifiedAtUtc = verifiedAt,
-            IsActive = true,
-            IsDefaultForVietQr = true
-        };
-        db.FinanceAccounts.Add(bank);
-        (await db.Branches.FindAsync(branchId))!.CurrentBankFinanceAccountId = bank.Id;
-        await db.SaveChangesAsync();
-
-        var okHttp = CreateMockHttpClientFactory(System.Net.HttpStatusCode.OK, "{\"bankaccounts\":[{\"account_number\":\"0999888777\"}]}");
-        var controller = BuildController(db, okHttp, dataProtection, tenantContext: tenant);
-
-        var disconnectResp = await controller.DisconnectSepay(bank.Id, CancellationToken.None);
-        Assert.IsType<OkObjectResult>(disconnectResp.Result);
-        Assert.Equal(SepayConnectionStatus.Paused, (await db.FinanceAccounts.FindAsync(bank.Id))!.SepayConnectionStatus);
-
-        var resumeResp = await controller.ResumeSepay(bank.Id, CancellationToken.None);
-        Assert.IsType<OkObjectResult>(resumeResp.Result);
-        Assert.Equal(SepayConnectionStatus.Connected, (await db.FinanceAccounts.FindAsync(bank.Id))!.SepayConnectionStatus);
-
-        // Khi token bị SePay từ chối -> lỗi tiếng Việt thân thiện, không lộ JSON thô
-        var failHttp = CreateMockHttpClientFactory(System.Net.HttpStatusCode.Unauthorized, "{\"error\":\"invalid_token\"}");
-        var failController = BuildController(db, failHttp, dataProtection, tenantContext: tenant);
-        var failEx = await Assert.ThrowsAsync<BusinessException>(() => failController.VerifySepay(bank.Id, CancellationToken.None));
-        Assert.Equal("SEPAY_VERIFICATION_FAILED", failEx.ErrorCode);
-        Assert.DoesNotContain("invalid_token", failEx.Message);
-        Assert.Equal(SepayConnectionStatus.Error, (await db.FinanceAccounts.FindAsync(bank.Id))!.SepayConnectionStatus);
-    }
-
-    // --- BR-FA-09: Lọc lịch sử SePay bằng keyword trực tiếp tại tầng truy vấn DB ---
-
-    [Fact]
-    public async Task GetSepayTransactions_FiltersByKeywordAcrossOrderCodeAndBankTxId()
-    {
-        var (db, tenant, branchId) = CreateSeededContext();
-        await using var _ = db;
-
-        var bank = new FinanceAccount
-        {
-            Id = Guid.NewGuid(),
-            TenantId = tenant.CurrentTenantId,
-            BranchId = branchId,
-            AccountType = FinanceAccountType.Bank,
-            AccountName = "MBBank Chính",
-            BankCode = "MB",
-            BankName = "MBBank",
-            AccountNumber = "0123456789",
-            IsActive = true
-        };
-        var order1 = new Order { Id = Guid.NewGuid(), TenantId = tenant.CurrentTenantId, BranchId = branchId, OrderCode = "HD20260001" };
-        var order2 = new Order { Id = Guid.NewGuid(), TenantId = tenant.CurrentTenantId, BranchId = branchId, OrderCode = "HD20269999" };
-        db.FinanceAccounts.Add(bank);
-        db.Orders.AddRange(order1, order2);
-        db.PaymentTransactions.AddRange(
-            new PaymentTransaction
-            {
-                Id = Guid.NewGuid(),
-                TenantId = tenant.CurrentTenantId,
-                BranchId = branchId,
-                OrderId = order1.Id,
-                FinanceAccountId = bank.Id,
-                BankTransactionId = "FT26001",
-                TransactionDate = DateTime.UtcNow.AddMinutes(-10),
-                AmountIn = 150_000m,
-                TransactionContent = "THANH TOAN HD20260001",
-                Gateway = "MBBank",
-                VerifiedBySepayApi = true
-            },
-            new PaymentTransaction
-            {
-                Id = Guid.NewGuid(),
-                TenantId = tenant.CurrentTenantId,
-                BranchId = branchId,
-                OrderId = order2.Id,
-                FinanceAccountId = bank.Id,
-                BankTransactionId = "FT26999",
-                TransactionDate = DateTime.UtcNow,
-                AmountIn = 250_000m,
-                TransactionContent = "CHUYEN KHOAN KHAC",
-                Gateway = "MBBank",
-                VerifiedBySepayApi = true
-            });
-        await db.SaveChangesAsync();
-
-        var controller = BuildController(db, tenantContext: tenant);
-        var resp = await controller.GetSepayTransactions(
-            new SepayTransactionQuery(BranchId: branchId, Keyword: "HD20260001", Page: 1, PageSize: 9),
-            CancellationToken.None);
-        var page = Assert.IsType<ApiResponse<SepayTransactionPageDto>>(Assert.IsType<OkObjectResult>(resp.Result).Value).Data!;
-
-        Assert.Equal(1, page.TotalCount);
-        Assert.Single(page.Items);
-        Assert.Equal("FT26001", page.Items[0].BankTransactionId);
-        Assert.Equal("HD20260001", page.Items[0].OrderCode);
-    }
-
     [Fact]
     public async Task Mapper_PreservesFullBankIdentityAndBlockedReason_AndMasksOnlyMaskedAccountNumber()
     {
@@ -631,23 +553,104 @@ public class FinanceAccountsControllerTests
         var list = Assert.IsType<ApiResponse<List<FinanceAccountDto>>>(Assert.IsType<OkObjectResult>(listResp.Result).Value).Data!;
         var safe = Assert.Single(list, x => x.AccountType == "Safe");
         Assert.False(safe.CanToggleStatus);
-        Assert.Equal("Két chính của chi nhánh luôn duy trì hoạt động để phục vụ bán hàng và sổ quỹ.", safe.ToggleStatusBlockedReason);
+        Assert.Equal("Két sắt của chi nhánh luôn duy trì hoạt động để phục vụ sổ quỹ.", safe.ToggleStatusBlockedReason);
     }
 
-    private static IHttpClientFactory CreateMockHttpClientFactory(System.Net.HttpStatusCode statusCode, string jsonBody)
+    [Fact]
+    public async Task GetVietQrOptions_ReturnsOwnBranchAndSharedActiveBanks_ExcludesOtherBranchAndInactive()
     {
-        var handler = new StubHttpMessageHandler(statusCode, jsonBody);
-        var mock = new Mock<IHttpClientFactory>();
-        mock.Setup(f => f.CreateClient(It.IsAny<string>())).Returns(() => new HttpClient(handler, disposeHandler: false));
-        return mock.Object;
+        var (db, tenant, branchAId) = CreateSeededContext();
+        await using var _ = db;
+        var branchBId = Guid.NewGuid();
+        db.Branches.Add(new Branch { Id = branchBId, TenantId = tenant.CurrentTenantId, BranchCode = "CNB", Name = "Chi nhánh B" });
+        await db.SaveChangesAsync();
+
+        var ownerCtrl = BuildController(db, tenantContext: tenant);
+        var branchADefault = Assert.IsType<ApiResponse<FinanceAccountDto>>(
+            Assert.IsType<OkObjectResult>((await ownerCtrl.Create(
+                new SaveFinanceAccountRequest("VCB CN A", "Bank", branchAId, "VCB", "Vietcombank", "1111222233", "OWNER", true, true),
+                CancellationToken.None)).Result).Value).Data!;
+        var branchAInactive = Assert.IsType<ApiResponse<FinanceAccountDto>>(
+            Assert.IsType<OkObjectResult>((await ownerCtrl.Create(
+                new SaveFinanceAccountRequest("ACB CN A Tắt", "Bank", branchAId, "ACB", "ACB", "1111222244", "OWNER", false, false),
+                CancellationToken.None)).Result).Value).Data!;
+        var branchBBank = Assert.IsType<ApiResponse<FinanceAccountDto>>(
+            Assert.IsType<OkObjectResult>((await ownerCtrl.Create(
+                new SaveFinanceAccountRequest("TCB CN B", "Bank", branchBId, "TCB", "Techcombank", "2222333344", "OWNER", true, true),
+                CancellationToken.None)).Result).Value).Data!;
+        var sharedBank = Assert.IsType<ApiResponse<FinanceAccountDto>>(
+            Assert.IsType<OkObjectResult>((await ownerCtrl.Create(
+                new SaveFinanceAccountRequest("MB Dùng Chung", "Bank", null, "MB", "MBBank", "3333444455", "OWNER", false, true),
+                CancellationToken.None)).Result).Value).Data!;
+
+        // Nhân viên Chi nhánh A gọi vietqr-options -> thấy TK riêng CN A (mặc định đầu tiên) + TK dùng chung; không thấy TK tắt & không thấy TK CN B
+        var staffTenantMock = new Mock<ITenantContext>();
+        staffTenantMock.SetupGet(t => t.CurrentTenantId).Returns(tenant.CurrentTenantId);
+        staffTenantMock.SetupGet(t => t.CurrentRole).Returns(SystemRoles.Staff);
+        staffTenantMock.SetupGet(t => t.CurrentBranchId).Returns(branchAId);
+        var staffCtrl = BuildController(db, tenantContext: staffTenantMock.Object);
+        staffCtrl.ControllerContext.HttpContext.User = new ClaimsPrincipal(new ClaimsIdentity(
+            [
+                new Claim(ClaimTypes.Role, SystemRoles.Staff),
+                new Claim("branch_id", branchAId.ToString())
+            ],
+            "TestAuth"));
+
+        var okResp = await staffCtrl.GetVietQrOptions(branchAId, CancellationToken.None);
+        var options = Assert.IsType<ApiResponse<List<VietQrOptionDto>>>(Assert.IsType<OkObjectResult>(okResp.Result).Value).Data!;
+        Assert.Equal(2, options.Count);
+        Assert.Equal(branchADefault.Id, options[0].Id);
+        Assert.True(options[0].IsDefaultForVietQr);
+        Assert.Equal("Branch", options[0].Scope);
+        Assert.Equal(sharedBank.Id, options[1].Id);
+        Assert.Equal("Shared", options[1].Scope);
+        Assert.DoesNotContain(options, x => x.Id == branchAInactive.Id || x.Id == branchBBank.Id);
+
+        // Nhân viên CN A hỏi chéo sang CN B -> 403 Forbid
+        var forbidResp = await staffCtrl.GetVietQrOptions(branchBId, CancellationToken.None);
+        Assert.IsType<ForbidResult>(forbidResp.Result);
     }
 
-    private sealed class StubHttpMessageHandler(System.Net.HttpStatusCode statusCode, string jsonBody) : HttpMessageHandler
+    [Fact]
+    public async Task Update_MovingLastActiveTillOrSafeToAnotherBranch_IsBlocked_WhileSpareTillCanMove()
     {
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
-            => Task.FromResult(new HttpResponseMessage(statusCode)
-            {
-                Content = new StringContent(jsonBody, System.Text.Encoding.UTF8, "application/json")
-            });
+        var (db, tenant, branchAId) = CreateSeededContext();
+        await using var _ = db;
+        var branchBId = Guid.NewGuid();
+        db.Branches.Add(new Branch { Id = branchBId, TenantId = tenant.CurrentTenantId, BranchCode = "CNB", Name = "Chi nhánh B" });
+        await db.SaveChangesAsync();
+
+        var ctrl = BuildController(db, tenantContext: tenant);
+        var ensuredA = Assert.IsType<ApiResponse<EnsureBranchFundsResultDto>>(
+            Assert.IsType<OkObjectResult>((await ctrl.EnsureBranchFunds(branchAId, CancellationToken.None)).Result).Value).Data!;
+        var safeA = ensuredA.Funds.Single(x => x.AccountType == "Safe");
+        var tillA1 = ensuredA.Funds.Single(x => x.AccountType == "Till");
+
+        // Chuyển Két sắt duy nhất của CN A sang CN B -> bị chặn
+        var moveSafeEx = await Assert.ThrowsAsync<BusinessException>(() => ctrl.Update(
+            safeA.Id,
+            new SaveFinanceAccountRequest(safeA.AccountName, "Safe", branchBId, null, null, null, null, false, true),
+            CancellationToken.None));
+        Assert.Equal("CASH_FUND_CANNOT_DEACTIVATE", moveSafeEx.ErrorCode);
+
+        // Chuyển Két quầy duy nhất của CN A sang CN B -> bị chặn
+        var moveLastTillEx = await Assert.ThrowsAsync<BusinessException>(() => ctrl.Update(
+            tillA1.Id,
+            new SaveFinanceAccountRequest(tillA1.AccountName, "Till", branchBId, null, null, null, null, false, true),
+            CancellationToken.None));
+        Assert.Equal("CASH_FUND_CANNOT_DEACTIVATE", moveLastTillEx.ErrorCode);
+
+        // Tạo thêm Két quầy 2 cho CN A -> giờ CN A có 2 Két quầy nên chuyển Két quầy 2 sang CN B được phép
+        var tillA2 = Assert.IsType<ApiResponse<FinanceAccountDto>>(
+            Assert.IsType<OkObjectResult>((await ctrl.Create(
+                new SaveFinanceAccountRequest("Két quầy 2", "Till", branchAId, null, null, null, null, false, true),
+                CancellationToken.None)).Result).Value).Data!;
+
+        var movedResp = await ctrl.Update(
+            tillA2.Id,
+            new SaveFinanceAccountRequest("Két quầy 2", "Till", branchBId, null, null, null, null, false, true),
+            CancellationToken.None);
+        var movedDto = Assert.IsType<ApiResponse<FinanceAccountDto>>(Assert.IsType<OkObjectResult>(movedResp.Result).Value).Data!;
+        Assert.Equal(branchBId, movedDto.BranchId);
     }
 }

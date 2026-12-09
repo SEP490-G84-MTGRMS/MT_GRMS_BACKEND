@@ -52,7 +52,6 @@ public class TaxExportServiceTests
     public async Task ExportTaxReportExcelAsync_ExportsAll250RowsAcrossPages_AndComputesSelectedQuarterTotal()
     {
         var taxSvcMock = new Mock<IHouseholdTaxService>();
-        var eInvSvcMock = new Mock<IEInvoiceService>();
 
         taxSvcMock.Setup(s => s.GetTaxProfileAsync(It.IsAny<CancellationToken>())).ReturnsAsync(CreateProfile());
         taxSvcMock.Setup(s => s.GetTaxSummaryAsync(2026, It.IsAny<CancellationToken>())).ReturnsAsync(CreateSummary());
@@ -83,7 +82,7 @@ public class TaxExportServiceTests
         taxSvcMock.Setup(s => s.GetRevenueBookPageAsync(It.Is<TaxRevenueBookQuery>(q => q.Page == 2), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new PagedResult<TaxRevenueBookRowDto> { Items = allRows.Skip(200).ToList(), Page = 2, PageSize = 200, TotalItems = 250 });
 
-        var exporter = new TaxExportService(taxSvcMock.Object, eInvSvcMock.Object);
+        var exporter = new TaxExportService(taxSvcMock.Object);
 
         // 1. Xuất riêng Quý 1 -> TỔNG CỘNG phải là 400M (không được bị lấy 1.4 tỷ cả năm) + đủ 250 dòng sổ
         var q1Bytes = await exporter.ExportTaxReportExcelAsync(2026, quarter: 1);
@@ -106,59 +105,5 @@ public class TaxExportServiceTests
         Assert.Equal("TỔNG CỘNG", wsYearDec.Cell(9, 1).GetString());
         Assert.Equal(1_400_000_000m, wsYearDec.Cell(9, 2).GetValue<decimal>());
         Assert.True(wsYearDec.Cell(11, 1).IsEmpty());
-    }
-
-    [Fact]
-    public async Task ExportEInvoicesExcelAsync_ExportsMoreThan200Rows_AndFormatsPaymentMethodInVietnamese()
-    {
-        var taxSvcMock = new Mock<IHouseholdTaxService>();
-        var eInvSvcMock = new Mock<IEInvoiceService>();
-
-        var rows = Enumerable.Range(1, 220).Select(i => new EInvoiceDto(
-            Id: Guid.NewGuid(),
-            BranchId: Guid.NewGuid(),
-            BranchName: "CN1",
-            OrderId: Guid.NewGuid(),
-            OrderCode: $"ORD-{i:D4}",
-            OriginalInvoiceId: null,
-            OriginalReferenceCode: null,
-            ReferenceCode: $"HD-2602-{i:D4}",
-            InvoiceSymbol: "2C26MMT",
-            InvoiceNumber: null,
-            InvoiceDate: new DateOnly(2026, 2, 1),
-            Nature: EInvoiceNature.Original,
-            AdjustmentType: null,
-            Amount: 100_000m,
-            VatTaxable: true,
-            PaymentMethod: i % 2 == 0 ? "CK" : "TM",
-            BuyerType: EInvoiceBuyerType.Personal,
-            BuyerName: "Khách lẻ",
-            BuyerLegalName: null,
-            BuyerTaxCode: null,
-            BuyerNationalId: null,
-            BuyerAddress: null,
-            BuyerEmail: null,
-            BuyerPhone: null,
-            BuyerCode: null,
-            AdjustmentReason: null,
-            SubmissionStatus: EInvoiceSubmissionStatus.Unsubmitted,
-            SubmittedAtUtc: null,
-            CreatedAt: DateTime.UtcNow,
-            IsValidForSePay: true,
-            ValidationErrors: [])).ToList();
-
-        eInvSvcMock.Setup(s => s.GetValidatedListForExportAsync(It.IsAny<ExportEInvoicesRequest>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(rows);
-
-        var exporter = new TaxExportService(taxSvcMock.Object, eInvSvcMock.Object);
-        var bytes = await exporter.ExportEInvoicesExcelAsync(new ExportEInvoicesRequest(Year: 2026));
-
-        using var ms = new MemoryStream(bytes);
-        using var wb = new XLWorkbook(ms);
-        var ws = wb.Worksheet("BangKe_HDDT_SePay");
-
-        Assert.Equal("Tiền mặt", ws.Cell(4, 9).GetString());
-        Assert.Equal("Chuyển khoản", ws.Cell(5, 9).GetString());
-        Assert.Equal("HD-2602-0220", ws.Cell(223, 1).GetString());
     }
 }

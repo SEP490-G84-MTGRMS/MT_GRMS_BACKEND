@@ -380,13 +380,13 @@ public class CustomersControllerTests
 
         var controller = CreateController(context);
 
-        // List: counts both pure CREDIT and MIXED-with-CREDIT (2 orders, 350k total debt)
+        // List: returns the customer with accurate currentDebtAR (single SQL query without redundant Orders stats scan)
         var listRes = await controller.GetCustomers(new CustomerListQuery(null, null), CancellationToken.None);
         var listOk = Assert.IsType<OkObjectResult>(listRes.Result);
         var listData = Assert.IsType<ApiResponse<List<CustomerResponse>>>(listOk.Value).Data!;
         var cust = Assert.Single(listData);
-        Assert.Equal(2, cust.DebtOrderCount);
-        Assert.Equal(350_000m, cust.TotalDebtPurchased);
+        Assert.Equal(customerId, cust.Id);
+        Assert.Equal(350_000m, cust.CurrentDebtAR);
 
         // Search by MIXED debt order code finds the customer
         var searchRes = await controller.GetCustomers(new CustomerListQuery("HD-MIXED-DEBT", null), CancellationToken.None);
@@ -394,14 +394,12 @@ public class CustomersControllerTests
         var searchData = Assert.IsType<ApiResponse<List<CustomerResponse>>>(searchOk.Value).Data!;
         Assert.Equal(customerId, Assert.Single(searchData).Id);
 
-        // Detail: returns both debt orders with exact debt amounts
+        // Detail: returns both debt orders with exact debt amounts & metadata
         var detailRes = await controller.GetCustomerById(customerId, CancellationToken.None);
         var detailOk = Assert.IsType<OkObjectResult>(detailRes.Result);
         var detail = Assert.IsType<ApiResponse<CustomerResponse>>(detailOk.Value).Data!;
-        Assert.Equal(2, detail.DebtOrderCount);
-        Assert.Equal(350_000m, detail.TotalDebtPurchased);
         Assert.Equal(2, detail.Invoices!.Count);
-        Assert.Contains(detail.Invoices, i => i.Id == "HD-MIXED-DEBT" && i.Amount == 150_000m);
+        Assert.Contains(detail.Invoices, i => i.Id == "HD-MIXED-DEBT" && i.Amount == 150_000m && i.PaymentMethod == "MIXED" && i.OrderTotal == 400_000m);
         Assert.Contains(detail.Invoices, i => i.Id == "HD-CREDIT-01" && i.Amount == 200_000m);
     }
 }

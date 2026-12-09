@@ -51,31 +51,17 @@ public enum ScheduleApprovalStatus
 public enum ScheduleRequestType
 {
     Overtime = 1,         // Làm thêm giờ
-    CheckInIncident = 2,  // Sự cố Check-in / Vào ca (Mở ca khẩn cấp)
-    ShiftSwap = 3,        // Đổi ca làm việc
-    LeaveRequest = 4,     // Xin nghỉ ca làm việc
-    CheckOutIncident = 5  // Sự cố Check-out / Ra ca
+    CheckInIncident = 2,  // Yêu cầu Check-in / Vào ca
+    CheckOutIncident = 5  // Yêu cầu Check-out / Ra ca
 }
 
 /// <summary>
-/// Hình thức đổi ca làm việc
+/// Hình thức đổi ca làm việc (Chủ cửa hàng điều phối lịch)
 /// </summary>
 public enum ShiftSwapType
 {
     CrossSwap = 1, // Đổi chéo ca (Ca A đổi lấy Ca B của đồng nghiệp)
     Cover = 2      // Nhờ làm thay (Chuyển ca của A cho đồng nghiệp)
-}
-
-/// <summary>
-/// Loại lý do xin nghỉ phép
-/// </summary>
-public enum LeaveType
-{
-    AnnualLeave = 1, // Nghỉ phép năm (hưởng lương)
-    SickLeave = 2,   // Nghỉ ốm / Khám bệnh
-    UnpaidLeave = 3, // Nghỉ việc riêng không lương
-    Maternity = 4,   // Nghỉ thai sản
-    Other = 5        // Khác
 }
 
 /// <summary>

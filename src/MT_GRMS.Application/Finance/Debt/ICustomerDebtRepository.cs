@@ -11,10 +11,6 @@ public interface ICustomerDebtRepository : IRepository<Customer>
 {
     Task<Customer?> GetByIdReadOnlyAsync(Guid customerId, CancellationToken ct = default);
     Task<Customer?> GetCustomerWithLockAsync(Guid customerId, CancellationToken ct = default);
-    Task<Customer?> GetByCodeWithLockAsync(string tenantId, string customerCode, CancellationToken ct = default)
-        => throw new NotSupportedException();
-    Task<bool> HasCashbookReferenceAsync(string tenantId, string referenceCode, CancellationToken ct = default)
-        => throw new NotSupportedException();
 
     Task<List<Customer>> QueryCustomersAsync(string tenantId, string? keyword, string? debtStatus, bool includeDebtOrderSearch, CancellationToken ct = default)
         => throw new NotSupportedException();
@@ -26,6 +22,4 @@ public interface ICustomerDebtRepository : IRepository<Customer>
         => throw new NotSupportedException();
     Task<Customer?> GetByIdForUpdateAsync(string tenantId, Guid customerId, CancellationToken ct = default)
         => throw new NotSupportedException();
-    Task<Dictionary<Guid, CustomerDebtOrderStat>> GetDebtOrderStatsByCustomerAsync(string tenantId, IReadOnlyCollection<Guid> customerIds, CancellationToken ct = default)
-        => Task.FromResult(new Dictionary<Guid, CustomerDebtOrderStat>());
 }

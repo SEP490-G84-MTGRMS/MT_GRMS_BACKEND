@@ -502,8 +502,9 @@ public class HrBranchCoverageTests
 
         var reqDto = new CreateScheduleApprovalRequestDto
         {
-            RequestType = ScheduleRequestType.LeaveRequest,
-            Reason = "Nghi phep"
+            RequestType = ScheduleRequestType.Overtime,
+            Reason = "Tang ca",
+            RequestedOvertimeMinutes = 60
         };
 
         var ex = await Assert.ThrowsAsync<UnauthorizedAccessException>(() => service.CreateRequestAsync(schedId, "user-other", reqDto));
@@ -590,8 +591,9 @@ public class HrBranchCoverageTests
 
         var reqDto = new CreateScheduleApprovalRequestDto
         {
-            RequestType = ScheduleRequestType.LeaveRequest,
-            Reason = "Nghi phep thang cu"
+            RequestType = ScheduleRequestType.Overtime,
+            Reason = "Tang ca thang cu",
+            RequestedOvertimeMinutes = 60
         };
 
         var ex = await Assert.ThrowsAsync<BusinessException>(() => service.CreateRequestAsync(schedId, "owner", reqDto));

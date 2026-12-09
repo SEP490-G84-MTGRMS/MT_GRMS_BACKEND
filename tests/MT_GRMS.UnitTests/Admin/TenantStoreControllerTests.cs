@@ -222,9 +222,9 @@ public class TenantStoreControllerTests
     }
 
     [Theory]
-    [InlineData(0, 30)]
     [InlineData(3, 30)]
-    [InlineData(0, 1)]
+    [InlineData(6, 15)]
+    [InlineData(12, 1)]
     public async Task PurchaseSubscription_FromStandardToPro_RecordsSuccessfulUpgrade(int months, int daysRemaining)
     {
         var tenant = await _dbContext.Tenants.FindAsync("tenant-01");
@@ -232,30 +232,7 @@ public class TenantStoreControllerTests
         tenant!.CurrentPlan = "STANDARD";
         tenant.SubscriptionStatus = "ACTIVE";
         tenant.WalletBalance = 10000000m;
-        var expiry = DateTime.UtcNow.AddDays(daysRemaining);
-        tenant.SubscriptionExpiresAt = expiry;
-        _dbContext.WalletTransactions.Add(new WalletTransaction
-        {
-            TenantId = tenant.Id,
-            TransactionCode = "SUB-legacy",
-            Type = "PURCHASE_PLAN",
-            Amount = 326700m,
-            Description = "Thanh toán gói dịch vụ Gói Thường (3 tháng)",
-            PaymentMethod = "WALLET",
-            Status = "SUCCESS",
-            CreatedAt = expiry.AddMonths(-3)
-        });
-        _dbContext.WalletTransactions.Add(new WalletTransaction
-        {
-            TenantId = tenant.Id,
-            TransactionCode = "STAFF-legacy",
-            Type = "PURCHASE_ADDON",
-            Amount = 33000m,
-            Description = "Mua thêm Quản lý nhân viên",
-            PaymentMethod = "WALLET",
-            Status = "SUCCESS",
-            CreatedAt = expiry.AddDays(-daysRemaining - 1)
-        });
+        tenant.SubscriptionExpiresAt = DateTime.UtcNow.AddDays(daysRemaining);
         _dbContext.SubscriptionPlans.Add(new SubscriptionPlan
         {
             Id = "plan-pro",
@@ -267,6 +244,14 @@ public class TenantStoreControllerTests
         });
         await _dbContext.SaveChangesAsync();
 
+        var expectedSubtotal = 249000m * months;
+        var expectedTotal = expectedSubtotal + Math.Round(expectedSubtotal * 0.1m, 0);
+        var expectedAddedMonths = months >= 12 ? months + 1 : months;
+
+        // Không hỗ trợ months = 0 khi mua gói trả phí
+        Assert.IsType<BadRequestObjectResult>(await _controller.PurchaseSubscription(
+            new PurchaseSubscriptionRequest("PRO", 0, PaymentMethod: "Wallet"), CancellationToken.None));
+
         var request = new PurchaseSubscriptionRequest(
             PlanCode: "PRO",
             Months: months,
@@ -275,25 +260,20 @@ public class TenantStoreControllerTests
             PaymentMethod: "Wallet",
             RequestId: Guid.NewGuid());
 
-        Assert.IsType<ConflictObjectResult>(await _controller.PurchaseSubscription(request, CancellationToken.None));
-        var quoteResult = Assert.IsType<OkObjectResult>(await _controller.QuoteProUpgrade(request, CancellationToken.None));
-        var quote = Assert.IsType<ApiResponse<ProUpgradeQuote>>(quoteResult.Value).Data!;
-        Assert.Equal(0m, quote.RemainingPro % 1000m);
-        Assert.Equal(0m, quote.Credit % 1000m);
-        Assert.Equal(0m, quote.Branches % 1000m);
-        Assert.Equal(0m, quote.Total % 1000m);
-        Assert.True(quote.Credit > 326700m * daysRemaining / (expiry - expiry.AddMonths(-3)).Days);
-        Assert.Equal(expiry.AddMonths(months), quote.ExpiresAt);
-        request = request with { QuoteAt = quote.QuoteAt, ExpectedExpiry = expiry, ExpectedTotal = quote.Total };
-        Assert.IsType<ConflictObjectResult>(await _controller.PurchaseSubscription(
-            request with { ExpectedTotal = quote.Total - 1 }, CancellationToken.None));
+        var startedAt = DateTime.UtcNow;
+        var firstResult = Assert.IsType<OkObjectResult>(await _controller.PurchaseSubscription(request, CancellationToken.None));
+        var firstData = Assert.IsType<ApiResponse<PurchaseSubscriptionResponse>>(firstResult.Value).Data!;
+        Assert.Equal("PRO", firstData.PlanCode);
+        Assert.Equal(expectedTotal, firstData.TotalAmount);
+
+        // Idempotent replay cùng RequestId -> không trừ tiền lần 2
         Assert.IsType<OkObjectResult>(await _controller.PurchaseSubscription(request, CancellationToken.None));
-        Assert.IsType<OkObjectResult>(await _controller.PurchaseSubscription(request, CancellationToken.None));
+
         var transaction = Assert.Single(_dbContext.WalletTransactions.Where(w => w.Type == "UPGRADE_PLAN"));
         Assert.Equal("UPGRADE_PLAN", transaction.Type);
         Assert.Equal("SUCCESS", transaction.Status);
-        Assert.Equal(10000000m - quote.Total, tenant.WalletBalance);
-        Assert.Equal(quote.ExpiresAt, tenant.SubscriptionExpiresAt);
+        Assert.Equal(10000000m - expectedTotal, tenant.WalletBalance);
+        Assert.True(tenant.SubscriptionExpiresAt >= startedAt.AddMonths(expectedAddedMonths).AddSeconds(-5));
     }
 
     [Fact]

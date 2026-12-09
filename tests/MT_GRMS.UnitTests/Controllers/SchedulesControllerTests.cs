@@ -301,8 +301,6 @@ public class SchedulesControllerTests
             Status: ScheduleApprovalStatus.Pending,
             Reason: "Broken tire",
             EvidenceImageUrls: new List<string>(),
-            LeaveType: null,
-            IsPaidLeave: false,
             RequestedCheckInTime: null,
             RequestedCheckOutTime: null,
             ApprovedCheckInTime: null,
