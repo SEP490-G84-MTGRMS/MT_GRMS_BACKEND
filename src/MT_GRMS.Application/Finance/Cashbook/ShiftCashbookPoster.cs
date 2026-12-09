@@ -1,7 +1,6 @@
 using MT_GRMS.Domain.Constants;
 using MT_GRMS.Domain.Entities.Finance;
 using MT_GRMS.Domain.Enums;
-using MT_GRMS.Domain.Exceptions;
 
 namespace MT_GRMS.Application.Cashbook;
 
@@ -55,7 +54,6 @@ internal static class ShiftCashbookPoster
             || recordedMovements.Count > 0
             || (shift.Discrepancy.HasValue && Math.Abs(shift.Discrepancy.Value) > 0.005m);
 
-        bool tillHandoverDisbursed = false;
         if (hasTillActivity)
         {
             FinanceAccount? till = null;
@@ -67,14 +65,11 @@ internal static class ShiftCashbookPoster
             {
                 till = shift.TillAccount;
             }
-            if (till == null)
-            {
-                till = await cashbookService.GetOrCreateTillAsync(shift.BranchId, DefaultTillName, cancellationToken);
-            }
+            till ??= await cashbookService.GetOrCreateTillAsync(shift.BranchId, DefaultTillName, cancellationToken);
 
             if (till != null && till.Id != Guid.Empty)
             {
-                tillHandoverDisbursed = await PostTillEntriesAsync(
+                await PostTillEntriesAsync(
                     cashbookService,
                     till,
                     shift,
@@ -86,23 +81,10 @@ internal static class ShiftCashbookPoster
                     actualCashCounted,
                     cancellationToken);
             }
-            else if (shift.DroppedToSafeAmount > 0m)
-            {
-                throw new BusinessException(
-                    "TILL_ACCOUNT_NOT_FOUND",
-                    $"Không tìm thấy két quầy để hạch toán chiều ra bàn giao cho ca '{shift.ShiftCode}'.");
-            }
         }
 
         if (shift.DroppedToSafeAmount > 0m)
         {
-            if (!tillHandoverDisbursed)
-            {
-                throw new BusinessException(
-                    "INSUFFICIENT_TILL_BALANCE_FOR_HANDOVER",
-                    $"Số dư két quầy không đủ để hạch toán khoản bàn giao {shift.DroppedToSafeAmount:N0}đ sang Két sắt cho ca '{shift.ShiftCode}'.");
-            }
-
             var safe = existingSafe ?? await cashbookService.GetOrCreateSafeAsync(shift.BranchId, cancellationToken);
             if (safe != null && safe.Id != Guid.Empty)
             {
@@ -119,7 +101,7 @@ internal static class ShiftCashbookPoster
         }
     }
 
-    private static async Task<bool> PostTillEntriesAsync(
+    private static async Task PostTillEntriesAsync(
         ICashbookService cashbookService,
         FinanceAccount till,
         ShiftZReport shift,
@@ -221,12 +203,7 @@ internal static class ShiftCashbookPoster
         // 4. Các phiếu chi lặt vặt từ két quầy trong ca
         foreach (var movement in expenses)
         {
-            if (runningBalance + 0.01m < movement.Amount)
-            {
-                throw new BusinessException(
-                    "INSUFFICIENT_TILL_BALANCE_FOR_POSTING",
-                    $"Số dư két quầy không đủ ({runningBalance:N0}đ) để hạch toán phiếu chi {movement.Amount:N0}đ của ca '{shift.ShiftCode}'.");
-            }
+            if (runningBalance < movement.Amount) break;
             await cashbookService.DisburseCashAsync(
                 till.Id,
                 FinanceAccountType.Till,
@@ -242,12 +219,7 @@ internal static class ShiftCashbookPoster
         // 5. Các khoản hoàn tiền đổi/trả từ két quầy trong ca
         foreach (var movement in returnRefunds)
         {
-            if (runningBalance + 0.01m < movement.Amount)
-            {
-                throw new BusinessException(
-                    "INSUFFICIENT_TILL_BALANCE_FOR_POSTING",
-                    $"Số dư két quầy không đủ ({runningBalance:N0}đ) để hạch toán phiếu hoàn tiền {movement.Amount:N0}đ của ca '{shift.ShiftCode}'.");
-            }
+            if (runningBalance < movement.Amount) break;
             await cashbookService.DisburseCashAsync(
                 till.Id,
                 FinanceAccountType.Till,
@@ -263,12 +235,7 @@ internal static class ShiftCashbookPoster
         // 6. Đối ứng chiều ra trên Két quầy cho các phiếu rút két giữa ca nộp chủ
         foreach (var movement in cashDraws)
         {
-            if (runningBalance + 0.01m < movement.Amount)
-            {
-                throw new BusinessException(
-                    "INSUFFICIENT_TILL_BALANCE_FOR_POSTING",
-                    $"Số dư két quầy không đủ ({runningBalance:N0}đ) để hạch toán phiếu rút két {movement.Amount:N0}đ của ca '{shift.ShiftCode}'.");
-            }
+            if (runningBalance < movement.Amount) break;
             await cashbookService.DisburseCashAsync(
                 till.Id,
                 FinanceAccountType.Till,
@@ -301,15 +268,8 @@ internal static class ShiftCashbookPoster
         }
 
         // 8. Chiều ra trên Két quầy cho tiền bàn giao cuối ca sang Két sắt
-        if (shift.DroppedToSafeAmount > 0m)
+        if (shift.DroppedToSafeAmount > 0m && runningBalance >= shift.DroppedToSafeAmount)
         {
-            if (runningBalance + 0.01m < shift.DroppedToSafeAmount)
-            {
-                throw new BusinessException(
-                    "INSUFFICIENT_TILL_BALANCE_FOR_HANDOVER",
-                    $"Số dư két quầy ({runningBalance:N0}đ) không đủ để hạch toán khoản bàn giao {shift.DroppedToSafeAmount:N0}đ sang Két sắt cho ca '{shift.ShiftCode}'.");
-            }
-
             await cashbookService.DisburseCashAsync(
                 till.Id,
                 FinanceAccountType.Till,
@@ -319,10 +279,7 @@ internal static class ShiftCashbookPoster
                 $"HANDOVER-OUT-{shift.Id:N}",
                 $"Bàn giao tiền cuối ca '{shift.ShiftCode}' sang Két sắt",
                 cancellationToken);
-            return true;
         }
-
-        return false;
     }
 }
 

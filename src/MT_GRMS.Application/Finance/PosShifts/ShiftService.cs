@@ -319,39 +319,6 @@ public class ShiftService : IShiftService
         if (request.DisputeReason?.Length > 500)
             throw new BusinessException("DISPUTE_REASON_TOO_LONG", "Lý do tranh chấp tối đa 500 ký tự.");
 
-        if (request.Status == HandoverStatus.CONFIRMED && shift.CashbookPostingStatus != CashbookPostingStatus.Posted)
-        {
-            // S1: Bắt buộc duyệt & hạch toán ca trước trên cùng két quầy trước khi duyệt ca sau
-            if (shift.PrevShiftId.HasValue && shift.PrevShiftId.Value != Guid.Empty)
-            {
-                ShiftZReport? prevShift = shift.PrevShift;
-                if (prevShift == null)
-                {
-                    prevShift = await _shiftRepository.GetByIdAsync(shift.PrevShiftId.Value, cancellationToken);
-                }
-
-                if (prevShift != null && !prevShift.IsDeleted && prevShift.CashbookPostingStatus != CashbookPostingStatus.Posted)
-                {
-                    throw new BusinessException(
-                        "PREVIOUS_SHIFT_NOT_POSTED",
-                        $"Vui lòng duyệt bàn giao ca trước '{prevShift.ShiftCode}' trên cùng két quầy trước khi xác nhận ca '{shift.ShiftCode}' để đảm bảo đúng số dư két.");
-                }
-            }
-
-            // S2: Chặn duyệt bàn giao khi còn phiếu rút két nộp chủ chưa được xác nhận nhận vào Két sắt
-            bool hasUnconfirmedCashDrops = (shift.CashMovements ?? Enumerable.Empty<ShiftCashMovement>()).Any(m =>
-                !m.IsDeleted
-                && m.Status == CashMovementStatus.Recorded
-                && m.Category == CashMovementCategory.CASH_DRAW
-                && !m.IsConfirmedByOwner);
-            if (hasUnconfirmedCashDrops)
-            {
-                throw new BusinessException(
-                    "UNCONFIRMED_CASH_DROPS",
-                    $"Ca '{shift.ShiftCode}' còn phiếu rút két nộp chủ chưa được xác nhận nhận tiền. Vui lòng xác nhận các phiếu rút két trước khi duyệt bàn giao.");
-            }
-        }
-
         shift.HandoverStatus = request.Status;
 
         if (request.Status == HandoverStatus.CONFIRMED
