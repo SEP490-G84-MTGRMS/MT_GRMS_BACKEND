@@ -723,6 +723,15 @@ public class ProductExcelService : IProductExcelService
         string code = rawRow.ProductCode.Trim();
         string name = rawRow.ProductName.Trim();
 
+        // 0. Nếu Mã hàng đã được tạo mới ở dòng trước trong cùng file và là hàng quản lý lô-HSD -> xử lý dòng bổ sung / gộp lô HSD
+        if (!string.IsNullOrWhiteSpace(code)
+            && lookup.StagedNewProductsByCode.TryGetValue(code, out StagedNewProductInfo? stagedParent)
+            && stagedParent.HasBatches)
+        {
+            ValidateAndAddAdditionalBatchRow(rawRow, stagedParent, headerMap, batch);
+            return;
+        }
+
         // 1. Mã hàng & đối chiếu sản phẩm đã có
         Product? existingProduct = ResolveExistingProductByCode(code, lookup, errors);
 
@@ -785,16 +794,33 @@ public class ProductExcelService : IProductExcelService
             rawRow.InitialStock, rawRow.ExpiryDate, hasBatches, existingProduct != null,
             headerMap.ContainsKey("ExpiryDate"), errors, warnings);
 
-        // 9. Bắt buộc Giá vốn (>= 0) khi SP mới có tồn ban đầu > 0 để tránh lỗi MISSING_OLD_COST_PRICE lúc nhập hàng về sau
-        if (existingProduct == null && stockValidation.WillWriteStock && stockValidation.EffectiveStockQty > 0m)
+        // 9. Validate Giá vốn:
+        //    - SP mới có tồn ban đầu > 0: bắt buộc Giá vốn > 0 (ERROR)
+        //    - SP mới không có tồn ban đầu nhưng nhập Giá vốn = 0: cảnh báo (WARNING)
+        //    - SP đã tồn tại (UPDATE): không cho ghi đè Giá vốn, luôn giữ nguyên existingProduct.CostPrice
+        if (existingProduct == null)
         {
-            if (!costPrice.HasValue)
+            if (stockValidation.WillWriteStock && stockValidation.EffectiveStockQty > 0m)
             {
-                errors.Add("Sản phẩm mới có tồn kho ban đầu (> 0) bắt buộc phải nhập Giá vốn (≥ 0).");
+                if (!costPrice.HasValue || costPrice.Value <= 0m)
+                {
+                    errors.Add("Sản phẩm có tồn kho (> 0) bắt buộc phải nhập Giá vốn > 0.");
+                }
             }
-            else if (costPrice.Value == 0m)
+            else if (!rawRow.CostPrice.IsEmpty && costPrice.HasValue && costPrice.Value == 0m)
             {
-                warnings.Add("Giá vốn ban đầu đang là 0đ.");
+                warnings.Add("Giá vốn đang là 0đ.");
+            }
+        }
+        else
+        {
+            decimal? excelCostPrice = costPrice;
+            costPrice = existingProduct.CostPrice;
+            if (!rawRow.CostPrice.IsEmpty
+                && excelCostPrice.HasValue
+                && excelCostPrice.Value != (existingProduct.CostPrice ?? 0m))
+            {
+                warnings.Add("Không ghi đè Giá vốn (giữ nguyên giá vốn hiện tại).");
             }
         }
         if (existingProduct == null && costPrice.HasValue && costPrice.Value > 0m && sellingPrice > 0m && costPrice.Value > sellingPrice)
@@ -807,6 +833,15 @@ public class ProductExcelService : IProductExcelService
             && !string.Equals(existingProduct.Description ?? string.Empty, rawRow.Description.Trim(), StringComparison.Ordinal))
         {
             warnings.Add("Không cập nhật Mô tả (đang chọn Không).");
+        }
+        if (existingProduct != null && !options.UpdateSellingPrice)
+        {
+            decimal existingSellingPrice = existingProduct.GetBaseSellingPrice();
+            if (!rawRow.SellingPrice.IsEmpty && sellingPrice != existingSellingPrice)
+            {
+                warnings.Add("Không cập nhật Giá bán (đang chọn Không).");
+            }
+            sellingPrice = existingSellingPrice;
         }
 
         decimal stockValue = Math.Round(stockValidation.EffectiveStockQty * (costPrice ?? 0m), 2);
@@ -829,6 +864,27 @@ public class ProductExcelService : IProductExcelService
         if (!string.IsNullOrWhiteSpace(code))
         {
             lookup.SeenCodesInFile.Add(code);
+            if (existingProduct == null)
+            {
+                StagedNewProductInfo stagedInfo = new StagedNewProductInfo(
+                    code: code.ToUpperInvariant(),
+                    name: name,
+                    baseUnit: baseUnit,
+                    barcode: barcodeResolution.ResolvedBarcode,
+                    hasBatches: hasBatches,
+                    sellingPrice: sellingPrice,
+                    costPrice: costPrice);
+                if (stockValidation.WillWriteStock && stockValidation.EffectiveStockQty > 0m)
+                {
+                    stagedInfo.TotalStockQty = stockValidation.EffectiveStockQty;
+                    stagedInfo.TotalStockValue = stockValue;
+                    if (hasBatches && stockValidation.ExpiryDate.HasValue)
+                    {
+                        stagedInfo.BatchQuantitiesByExpiry[stockValidation.ExpiryDate.Value.Date] = stockValidation.EffectiveStockQty;
+                    }
+                }
+                lookup.StagedNewProductsByCode[code] = stagedInfo;
+            }
         }
         if (!string.IsNullOrWhiteSpace(barcodeResolution.InputBarcode))
         {
@@ -900,6 +956,140 @@ public class ProductExcelService : IProductExcelService
             rawRow.RowNumber, actionLabel, displayCode, name, baseUnit,
             costPrice, sellingPrice, stockValidation.EffectiveStockQty, expiryDisplay, stockValue,
             rowMessage, warningMessage));
+    }
+
+    private static void ValidateAndAddAdditionalBatchRow(
+        RawExcelProductRow rawRow,
+        StagedNewProductInfo stagedParent,
+        Dictionary<string, int> headerMap,
+        ParsedInitialImportBatch batch)
+    {
+        List<string> errors = new List<string>();
+        List<string> warnings = new List<string>();
+
+        if (!TryParseBool(rawRow.HasBatches, true, out bool rowHasBatches))
+        {
+            errors.Add($"Quản lý lô-HSD '{rawRow.HasBatches}' không hợp lệ (nhập 1 hoặc 0).");
+        }
+        else if (!rowHasBatches)
+        {
+            errors.Add($"Sản phẩm '{stagedParent.Code}' đang quản lý theo lô-HSD, dòng bổ sung lô phải bật Quản lý lô-HSD (1).");
+        }
+
+        decimal stockQty = 0m;
+        if (rawRow.InitialStock.IsEmpty || !TryParseDecimal(rawRow.InitialStock, out stockQty) || stockQty <= 0m)
+        {
+            errors.Add($"Dòng bổ sung lô HSD cho '{stagedParent.Code}' phải có Tồn kho > 0.");
+            stockQty = 0m;
+        }
+        else
+        {
+            stockQty = Math.Round(stockQty, 3, MidpointRounding.AwayFromZero);
+        }
+
+        DateTime? parsedExpiryDate = null;
+        if (string.IsNullOrWhiteSpace(rawRow.ExpiryDate))
+        {
+            if (headerMap.ContainsKey("ExpiryDate"))
+            {
+                errors.Add($"Dòng bổ sung lô cho '{stagedParent.Code}' bắt buộc phải nhập Hạn sử dụng.");
+            }
+            else
+            {
+                errors.Add("File Excel thiếu cột Hạn sử dụng để bổ sung lô.");
+            }
+        }
+        else if (!TryParseExpiryDate(rawRow.ExpiryDate, out DateTime parsedExpiry))
+        {
+            errors.Add($"Hạn sử dụng '{rawRow.ExpiryDate}' không hợp lệ (dùng yyyy-MM-dd hoặc dd/MM/yyyy).");
+        }
+        else if (parsedExpiry.Date < BranchStockAvailability.StoreToday)
+        {
+            errors.Add($"Hạn sử dụng '{rawRow.ExpiryDate}' không được nhỏ hơn ngày hiện tại ({BranchStockAvailability.StoreToday.ToString(DateFormatDisplay, CultureInfo.InvariantCulture)}).");
+        }
+        else
+        {
+            parsedExpiryDate = parsedExpiry.Date;
+        }
+
+        decimal? effectiveCostPrice = stagedParent.CostPrice;
+        if (!rawRow.CostPrice.IsEmpty)
+        {
+            if (!TryParseDecimal(rawRow.CostPrice, out decimal parsedCost) || parsedCost < 0m)
+            {
+                errors.Add($"Giá vốn '{rawRow.CostPrice.Raw}' phải là số ≥ 0.");
+            }
+            else
+            {
+                effectiveCostPrice = parsedCost;
+            }
+        }
+
+        if (stockQty > 0m && (!effectiveCostPrice.HasValue || effectiveCostPrice.Value <= 0m))
+        {
+            errors.Add("Sản phẩm có tồn kho (> 0) bắt buộc phải nhập Giá vốn > 0.");
+        }
+
+        string? expiryDisplay = parsedExpiryDate?.ToString(DateFormatDisplay, CultureInfo.InvariantCulture);
+        decimal stockValue = Math.Round(stockQty * (effectiveCostPrice ?? 0m), 2);
+
+        if (errors.Count > 0)
+        {
+            batch.ErrorCount++;
+            batch.RowResults.Add(new InitialImportRowDto(
+                rawRow.RowNumber, "ERROR", stagedParent.Code, stagedParent.Name, stagedParent.BaseUnit,
+                effectiveCostPrice, stagedParent.SellingPrice, stockQty, expiryDisplay, stockValue,
+                string.Join(" ", errors)));
+            return;
+        }
+
+        DateTime lotExpiry = parsedExpiryDate!.Value;
+        bool isMergedLot = stagedParent.BatchQuantitiesByExpiry.TryGetValue(lotExpiry, out decimal previousLotQty);
+        decimal newLotQty = previousLotQty + stockQty;
+        stagedParent.BatchQuantitiesByExpiry[lotExpiry] = newLotQty;
+        stagedParent.TotalStockQty += stockQty;
+        stagedParent.TotalStockValue += stockValue;
+
+        if (stagedParent.CostPrice.HasValue && effectiveCostPrice.HasValue && effectiveCostPrice.Value != stagedParent.CostPrice.Value)
+        {
+            warnings.Add("Giá vốn khác dòng đầu: sẽ tính bình quân gia quyền khi lưu.");
+        }
+
+        batch.UpdateCount++;
+        batch.TotalInitialStockQty += stockQty;
+        batch.TotalInitialStockValue += stockValue;
+
+        ParsedInitialImportOp batchOp = new ParsedInitialImportOp(
+            RowNumber: rawRow.RowNumber,
+            ExistingProduct: null,
+            RequestedCode: stagedParent.Code,
+            ReplaceProductCode: false,
+            Name: stagedParent.Name,
+            CategoryId: Guid.Empty,
+            Barcode: stagedParent.Barcode,
+            BaseUnit: stagedParent.BaseUnit,
+            SellingPrice: stagedParent.SellingPrice,
+            CostPrice: effectiveCostPrice,
+            HasBatches: true,
+            Status: ProductStatus.Active,
+            Description: null,
+            HasInitialStockInput: true,
+            InitialStock: stockQty,
+            ExpiryDate: lotExpiry,
+            IsAdditionalBatchRow: true,
+            IsMergedBatchRow: isMergedLot,
+            MergedLotTotalQty: newLotQty);
+        batch.ProductOperations.Add(batchOp);
+
+        string previewMessage = isMergedLot
+            ? $"Gộp vào lô HSD {expiryDisplay}: +{stockQty:0.###} → Tổng lô {newLotQty:0.###} {stagedParent.BaseUnit}"
+            : $"Bổ sung lô HSD {expiryDisplay} · Tồn: {stockQty:0.###} {stagedParent.BaseUnit}";
+        string? warningMessage = warnings.Count > 0 ? string.Join(" ", warnings) : null;
+
+        batch.RowResults.Add(new InitialImportRowDto(
+            rawRow.RowNumber, "UPDATE", stagedParent.Code, stagedParent.Name, stagedParent.BaseUnit,
+            effectiveCostPrice, stagedParent.SellingPrice, stockQty, expiryDisplay, stockValue,
+            previewMessage, warningMessage));
     }
 
     private static Product? ResolveExistingProductByCode(
@@ -1172,7 +1362,7 @@ public class ProductExcelService : IProductExcelService
         {
             fields.Add("ĐVT");
         }
-        if (existing.GetBaseSellingPrice() != op.SellingPrice)
+        if (options.UpdateSellingPrice && existing.GetBaseSellingPrice() != op.SellingPrice)
         {
             fields.Add("Giá bán");
         }
@@ -1231,7 +1421,7 @@ public class ProductExcelService : IProductExcelService
             }
 
             await SaveImportedProductsAsync(tenantId, branchId, options, batch, actorId, nowUtc, innerCt);
-            await SaveImportedConversionUnitsAsync(tenantId, batch, nowUtc, innerCt);
+            await SaveImportedConversionUnitsAsync(tenantId, options, batch, nowUtc, innerCt);
 
             await _unitOfWork.SaveChangesAsync(innerCt);
             return true;
@@ -1254,8 +1444,53 @@ public class ProductExcelService : IProductExcelService
             .GroupBy(s => s.ProductId)
             .ToDictionary(g => g.Key, g => g.ToList());
 
+        Dictionary<Guid, decimal> initialQtyByNewProduct = new Dictionary<Guid, decimal>();
+        Dictionary<Guid, decimal> initialCostValueByNewProduct = new Dictionary<Guid, decimal>();
+
         foreach (ParsedInitialImportOp op in batch.ProductOperations)
         {
+            if (op.IsAdditionalBatchRow)
+            {
+                if (string.IsNullOrWhiteSpace(op.RequestedCode)
+                    || !batch.ExistingByCode.TryGetValue(op.RequestedCode, out Product? targetProduct))
+                {
+                    continue;
+                }
+
+                await UpsertInitialBranchStockAsync(
+                    tenantId, branchId, targetProduct.Id, true, op.ExpiryDate,
+                    op.InitialStock, existingStocksByProduct, actorId, nowUtc, ct);
+
+                if (op.CostPrice.HasValue && op.InitialStock > 0m)
+                {
+                    decimal prevQty = initialQtyByNewProduct.GetValueOrDefault(targetProduct.Id);
+                    decimal prevVal = initialCostValueByNewProduct.GetValueOrDefault(targetProduct.Id);
+                    decimal totalQty = prevQty + op.InitialStock;
+                    decimal totalVal = prevVal + Math.Round(op.InitialStock * op.CostPrice.Value, 2);
+                    initialQtyByNewProduct[targetProduct.Id] = totalQty;
+                    initialCostValueByNewProduct[targetProduct.Id] = totalVal;
+                    if (totalQty > 0m)
+                    {
+                        targetProduct.CostPrice = Math.Round(totalVal / totalQty, 2, MidpointRounding.AwayFromZero);
+                    }
+                }
+
+                int additionalRowIdx = batch.RowResults.FindIndex(r => r.RowNumber == op.RowNumber);
+                if (additionalRowIdx >= 0)
+                {
+                    string expiryDisplay = op.ExpiryDate?.ToString(DateFormatDisplay, CultureInfo.InvariantCulture) ?? "—";
+                    string committedBatchMsg = op.IsMergedBatchRow
+                        ? $"Đã gộp vào lô HSD {expiryDisplay}: +{op.InitialStock:0.###} → Tổng lô {op.MergedLotTotalQty:0.###} {op.BaseUnit}"
+                        : $"Đã bổ sung lô HSD {expiryDisplay} · Tồn: {op.InitialStock:0.###} {op.BaseUnit}";
+                    batch.RowResults[additionalRowIdx] = batch.RowResults[additionalRowIdx] with
+                    {
+                        ProductCode = targetProduct.ProductCode,
+                        Message = committedBatchMsg
+                    };
+                }
+                continue;
+            }
+
             List<string> overwrittenFields = CollectOverwrittenFields(op, options);
             SavedProductResult savedProduct;
             if (op.ExistingProduct == null)
@@ -1265,6 +1500,11 @@ public class ProductExcelService : IProductExcelService
                     : op.RequestedCode.Trim().ToUpperInvariant();
                 savedProduct = await CreateProductWithBaseUnitAsync(
                     tenantId, branchId, finalCode, op, batch.ExistingByCode, actorId, nowUtc, ct);
+                if (op.HasInitialStockInput && op.InitialStock > 0m && op.CostPrice.HasValue)
+                {
+                    initialQtyByNewProduct[savedProduct.ProductId] = op.InitialStock;
+                    initialCostValueByNewProduct[savedProduct.ProductId] = Math.Round(op.InitialStock * op.CostPrice.Value, 2);
+                }
             }
             else
             {
@@ -1386,7 +1626,10 @@ public class ProductExcelService : IProductExcelService
         else
         {
             existingBaseUnit.UnitName = op.BaseUnit;
-            existingBaseUnit.Price = op.SellingPrice;
+            if (options.UpdateSellingPrice)
+            {
+                existingBaseUnit.Price = op.SellingPrice;
+            }
             existingBaseUnit.Barcode = op.Barcode;
             existingBaseUnit.UpdatedAt = nowUtc;
         }
@@ -1418,6 +1661,7 @@ public class ProductExcelService : IProductExcelService
 
     private async Task SaveImportedConversionUnitsAsync(
         string tenantId,
+        InitialImportOptions options,
         ParsedInitialImportBatch batch,
         DateTime nowUtc,
         CancellationToken ct)
@@ -1437,7 +1681,10 @@ public class ProductExcelService : IProductExcelService
             if (existingUnit != null)
             {
                 existingUnit.ConversionRate = unitOp.ConversionRate;
-                existingUnit.Price = unitOp.Price;
+                if (options.UpdateSellingPrice)
+                {
+                    existingUnit.Price = unitOp.Price;
+                }
                 if (!string.IsNullOrWhiteSpace(unitOp.Barcode))
                 {
                     existingUnit.Barcode = unitOp.Barcode;
@@ -1489,7 +1736,7 @@ public class ProductExcelService : IProductExcelService
 
         if (matchedStock != null)
         {
-            matchedStock.QuantityOnHand = quantity;
+            matchedStock.QuantityOnHand += quantity;
             matchedStock.UpdatedAt = nowUtc;
             return;
         }
@@ -1987,6 +2234,7 @@ public class ProductExcelService : IProductExcelService
         public Dictionary<Guid, Product> ExistingById { get; }
         public Dictionary<string, Guid> BarcodeOwnerByValue { get; }
         public HashSet<string> SeenCodesInFile { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public Dictionary<string, StagedNewProductInfo> StagedNewProductsByCode { get; } = new(StringComparer.OrdinalIgnoreCase);
         public HashSet<string> SeenBarcodesInFile { get; } = new(StringComparer.OrdinalIgnoreCase);
         public Dictionary<string, Category> PendingCategories { get; } = new(StringComparer.OrdinalIgnoreCase);
         public int NextCategoryNumber { get; set; }
@@ -2006,6 +2254,38 @@ public class ProductExcelService : IProductExcelService
         }
     }
 
+    private sealed class StagedNewProductInfo
+    {
+        public string Code { get; }
+        public string Name { get; }
+        public string BaseUnit { get; }
+        public string? Barcode { get; }
+        public bool HasBatches { get; }
+        public decimal SellingPrice { get; }
+        public decimal? CostPrice { get; }
+        public Dictionary<DateTime, decimal> BatchQuantitiesByExpiry { get; } = new();
+        public decimal TotalStockQty { get; set; }
+        public decimal TotalStockValue { get; set; }
+
+        public StagedNewProductInfo(
+            string code,
+            string name,
+            string baseUnit,
+            string? barcode,
+            bool hasBatches,
+            decimal sellingPrice,
+            decimal? costPrice)
+        {
+            Code = code;
+            Name = name;
+            BaseUnit = baseUnit;
+            Barcode = barcode;
+            HasBatches = hasBatches;
+            SellingPrice = sellingPrice;
+            CostPrice = costPrice;
+        }
+    }
+
     private sealed record ParsedInitialImportOp(
         int RowNumber,
         Product? ExistingProduct,
@@ -2022,7 +2302,10 @@ public class ProductExcelService : IProductExcelService
         string? Description,
         bool HasInitialStockInput,
         decimal InitialStock,
-        DateTime? ExpiryDate);
+        DateTime? ExpiryDate,
+        bool IsAdditionalBatchRow = false,
+        bool IsMergedBatchRow = false,
+        decimal MergedLotTotalQty = 0m);
 
     private sealed record ParsedConversionUnitRowOp(
         int RowNumber,
