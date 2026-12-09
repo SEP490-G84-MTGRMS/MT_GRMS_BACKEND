@@ -15,7 +15,12 @@ public record PlanFeatureDto(
     bool VietQrDynamic = true,
     bool DebtZaloBook = false,
     bool BarcodeScanning = true,
-    bool FinancialReporting = false
+    bool FinancialReporting = false,
+    bool? IncludeStaffManagement = null,
+    bool? AllowStaffManagementAddon = null,
+    decimal? StaffAddonMonthlyPrice = null,
+    bool? AllowBranchAddon = null,
+    decimal? BranchAddonMonthlyPrice = null
 );
 
 public record CreatePlanRequest(

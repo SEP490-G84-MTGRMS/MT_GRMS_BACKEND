@@ -90,7 +90,6 @@ public class AdminDashboardService : IAdminDashboardService
             else if (tenantCounts.TryGetValue(p.Id, out var c2)) count = c2;
 
             var percentage = totalActive > 0 ? Math.Round((double)count / totalActive * 100, 1) : 0;
-            var monthlyRev = count * p.PriceMonthly;
             var color = colors[index % colors.Length];
             index++;
 
@@ -100,7 +99,7 @@ public class AdminDashboardService : IAdminDashboardService
                 Subtitle: $"Tối đa {p.MaxBranches} CN, {p.MaxStaff} NV",
                 TenantCount: count,
                 Percentage: percentage,
-                RevenueText: monthlyRev.ToString("N0", ViCulture) + " đ/tháng",
+                RevenueText: "",
                 Color: color
             ));
         }

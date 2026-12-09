@@ -191,16 +191,31 @@ public class AdminTenantsController : BaseApiController
         try
         {
             await _tenantService.ExtendGracePeriodAsync(id, request, cancellationToken);
+
+            string auditDescription;
+            string successMessage;
+            if (!string.IsNullOrWhiteSpace(request.PlanCode))
+            {
+                var planCode = request.PlanCode.Trim().ToUpperInvariant();
+                auditDescription = $"Cấp/chuyển gói {planCode} thêm {request.AdditionalDays} ngày ({request.Reason})";
+                successMessage = $"Đã cấp gói {planCode} ({request.AdditionalDays} ngày) thành công";
+            }
+            else
+            {
+                auditDescription = $"Gia hạn ân hạn thêm {request.AdditionalDays} ngày ({request.Reason})";
+                successMessage = $"Đã gia hạn ân hạn thêm {request.AdditionalDays} ngày thành công";
+            }
+
             await TryAuditAsync(new AuditLogEntry(
                 Module: AuditModules.Tenant,
                 ActionType: "TENANT_GRACE_EXTENDED",
                 TargetEntity: "Tenant",
                 TargetId: id,
-                Description: $"Gia hạn ân hạn thêm {request.AdditionalDays} ngày ({request.Reason})",
+                Description: auditDescription,
                 Scope: AuditScopes.Platform,
-                NewValues: new { request.AdditionalDays, request.Reason },
+                NewValues: new { request.PlanCode, request.AdditionalDays, request.Reason },
                 TenantIdOverride: id), cancellationToken);
-            return Ok(ApiResponse<bool>.Ok(true, $"Đã gia hạn ân hạn thêm {request.AdditionalDays} ngày thành công"));
+            return Ok(ApiResponse<bool>.Ok(true, successMessage));
         }
         catch (KeyNotFoundException ex)
         {

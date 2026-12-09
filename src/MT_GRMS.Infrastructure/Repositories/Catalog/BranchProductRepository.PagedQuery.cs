@@ -246,15 +246,17 @@ public partial class BranchProductRepository
                 p.Id,
                 p.ImageUrls,
                 p.BaseUnit,
-                Units = p.Units.Select(u => new
-                {
-                    u.Id,
-                    u.UnitName,
-                    u.ConversionRate,
-                    u.Price,
-                    u.IsBaseUnit,
-                    u.IsPurchaseUnit
-                }).ToList()
+                Units = p.Units
+                    .Where(u => !u.IsDeleted)
+                    .Select(u => new
+                    {
+                        u.Id,
+                        u.UnitName,
+                        u.ConversionRate,
+                        u.Price,
+                        u.IsBaseUnit,
+                        u.IsPurchaseUnit
+                    }).ToList()
             })
             .ToListAsync(cancellationToken);
         var productExtraLookup = productExtras.ToDictionary(p => p.Id);
@@ -270,9 +272,15 @@ public partial class BranchProductRepository
                 x.RetailPrice);
             var catalogPurchaseUnitName = extra?.Units.FirstOrDefault(u => u.IsPurchaseUnit)?.UnitName;
 
-            var stockUnitName = string.IsNullOrWhiteSpace(extra?.BaseUnit)
-                ? (string.IsNullOrWhiteSpace(x.Unit) ? "Cái" : x.Unit.Trim())
-                : extra!.BaseUnit.Trim();
+            string stockUnitName = "Cái";
+            if (!string.IsNullOrWhiteSpace(extra?.BaseUnit))
+            {
+                stockUnitName = extra!.BaseUnit.Trim();
+            }
+            else if (!string.IsNullOrWhiteSpace(x.Unit))
+            {
+                stockUnitName = x.Unit.Trim();
+            }
 
             var (inboundUnit, purchaseToStockRate) = ResolveInboundUnitAndRate(
                 deliveryUoM: null,
@@ -281,12 +289,18 @@ public partial class BranchProductRepository
                 units: extra?.Units.Select(u => (u.UnitName, u.ConversionRate, u.IsPurchaseUnit)));
 
             latestImportLookup.TryGetValue((x.BranchId, x.ProductId), out var latestImport);
-            var latestImportCost = latestImport is { BaseImportCost: > 0m }
-                ? latestImport.BaseImportCost
-                : x.CostPrice;
+            var latestImportCost = x.CostPrice;
+            if (latestImport != null && latestImport.BaseImportCost > 0m)
+            {
+                latestImportCost = latestImport.BaseImportCost;
+            }
 
             avgCostLookup.TryGetValue((x.BranchId, x.ProductId), out var stockAvgCost);
-            var averageCost = stockAvgCost > 0m ? stockAvgCost : latestImportCost;
+            var averageCost = latestImportCost;
+            if (stockAvgCost > 0m)
+            {
+                averageCost = stockAvgCost;
+            }
 
             dtos.Add(new BranchProductDto
             {
