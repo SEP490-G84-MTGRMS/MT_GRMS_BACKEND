@@ -275,7 +275,7 @@ public class StocktakeServiceFullTests
             .ReturnsAsync(detail);
 
         var updateCmd = new UpdateStocktakeCommand(
-            ReasonType: "ANOMALY",
+            ReasonType: "INTERNAL_USE",
             Note: "Hoàn thành kiểm kê",
             Lines: new List<StocktakeLineInputDto>
             {

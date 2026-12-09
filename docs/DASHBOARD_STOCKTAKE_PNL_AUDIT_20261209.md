@@ -12,13 +12,11 @@
 
 ### 1.1. Phân loại lý do kiểm kê hiện có (`StocktakeReasonType`)
 
-Định nghĩa tại `src/MT_GRMS.Domain/Enums/InventoryEnums.cs` (dòng 69–86) và `src/MT_GRMS.Domain/Entities/Inventory/Stocktake.cs` (dòng 28–37):
+Định nghĩa tại `src/MT_GRMS.Domain/Enums/InventoryEnums.cs` (dòng 69–84) và `src/MT_GRMS.Domain/Entities/Inventory/Stocktake.cs` (dòng 28–35):
 
 | Enum | Giá trị DB / API | Ý nghĩa nghiệp vụ | Nguồn tạo |
 | :--- | :--- | :--- | :--- |
-| `Periodic` | `PERIODIC` | Kiểm kê định kỳ (ngày/tuần/tháng) | Thủ công |
-| `Anomaly` | `ANOMALY` | Kiểm kê đột xuất (đổ vỡ, hết hạn, thất thoát) | Thủ công |
-| `OwnerRequest` | `OWNER_REQUEST` | Kiểm kê theo yêu cầu Chủ cửa hàng | Thủ công |
+| `Periodic` | `PERIODIC` | Kiểm kê & Cân bằng kho (định kỳ, đột xuất, đổ vỡ, hết hạn, thất thoát, tách/gộp lô) | Thủ công |
 | `InternalUse` | `INTERNAL_USE` | Xuất dùng nội bộ cho cửa hàng | Thủ công |
 | `OffPosSale` | `OFF_POS_SALE` | Cân bằng tồn kho cho hàng bán ngoài POS (mất điện/mạng, đi kèm phiếu thu `OFF_POS_SALE` ở Sổ quỹ) | Thủ công |
 | `CustomerReturn` | `CUSTOMER_RETURN` | Phiếu hàng lỗi đổi/trả phát sinh tự động từ POS (không cộng lại tồn bán, ở trạng thái `DRAFT` chờ Chủ cửa hàng xác nhận) | Hệ thống (`OrderService.cs`) |
@@ -43,13 +41,11 @@ Tại `src/MT_GRMS.Infrastructure/Repositories/Finance/StoreOwnerDashboardReposi
 
 ---
 
-## 2. Bảng Đối Chiếu 6 Loại Kiểm Kê: Hiện Trạng Dashboard Gốc vs. Đề Xuất Hạch Toán Chuẩn
+## 2. Bảng Đối Chiếu 4 Loại Kiểm Kê: Hiện Trạng Dashboard Gốc vs. Đề Xuất Hạch Toán Chuẩn
 
 | `StocktakeReasonType` | Hiện trạng Dashboard gốc | Hạch toán P&L chuẩn đề xuất | Trạng thái khớp |
 | :--- | :--- | :--- | :--- |
 | `Periodic` (`PERIODIC`) | Mục (6) `"Hao hụt kiểm kho & điều chuyển"` | Mục (6) `"Hao hụt kiểm kho & điều chuyển"` (tính theo net variance mỗi sản phẩm trong phiếu) | Khớp mục, **nhưng sai nếu có tách/gộp lô** |
-| `Anomaly` (`ANOMALY`) | Mục (6) `"Hao hụt kiểm kho & điều chuyển"` | Mục (6) `"Hao hụt kiểm kho & điều chuyển"` (tính theo net variance mỗi sản phẩm trong phiếu) | Khớp mục, **nhưng sai nếu có tách/gộp lô** |
-| `OwnerRequest` (`OWNER_REQUEST`) | Mục (6) `"Hao hụt kiểm kho & điều chuyển"` | Mục (6) `"Hao hụt kiểm kho & điều chuyển"` (tính theo net variance mỗi sản phẩm trong phiếu) | Khớp mục, **nhưng sai nếu có tách/gộp lô** |
 | `InternalUse` (`INTERNAL_USE`) | Gộp chung vào Mục (6) `"Hao hụt kiểm kho & điều chuyển"` | Mục (6) tách dòng riêng `"Xuất dùng nội bộ"` | **Chưa tách bạch báo cáo** |
 | `OffPosSale` (`OFF_POS_SALE`) | Đẩy vào Mục (6) `"Hao hụt kiểm kho & điều chuyển"` | Mục (4) **Giá vốn hàng bán (COGS)** | **Sai bản chất kế toán (phình Lợi nhuận gộp & Hao hụt)** |
 | `CustomerReturn` (`CUSTOMER_RETURN`) | Mục (6) `"Hao hụt kiểm kho & điều chuyển"` tại ngày `CompletedAt` | Mục (6) `"Hao hụt kiểm kho & điều chuyển"` (cảnh báo/đồng bộ kỳ nếu phiếu `DRAFT` duyệt sang kỳ sau) | **Có thể lệch kỳ kế toán** |

@@ -8,7 +8,7 @@ public record StocktakeFilterQuery
     public string? Keyword { get; init; }
     public Guid? BranchId { get; init; }
     public string? Status { get; init; } // ALL, DRAFT, COMPLETED
-    public string? ReasonType { get; init; } // ALL, PERIODIC, ANOMALY, OWNER_REQUEST, INTERNAL_USE, OFF_POS_SALE, CUSTOMER_RETURN
+    public string? ReasonType { get; init; } // ALL, PERIODIC, INTERNAL_USE, OFF_POS_SALE, CUSTOMER_RETURN
     public int PageIndex { get; init; } = 1;
     public int PageSize { get; init; } = 20;
 }
@@ -83,7 +83,7 @@ public record StocktakeLineInputDto(
 public record CreateStocktakeCommand(
     Guid BranchId,
     string? Scope,
-    string ReasonType, // PERIODIC, ANOMALY, OWNER_REQUEST, INTERNAL_USE, OFF_POS_SALE
+    string ReasonType, // PERIODIC, INTERNAL_USE, OFF_POS_SALE
     string? Note,
     List<Guid>? BranchStockIds,
     Guid? CategoryId,
