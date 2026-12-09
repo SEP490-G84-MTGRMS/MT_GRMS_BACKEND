@@ -379,7 +379,8 @@ public class PromotionService : IPromotionService
                 request.CouponCode,
                 request.SubTotal,
                 request.CustomerId,
-                HasOtherPromotions: totalDiscount > 0m || giftItems.Count > 0
+                HasOtherPromotions: totalDiscount > 0m || giftItems.Count > 0,
+                BranchId: request.BranchId
             ), cancellationToken);
 
             if (voucherResult.IsValid && voucherResult.DiscountAmount > 0)
@@ -778,6 +779,7 @@ public class PromotionService : IPromotionService
             EndDate = NormalizeToUtc(request.EndDate),
             IsActive = true,
             Description = finalDescription,
+            TargetBranches = string.IsNullOrWhiteSpace(request.TargetBranches) ? "ALL" : request.TargetBranches.Trim(),
             VoucherPrefix = request.Prefix.Trim().ToUpper(),
             TotalVoucherQuantity = 0
         };
@@ -814,6 +816,7 @@ public class PromotionService : IPromotionService
         batch.StartDate = NormalizeToUtc(request.StartDate);
         batch.EndDate = NormalizeToUtc(request.EndDate);
         batch.Description = finalDescription;
+        batch.TargetBranches = string.IsNullOrWhiteSpace(request.TargetBranches) ? "ALL" : request.TargetBranches.Trim();
         batch.UpdatedAt = DateTime.UtcNow;
 
         _promotionRepository.Update(batch);
@@ -953,6 +956,9 @@ public class PromotionService : IPromotionService
 
         if (promo.EndDate > DateTime.MinValue && promo.EndDate < startOfVnDayUtc)
             return new ValidateVoucherResponse(false, $"Voucher đã hết hạn từ ngày {promo.EndDate.AddHours(7):dd/MM/yyyy}", 0, codeEntity.Code);
+
+        if (!IsBranchAllowedForPromotion(promo.TargetBranches, request.BranchId))
+            return new ValidateVoucherResponse(false, "Mã voucher này không áp dụng tại chi nhánh hiện tại", 0, codeEntity.Code);
 
         if (codeEntity.CustomerId.HasValue)
         {
@@ -1196,8 +1202,42 @@ public class PromotionService : IPromotionService
             p.VoucherPrefix ?? "VC",
             StripMetadataFromDescription(p.Description),
             ToUtcKind(p.CreatedAt),
-            allowWithPromotions
+            allowWithPromotions,
+            string.IsNullOrWhiteSpace(p.TargetBranches) ? "ALL" : p.TargetBranches
         );
+    }
+
+    /// <summary>Kiểm tra chi nhánh hiện tại có nằm trong phạm vi TargetBranches của chương trình/voucher hay không ("ALL" = toàn hệ thống).</summary>
+    internal static bool IsBranchAllowedForPromotion(
+        string? targetBranches,
+        string? branchId,
+        string? branchCode = null,
+        string? branchName = null)
+    {
+        if (string.IsNullOrWhiteSpace(targetBranches)
+            || string.Equals(targetBranches.Trim(), "ALL", StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        if (string.IsNullOrWhiteSpace(branchId)
+            || string.Equals(branchId.Trim(), "ALL", StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        var cleanId = branchId.Trim();
+        var cleanCode = branchCode?.Trim();
+        var cleanName = branchName?.Trim();
+
+        foreach (var rawToken in targetBranches.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            if (string.Equals(rawToken, "ALL", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(rawToken, cleanId, StringComparison.OrdinalIgnoreCase)
+                || (!string.IsNullOrEmpty(cleanCode) && string.Equals(rawToken, cleanCode, StringComparison.OrdinalIgnoreCase))
+                || (!string.IsNullOrEmpty(cleanName) && string.Equals(rawToken, cleanName, StringComparison.OrdinalIgnoreCase)))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static async Task ValidateRequestAsync<TRequest>(
