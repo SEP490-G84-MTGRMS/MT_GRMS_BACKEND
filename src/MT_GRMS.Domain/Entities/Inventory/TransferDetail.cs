@@ -8,6 +8,7 @@ namespace MT_GRMS.Domain.Entities.Inventory;
 /// Minimal 3NF line item for inter-branch stock transfer.
 /// Product, batch code, expiry date, and base unit are derived directly from SourceBranchStock / DestinationBranchStock.
 /// </summary>
+[Table("TransferDetails")]
 public class TransferDetail : ITenantEntity
 {
     [Key]
@@ -20,8 +21,13 @@ public class TransferDetail : ITenantEntity
     public Guid SourceBranchStockId { get; set; }
     public Guid? DestinationBranchStockId { get; set; }
 
+    [Column(TypeName = "decimal(18,3)")]
     public decimal SentQuantity { get; set; } = 0.000m;
+
+    [Column(TypeName = "decimal(18,3)")]
     public decimal ReceivedQuantity { get; set; } = 0.000m;
+
+    [Column(TypeName = "decimal(18,4)")]
     public decimal UnitCost { get; set; } = 0.0000m;
 
     [MaxLength(500)]

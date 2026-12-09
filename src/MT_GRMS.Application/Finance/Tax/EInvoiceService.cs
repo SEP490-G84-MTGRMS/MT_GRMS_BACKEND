@@ -395,15 +395,6 @@ public sealed class EInvoiceService : IEInvoiceService
         return await BuildInvoiceDtosAsync(invoices, cancellationToken);
     }
 
-    public async Task<IReadOnlyList<EInvoiceDto>> GetValidatedListForExportAsync(
-        ExportEInvoicesRequest request,
-        CancellationToken cancellationToken = default)
-    {
-        RequireOwner();
-        var (_, dtos) = await LoadAndValidateForExportAsync(request, cancellationToken);
-        return dtos;
-    }
-
     public async Task<SePayExportBundleDto> ExportSePayJsonBundleAsync(
         ExportEInvoicesRequest request,
         CancellationToken cancellationToken = default)

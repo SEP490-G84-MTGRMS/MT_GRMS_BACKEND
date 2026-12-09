@@ -8,7 +8,7 @@ using MT_GRMS.Domain.Exceptions;
 namespace MT_GRMS.Application.Debt;
 
 /// <summary>
-/// Phần 2 của CustomerDebtService: Quản lý hồ sơ khách hàng (danh sách, chi tiết, tạo, sửa, KPI).
+/// Phần 2 của CustomerDebtService: Quản lý hồ sơ khách hàng (danh sách, chi tiết, tạo, sửa).
 /// </summary>
 public partial class CustomerDebtService
 {
@@ -33,19 +33,9 @@ public partial class CustomerDebtService
         var customers = await _debtRepo.QueryCustomersAsync(
             tenantId, query.Search, normalizedDebtStatus, includeDebtOrderSearch: isOwner, ct);
 
-        var debtStats = isOwner && customers.Count > 0
-            ? await _debtRepo.GetDebtOrderStatsByCustomerAsync(tenantId, customers.Select(c => c.Id).ToList(), ct)
-            : new Dictionary<Guid, CustomerDebtOrderStat>();
-
-        return customers.Select(c =>
-        {
-            debtStats.TryGetValue(c.Id, out var stat);
-            return CustomerDebtMapper.ToCustomerResponse(
-                c,
-                includeDebt: isOwner,
-                debtOrderCount: stat?.OrderCount ?? 0,
-                totalDebtPurchased: stat?.TotalDebtPurchased ?? 0m);
-        }).ToList();
+        return customers
+            .Select(c => CustomerDebtMapper.ToCustomerResponse(c, includeDebt: isOwner))
+            .ToList();
     }
 
     public async Task<CustomerResponse> GetCustomerByIdAsync(Guid id, CancellationToken ct = default)
@@ -66,16 +56,12 @@ public partial class CustomerDebtService
 
         var invoices = await _debtRepo.GetRecentDebtInvoicesAsync(tenantId, id, limit: 50, ct);
         var payments = await _debtRepo.GetRecentDebtPaymentsAsync(tenantId, id, limit: 50, ct);
-        var debtStats = await _debtRepo.GetDebtOrderStatsByCustomerAsync(tenantId, [id], ct);
-        debtStats.TryGetValue(id, out var stat);
 
         return CustomerDebtMapper.ToCustomerResponse(
             customer,
             includeDebt: true,
             invoices: invoices,
-            payments: payments,
-            debtOrderCount: stat?.OrderCount ?? 0,
-            totalDebtPurchased: stat?.TotalDebtPurchased ?? 0m);
+            payments: payments);
     }
 
     public async Task<CustomerResponse> CreateCustomerAsync(CreateCustomerRequest request, CancellationToken ct = default)

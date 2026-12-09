@@ -1,3 +1,4 @@
+using System.Globalization;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Application.Inventory;
 using MT_GRMS.Application.Inventory.Dtos;
@@ -12,6 +13,7 @@ namespace MT_GRMS.Application.Reports;
 /// </summary>
 public sealed class StoreOwnerDashboardService : IStoreOwnerDashboardService
 {
+    private static readonly CultureInfo ViVnCulture = CultureInfo.GetCultureInfo("vi-VN");
     private readonly IStoreOwnerDashboardRepository _repo;
     private readonly IInventoryService _inventory;
     private readonly ITenantContext _tenant;
@@ -77,14 +79,15 @@ public sealed class StoreOwnerDashboardService : IStoreOwnerDashboardService
             DateTime.SpecifyKind(todayVn.AddDays(31), DateTimeKind.Unspecified), vnZone);
         var expiryCount = await _repo.GetExpiryWarningCountAsync(tenantId, branchId, expiryCutoffUtc, ct);
 
-        // 3. Lắp ráp chuẩn 8 dòng Báo cáo Kết quả hoạt động kinh doanh KiotViet
-        var grossSales = orderSummary.GrossSales + cashbookFlows.OffPosSales;
+        // 3. Lắp ráp chuẩn 8 dòng Báo cáo Kết quả hoạt động kinh doanh KiotViet (thuần doanh thu & giá vốn POS)
+        var grossSales = orderSummary.GrossSales;
         var discountAmount = orderSummary.DiscountAmount;
         var returnAmount = orderSummary.ReturnAmount;
         var revenueDeductions = discountAmount + returnAmount;
         var netRevenue = grossSales - revenueDeductions;
         var cogs = cogsSummary.Cogs;
         var grossProfit = netRevenue - cogs;
+        var warningNotice = BuildPnlWarningNotice(cogsSummary.CogsWarningNotice, cashbookFlows.OffPosSales);
 
         var expenseBreakdown = cashbookFlows.ExpenseBreakdown.ToList();
         if (shrinkageLoss > 0m)
@@ -140,10 +143,33 @@ public sealed class StoreOwnerDashboardService : IStoreOwnerDashboardService
                 fundBalances.SharedBankBalance,
                 totalFundBalance,
                 cogsSummary.CogsSource,
-                cogsSummary.CogsWarningNotice),
+                warningNotice),
             new DashboardInventorySummaryDto(
                 stock.KpiSummary.LowStockCount,
                 stock.KpiSummary.OutOfStockCount,
                 Math.Max(stock.KpiSummary.ExpiryWarningCount, expiryCount)));
+    }
+
+    private static string? BuildPnlWarningNotice(string? cogsNotice, decimal offPosSales)
+    {
+        string? offPosNotice = null;
+        if (offPosSales > 0m)
+        {
+            var formattedAmount = Math.Round(offPosSales, 0, MidpointRounding.AwayFromZero)
+                .ToString("#,##0", ViVnCulture);
+            offPosNotice = $"Không gồm {formattedAmount} ₫ thu bán hàng ngoài POS (theo dõi riêng tại Sổ quỹ & Thuế HKD).";
+        }
+
+        if (string.IsNullOrWhiteSpace(cogsNotice))
+        {
+            return offPosNotice;
+        }
+
+        if (offPosNotice is null)
+        {
+            return cogsNotice;
+        }
+
+        return $"{cogsNotice} {offPosNotice}";
     }
 }

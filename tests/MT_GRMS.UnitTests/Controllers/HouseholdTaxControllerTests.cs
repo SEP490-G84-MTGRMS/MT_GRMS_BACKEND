@@ -33,15 +33,16 @@ public class HouseholdTaxControllerTests
     }
 
     [Fact]
-    public async Task EInvoiceExportExcel_ReturnsFileContentResult()
+    public async Task EInvoiceExportSePayJson_ReturnsOkWithBundle()
     {
-        var controller = new EInvoiceController(_eInvServiceMock.Object, _exportServiceMock.Object);
-        var bytes = new byte[] { 1, 2, 3 };
-        _exportServiceMock.Setup(s => s.ExportEInvoicesExcelAsync(It.IsAny<ExportEInvoicesRequest>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(bytes);
+        var controller = new EInvoiceController(_eInvServiceMock.Object);
+        var bundle = new SePayExportBundleDto(DateTime.UtcNow, 1, [new { reference_code = "HD-001" }], []);
+        _eInvServiceMock.Setup(s => s.ExportSePayJsonBundleAsync(It.IsAny<ExportEInvoicesRequest>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(bundle);
 
-        var result = await controller.ExportExcel(new ExportEInvoicesRequest(Year: 2026), CancellationToken.None);
-        var file = Assert.IsType<FileContentResult>(result);
-        Assert.Equal(bytes, file.FileContents);
+        var action = await controller.ExportSePayJson(new ExportEInvoicesRequest(Year: 2026), CancellationToken.None);
+        var ok = Assert.IsType<OkObjectResult>(action.Result);
+        var api = Assert.IsType<ApiResponse<SePayExportBundleDto>>(ok.Value);
+        Assert.Equal(1, api.Data!.TotalInvoices);
     }
 }

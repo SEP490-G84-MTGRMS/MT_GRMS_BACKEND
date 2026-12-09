@@ -16,12 +16,10 @@ namespace MT_GRMS.Api.Controllers;
 public sealed class EInvoiceController : BaseApiController
 {
     private readonly IEInvoiceService _eInvoiceService;
-    private readonly ITaxExportService _exportService;
 
-    public EInvoiceController(IEInvoiceService eInvoiceService, ITaxExportService exportService)
+    public EInvoiceController(IEInvoiceService eInvoiceService)
     {
         _eInvoiceService = eInvoiceService;
-        _exportService = exportService;
     }
 
     [HttpGet]
@@ -90,19 +88,6 @@ public sealed class EInvoiceController : BaseApiController
     {
         var result = await _eInvoiceService.ExportSePayJsonBundleAsync(request, ct);
         return Ok(ApiResponse<SePayExportBundleDto>.Ok(result, "Xuất gói dữ liệu chuẩn SePay Sandbox thành công."));
-    }
-
-    [HttpPost("export-excel")]
-    public async Task<IActionResult> ExportExcel(
-        [FromBody] ExportEInvoicesRequest request,
-        CancellationToken ct)
-    {
-        var bytes = await _exportService.ExportEInvoicesExcelAsync(request, ct);
-        var todayVn = HouseholdTaxService.ConvertToVietnamDate(DateTime.UtcNow);
-        return File(
-            bytes,
-            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            $"BangKe_HDDT_SePay_{todayVn:yyyyMMdd}.xlsx");
     }
 
     [HttpDelete("{id:guid}")]

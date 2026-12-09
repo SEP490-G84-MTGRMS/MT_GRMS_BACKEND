@@ -38,6 +38,7 @@ public sealed class TransferService(
     public async Task<PagedResult<TransferDto>> GetTransfersAsync(TransferFilterParams filter, CancellationToken ct)
     {
         EnsureAuthorizedTenantCaller();
+        ValidateFilterEnums(filter);
         var page = Math.Max(filter.Page, 1);
         var size = Math.Clamp(filter.PageSize, 1, 100);
         Guid? restrictBranchId = BranchScopeGuard.IsBranchScopedEmployee(tenant)
@@ -187,7 +188,7 @@ public sealed class TransferService(
 
             var nowUtc = DateTime.UtcNow;
             var actorId = ResolveCurrentUserId();
-            var code = await GenerateTransferCodeAsync(nowUtc, codeAttemptOffset, token);
+            var code = await GenerateTransferCodeAsync(codeAttemptOffset, token);
 
             var transfer = new Transfer
             {
@@ -298,7 +299,7 @@ public sealed class TransferService(
         {
             var transfer = await LoadTransferForMutationAsync(id, expectedRowVersion, token);
             EnsureCanOperateAtBranch(transfer.FromBranchId);
-            EnsureStatus(transfer, TransferStatus.Pending, "Chỉ có thể xuất kho cho phiếu đang ở trạng thái chờ xuất (Pending).");
+            EnsureStatus(transfer, TransferStatus.Pending, "Chỉ có thể xuất kho cho phiếu đang ở trạng thái chờ xuất.");
 
             await RequireActiveBranchAsync(transfer.FromBranchId, "Chi nhánh gửi", token);
             await RequireActiveBranchAsync(transfer.ToBranchId, "Chi nhánh nhận", token);
@@ -374,7 +375,7 @@ public sealed class TransferService(
         {
             var transfer = await LoadTransferForMutationAsync(id, request.ExpectedRowVersion, token);
             EnsureCanOperateAtBranch(transfer.ToBranchId);
-            EnsureStatus(transfer, TransferStatus.InTransit, "Chỉ có thể nhận hàng cho phiếu đang vận chuyển (InTransit).");
+            EnsureStatus(transfer, TransferStatus.InTransit, "Chỉ có thể nhận hàng cho phiếu đang vận chuyển.");
 
             var linesById = transfer.Details.Where(d => !d.IsDeleted).ToDictionary(d => d.Id);
             ValidateReceiveLines(request, linesById);
@@ -609,7 +610,7 @@ public sealed class TransferService(
         {
             var transfer = await LoadTransferForMutationAsync(id, request.ExpectedRowVersion, token);
             EnsureCanOperateAtBranch(transfer.FromBranchId);
-            EnsureStatus(transfer, TransferStatus.Pending, "Chỉ có thể hủy phiếu trước khi xuất kho (Pending).");
+            EnsureStatus(transfer, TransferStatus.Pending, "Chỉ có thể hủy phiếu trước khi xuất kho.");
 
             var nowUtc = DateTime.UtcNow;
             transfer.Status = TransferStatus.Cancelled;
@@ -626,7 +627,7 @@ public sealed class TransferService(
         {
             var transfer = await LoadTransferForMutationAsync(id, request.ExpectedRowVersion, token);
             EnsureCanOperateAtBranch(transfer.FromBranchId);
-            EnsureStatus(transfer, TransferStatus.InTransit, "Chỉ có thể hoàn trả hàng quay đầu khi phiếu đang vận chuyển (InTransit).");
+            EnsureStatus(transfer, TransferStatus.InTransit, "Chỉ có thể hoàn trả hàng quay đầu khi phiếu đang vận chuyển.");
 
             var activeLines = transfer.Details.Where(d => !d.IsDeleted).ToList();
             var stockIds = activeLines.Select(l => l.SourceBranchStockId).Distinct().ToList();
@@ -881,9 +882,23 @@ public sealed class TransferService(
         }
     }
 
-    private async Task<string> GenerateTransferCodeAsync(DateTime utcNow, int attemptOffset, CancellationToken ct)
+    private static void ValidateFilterEnums(TransferFilterParams filter)
     {
-        var prefix = $"TRF-{utcNow:yyyyMMdd}-";
+        if (filter.Status.HasValue && !Enum.IsDefined(filter.Status.Value))
+        {
+            throw new BusinessException("INVALID_FILTER", "Giá trị trạng thái lọc không hợp lệ.");
+        }
+
+        if (filter.Statuses != null && filter.Statuses.Any(s => !Enum.IsDefined(s)))
+        {
+            throw new BusinessException("INVALID_FILTER", "Danh sách trạng thái lọc chứa giá trị không hợp lệ.");
+        }
+    }
+
+    private async Task<string> GenerateTransferCodeAsync(int attemptOffset, CancellationToken ct)
+    {
+        var todayVn = BranchStockAvailability.StoreToday;
+        var prefix = $"TRF-{todayVn:yyyyMMdd}-";
         var count = await transferRepository.CountByCodePrefixAsync(tenant.CurrentTenantId, prefix, ct);
         return $"{prefix}{(count + 1 + attemptOffset):D4}";
     }

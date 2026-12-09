@@ -56,12 +56,10 @@ public class HouseholdTaxServiceTests
         db.SaveChanges();
 
         var taxRepo = new HouseholdTaxRepository(db, tenantCtx);
-        var eInvRepo = new EInvoiceRepository(db);
         var uow = new UnitOfWork(db);
         var lockGuard = new TaxPeriodLockGuard(taxRepo);
         var service = new HouseholdTaxService(taxRepo, lockGuard, tenantCtx, uow);
-        var eInvService = new EInvoiceService(eInvRepo, taxRepo, tenantCtx, uow);
-        var exportService = new TaxExportService(service, eInvService);
+        var exportService = new TaxExportService(service);
         return (db, service, exportService, tenantCtx, branch);
     }
 

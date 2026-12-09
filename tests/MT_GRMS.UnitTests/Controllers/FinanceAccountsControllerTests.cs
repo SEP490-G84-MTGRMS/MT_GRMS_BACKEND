@@ -610,4 +610,47 @@ public class FinanceAccountsControllerTests
         var forbidResp = await staffCtrl.GetVietQrOptions(branchBId, CancellationToken.None);
         Assert.IsType<ForbidResult>(forbidResp.Result);
     }
+
+    [Fact]
+    public async Task Update_MovingLastActiveTillOrSafeToAnotherBranch_IsBlocked_WhileSpareTillCanMove()
+    {
+        var (db, tenant, branchAId) = CreateSeededContext();
+        await using var _ = db;
+        var branchBId = Guid.NewGuid();
+        db.Branches.Add(new Branch { Id = branchBId, TenantId = tenant.CurrentTenantId, BranchCode = "CNB", Name = "Chi nhánh B" });
+        await db.SaveChangesAsync();
+
+        var ctrl = BuildController(db, tenantContext: tenant);
+        var ensuredA = Assert.IsType<ApiResponse<EnsureBranchFundsResultDto>>(
+            Assert.IsType<OkObjectResult>((await ctrl.EnsureBranchFunds(branchAId, CancellationToken.None)).Result).Value).Data!;
+        var safeA = ensuredA.Funds.Single(x => x.AccountType == "Safe");
+        var tillA1 = ensuredA.Funds.Single(x => x.AccountType == "Till");
+
+        // Chuyển Két sắt duy nhất của CN A sang CN B -> bị chặn
+        var moveSafeEx = await Assert.ThrowsAsync<BusinessException>(() => ctrl.Update(
+            safeA.Id,
+            new SaveFinanceAccountRequest(safeA.AccountName, "Safe", branchBId, null, null, null, null, false, true),
+            CancellationToken.None));
+        Assert.Equal("CASH_FUND_CANNOT_DEACTIVATE", moveSafeEx.ErrorCode);
+
+        // Chuyển Két quầy duy nhất của CN A sang CN B -> bị chặn
+        var moveLastTillEx = await Assert.ThrowsAsync<BusinessException>(() => ctrl.Update(
+            tillA1.Id,
+            new SaveFinanceAccountRequest(tillA1.AccountName, "Till", branchBId, null, null, null, null, false, true),
+            CancellationToken.None));
+        Assert.Equal("CASH_FUND_CANNOT_DEACTIVATE", moveLastTillEx.ErrorCode);
+
+        // Tạo thêm Két quầy 2 cho CN A -> giờ CN A có 2 Két quầy nên chuyển Két quầy 2 sang CN B được phép
+        var tillA2 = Assert.IsType<ApiResponse<FinanceAccountDto>>(
+            Assert.IsType<OkObjectResult>((await ctrl.Create(
+                new SaveFinanceAccountRequest("Két quầy 2", "Till", branchAId, null, null, null, null, false, true),
+                CancellationToken.None)).Result).Value).Data!;
+
+        var movedResp = await ctrl.Update(
+            tillA2.Id,
+            new SaveFinanceAccountRequest("Két quầy 2", "Till", branchBId, null, null, null, null, false, true),
+            CancellationToken.None);
+        var movedDto = Assert.IsType<ApiResponse<FinanceAccountDto>>(Assert.IsType<OkObjectResult>(movedResp.Result).Value).Data!;
+        Assert.Equal(branchBId, movedDto.BranchId);
+    }
 }

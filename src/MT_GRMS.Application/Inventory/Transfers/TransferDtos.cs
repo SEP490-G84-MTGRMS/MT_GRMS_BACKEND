@@ -80,15 +80,15 @@ public sealed record TransferDto(
 
 /// <summary>Filter parameters for paginated transfer queries.</summary>
 public sealed record TransferFilterParams(
-    string? Search,
-    Guid? FromBranchId,
-    Guid? ToBranchId,
-    TransferStatus? Status,
-    DateTime? FromDate,
-    DateTime? ToDate,
+    string? Search = null,
+    Guid? FromBranchId = null,
+    Guid? ToBranchId = null,
+    TransferStatus? Status = null,
+    DateTime? FromDate = null,
+    DateTime? ToDate = null,
     int Page = 1,
     int PageSize = 20,
-    IReadOnlyList<TransferStatus>? Statuses = null,
+    List<TransferStatus>? Statuses = null,
     string? DateField = null,
     string? ReceiveStatus = null);
 

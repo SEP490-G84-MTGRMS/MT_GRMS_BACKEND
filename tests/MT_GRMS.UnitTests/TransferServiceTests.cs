@@ -345,4 +345,15 @@ public class TransferServiceTests
         Assert.Equal("Returned", returned.Status);
         Assert.Equal(10.000m, (await db.BranchStocks.SingleAsync(s => s.Id == stock.Id)).QuantityOnHand);
     }
+
+    [Fact]
+    public async Task GetTransfers_InvalidStatusEnum_ThrowsBusinessException()
+    {
+        var (service, _, _, _, _, _, _) = CreateHarness();
+
+        var ex = await Assert.ThrowsAsync<BusinessException>(() =>
+            service.GetTransfersAsync(new TransferFilterParams(Status: (TransferStatus)99), CancellationToken.None));
+
+        Assert.Equal("INVALID_FILTER", ex.ErrorCode);
+    }
 }

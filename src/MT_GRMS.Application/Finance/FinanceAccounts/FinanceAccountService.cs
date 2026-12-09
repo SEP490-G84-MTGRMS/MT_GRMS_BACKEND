@@ -336,13 +336,8 @@ public partial class FinanceAccountService : IFinanceAccountService
             await EnsureNoDuplicateBankAsync(request.BankCode, request.AccountNumber, account.Id, ct);
 
         var previousBranchId = account.BranchId;
-
-        if (account.AccountType == FinanceAccountType.Safe && request.BranchId != previousBranchId)
-        {
-            var existingOnTarget = await _repo.GetActiveByBranchAndTypeAsync(request.BranchId!.Value, account.AccountType, account.Id, ct);
-            if (existingOnTarget.Count > 0)
-                throw new BusinessException("CASH_FUND_ALREADY_EXISTS", "Chi nhánh đích đã có Két sắt đang hoạt động.");
-        }
+        if (account.AccountType is FinanceAccountType.Safe or FinanceAccountType.Till && request.BranchId != previousBranchId)
+            await ValidateCashFundBranchTransferAsync(account, previousBranchId, request.BranchId!.Value, ct);
 
         await _unitOfWork.ExecuteInTransactionAsync(async token =>
         {
@@ -356,7 +351,41 @@ public partial class FinanceAccountService : IFinanceAccountService
             await _unitOfWork.SaveChangesAsync(token);
         }, ct);
 
-        return FinanceAccountMapper.ToDto(account, await _repo.GetBranchNamesAsync(ct), hasTransactions: false);
+        var activeCount = account.AccountType == FinanceAccountType.Till && account.BranchId.HasValue
+            ? (await _repo.GetActiveByBranchAndTypeAsync(account.BranchId.Value, FinanceAccountType.Till, null, ct)).Count
+            : 1;
+        return FinanceAccountMapper.ToDto(account, await _repo.GetBranchNamesAsync(ct), hasTransactions: false, activeCount);
+    }
+
+    /// <summary>Kiểm tra hợp lệ khi chuyển chi nhánh của két vật lý chưa phát sinh giao dịch để không làm chi nhánh cũ thiếu két tối thiểu.</summary>
+    private async Task ValidateCashFundBranchTransferAsync(
+        FinanceAccount account,
+        Guid? previousBranchId,
+        Guid targetBranchId,
+        CancellationToken ct)
+    {
+        if (account.IsActive && previousBranchId.HasValue)
+        {
+            var remainingOnOldBranch = await _repo.GetActiveByBranchAndTypeAsync(
+                previousBranchId.Value,
+                account.AccountType,
+                account.Id,
+                ct);
+            if (remainingOnOldBranch.Count == 0)
+            {
+                var message = account.AccountType == FinanceAccountType.Safe
+                    ? "Không thể chuyển Két sắt đang hoạt động sang chi nhánh khác vì chi nhánh cũ sẽ không còn Két sắt."
+                    : "Không thể chuyển Két quầy cuối cùng đang hoạt động sang chi nhánh khác. Mỗi chi nhánh phải duy trì ít nhất 01 Két quầy.";
+                throw new BusinessException("CASH_FUND_CANNOT_DEACTIVATE", message);
+            }
+        }
+
+        if (account.AccountType == FinanceAccountType.Safe)
+        {
+            var existingOnTarget = await _repo.GetActiveByBranchAndTypeAsync(targetBranchId, FinanceAccountType.Safe, account.Id, ct);
+            if (existingOnTarget.Count > 0)
+                throw new BusinessException("CASH_FUND_ALREADY_EXISTS", "Chi nhánh đích đã có Két sắt đang hoạt động.");
+        }
     }
 
     private async Task<string> SetCashFundStatusAsync(FinanceAccount account, bool isActive, CancellationToken ct)
