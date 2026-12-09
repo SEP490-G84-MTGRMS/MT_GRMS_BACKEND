@@ -317,7 +317,7 @@ public class BranchManagementTests
     }
 
     [Fact]
-    public async Task SoleBranch_IsHeadquarterAndCannotBeDisabledOrDeleted()
+    public async Task SoleBranch_IsAlwaysHeadquarter()
     {
         var branch = _repo.Branches[0];
         foreach (var other in _repo.Branches.Where(b => b.TenantId == branch.TenantId && b.Id != branch.Id))
@@ -327,31 +327,9 @@ public class BranchManagementTests
         Assert.True((await _service.GetBranchByIdAsync(branch.Id)).IsHeadquarter);
         Assert.True(Assert.Single((await _service.GetPagedBranchesAsync(new BranchFilterQuery())).Items).IsHeadquarter);
 
-        var disabled = await Assert.ThrowsAsync<BusinessException>(
-            () => _service.ToggleBranchStatusAsync(branch.Id, new UpdateBranchStatusRequest(false)));
-        Assert.Equal("CANNOT_DISABLE_ONLY_BRANCH", disabled.ErrorCode);
-        Assert.True(branch.IsActive);
-
-        var deleted = await Assert.ThrowsAsync<BusinessException>(() => _service.DeleteBranchAsync(branch.Id));
-        Assert.Equal("CANNOT_DELETE_ONLY_BRANCH", deleted.ErrorCode);
-        Assert.False(branch.IsDeleted);
-
         var updated = await _service.UpdateBranchAsync(branch.Id, new UpdateBranchRequest(branch.Name, branch.Address ?? string.Empty));
         Assert.True(updated.IsHeadquarter);
         Assert.True(branch.IsHeadquarter);
-    }
-
-    [Fact]
-    public async Task InactiveSoleBranch_CanBeReactivated()
-    {
-        var branch = _repo.Branches[0];
-        branch.IsActive = false;
-        _repo.Branches.RemoveAll(b => b.TenantId == branch.TenantId && b.Id != branch.Id);
-
-        var result = await _service.ToggleBranchStatusAsync(branch.Id, new UpdateBranchStatusRequest(true));
-
-        Assert.Equal("Active", result.Status);
-        Assert.True(result.IsHeadquarter);
     }
 
     [Fact]
@@ -404,31 +382,6 @@ public class BranchManagementTests
         var result = await _service.UpdateBranchAsync(id2, new UpdateBranchRequest("Chi nhÃ¡nh Ä á»‘ng Ä a", "ThÃ¡i HÃ ", isHeadquarter: true));
         Assert.True(result.IsHeadquarter);
         Assert.False(_repo.Branches.First(b => b.Id == id1).IsHeadquarter);
-    }
-
-    [Fact]
-    public async Task REQ_BR04_ToggleBranchStatus_NotFound_Throws()
-    {
-        await Assert.ThrowsAsync<NotFoundException>(() => _service.ToggleBranchStatusAsync(Guid.NewGuid(), new UpdateBranchStatusRequest(true)));
-    }
-
-    [Fact]
-    public async Task REQ_BR05_DeleteBranch_Cases()
-    {
-        // Not found
-        await Assert.ThrowsAsync<NotFoundException>(() => _service.DeleteBranchAsync(Guid.NewGuid()));
-
-        // Headquarter cannot be deleted
-        var hqId = Guid.Parse("11111111-1111-1111-1111-111111111111");
-        _repo.Branches.First(b => b.Id == hqId).IsHeadquarter = true;
-        var exHq = await Assert.ThrowsAsync<BusinessException>(() => _service.DeleteBranchAsync(hqId));
-        Assert.Equal("CANNOT_DELETE_HEADQUARTER", exHq.ErrorCode);
-
-        // Success delete non-headquarter
-        var normalId = Guid.Parse("22222222-2222-2222-2222-222222222222");
-        await _service.DeleteBranchAsync(normalId);
-        Assert.True(_repo.Branches.First(b => b.Id == normalId).IsDeleted);
-        Assert.False(_repo.Branches.First(b => b.Id == normalId).IsActive);
     }
 
     [Fact]

@@ -167,38 +167,23 @@ public class TransferBusinessFlowIntegrationTests
     }
 
     [Fact]
-    public async Task CancelledTransfer_DoesNotBlockGrnCancel_And_BranchDeactivationGuardEnforced()
+    public async Task CancelledTransfer_DoesNotBlockGrnCancel_And_OpenTransferFlagTracked()
     {
         var (service, db, tenant) = CreateScope($"trf-int-guard-{Guid.NewGuid():N}");
         var (source, dest, _, sourceStock) = await SeedPairAsync(db, tenant.CurrentTenantId, qty: 15m);
         var grnRepo = new GoodsReceiptRepository(db);
         var branchRepo = new BranchRepository(db);
-        var branchService = new BranchService(
-            branchRepo,
-            new UnitOfWork(db),
-            tenant,
-            new TenantRepository(db),
-            new SubscriptionPlanRepository(db));
 
         var created = await service.CreateTransferAsync(
             new CreateTransferRequest(source.Id, dest.Id, null, [new TransferLineRequest(sourceStock.Id, 5m)]),
             CancellationToken.None);
 
-        // BR-TRF-12: Cannot deactivate or delete destination branch while transfer is Pending
-        var disableEx = await Assert.ThrowsAsync<BusinessException>(() =>
-            branchService.ToggleBranchStatusAsync(dest.Id, new UpdateBranchStatusRequest { IsActive = false }));
-        Assert.Equal("BRANCH_HAS_OPEN_TRANSFERS", disableEx.ErrorCode);
+        Assert.True(await branchRepo.HasOpenTransfersAsync(dest.Id));
 
-        var deleteEx = await Assert.ThrowsAsync<BusinessException>(() =>
-            branchService.DeleteBranchAsync(dest.Id));
-        Assert.Equal("BRANCH_HAS_OPEN_TRANSFERS", deleteEx.ErrorCode);
-
-        // Cancel transfer -> GRN cancel remains unblocked AND branch deactivation now succeeds
+        // Cancel transfer -> GRN cancel remains unblocked and open transfer flag clears
         await service.CancelTransferAsync(created.Id, new CancelTransferRequest("Không cần chuyển nữa", created.RowVersion), CancellationToken.None);
         Assert.False(await grnRepo.HasAnyStockUsageHistoryAsync([sourceStock.Id]));
-
-        var disabled = await branchService.ToggleBranchStatusAsync(dest.Id, new UpdateBranchStatusRequest { IsActive = false });
-        Assert.Equal("Inactive", disabled.Status);
+        Assert.False(await branchRepo.HasOpenTransfersAsync(dest.Id));
     }
 
     [Fact]

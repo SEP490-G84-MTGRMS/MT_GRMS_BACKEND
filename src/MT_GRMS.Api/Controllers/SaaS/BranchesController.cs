@@ -119,43 +119,6 @@ public class BranchesController : BaseApiController
     }
 
     /// <summary>
-    /// Bật / Tắt trạng thái hoạt động của chi nhánh (REQ-BR-04)
-    /// </summary>
-    [HttpPatch("{id:guid}/status")]
-    [Authorize(Roles = SystemRoles.StoreOwnerOrAdmin)]
-    public async Task<IActionResult> ToggleStatus(Guid id, [FromBody] UpdateBranchStatusRequest request, CancellationToken cancellationToken)
-    {
-        var result = await _branchService.ToggleBranchStatusAsync(id, request, cancellationToken);
-        await TryAuditAsync(new AuditLogEntry(
-            Module: AuditModules.Branch,
-            ActionType: "BRANCH_STATUS_TOGGLED",
-            TargetEntity: "Branch",
-            TargetId: id.ToString(),
-            Description: $"{(request.IsActive ? "Kích hoạt" : "Tạm dừng")} chi nhánh {result.Name}",
-            BranchId: id,
-            NewValues: new { request.IsActive }), cancellationToken);
-        return Ok(ApiResponse<BranchDto>.Ok(result, $"Đã {(request.IsActive ? "kích hoạt" : "tạm dừng")} hoạt động chi nhánh."));
-    }
-
-    /// <summary>
-    /// Xóa chi nhánh khỏi chuỗi cửa hàng (Soft Delete)
-    /// </summary>
-    [HttpDelete("{id:guid}")]
-    [Authorize(Roles = SystemRoles.StoreOwnerOrAdmin)]
-    public async Task<IActionResult> Delete(Guid id, CancellationToken cancellationToken)
-    {
-        await _branchService.DeleteBranchAsync(id, cancellationToken);
-        await TryAuditAsync(new AuditLogEntry(
-            Module: AuditModules.Branch,
-            ActionType: "BRANCH_DELETED",
-            TargetEntity: "Branch",
-            TargetId: id.ToString(),
-            Description: "Xóa chi nhánh khỏi chuỗi cửa hàng",
-            BranchId: id), cancellationToken);
-        return Ok(ApiResponse<bool>.Ok(true, "Xóa chi nhánh thành công."));
-    }
-
-    /// <summary>
     /// Lấy danh mục sản phẩm kinh doanh của tất cả chi nhánh hoặc lọc theo chi nhánh (REQ-BR-03)
     /// </summary>
     [HttpGet("products")]
