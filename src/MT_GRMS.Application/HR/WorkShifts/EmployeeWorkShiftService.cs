@@ -262,11 +262,17 @@ public class EmployeeWorkShiftService : IEmployeeWorkShiftService
                     IsOccupied: true,
                     OccupiedByShiftCode: occupiedShift.ShiftCode,
                     OccupiedByCashierName: cashierName,
-                    SuggestedOpeningFloat: null));
+                    SuggestedOpeningFloat: null,
+                    SystemDrawerBalance: till.CurrentBalance,
+                    ExpectedOpeningFloat: till.CurrentBalance));
             }
             else
             {
                 var prevShift = await _shiftRepository.GetLatestClosedShiftAsync(branchId, till.Id, cancellationToken);
+                decimal expectedOpeningFloat = ResolveExpectedOpeningFloat(till, prevShift);
+                decimal? suggestedOpeningFloat = expectedOpeningFloat > 0m
+                    ? expectedOpeningFloat
+                    : prevShift?.RetainedFloatAmount;
                 result.Add(new WorkShiftTillOptionDto(
                     TillId: till.Id,
                     TillName: till.AccountName,
@@ -274,7 +280,9 @@ public class EmployeeWorkShiftService : IEmployeeWorkShiftService
                     IsOccupied: false,
                     OccupiedByShiftCode: null,
                     OccupiedByCashierName: null,
-                    SuggestedOpeningFloat: prevShift?.RetainedFloatAmount));
+                    SuggestedOpeningFloat: suggestedOpeningFloat,
+                    SystemDrawerBalance: till.CurrentBalance,
+                    ExpectedOpeningFloat: expectedOpeningFloat));
             }
         }
 
@@ -365,7 +373,10 @@ public class EmployeeWorkShiftService : IEmployeeWorkShiftService
                 $"Tài khoản của bạn đang có ca '{existingOpenByUser.ShiftName}' ({existingOpenByUser.ShiftCode}) chưa chốt tại chi nhánh này. Vui lòng chốt ca trước khi mở ca mới.");
         }
 
-        var (resolvedTillId, resolvedTillName) = await ResolveTillAsync(request.BranchId, request.TillId, role, cancellationToken);
+        ResolvedTillSelection resolvedTill = await ResolveTillAsync(request.BranchId, request.TillId, role, cancellationToken);
+        Guid resolvedTillId = resolvedTill.TillId;
+        string resolvedTillName = resolvedTill.TillName;
+
         var existingOpenOnTill = await _shiftRepository.GetActiveShiftAsync(
             request.BranchId,
             tillId: resolvedTillId,
@@ -379,6 +390,38 @@ public class EmployeeWorkShiftService : IEmployeeWorkShiftService
         }
 
         var prevShift = await _shiftRepository.GetLatestClosedShiftAsync(request.BranchId, resolvedTillId, cancellationToken);
+        decimal expectedOpeningFloat = ResolveExpectedOpeningFloat(resolvedTill.TillAccount, prevShift);
+        bool hasExpectedDrawerBalance = prevShift != null || expectedOpeningFloat > 0m;
+        decimal openingDiscrepancy = hasExpectedDrawerBalance
+            ? request.OpeningFloat - expectedOpeningFloat
+            : 0m;
+        bool hasOpeningDiscrepancy = hasExpectedDrawerBalance
+            && Math.Abs(openingDiscrepancy) >= DiscrepancyReasonThreshold;
+
+        string? trimmedOpeningNotes = string.IsNullOrWhiteSpace(request.Notes) ? null : request.Notes.Trim();
+        if (hasOpeningDiscrepancy && string.IsNullOrWhiteSpace(trimmedOpeningNotes))
+        {
+            string diffText = openingDiscrepancy > 0m
+                ? $"+{openingDiscrepancy:N0}đ"
+                : $"{openingDiscrepancy:N0}đ";
+            throw new BusinessException(
+                "OPENING_DISCREPANCY_REASON_REQUIRED",
+                $"Tiền mặt đầu ca ({request.OpeningFloat:N0}đ) chênh lệch {diffText} so với số dư kỳ vọng của két '{resolvedTillName}' ({expectedOpeningFloat:N0}đ). Vui lòng nhập ghi chú giải trình.");
+        }
+
+        string? persistedOpeningNotes = trimmedOpeningNotes;
+        if (hasOpeningDiscrepancy && !string.IsNullOrWhiteSpace(trimmedOpeningNotes))
+        {
+            string diffText = openingDiscrepancy > 0m
+                ? $"+{openingDiscrepancy:N0}đ"
+                : $"{openingDiscrepancy:N0}đ";
+            persistedOpeningNotes = $"[Lệch đầu ca {diffText} | Kỳ vọng: {expectedOpeningFloat:N0}đ] {trimmedOpeningNotes}";
+            if (persistedOpeningNotes.Length > 1000)
+            {
+                persistedOpeningNotes = persistedOpeningNotes[..1000];
+            }
+        }
+
         var shiftCode = await _shiftRepository.GenerateNextShiftCodeAsync(request.BranchId, cancellationToken);
 
         var nowUtc = _utcNowProvider();
@@ -414,7 +457,7 @@ public class EmployeeWorkShiftService : IEmployeeWorkShiftService
             DroppedToSafeAmount = 0m,
             HandoverStatus = HandoverStatus.PENDING,
             Status = ShiftState.Open,
-            Notes = string.IsNullOrWhiteSpace(request.Notes) ? null : request.Notes.Trim()
+            Notes = persistedOpeningNotes
         };
 
         shift.ParticipantsJson = JsonSerializer.Serialize(new[]
@@ -424,6 +467,27 @@ public class EmployeeWorkShiftService : IEmployeeWorkShiftService
 
         await _shiftRepository.AddShiftAsync(shift, cancellationToken);
         await _unitOfWork.SaveChangesAsync(cancellationToken);
+
+        if (hasOpeningDiscrepancy && _notificationService != null)
+        {
+            try
+            {
+                string diffLabel = openingDiscrepancy > 0m
+                    ? $"Thừa +{openingDiscrepancy:N0}đ"
+                    : $"Thiếu {openingDiscrepancy:N0}đ";
+                await _notificationService.NotifyTenantOwnersAsync(
+                    _tenantContext.CurrentTenantId,
+                    "SHIFT_OPENING_DISCREPANCY",
+                    $"Lệch tiền đầu ca {shift.ShiftCode} ({diffLabel})",
+                    $"Thu ngân {participantName} mở ca trên '{resolvedTillName}' với {request.OpeningFloat:N0}đ (kỳ vọng {expectedOpeningFloat:N0}đ, {diffLabel}). Lý do: {trimmedOpeningNotes}",
+                    $"/store-owner/shifts?shiftId={shift.Id}",
+                    cancellationToken);
+            }
+            catch
+            {
+                // Không làm gián đoạn luồng mở ca nếu gửi thông báo thất bại
+            }
+        }
 
         return MapToSummaryDto(shift, resolvedTillName);
     }
@@ -548,7 +612,34 @@ public class EmployeeWorkShiftService : IEmployeeWorkShiftService
         return MapToSummaryDto(shift);
     }
 
-    private async Task<(Guid TillId, string TillName)> ResolveTillAsync(
+    private sealed class ResolvedTillSelection
+    {
+        public Guid TillId { get; init; }
+        public string TillName { get; init; } = string.Empty;
+        public FinanceAccount? TillAccount { get; init; }
+    }
+
+    private static decimal ResolveExpectedOpeningFloat(FinanceAccount? till, ShiftZReport? prevShift)
+    {
+        if (prevShift != null)
+        {
+            if (prevShift.CashbookPostingStatus == CashbookPostingStatus.Posted && till != null)
+            {
+                return Math.Max(0m, till.CurrentBalance);
+            }
+
+            return Math.Max(0m, prevShift.RetainedFloatAmount);
+        }
+
+        if (till != null)
+        {
+            return Math.Max(0m, till.CurrentBalance);
+        }
+
+        return 0m;
+    }
+
+    private async Task<ResolvedTillSelection> ResolveTillAsync(
         Guid branchId,
         Guid? requestedTillId,
         string? role,
@@ -567,7 +658,12 @@ public class EmployeeWorkShiftService : IEmployeeWorkShiftService
                         "Két quầy được chọn không hợp lệ hoặc không thuộc chi nhánh này.");
                 }
 
-                return (matched.Id, matched.AccountName);
+                return new ResolvedTillSelection
+                {
+                    TillId = matched.Id,
+                    TillName = matched.AccountName,
+                    TillAccount = matched
+                };
             }
 
             var activeShifts = await _shiftRepository.GetActiveShiftsByBranchAsync(branchId, cancellationToken)
@@ -584,7 +680,12 @@ public class EmployeeWorkShiftService : IEmployeeWorkShiftService
 
             if (freeTills.Count == 1)
             {
-                return (freeTills[0].Id, freeTills[0].AccountName);
+                return new ResolvedTillSelection
+                {
+                    TillId = freeTills[0].Id,
+                    TillName = freeTills[0].AccountName,
+                    TillAccount = freeTills[0]
+                };
             }
 
             throw new BusinessException(
@@ -595,7 +696,12 @@ public class EmployeeWorkShiftService : IEmployeeWorkShiftService
         var branchTillId = await _shiftRepository.GetOrCreateBranchTillIdAsync(branchId, DefaultTillName, cancellationToken);
         if (branchTillId.HasValue && branchTillId.Value != Guid.Empty)
         {
-            return (branchTillId.Value, DefaultTillName);
+            return new ResolvedTillSelection
+            {
+                TillId = branchTillId.Value,
+                TillName = DefaultTillName,
+                TillAccount = null
+            };
         }
 
         if (_cashbookService != null && IsExemptRole(role))
@@ -603,13 +709,23 @@ public class EmployeeWorkShiftService : IEmployeeWorkShiftService
             var till = await _cashbookService.GetOrCreateTillAsync(branchId, DefaultTillName, cancellationToken);
             if (till != null && till.Id != Guid.Empty)
             {
-                return (till.Id, till.AccountName);
+                return new ResolvedTillSelection
+                {
+                    TillId = till.Id,
+                    TillName = till.AccountName,
+                    TillAccount = till
+                };
             }
         }
 
         if (requestedTillId.HasValue && requestedTillId.Value != Guid.Empty)
         {
-            return (requestedTillId.Value, DefaultTillName);
+            return new ResolvedTillSelection
+            {
+                TillId = requestedTillId.Value,
+                TillName = DefaultTillName,
+                TillAccount = null
+            };
         }
 
         throw new BusinessException("TILL_ACCOUNT_NOT_FOUND", "Không xác định được két tiền mặt của chi nhánh.");

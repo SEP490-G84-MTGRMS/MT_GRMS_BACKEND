@@ -604,4 +604,127 @@ public class EmployeeWorkShiftServiceTests
         Assert.Equal(_userId, resultA!.CashierUserId);
         Assert.Null(resultB);
     }
+
+    [Fact]
+    public async Task OpenWorkShiftAsync_OpeningDiscrepancyWithoutNote_ThrowsOpeningDiscrepancyReasonRequired()
+    {
+        var nowUtc = new DateTime(2026, 12, 9, 2, 0, 0, DateTimeKind.Utc); // 09:00 VN
+        var todayVn = new DateTime(2026, 12, 9);
+        var till = new FinanceAccount
+        {
+            Id = _tillId,
+            BranchId = _branchId,
+            AccountType = FinanceAccountType.Till,
+            AccountName = "Két quầy 1",
+            CurrentBalance = 1_500_000m,
+            IsActive = true
+        };
+
+        _employeeRepo.Setup(r => r.GetByUserIdAsync(_userId.ToString(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new Employee { Id = _employeeId, FullName = "Nguyễn Văn A", UserId = _userId.ToString() });
+        _scheduleRepo.Setup(r => r.GetListAsync(It.Is<ScheduleQueryFilter>(f => f.FromDate == todayVn), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[]
+            {
+                new EmployeeSchedule
+                {
+                    Id = Guid.NewGuid(), EmployeeId = _employeeId, BranchId = _branchId,
+                    WorkDate = todayVn, ShiftName = "Ca Sáng",
+                    PlannedStartTime = new TimeSpan(8, 0, 0), PlannedEndTime = new TimeSpan(12, 0, 0),
+                    CheckInTime = todayVn.AddHours(8)
+                }
+            });
+        _scheduleRepo.Setup(r => r.GetListAsync(It.Is<ScheduleQueryFilter>(f => f.FromDate == todayVn.AddDays(-1)), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Array.Empty<EmployeeSchedule>());
+        _shiftRepo.Setup(r => r.GetBranchTillsAsync(_branchId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[] { till });
+        _shiftRepo.Setup(r => r.GetLatestClosedShiftAsync(_branchId, _tillId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ShiftZReport
+            {
+                Id = Guid.NewGuid(),
+                BranchId = _branchId,
+                TillId = _tillId,
+                Status = ShiftState.Closed,
+                CashbookPostingStatus = CashbookPostingStatus.Posted,
+                RetainedFloatAmount = 1_500_000m
+            });
+
+        var service = CreateService(nowUtc);
+        var ex = await Assert.ThrowsAsync<BusinessException>(() =>
+            service.OpenWorkShiftAsync(_userId, "STAFF", new OpenEmployeeWorkShiftRequest(_branchId, 0m, _tillId, Notes: null)));
+
+        Assert.Equal("OPENING_DISCREPANCY_REASON_REQUIRED", ex.ErrorCode);
+        Assert.Equal(1_500_000m, till.CurrentBalance); // Không ghi đè số dư két
+    }
+
+    [Fact]
+    public async Task OpenWorkShiftAsync_OpeningDiscrepancyWithNote_SavesTaggedNoteAndNotifiesOwner()
+    {
+        var nowUtc = new DateTime(2026, 12, 9, 2, 0, 0, DateTimeKind.Utc); // 09:00 VN
+        var todayVn = new DateTime(2026, 12, 9);
+        var till = new FinanceAccount
+        {
+            Id = _tillId,
+            BranchId = _branchId,
+            AccountType = FinanceAccountType.Till,
+            AccountName = "Két quầy 1",
+            CurrentBalance = 1_500_000m,
+            IsActive = true
+        };
+
+        _employeeRepo.Setup(r => r.GetByUserIdAsync(_userId.ToString(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new Employee { Id = _employeeId, FullName = "Nguyễn Văn A", UserId = _userId.ToString() });
+        _scheduleRepo.Setup(r => r.GetListAsync(It.Is<ScheduleQueryFilter>(f => f.FromDate == todayVn), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[]
+            {
+                new EmployeeSchedule
+                {
+                    Id = Guid.NewGuid(), EmployeeId = _employeeId, BranchId = _branchId,
+                    WorkDate = todayVn, ShiftName = "Ca Sáng",
+                    PlannedStartTime = new TimeSpan(8, 0, 0), PlannedEndTime = new TimeSpan(12, 0, 0),
+                    CheckInTime = todayVn.AddHours(8)
+                }
+            });
+        _scheduleRepo.Setup(r => r.GetListAsync(It.Is<ScheduleQueryFilter>(f => f.FromDate == todayVn.AddDays(-1)), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Array.Empty<EmployeeSchedule>());
+        _shiftRepo.Setup(r => r.GetBranchTillsAsync(_branchId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[] { till });
+        _shiftRepo.Setup(r => r.GetLatestClosedShiftAsync(_branchId, _tillId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ShiftZReport
+            {
+                Id = Guid.NewGuid(),
+                BranchId = _branchId,
+                TillId = _tillId,
+                Status = ShiftState.Closed,
+                CashbookPostingStatus = CashbookPostingStatus.Posted,
+                RetainedFloatAmount = 1_500_000m
+            });
+        _shiftRepo.Setup(r => r.GenerateNextShiftCodeAsync(_branchId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync("CA-20261209-01");
+
+        ShiftZReport? savedShift = null;
+        _shiftRepo.Setup(r => r.AddShiftAsync(It.IsAny<ShiftZReport>(), It.IsAny<CancellationToken>()))
+            .Callback<ShiftZReport, CancellationToken>((s, _) => savedShift = s)
+            .Returns(Task.CompletedTask);
+
+        var service = CreateService(nowUtc);
+        var result = await service.OpenWorkShiftAsync(
+            _userId,
+            "STAFF",
+            new OpenEmployeeWorkShiftRequest(_branchId, 1_000_000m, _tillId, Notes: "Chủ đã lấy 500k đi đổi tiền lẻ"));
+
+        Assert.NotNull(savedShift);
+        Assert.Equal(1_000_000m, result.OpeningFloat);
+        Assert.Equal(1_500_000m, till.CurrentBalance); // Số dư két vẫn giữ nguyên
+        Assert.Contains("[Lệch đầu ca", savedShift!.Notes);
+        Assert.Contains("Chủ đã lấy 500k đi đổi tiền lẻ", savedShift.Notes);
+        _notifications.Verify(
+            n => n.NotifyTenantOwnersAsync(
+                "tenant-1",
+                "SHIFT_OPENING_DISCREPANCY",
+                It.Is<string>(t => t.Contains("CA-20261209-01")),
+                It.Is<string>(m => m.Contains("Chủ đã lấy 500k đi đổi tiền lẻ")),
+                It.IsAny<string>(),
+                It.IsAny<CancellationToken>()),
+            Times.Once);
+    }
 }

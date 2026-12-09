@@ -27,6 +27,7 @@ public class ShiftRepository : GenericRepository<ShiftZReport>, IShiftRepository
             .Include(s => s.CashMovements)
             .Include(s => s.Branch)
             .Include(s => s.TillAccount)
+            .Include(s => s.PrevShift)
             .FirstOrDefaultAsync(s => s.Id == id, cancellationToken);
     }
 
@@ -37,6 +38,7 @@ public class ShiftRepository : GenericRepository<ShiftZReport>, IShiftRepository
             .Include(s => s.CashMovements)
             .Include(s => s.Branch)
             .Include(s => s.TillAccount)
+            .Include(s => s.PrevShift)
             .Where(s => s.BranchId == branchId && (s.Status == ShiftState.Open || s.Status == ShiftState.Closing));
 
         if (tillId.HasValue && tillId.Value != Guid.Empty)
@@ -97,6 +99,7 @@ public class ShiftRepository : GenericRepository<ShiftZReport>, IShiftRepository
             .Include(s => s.CashMovements)
             .Include(s => s.Branch)
             .Include(s => s.TillAccount)
+            .Include(s => s.PrevShift)
             .Where(s => s.BranchId == branchId);
 
         if (fromUtc.HasValue)

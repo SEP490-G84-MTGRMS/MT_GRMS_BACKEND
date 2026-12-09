@@ -15,7 +15,9 @@ public record WorkShiftTillOptionDto(
     bool IsOccupied,
     string? OccupiedByShiftCode,
     string? OccupiedByCashierName,
-    decimal? SuggestedOpeningFloat
+    decimal? SuggestedOpeningFloat,
+    decimal SystemDrawerBalance = 0m,
+    decimal ExpectedOpeningFloat = 0m
 );
 
 /// <summary>
