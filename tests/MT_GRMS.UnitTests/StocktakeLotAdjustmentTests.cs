@@ -4,6 +4,7 @@ using MT_GRMS.Application.Stocktakes;
 using MT_GRMS.Application.Stocktakes.Dtos;
 using MT_GRMS.Domain.Entities.Catalog;
 using MT_GRMS.Domain.Entities.Inventory;
+using MT_GRMS.Domain.Enums;
 using MT_GRMS.Domain.Exceptions;
 
 namespace MT_GRMS.UnitTests;
@@ -94,7 +95,7 @@ public class StocktakeLotAdjustmentTests
             TenantId = "tenant-test",
             Code = "KK-TEST-001",
             BranchId = branchId,
-            Status = "DRAFT",
+            Status = StocktakeStatus.Draft,
             Lines = new List<StocktakeDetail>
             {
                 new()
@@ -173,7 +174,7 @@ public class StocktakeLotAdjustmentTests
 
         await svc.CompleteAsync(stocktakeId, CancellationToken.None);
 
-        Assert.Equal("COMPLETED", entity.Status);
+        Assert.Equal(StocktakeStatus.Completed, entity.Status);
         Assert.Equal(110m, lotA.QuantityOnHand);
     }
 
@@ -300,7 +301,7 @@ public class StocktakeLotAdjustmentTests
     {
         var (svc, repo, _, _, stocktakeId) = BuildServiceWithTwoLots();
         var entity = await repo.Object.GetByIdAsync("tenant-test", stocktakeId, CancellationToken.None);
-        entity!.Status = "COMPLETED";
+        entity!.Status = StocktakeStatus.Completed;
 
         var nonExistentId = Guid.NewGuid();
         repo.Setup(r => r.GetByIdAsync("tenant-test", nonExistentId, It.IsAny<CancellationToken>()))

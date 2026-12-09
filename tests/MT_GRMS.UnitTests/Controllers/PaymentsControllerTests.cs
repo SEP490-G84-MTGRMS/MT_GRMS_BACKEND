@@ -181,14 +181,25 @@ public class PaymentsControllerTests
 
         var controller = CreateController(db);
 
-        // 1. Chi nhánh A có TK riêng -> trả đúng TK riêng của chi nhánh A
+        // 1. Chi nhánh A có TK riêng -> trả đúng TK riêng mặc định của chi nhánh A
         var respA = await controller.GetPublicQrConfig(TenantId, branchAId, null, CancellationToken.None);
         var dataA = Assert.IsType<PublicQrConfigResponse>(Assert.IsType<OkObjectResult>(respA.Result).Value);
         Assert.Equal(branchABankId, dataA.FinanceAccountId);
         Assert.Equal("VCB", dataA.BankCode);
 
-        // 2. Chi nhánh B chưa gắn TK riêng -> báo NotFound (không lấy ké TK dùng chung toàn cửa hàng và không mượn TK chi nhánh A)
+        // 2. Chi nhánh B chưa gắn TK riêng -> tự động fallback sang TK dùng chung toàn cửa hàng (không mượn TK chi nhánh A)
+        var respB = await controller.GetPublicQrConfig(TenantId, branchBId, null, CancellationToken.None);
+        var dataB = Assert.IsType<PublicQrConfigResponse>(Assert.IsType<OkObjectResult>(respB.Result).Value);
+        Assert.Equal(sharedBankId, dataB.FinanceAccountId);
+        Assert.Equal("MB", dataB.BankCode);
+
+        // 3. Chi nhánh A chọn đích danh TK dùng chung trên dropdown POS -> hợp lệ
+        var respAShared = await controller.GetPublicQrConfig(TenantId, branchAId, null, CancellationToken.None, sharedBankId);
+        var dataAShared = Assert.IsType<PublicQrConfigResponse>(Assert.IsType<OkObjectResult>(respAShared.Result).Value);
+        Assert.Equal(sharedBankId, dataAShared.FinanceAccountId);
+
+        // 4. Chi nhánh B cố gọi đích danh TK riêng của chi nhánh A -> bị chặn (NotFound)
         await Assert.ThrowsAsync<NotFoundException>(() =>
-            controller.GetPublicQrConfig(TenantId, branchBId, null, CancellationToken.None));
+            controller.GetPublicQrConfig(TenantId, branchBId, null, CancellationToken.None, branchABankId));
     }
 }

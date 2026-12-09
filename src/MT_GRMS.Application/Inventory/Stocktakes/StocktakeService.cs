@@ -9,6 +9,7 @@ using MT_GRMS.Application.Inventory;
 using MT_GRMS.Application.Stocktakes.Dtos;
 using MT_GRMS.Domain.Entities.Catalog;
 using MT_GRMS.Domain.Entities.Inventory;
+using MT_GRMS.Domain.Enums;
 using MT_GRMS.Domain.Exceptions;
 
 namespace MT_GRMS.Application.Stocktakes;
@@ -222,7 +223,7 @@ public class StocktakeService : IStocktakeService
             BranchId = branchId,
             Scope = "LOT",
             ReasonType = reasonType,
-            Status = command.CompleteImmediately ? "COMPLETED" : "DRAFT",
+            Status = command.CompleteImmediately ? StocktakeStatus.Completed : StocktakeStatus.Draft,
             CreatedBy = createdByUserId != Guid.Empty ? createdByUserId : null,
             // Lưu theo CreatedBy (UserId) và resolve động tên từ bảng Users khi đọc; chỉ dùng CreatedByName làm fallback khi không có UserId
             CreatedByName = createdByUserId != Guid.Empty
@@ -259,8 +260,8 @@ public class StocktakeService : IStocktakeService
 
         EnsureEmployeeCanAccessBranch(entity.BranchId);
 
-        if (entity.Status != "DRAFT")
-            throw new BusinessException($"Chỉ được sửa phiếu kiểm kê ở trạng thái DRAFT (hiện tại: {entity.Status}).");
+        if (entity.Status != StocktakeStatus.Draft)
+            throw new BusinessException($"Chỉ được sửa phiếu kiểm kê ở trạng thái DRAFT (hiện tại: {entity.Status.ToApiString()}).");
 
         var isCustomerReturn = entity.ReasonType == "CUSTOMER_RETURN";
         if (isCustomerReturn && !string.IsNullOrWhiteSpace(command.ReasonType)
@@ -306,8 +307,8 @@ public class StocktakeService : IStocktakeService
 
         EnsureEmployeeCanAccessBranch(entity.BranchId);
 
-        if (entity.Status != "DRAFT")
-            throw new BusinessException($"Chỉ có thể hoàn thành phiếu kiểm kê từ trạng thái DRAFT (hiện tại: {entity.Status}).");
+        if (entity.Status != StocktakeStatus.Draft)
+            throw new BusinessException($"Chỉ có thể hoàn thành phiếu kiểm kê từ trạng thái DRAFT (hiện tại: {entity.Status.ToApiString()}).");
 
         await CompleteEntityAsync(tenantId, entity, cancellationToken);
 
@@ -482,14 +483,17 @@ public class StocktakeService : IStocktakeService
                     existingLine.SystemQty = currentOnHand;
                 }
 
-                if (!isCustomerReturn && !existingLine.BranchStockId.HasValue && normalizedInputExpiry.HasValue)
+                if (!isCustomerReturn)
                 {
-                    existingLine.ExpiryDate = normalizedInputExpiry.Value;
-                    existingLine.BatchCode = normalizedInputExpiry.Value.ToString("yyyyMMdd");
-                }
+                    if (!existingLine.BranchStockId.HasValue && normalizedInputExpiry.HasValue)
+                    {
+                        existingLine.ExpiryDate = normalizedInputExpiry.Value;
+                        existingLine.BatchCode = normalizedInputExpiry.Value.ToString("yyyyMMdd");
+                    }
 
-                existingLine.ActualQty = input.ActualQty;
-                existingLine.VarianceQty = input.ActualQty - existingLine.SystemQty;
+                    existingLine.ActualQty = input.ActualQty;
+                    existingLine.VarianceQty = input.ActualQty - existingLine.SystemQty;
+                }
                 existingLine.Note = input.Note;
                 existingLine.UpdatedAt = DateTime.UtcNow;
             }
@@ -514,12 +518,26 @@ public class StocktakeService : IStocktakeService
         Stocktake entity,
         CancellationToken cancellationToken)
     {
+        if (entity.ReasonType == "CUSTOMER_RETURN" && !IsOwnerOrAdminCaller())
+        {
+            throw new UnauthorizedAccessException(
+                "Chỉ Chủ cửa hàng mới có quyền xác nhận hoàn thành phiếu kiểm kê hàng lỗi đổi/trả.");
+        }
+
         await BalanceStockAsync(tenantId, entity, preloadedStocks: null, cancellationToken);
 
         var now = DateTime.UtcNow;
-        entity.Status = "COMPLETED";
+        entity.Status = StocktakeStatus.Completed;
         entity.CompletedAt = now;
         entity.UpdatedAt = now;
+    }
+
+    private bool IsOwnerOrAdminCaller()
+    {
+        var role = _tenantContext.CurrentRole;
+        return string.Equals(role, "STORE_OWNER", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(role, "ADMIN", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(role, "SUPER_ADMIN", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>

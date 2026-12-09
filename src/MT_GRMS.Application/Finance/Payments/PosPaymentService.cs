@@ -76,21 +76,34 @@ public class PosPaymentService : IPosPaymentService
         {
             selectedBankId = order.FinanceAccountId;
         }
+        else if (query.FinanceAccountId.HasValue && query.FinanceAccountId.Value != Guid.Empty)
+        {
+            selectedBankId = query.FinanceAccountId.Value;
+        }
         else if (branch != null)
         {
             selectedBankId = branch.CurrentBankFinanceAccountId;
         }
 
         FinanceAccount? bank = null;
-        if (branch != null && selectedBankId.HasValue)
+        if (branch != null)
         {
             var requireActive = order == null;
-            bank = await _repository.GetBranchBankAccountAsync(
-                resolvedTenantId,
-                branch.Id,
-                selectedBankId.Value,
-                requireActive,
-                cancellationToken);
+            if (selectedBankId.HasValue)
+            {
+                bank = await _repository.GetBranchBankAccountAsync(
+                    resolvedTenantId,
+                    branch.Id,
+                    selectedBankId.Value,
+                    requireActive,
+                    cancellationToken);
+            }
+
+            // Chỉ fallback sang TK hoạt động khác của chi nhánh / toàn cửa hàng khi không chỉ định đích danh đơn hàng hay TK cụ thể
+            if (bank == null && order == null && !query.FinanceAccountId.HasValue)
+            {
+                bank = await _repository.GetFallbackBankAccountAsync(resolvedTenantId, branch.Id, cancellationToken);
+            }
         }
 
         if (bank == null)

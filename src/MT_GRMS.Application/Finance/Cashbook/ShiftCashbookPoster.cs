@@ -142,7 +142,7 @@ internal static class ShiftCashbookPoster
                     CashbookSourceTypes.Adjustment,
                     shift.Id,
                     $"OPEN-ADJ-{shift.ShiftCode}",
-                    $"Điều chỉnh chênh lệch tiền đầu ca '{shift.ShiftCode}'",
+                    BuildAdjustmentDescription($"Điều chỉnh chênh lệch tiền đầu ca '{shift.ShiftCode}'", shift),
                     cancellationToken);
                 runningBalance -= decrease;
             }
@@ -195,7 +195,7 @@ internal static class ShiftCashbookPoster
                 CashbookSourceTypes.Adjustment,
                 shift.Id,
                 $"ADJ-{shift.ShiftCode}",
-                $"Chênh lệch thừa két cuối ca '{shift.ShiftCode}'",
+                BuildAdjustmentDescription($"Chênh lệch thừa két cuối ca '{shift.ShiftCode}'", shift),
                 cancellationToken);
             runningBalance += tillDiff;
         }
@@ -261,7 +261,7 @@ internal static class ShiftCashbookPoster
                     CashbookSourceTypes.Adjustment,
                     shift.Id,
                     $"ADJ-{shift.ShiftCode}",
-                    $"Chênh lệch thiếu két cuối ca '{shift.ShiftCode}'",
+                    BuildAdjustmentDescription($"Chênh lệch thiếu két cuối ca '{shift.ShiftCode}'", shift),
                     cancellationToken);
                 runningBalance -= shortage;
             }
@@ -280,6 +280,24 @@ internal static class ShiftCashbookPoster
                 $"Bàn giao tiền cuối ca '{shift.ShiftCode}' sang Két sắt",
                 cancellationToken);
         }
+    }
+
+    /// <summary>Gắn kèm lý do/ghi chú giải trình của ca vào mô tả phiếu điều chỉnh chênh lệch trên Sổ quỹ (giới hạn độ dài an toàn).</summary>
+    private static string BuildAdjustmentDescription(string baseDescription, ShiftZReport shift)
+    {
+        var rawReason = !string.IsNullOrWhiteSpace(shift.Notes)
+            ? shift.Notes.Trim()
+            : shift.ForceCloseReason?.Trim();
+        if (string.IsNullOrWhiteSpace(rawReason))
+        {
+            return baseDescription;
+        }
+
+        const int maxReasonLength = 200;
+        var compactReason = rawReason.Length > maxReasonLength
+            ? rawReason.Substring(0, maxReasonLength) + "..."
+            : rawReason;
+        return $"{baseDescription} — {compactReason}";
     }
 }
 

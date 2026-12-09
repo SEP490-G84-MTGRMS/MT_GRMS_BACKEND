@@ -16,6 +16,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Moq;
 using MT_GRMS.Api.Controllers;
+using MT_GRMS.Domain.Enums;
 using MT_GRMS.Application.Admin.Dtos;
 using MT_GRMS.Application.Admin.Services;
 using MT_GRMS.Application.Catalog;
@@ -307,7 +308,7 @@ public class AdvancedOperationsBranchCoverageTests
             Id = stId,
             TenantId = "tenant-stk-cov",
             BranchId = Guid.NewGuid(),
-            Status = "COMPLETED"
+            Status = StocktakeStatus.Completed
         };
         stRepoMock.Setup(r => r.GetByIdAsync("tenant-stk-cov", stId, It.IsAny<CancellationToken>()))
             .ReturnsAsync(completedStk);
@@ -320,7 +321,7 @@ public class AdvancedOperationsBranchCoverageTests
             Id = stId,
             TenantId = "tenant-stk-cov",
             BranchId = branchId,
-            Status = "DRAFT",
+            Status = StocktakeStatus.Draft,
             Lines = new List<StocktakeDetail>()
         };
         stRepoMock.Setup(r => r.GetByIdAsync("tenant-stk-cov", stId, It.IsAny<CancellationToken>()))
@@ -341,7 +342,7 @@ public class AdvancedOperationsBranchCoverageTests
 
         var completeRes = await service.CompleteAsync(stId);
         Assert.NotNull(completeRes);
-        Assert.Equal("COMPLETED", draftStk.Status);
+        Assert.Equal(StocktakeStatus.Completed, draftStk.Status);
         Assert.NotNull(draftStk.CompletedAt);
     }
 

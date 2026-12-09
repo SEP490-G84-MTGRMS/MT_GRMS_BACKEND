@@ -106,7 +106,7 @@ public class InventoryAndStockRepositoriesIntegrationTests
                 Code = "KK001",
                 BranchId = branch.Id,
                 Branch = branch,
-                Status = "Draft",
+                Status = MT_GRMS.Domain.Enums.StocktakeStatus.Draft,
                 Scope = "ALL",
                 ReasonType = "PERIODIC",
                 Lines = new List<StocktakeDetail>(),
@@ -134,10 +134,10 @@ public class InventoryAndStockRepositoriesIntegrationTests
             Assert.NotEmpty(generatedCode);
 
             // 4. UpdateAsync
-            st.Status = "Completed";
+            st.Status = MT_GRMS.Domain.Enums.StocktakeStatus.Completed;
             await repo.UpdateAsync(st);
             var updatedSt = await repo.GetByIdAsync(TenantId, st.Id);
-            Assert.Equal("Completed", updatedSt!.Status);
+            Assert.Equal(MT_GRMS.Domain.Enums.StocktakeStatus.Completed, updatedSt!.Status);
 
             // 5. Product & BranchStock for detail and scopes
             var prod = new Product
@@ -229,7 +229,7 @@ public class InventoryAndStockRepositoriesIntegrationTests
                 TenantId = TenantId,
                 Code = "KK-LIVE-001",
                 BranchId = branch.Id,
-                Status = "COMPLETED",
+                Status = MT_GRMS.Domain.Enums.StocktakeStatus.Completed,
                 Scope = "LOT",
                 ReasonType = "PERIODIC",
                 CreatedBy = createdByGuid,

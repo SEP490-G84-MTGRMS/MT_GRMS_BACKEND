@@ -9,6 +9,7 @@ using MT_GRMS.Application.Stocktakes;
 using MT_GRMS.Application.Stocktakes.Dtos;
 using MT_GRMS.Domain.Constants;
 using MT_GRMS.Domain.Entities.Inventory;
+using MT_GRMS.Domain.Enums;
 using MT_GRMS.Domain.Exceptions;
 using Xunit;
 
@@ -183,7 +184,7 @@ public class StocktakeServiceFullTests
         var result = await _service.CreateAsync(command);
 
         Assert.NotNull(result);
-        Assert.Equal("COMPLETED", savedEntity!.Status);
+        Assert.Equal(StocktakeStatus.Completed, savedEntity!.Status);
         Assert.NotNull(savedEntity.CompletedAt);
         Assert.Equal(-8m, savedEntity.Lines.First().VarianceQty);
         Assert.Equal(92m, stock.QuantityOnHand);
@@ -245,7 +246,7 @@ public class StocktakeServiceFullTests
             Id = id,
             TenantId = TenantId,
             BranchId = branchId,
-            Status = "DRAFT",
+            Status = StocktakeStatus.Draft,
             Lines = new List<StocktakeDetail>
             {
                 new()
@@ -284,7 +285,7 @@ public class StocktakeServiceFullTests
 
         var result = await _service.UpdateAsync(id, updateCmd);
 
-        Assert.Equal("COMPLETED", stocktake.Status);
+        Assert.Equal(StocktakeStatus.Completed, stocktake.Status);
         Assert.NotNull(stocktake.CompletedAt);
         Assert.Equal(47m, stocktake.Lines.First().ActualQty);
         Assert.Equal(-3m, stocktake.Lines.First().VarianceQty);
@@ -311,7 +312,7 @@ public class StocktakeServiceFullTests
             Id = id,
             TenantId = TenantId,
             BranchId = Guid.NewGuid(),
-            Status = "COMPLETED"
+            Status = StocktakeStatus.Completed
         };
         _mockRepo.Setup(r => r.GetByIdAsync(TenantId, id, It.IsAny<CancellationToken>()))
             .ReturnsAsync(stocktake);
@@ -339,7 +340,7 @@ public class StocktakeServiceFullTests
             Id = id,
             TenantId = TenantId,
             BranchId = branchId,
-            Status = "DRAFT",
+            Status = StocktakeStatus.Draft,
             Lines = new List<StocktakeDetail>
             {
                 new()
@@ -368,9 +369,85 @@ public class StocktakeServiceFullTests
 
         var result = await _service.CompleteAsync(id);
 
-        Assert.Equal("COMPLETED", stocktake.Status);
+        Assert.Equal(StocktakeStatus.Completed, stocktake.Status);
         Assert.NotNull(stocktake.CompletedAt);
         Assert.Equal(85m, stock.QuantityOnHand);
         Assert.Equal("COMPLETED", result.Status);
+    }
+
+    [Fact]
+    public async Task CustomerReturnDraft_BlocksEmployeeComplete_PreservesVarianceOnNoteEdit_AndAllowsOwnerConfirmWithoutRestocking()
+    {
+        var id = Guid.NewGuid();
+        var branchId = Guid.NewGuid();
+        var stockId = Guid.NewGuid();
+        var lineId = Guid.NewGuid();
+        var productId = Guid.NewGuid();
+
+        var stock = new BranchStock
+        {
+            Id = stockId,
+            TenantId = TenantId,
+            BranchId = branchId,
+            ProductId = productId,
+            QuantityOnHand = 10m
+        };
+
+        var stocktake = new Stocktake
+        {
+            Id = id,
+            TenantId = TenantId,
+            BranchId = branchId,
+            ReasonType = "CUSTOMER_RETURN",
+            Status = StocktakeStatus.Draft,
+            Lines = new List<StocktakeDetail>
+            {
+                new()
+                {
+                    Id = lineId,
+                    ProductId = productId,
+                    BranchStockId = stockId,
+                    SystemQty = 10m,
+                    ActualQty = 10m,
+                    VarianceQty = -2m,
+                    Note = "Hàng lỗi ban đầu"
+                }
+            }
+        };
+
+        _mockRepo.Setup(r => r.GetByIdAsync(TenantId, id, It.IsAny<CancellationToken>())).ReturnsAsync(stocktake);
+        _mockRepo.Setup(r => r.GetBranchStockByIdAsync(TenantId, stockId, It.IsAny<CancellationToken>())).ReturnsAsync(stock);
+        _mockRepo.Setup(r => r.UpdateAsync(stocktake, It.IsAny<CancellationToken>())).Returns(Task.CompletedTask);
+        _mockUow.Setup(u => u.SaveChangesAsync(It.IsAny<CancellationToken>())).ReturnsAsync(1);
+        _mockRepo.Setup(r => r.GetDetailDtoByIdAsync(TenantId, id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() => CreateDetailDto(id, branchId, stocktake.Status.ToApiString(), "KK-RET"));
+
+        // 1. Nhân viên chỉ được sửa ghi chú (không reset VarianceQty về 0) và bị chặn hoàn thành (403)
+        var staffTenant = new Mock<ITenantContext>();
+        staffTenant.Setup(t => t.CurrentTenantId).Returns(TenantId);
+        staffTenant.Setup(t => t.CurrentRole).Returns("EMPLOYEE");
+        staffTenant.Setup(t => t.CurrentBranchId).Returns(branchId);
+        var staffService = new StocktakeService(_mockRepo.Object, staffTenant.Object, _mockUow.Object);
+
+        await staffService.UpdateAsync(id, new UpdateStocktakeCommand(
+            ReasonType: "CUSTOMER_RETURN",
+            Note: "NV bổ sung ghi chú",
+            Lines: new List<StocktakeLineInputDto>
+            {
+                new(Id: lineId, ProductId: productId, BranchStockId: stockId, ActualQty: 10m, Note: "Đã cất kho hàng lỗi")
+            },
+            CompleteImmediately: false));
+        Assert.Equal(-2m, stocktake.Lines.First().VarianceQty);
+        Assert.Equal("Đã cất kho hàng lỗi", stocktake.Lines.First().Note);
+
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => staffService.CompleteAsync(id));
+        Assert.Equal(StocktakeStatus.Draft, stocktake.Status);
+
+        // 2. Chủ cửa hàng xác nhận -> chuyển COMPLETED nhưng không thay đổi tồn kho bán
+        var ownerResult = await _service.CompleteAsync(id);
+        Assert.Equal(StocktakeStatus.Completed, stocktake.Status);
+        Assert.Equal("COMPLETED", ownerResult.Status);
+        Assert.Equal(10m, stock.QuantityOnHand);
+        Assert.Equal(-2m, stocktake.Lines.First().VarianceQty);
     }
 }
