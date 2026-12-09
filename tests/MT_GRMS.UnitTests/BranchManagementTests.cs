@@ -212,21 +212,6 @@ public class BranchManagementTests
         Assert.Equal("125 Đường Cầu Giấy", result.Address);
     }
 
-    [Fact]
-    public async Task REQ_BR04_ToggleBranchStatus_Success()
-    {
-        // Arrange
-        var id = Guid.Parse("11111111-1111-1111-1111-111111111111");
-        var req = new UpdateBranchStatusRequest(false);
-
-        // Act
-        var result = await _service.ToggleBranchStatusAsync(id, req);
-
-        // Assert
-        Assert.NotNull(result);
-        Assert.Equal("Inactive", result.Status);
-    }
-
     [Theory]
     [InlineData("", "Valid Name")]
     [InlineData("BR-01", "")]

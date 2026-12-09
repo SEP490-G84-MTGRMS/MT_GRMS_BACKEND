@@ -114,11 +114,24 @@ public class InventoryRepository : IInventoryRepository
                 .Select(s => MapBranchStockToBatchSummary(s, now, 0m))
                 .ToList();
 
+            var hasNearExpiryBatch = batchDtos.Any(b => b.DaysLeft.HasValue && b.DaysLeft.Value <= 30 && b.QuantityOnHand > 0);
             string status;
-            if (availableQty <= 0) status = "OUT_OF_STOCK";
-            else if (availableQty <= minStock) status = "LOW_STOCK";
-            else if (batchDtos.Any(b => b.DaysLeft.HasValue && b.DaysLeft.Value <= 30 && b.QuantityOnHand > 0)) status = "NEAR_EXPIRY";
-            else status = "OK";
+            if (availableQty <= 0)
+            {
+                status = "OUT_OF_STOCK";
+            }
+            else if (availableQty <= minStock)
+            {
+                status = "LOW_STOCK";
+            }
+            else if (hasNearExpiryBatch)
+            {
+                status = "NEAR_EXPIRY";
+            }
+            else
+            {
+                status = "OK";
+            }
 
             var stockUnit = string.IsNullOrWhiteSpace(product.BaseUnit) ? "Cái" : product.BaseUnit.Trim();
 
@@ -157,34 +170,15 @@ public class InventoryRepository : IInventoryRepository
         }
 
         // Lọc đa chip chuẩn Golden Standard (INV-03: OR trong cùng field, AND giữa các field)
-        var skuTokens = query.Skus?.Where(s => !string.IsNullOrWhiteSpace(s)).Select(s => s.Trim()).ToList();
-        if (skuTokens is { Count: > 0 })
-        {
-            allItems = allItems.Where(x => skuTokens.Any(t =>
-                x.Sku.Contains(t, StringComparison.OrdinalIgnoreCase)
-                || x.Barcode.Contains(t, StringComparison.OrdinalIgnoreCase))).ToList();
-        }
-
-        var nameTokens = query.Names?.Where(s => !string.IsNullOrWhiteSpace(s)).Select(s => s.Trim()).ToList();
-        if (nameTokens is { Count: > 0 })
-        {
-            allItems = allItems.Where(x => nameTokens.Any(t =>
-                x.ProductName.Contains(t, StringComparison.OrdinalIgnoreCase))).ToList();
-        }
-
-        var branchCodeTokens = query.BranchCodes?.Where(s => !string.IsNullOrWhiteSpace(s)).Select(s => s.Trim()).ToList();
-        if (branchCodeTokens is { Count: > 0 })
-        {
-            allItems = allItems.Where(x => branchCodeTokens.Any(t =>
-                x.BranchCode.Contains(t, StringComparison.OrdinalIgnoreCase))).ToList();
-        }
-
-        var branchNameTokens = query.BranchNames?.Where(s => !string.IsNullOrWhiteSpace(s)).Select(s => s.Trim()).ToList();
-        if (branchNameTokens is { Count: > 0 })
-        {
-            allItems = allItems.Where(x => branchNameTokens.Any(t =>
-                x.BranchName.Contains(t, StringComparison.OrdinalIgnoreCase))).ToList();
-        }
+        allItems = FilterByTokens(allItems, query.Skus, (item, token) =>
+            item.Sku.Contains(token, StringComparison.OrdinalIgnoreCase)
+            || item.Barcode.Contains(token, StringComparison.OrdinalIgnoreCase));
+        allItems = FilterByTokens(allItems, query.Names, (item, token) =>
+            item.ProductName.Contains(token, StringComparison.OrdinalIgnoreCase));
+        allItems = FilterByTokens(allItems, query.BranchCodes, (item, token) =>
+            item.BranchCode.Contains(token, StringComparison.OrdinalIgnoreCase));
+        allItems = FilterByTokens(allItems, query.BranchNames, (item, token) =>
+            item.BranchName.Contains(token, StringComparison.OrdinalIgnoreCase));
 
         var kpis = new InventoryKpiSummaryDto(
             TotalSkus: allItems.Select(x => x.ProductId).Distinct().Count(),
@@ -250,31 +244,74 @@ public class InventoryRepository : IInventoryRepository
         return batchStocks.Select(stock => MapBranchStockToBatchSummary(stock, now, 0m, nearExpiryThreshold)).ToList();
     }
 
+    private static List<InventoryStockItemDto> FilterByTokens(
+        List<InventoryStockItemDto> items,
+        IReadOnlyList<string>? rawTokens,
+        Func<InventoryStockItemDto, string, bool> isMatch)
+    {
+        if (rawTokens == null || rawTokens.Count == 0)
+        {
+            return items;
+        }
+
+        var tokens = rawTokens
+            .Where(s => !string.IsNullOrWhiteSpace(s))
+            .Select(s => s.Trim())
+            .ToList();
+
+        if (tokens.Count == 0)
+        {
+            return items;
+        }
+
+        return items.Where(item => tokens.Any(token => isMatch(item, token))).ToList();
+    }
+
     private static InventoryBatchSummaryDto MapBranchStockToBatchSummary(
         BranchStock stock,
         DateTime now,
         decimal packageWeight,
         int nearExpiryThreshold = 30)
     {
-        var days = stock.ExpiryDate.HasValue
-            ? (stock.ExpiryDate.Value.Date - now).Days
-            : (int?)null;
+        int? days = null;
+        if (stock.ExpiryDate.HasValue)
+        {
+            days = (stock.ExpiryDate.Value.Date - now).Days;
+        }
+
         var warningDays = Math.Max(1, nearExpiryThreshold);
         var criticalDays = Math.Min(3, warningDays);
-        var status = days switch
+
+        string status;
+        if (!days.HasValue)
         {
-            < 0 => "Expired",
-            var d when d <= criticalDays => "Critical",
-            var d when d <= warningDays => "Warning",
-            null => "NoExpiry",
-            _ => "Normal"
-        };
+            status = "NoExpiry";
+        }
+        else if (days.Value < 0)
+        {
+            status = "Expired";
+        }
+        else if (days.Value <= criticalDays)
+        {
+            status = "Critical";
+        }
+        else if (days.Value <= warningDays)
+        {
+            status = "Warning";
+        }
+        else
+        {
+            status = "Normal";
+        }
+
         var availableQty = BranchStockAvailability.GetSellableAvailable(stock, now, packageWeight);
         var isFefoEffective = status != "Expired" && FefoDiscountWindow.IsEffective(stock, DateTime.UtcNow);
+        var batchCode = string.IsNullOrWhiteSpace(stock.BatchCode) ? "—" : stock.BatchCode;
+        var discountPercent = isFefoEffective ? stock.FefoDiscountPercent : 0m;
 
         return new InventoryBatchSummaryDto(
             stock.Id,
-            string.IsNullOrWhiteSpace(stock.BatchCode) ? "—" : stock.BatchCode,
+            batchCode,
             null,
             stock.ExpiryDate,
             days,
@@ -282,7 +319,7 @@ public class InventoryRepository : IInventoryRepository
             0m,
             availableQty,
             status,
-            isFefoEffective ? stock.FefoDiscountPercent : 0m,
+            discountPercent,
             isFefoEffective
         );
     }
