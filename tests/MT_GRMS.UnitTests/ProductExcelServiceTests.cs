@@ -9,10 +9,12 @@ using Moq;
 using MT_GRMS.Application.Catalog;
 using MT_GRMS.Application.Catalog.Dtos;
 using MT_GRMS.Application.Common;
+using MT_GRMS.Application.Inventory;
 using MT_GRMS.Domain.Entities.Catalog;
 using MT_GRMS.Domain.Entities.Inventory;
 using MT_GRMS.Domain.Entities.SaaS;
 using MT_GRMS.Domain.Enums;
+using MT_GRMS.Domain.Exceptions;
 using MT_GRMS.Infrastructure.Persistence;
 using MT_GRMS.Infrastructure.Services;
 using Xunit;
@@ -223,7 +225,11 @@ public class ProductExcelServiceTests
         ws.Cell(2, 8).Value = "Không";
         ws.Cell(2, 9).Value = 50;
 
-        // Row 3: CREATE hàng có lô -> tồn 30, HSD 2026-10-15
+        var futureExpiry = BranchStockAvailability.StoreToday.AddMonths(6);
+        var futureExpiryIso = futureExpiry.ToString("yyyy-MM-dd");
+        var futureBatchCode = futureExpiry.ToString("yyyyMMdd");
+
+        // Row 3: CREATE hàng có lô -> tồn 30, HSD tương lai
         ws.Cell(3, 2).Value = "Sữa tươi 180ml";
         ws.Cell(3, 3).Value = "DM001";
         ws.Cell(3, 5).Value = "Hộp";
@@ -231,7 +237,7 @@ public class ProductExcelServiceTests
         ws.Cell(3, 7).Value = 8000;
         ws.Cell(3, 8).Value = "Có";
         ws.Cell(3, 9).Value = 30;
-        ws.Cell(3, 10).Value = "2026-10-15";
+        ws.Cell(3, 10).Value = futureExpiryIso;
 
         // Row 4: UPDATE (ghi đè) SP000001 -> đổi tên & giá bán 12000, giữ nguyên tồn kho cũ (20) & giá vốn cũ (8000)
         ws.Cell(4, 1).Value = "SP000001";
@@ -243,7 +249,7 @@ public class ProductExcelServiceTests
         ws.Cell(4, 7).Value = 8500;
         ws.Cell(4, 8).Value = "Có";
         ws.Cell(4, 9).Value = 75;
-        ws.Cell(4, 10).Value = "31/12/2026";
+        ws.Cell(4, 10).Value = "2020-01-01"; // SP cũ không ghi lại tồn nên không chặn HSD cũ khi export/re-import
 
         using var ms = new MemoryStream();
         wb.SaveAs(ms);
@@ -278,7 +284,7 @@ public class ProductExcelServiceTests
 
         var milk = await db.Products.FirstAsync(p => p.Name == "Sữa tươi 180ml");
         var milkStock = await db.BranchStocks.SingleAsync(s => s.ProductId == milk.Id);
-        Assert.Equal("20261015", milkStock.BatchCode);
+        Assert.Equal(futureBatchCode, milkStock.BatchCode);
         Assert.Equal(30m, milkStock.QuantityOnHand);
 
         var updatedCola = await db.Products.Include(p => p.Units).FirstAsync(p => p.Id == existingCola.Id);
@@ -332,7 +338,7 @@ public class ProductExcelServiceTests
         ws.Cell(3, 5).Value = "Chai";
         ws.Cell(3, 6).Value = 9000;
 
-        // Row 4: Hợp lệ nhưng có tồn mà thiếu giá vốn -> CREATE + WarningMessage
+        // Row 4: SP mới có tồn > 0 nhưng bỏ trống giá vốn -> ERROR (chặn deadlock MISSING_OLD_COST_PRICE)
         ws.Cell(4, 2).Value = "Bút bi xanh";
         ws.Cell(4, 3).Value = "DM001";
         ws.Cell(4, 5).Value = "Cái";
@@ -340,17 +346,29 @@ public class ProductExcelServiceTests
         ws.Cell(4, 8).Value = "Không";
         ws.Cell(4, 9).Value = 100;
 
+        // Row 5: SP mới có tồn > 0 và nhập rõ giá vốn = 0 -> CREATE + WarningMessage
+        ws.Cell(5, 2).Value = "Bút bi tặng kèm";
+        ws.Cell(5, 3).Value = "DM001";
+        ws.Cell(5, 5).Value = "Cái";
+        ws.Cell(5, 6).Value = 5000;
+        ws.Cell(5, 7).Value = 0;
+        ws.Cell(5, 8).Value = "Không";
+        ws.Cell(5, 9).Value = 10;
+
         using var ms = new MemoryStream();
         wb.SaveAs(ms);
         ms.Position = 0;
 
         var preview = await service.ImportInitialInventoryAsync(ms, "errors.xlsx", branch.Id, previewOnly: true);
-        Assert.Equal(2, preview.ErrorCount);
+        Assert.Equal(3, preview.ErrorCount);
         Assert.Equal(1, preview.CreateCount);
         Assert.Contains("Hạn sử dụng", preview.Rows[0].Message);
         Assert.Contains("đã được dùng", preview.Rows[1].Message);
-        Assert.Equal("CREATE", preview.Rows[2].Action);
-        Assert.NotNull(preview.Rows[2].WarningMessage);
+        Assert.Equal("ERROR", preview.Rows[2].Action);
+        Assert.Contains("Giá vốn", preview.Rows[2].Message);
+        Assert.Equal("CREATE", preview.Rows[3].Action);
+        Assert.Equal(0m, preview.Rows[3].CostPrice);
+        Assert.NotNull(preview.Rows[3].WarningMessage);
     }
 
     [Fact]
@@ -440,5 +458,158 @@ public class ProductExcelServiceTests
 
         var stock = await db.BranchStocks.SingleAsync(s => s.ProductId == prod.Id);
         Assert.Equal(40m, stock.QuantityOnHand);
+    }
+
+    [Fact]
+    public async Task ImportInitialInventoryAsync_PreservesThreeDecimalNumericCells()
+    {
+        var (db, service, _, _, _) = CreateFixture();
+        var branch = new Branch { Id = Guid.NewGuid(), TenantId = TenantId, BranchCode = "CN01", Name = "Chi nhánh 1" };
+        db.Branches.Add(branch);
+        await db.SaveChangesAsync();
+
+        using var wb = new XLWorkbook();
+        var ws = wb.Worksheets.Add(ProductExcelService.ProductSheetName);
+        string[] headers =
+        [
+            "Mã hàng", "Tên hàng (*)", "Nhóm hàng (*)", "ĐVT (*)",
+            "Giá bán (*)", "Giá vốn", "Tồn kho"
+        ];
+        for (var i = 0; i < headers.Length; i++) ws.Cell(1, i + 1).Value = headers[i];
+
+        ws.Cell(2, 1).Value = "THIT01";
+        ws.Cell(2, 2).Value = "Thịt ba rọi";
+        ws.Cell(2, 3).Value = "DM002";
+        ws.Cell(2, 4).Value = "kg";
+        ws.Cell(2, 5).Value = 145000.0;
+        ws.Cell(2, 6).Value = 110000.0;
+        ws.Cell(2, 7).Value = 1.125;
+
+        ws.Cell(3, 1).Value = "TIEU01";
+        ws.Cell(3, 2).Value = "Tiêu đen xay";
+        ws.Cell(3, 3).Value = "DM002";
+        ws.Cell(3, 4).Value = "kg";
+        ws.Cell(3, 5).Value = 200000.0;
+        ws.Cell(3, 6).Value = 150000.0;
+        ws.Cell(3, 7).Value = 0.125;
+
+        using var ms = new MemoryStream();
+        wb.SaveAs(ms);
+        ms.Position = 0;
+
+        var committed = await service.ImportInitialInventoryAsync(ms, "weights.xlsx", branch.Id, previewOnly: false);
+        Assert.Equal(2, committed.CreateCount);
+        Assert.Equal(0, committed.ErrorCount);
+        Assert.Equal(1.25m, committed.TotalInitialStockQty);
+
+        var pork = await db.Products.FirstAsync(p => p.ProductCode == "THIT01");
+        var porkStock = await db.BranchStocks.SingleAsync(s => s.ProductId == pork.Id);
+        Assert.Equal(1.125m, porkStock.QuantityOnHand);
+
+        var pepper = await db.Products.FirstAsync(p => p.ProductCode == "TIEU01");
+        var pepperStock = await db.BranchStocks.SingleAsync(s => s.ProductId == pepper.Id);
+        Assert.Equal(0.125m, pepperStock.QuantityOnHand);
+    }
+
+    [Fact]
+    public async Task ImportInitialInventoryAsync_RejectsPastExpiryMaxLengthInvalidCodeAndDoesNotLeakErroredRowState()
+    {
+        var (db, service, _, _, existingCola) = CreateFixture();
+        var branch = new Branch { Id = Guid.NewGuid(), TenantId = TenantId, BranchCode = "CN01", Name = "Chi nhánh 1" };
+        db.Branches.Add(branch);
+        existingCola.BranchId = branch.Id;
+        await db.SaveChangesAsync();
+
+        var yesterdayIso = BranchStockAvailability.StoreToday.AddDays(-1).ToString("yyyy-MM-dd");
+
+        using var wb = new XLWorkbook();
+        var ws = wb.Worksheets.Add(ProductExcelService.ProductSheetName);
+        string[] headers =
+        [
+            "Mã hàng", "Tên hàng (*)", "Nhóm hàng (*)", "Mã vạch", "ĐVT (*)",
+            "Mã ĐVT Cơ bản", "Quy đổi", "Giá bán (*)", "Giá vốn", "Tồn kho",
+            "Quản lý lô-hạn sử dụng (1/0)", "Hạn sử dụng (yyyy-MM-dd)", "Mô tả"
+        ];
+        for (var i = 0; i < headers.Length; i++) ws.Cell(1, i + 1).Value = headers[i];
+
+        // Row 2: SP mới HSD quá khứ + tạo nhóm mới -> ERROR, không được tạo Category "Nhóm Lỗi" hay giữ mã "ERR01"
+        ws.Cell(2, 1).Value = "ERR01";
+        ws.Cell(2, 2).Value = "Sữa hết hạn";
+        ws.Cell(2, 3).Value = "Nhóm Lỗi";
+        ws.Cell(2, 4).Value = "8939990001111";
+        ws.Cell(2, 5).Value = "Hộp";
+        ws.Cell(2, 8).Value = 10000;
+        ws.Cell(2, 9).Value = 7000;
+        ws.Cell(2, 10).Value = 5;
+        ws.Cell(2, 11).Value = 1;
+        ws.Cell(2, 12).Value = yesterdayIso;
+
+        // Row 3: ĐVT quy đổi tham chiếu SP lỗi ERR01 -> phải bị ERROR
+        ws.Cell(3, 5).Value = "Thùng";
+        ws.Cell(3, 6).Value = "ERR01";
+        ws.Cell(3, 7).Value = 12;
+        ws.Cell(3, 8).Value = 110000;
+
+        // Row 4: BaseUnit > 30, Description > 1000, mã hàng chứa khoảng trắng -> ERROR
+        ws.Cell(4, 1).Value = "BAD CODE!";
+        ws.Cell(4, 2).Value = "SP vượt độ dài";
+        ws.Cell(4, 3).Value = "DM001";
+        ws.Cell(4, 5).Value = new string('A', 31);
+        ws.Cell(4, 8).Value = 10000;
+        ws.Cell(4, 13).Value = new string('B', 1001);
+
+        // Row 5: ĐVT quy đổi dùng tên cấm "Khay" & trùng barcode DB -> ERROR
+        ws.Cell(5, 4).Value = "8935049500544";
+        ws.Cell(5, 5).Value = "Khay";
+        ws.Cell(5, 6).Value = "SP000001";
+        ws.Cell(5, 7).Value = 6;
+        ws.Cell(5, 8).Value = 55000;
+
+        // Row 6: Hợp lệ, tái sử dụng mã vạch từ dòng lỗi ERR01 -> CREATE
+        ws.Cell(6, 1).Value = "OK01";
+        ws.Cell(6, 2).Value = "Nước suối hợp lệ";
+        ws.Cell(6, 3).Value = "DM001";
+        ws.Cell(6, 4).Value = "8939990001111";
+        ws.Cell(6, 5).Value = "Chai";
+        ws.Cell(6, 8).Value = 5000;
+        ws.Cell(6, 9).Value = 3000;
+        ws.Cell(6, 10).Value = 10;
+
+        using var ms = new MemoryStream();
+        wb.SaveAs(ms);
+        ms.Position = 0;
+
+        var committed = await service.ImportInitialInventoryAsync(ms, "leak.xlsx", branch.Id, previewOnly: false);
+        Assert.Equal(4, committed.ErrorCount);
+        Assert.Equal(1, committed.CreateCount);
+        Assert.Equal(0, committed.UpdateCount);
+        Assert.Contains("nhỏ hơn ngày hiện tại", committed.Rows[0].Message);
+        Assert.Contains("Không tìm thấy sản phẩm gốc 'ERR01'", committed.Rows[1].Message);
+        Assert.Contains("tối đa 30 ký tự", committed.Rows[2].Message);
+        Assert.Contains("tối đa 1000 ký tự", committed.Rows[2].Message);
+        Assert.Contains("Khay/Tray", committed.Rows[3].Message);
+        Assert.False(await db.Categories.AnyAsync(c => c.Name == "Nhóm Lỗi"));
+        Assert.True(await db.Products.AnyAsync(p => p.ProductCode == "OK01"));
+    }
+
+    [Fact]
+    public async Task ImportInitialInventoryAsync_RejectsInactiveBranch()
+    {
+        var (db, service, _, _, _) = CreateFixture();
+        var inactiveBranch = new Branch
+        {
+            Id = Guid.NewGuid(),
+            TenantId = TenantId,
+            BranchCode = "CN02",
+            Name = "Chi nhánh tạm ngưng",
+            IsActive = false
+        };
+        db.Branches.Add(inactiveBranch);
+        await db.SaveChangesAsync();
+
+        using var ms = new MemoryStream();
+        var ex = await Assert.ThrowsAsync<BusinessException>(() =>
+            service.ImportInitialInventoryAsync(ms, "init.xlsx", inactiveBranch.Id, previewOnly: true));
+        Assert.Equal("BRANCH_INACTIVE", ex.ErrorCode);
     }
 }

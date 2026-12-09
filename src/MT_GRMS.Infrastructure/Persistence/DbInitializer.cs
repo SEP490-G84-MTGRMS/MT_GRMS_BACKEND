@@ -83,12 +83,15 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
         await context.Database.ExecuteSqlRawAsync(Migrations.SimplifyStocktakeSchema.UpSql);
         await context.Database.ExecuteSqlRawAsync(Migrations.SimplifyTransferSchema.UpSql);
         await context.Database.ExecuteSqlRawAsync(Migrations.EnhanceAuditLogsForActivityTracking.UpSql);
+        await ExecuteSqlSafeAsync(context, Migrations.ScopeActiveShiftIndexPerCashierAndTill.UpSql, logger);
+        await ExecuteSqlSafeAsync(context, Migrations.AllowMultipleActiveTillsPerBranch.UpSql, logger);
 
         await EnsureMissingModelSchemaAsync(context, logger);
         await SyncMissingColumnsAsync(context, logger);
         await ExecuteSqlSafeAsync(context, Migrations.SimplifyCashbookTaxToBool.UpSql, logger);
         await ExecuteSqlSafeAsync(context, Migrations.ConvertShiftZReportDateTimesToVnTimestamp.UpSql, logger);
         await ExecuteSqlSafeAsync(context, Migrations.DropPosSepaySchema.UpSql, logger);
+        await ExecuteSqlSafeAsync(context, Migrations.AddOrderReturnedCogs.UpSql, logger);
 
         // Nới lỏng NOT NULL trên các cột cũ của Suppliers chưa chạy migration xóa cột,
         // tránh lỗi 23502 khi INSERT Supplier mới mà vẫn bảo toàn dữ liệu cũ.
@@ -810,6 +813,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS ""IX_OutboxMessages_TenantId_IdempotencyKey""
         await ExecuteSqlSafeAsync(context, Migrations.DropUnusedSalesAndCustomerColumns.UpSql, logger);
         await ExecuteSqlSafeAsync(context, Migrations.ConvertShiftZReportDateTimesToVnTimestamp.UpSql, logger);
         await ExecuteSqlSafeAsync(context, Migrations.DropPosSepaySchema.UpSql, logger);
+        await ExecuteSqlSafeAsync(context, Migrations.AddOrderReturnedCogs.UpSql, logger);
         await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""CashbookEntries"" ADD COLUMN IF NOT EXISTS ""OperationId"" uuid NULL;", logger);
         await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""CashbookEntries"" ADD COLUMN IF NOT EXISTS ""ShiftId"" uuid NULL;", logger);
         await ExecuteSqlSafeAsync(context, @"ALTER TABLE IF EXISTS ""CashbookEntries"" ADD COLUMN IF NOT EXISTS ""CategoryName"" character varying(120) NULL;", logger);
@@ -1367,6 +1371,8 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
                     await context.Database.ExecuteSqlRawAsync(Migrations.SimplifyStocktakeSchema.UpSql);
         await context.Database.ExecuteSqlRawAsync(Migrations.SimplifyTransferSchema.UpSql);
         await context.Database.ExecuteSqlRawAsync(Migrations.EnhanceAuditLogsForActivityTracking.UpSql);
+                    await context.Database.ExecuteSqlRawAsync(Migrations.ScopeActiveShiftIndexPerCashierAndTill.UpSql);
+                    await context.Database.ExecuteSqlRawAsync(Migrations.AllowMultipleActiveTillsPerBranch.UpSql);
                 }
                 catch (Exception ex)
                 {

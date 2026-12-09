@@ -26,6 +26,8 @@ public interface ICashbookService
         => throw new NotSupportedException();
 
     Task<FinanceAccount> GetOrCreateTillAsync(Guid branchId, string tillName, CancellationToken ct = default);
+    Task<FinanceAccount?> GetTillByIdAsync(Guid tillId, Guid branchId, CancellationToken ct = default)
+        => Task.FromResult<FinanceAccount?>(null);
     Task<FinanceAccount> GetOrCreateSafeAsync(Guid branchId, CancellationToken ct = default);
 
     Task<FinanceAccount> ResolveDisbursementAccountAsync(

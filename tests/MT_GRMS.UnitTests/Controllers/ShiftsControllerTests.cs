@@ -88,10 +88,10 @@ public class ShiftsControllerTests
 
         var shift = CreateTestShift(Guid.NewGuid());
         _mockShiftService
-            .Setup(s => s.GetCurrentShiftAsync(_branchId, null, It.IsAny<CancellationToken>()))
+            .Setup(s => s.GetCurrentShiftAsync(_branchId, null, It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(shift);
 
-        var resFound = await _controller.GetCurrentShift(null, null, CancellationToken.None);
+        var resFound = await _controller.GetCurrentShift(null, null, null, CancellationToken.None);
         var ok = Assert.IsType<OkObjectResult>(resFound.Result);
         var apiRes = Assert.IsType<ApiResponse<ShiftDetailResponse?>>(ok.Value);
         Assert.True(apiRes.Success);
@@ -99,9 +99,9 @@ public class ShiftsControllerTests
 
         // No active shift returns HTTP 200 with null Data (avoids red 404 console noise on POS load)
         _mockShiftService
-            .Setup(s => s.GetCurrentShiftAsync(_branchId, null, It.IsAny<CancellationToken>()))
+            .Setup(s => s.GetCurrentShiftAsync(_branchId, null, It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync((ShiftDetailResponse?)null);
-        var resNoShift = await _controller.GetCurrentShift(null, null, CancellationToken.None);
+        var resNoShift = await _controller.GetCurrentShift(null, null, null, CancellationToken.None);
         var okEmpty = Assert.IsType<OkObjectResult>(resNoShift.Result);
         var emptyApiRes = Assert.IsType<ApiResponse<ShiftDetailResponse?>>(okEmpty.Value);
         Assert.True(emptyApiRes.Success);

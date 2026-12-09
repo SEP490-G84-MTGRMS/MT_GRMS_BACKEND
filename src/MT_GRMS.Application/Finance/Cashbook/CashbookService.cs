@@ -297,6 +297,16 @@ public partial class CashbookService : ICashbookService
         return till;
     }
 
+    public async Task<FinanceAccount?> GetTillByIdAsync(Guid tillId, Guid branchId, CancellationToken ct = default)
+    {
+        RequireOwner();
+        if (tillId == Guid.Empty) return null;
+
+        return (await FindAccountsReadOnlyAsync(
+            t => t.Id == tillId && t.BranchId == branchId && t.AccountType == FinanceAccountType.Till && !t.IsDeleted, ct))
+            .FirstOrDefault();
+    }
+
     public async Task<FinanceAccount> GetOrCreateSafeAsync(Guid branchId, CancellationToken ct = default)
     {
         RequireOwner();

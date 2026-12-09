@@ -106,7 +106,7 @@ public class StocktakesControllerTests
     public async Task Update_ReturnsOkWithDetailDto()
     {
         var id = Guid.NewGuid();
-        var cmd = new UpdateStocktakeCommand("ANOMALY", "Cập nhật", new List<StocktakeLineInputDto>());
+        var cmd = new UpdateStocktakeCommand("INTERNAL_USE", "Cập nhật", new List<StocktakeLineInputDto>());
         var dto = CreateDetailDto(id);
         _mockService.Setup(s => s.GetByIdAsync(id, It.IsAny<CancellationToken>())).ReturnsAsync(CreateDetailDto(id));
         _mockService.Setup(s => s.UpdateAsync(id, cmd, It.IsAny<CancellationToken>()))

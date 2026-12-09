@@ -134,7 +134,7 @@ public class WalletService : IWalletService
             .Sum(t => t.Amount);
 
         var totalSpent = transactions
-            .Where(t => t.Type == "PURCHASE_PLAN" || t.Type == "PURCHASE_ADDON")
+            .Where(t => t.Type == "PURCHASE_PLAN" || t.Type == "UPGRADE_PLAN" || t.Type == "PURCHASE_ADDON")
             .Sum(t => t.Amount);
 
         return new WalletBalanceResponse(

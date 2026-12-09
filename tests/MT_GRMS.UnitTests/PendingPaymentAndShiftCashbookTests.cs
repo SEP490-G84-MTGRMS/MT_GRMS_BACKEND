@@ -507,4 +507,299 @@ public class PendingPaymentAndShiftCashbookTests
         Assert.Contains(cashbookRepo.Items, e => e.AccountId == safe.Id && e.SourceType == "CASH_DROP" && e.Amount == 650_000m);
         Assert.NotNull(result);
     }
+
+    [Fact]
+    public async Task ConfirmHandover_ShiftOnSecondTill_PostsToExactShiftTillId_NotFirstTill()
+    {
+        var branchId = Guid.NewGuid();
+        var tenant = new TestTenantContext { CurrentRole = "STORE_OWNER", CurrentBranchId = branchId };
+        var uow = new TestUnitOfWork();
+        var cashbookRepo = new TestCashbookRepo();
+        var cashbookService = new CashbookService(
+            cashbookRepo,
+            cashbookRepo.AccountRepo,
+            tenant,
+            uow);
+
+        var till1 = new FinanceAccount
+        {
+            Id = Guid.NewGuid(),
+            TenantId = tenant.CurrentTenantId,
+            BranchId = branchId,
+            AccountType = FinanceAccountType.Till,
+            AccountName = "Két quầy 1",
+            CurrentBalance = 1_000_000m,
+            IsActive = true,
+            CreatedAt = DateTime.UtcNow.AddDays(-2)
+        };
+        var till2 = new FinanceAccount
+        {
+            Id = Guid.NewGuid(),
+            TenantId = tenant.CurrentTenantId,
+            BranchId = branchId,
+            AccountType = FinanceAccountType.Till,
+            AccountName = "Két quầy 2",
+            CurrentBalance = 200_000m,
+            IsActive = true,
+            CreatedAt = DateTime.UtcNow.AddDays(-1)
+        };
+        cashbookRepo.AccountRepo.Items.Add(till1);
+        cashbookRepo.AccountRepo.Items.Add(till2);
+
+        var shiftOnTill2Id = Guid.NewGuid();
+        var shiftOnTill2 = new ShiftZReport
+        {
+            Id = shiftOnTill2Id,
+            TenantId = tenant.CurrentTenantId,
+            BranchId = branchId,
+            TillId = till2.Id,
+            ShiftCode = "CA-20261209-02",
+            ShiftName = "Ca sáng Quầy 2",
+            Status = ShiftState.Closed,
+            HandoverStatus = HandoverStatus.PENDING,
+            CashbookPostingStatus = CashbookPostingStatus.NotPosted,
+            OpeningFloat = 200_000m,
+            TotalCashSales = 500_000m,
+            TotalOrdersCount = 4,
+            ExpectedCash = 700_000m,
+            ActualCashCounted = 700_000m,
+            Discrepancy = 0m,
+            RetainedFloatAmount = 200_000m,
+            DroppedToSafeAmount = 500_000m,
+            CashMovements = new List<ShiftCashMovement>()
+        };
+
+        var shiftRepo = new Mock<IShiftRepository>();
+        shiftRepo.Setup(r => r.GetByIdAsync(shiftOnTill2Id, It.IsAny<CancellationToken>())).ReturnsAsync(shiftOnTill2);
+        var shiftService = new ShiftService(shiftRepo.Object, uow, tenant, cashbookService);
+
+        await shiftService.ConfirmHandoverAsync(shiftOnTill2Id, new ConfirmHandoverRequest(HandoverStatus.CONFIRMED), "owner-1");
+
+        // Két quầy 1 giữ nguyên số dư, không bị hạch toán nhầm
+        Assert.Equal(1_000_000m, till1.CurrentBalance);
+        Assert.DoesNotContain(cashbookRepo.Items, e => e.AccountId == till1.Id);
+
+        // Két quầy 2 nhận đúng toàn bộ hạch toán ca và giữ đúng RetainedFloatAmount = 200.000đ
+        Assert.Equal(200_000m, till2.CurrentBalance);
+        Assert.Contains(cashbookRepo.Items, e => e.AccountId == till2.Id && e.SourceType == "POS_SALE" && e.Amount == 500_000m);
+        Assert.Contains(cashbookRepo.Items, e => e.AccountId == till2.Id && e.SourceType == "CASH_DROP" && e.Amount == 500_000m);
+
+        var safe = Assert.Single(cashbookRepo.AccountRepo.Items, a => a.AccountType == FinanceAccountType.Safe);
+        Assert.Equal(500_000m, safe.CurrentBalance);
+    }
+
+    [Fact]
+    public async Task ConfirmHandover_Disputed_KeepsCashbookNotPosted_ThenOwnerVerifiesCorrectedCash_PostsExactWithoutFakeAdjustment()
+    {
+        var branchId = Guid.NewGuid();
+        var tenant = new TestTenantContext { CurrentRole = "STORE_OWNER", CurrentBranchId = branchId };
+        var uow = new TestUnitOfWork();
+        var cashbookRepo = new TestCashbookRepo();
+        var cashbookService = new CashbookService(cashbookRepo, cashbookRepo.AccountRepo, tenant, uow);
+
+        var till = new FinanceAccount
+        {
+            Id = Guid.NewGuid(),
+            TenantId = tenant.CurrentTenantId,
+            BranchId = branchId,
+            AccountType = FinanceAccountType.Till,
+            AccountName = "Két quầy 1",
+            CurrentBalance = 500_000m,
+            IsActive = true
+        };
+        cashbookRepo.AccountRepo.Items.Add(till);
+
+        var shiftId = Guid.NewGuid();
+        var shift = new ShiftZReport
+        {
+            Id = shiftId,
+            TenantId = tenant.CurrentTenantId,
+            BranchId = branchId,
+            TillId = till.Id,
+            ShiftCode = "CA-20261209-10",
+            ShiftName = "Ca chiều",
+            Status = ShiftState.Closed,
+            HandoverStatus = HandoverStatus.PENDING,
+            CashbookPostingStatus = CashbookPostingStatus.NotPosted,
+            OpeningFloat = 500_000m,
+            TotalCashSales = 1_000_000m,
+            TotalOrdersCount = 5,
+            ExpectedCash = 1_500_000m,
+            ActualCashCounted = 1_050_000m,
+            Discrepancy = -450_000m,
+            RetainedFloatAmount = 500_000m,
+            DroppedToSafeAmount = 550_000m,
+            CashMovements = new List<ShiftCashMovement>()
+        };
+
+        var shiftRepo = new Mock<IShiftRepository>();
+        shiftRepo.Setup(r => r.GetByIdAsync(shiftId, It.IsAny<CancellationToken>())).ReturnsAsync(shift);
+        var shiftService = new ShiftService(shiftRepo.Object, uow, tenant, cashbookService);
+
+        // 1. Khiếu nại tạm giữ -> KHÔNG ghi Sổ quỹ
+        await shiftService.ConfirmHandoverAsync(
+            shiftId,
+            new ConfirmHandoverRequest(HandoverStatus.DISPUTED, DisputeReason: "Nghi NV gõ nhầm 1.050.000đ"),
+            "owner-1");
+
+        Assert.Equal(HandoverStatus.DISPUTED, shift.HandoverStatus);
+        Assert.Equal(CashbookPostingStatus.NotPosted, shift.CashbookPostingStatus);
+        Assert.Equal(500_000m, till.CurrentBalance);
+        Assert.Empty(cashbookRepo.Items);
+        Assert.Contains("[KHIẾU NẠI BÀN GIAO]", shift.Notes);
+
+        // 2. Sau đối soát, Chủ chốt lại đúng 1.500.000đ -> ghi sổ khớp 0đ lệch, không sinh ADJ thừa
+        await shiftService.ConfirmHandoverAsync(
+            shiftId,
+            new ConfirmHandoverRequest(
+                Status: HandoverStatus.CONFIRMED,
+                VerifiedActualCashCounted: 1_500_000m,
+                VerifiedRetainedFloatAmount: 500_000m,
+                VerifiedDroppedToSafeAmount: 1_000_000m,
+                ResolutionNote: "Đếm lại két đủ 1.500.000đ, thu ngân gõ nhầm"),
+            "owner-1");
+
+        Assert.Equal(HandoverStatus.CONFIRMED, shift.HandoverStatus);
+        Assert.Equal(CashbookPostingStatus.Posted, shift.CashbookPostingStatus);
+        Assert.Equal(1_500_000m, shift.ActualCashCounted);
+        Assert.Equal(0m, shift.Discrepancy);
+        Assert.Equal(500_000m, till.CurrentBalance);
+        var safe = Assert.Single(cashbookRepo.AccountRepo.Items, a => a.AccountType == FinanceAccountType.Safe);
+        Assert.Equal(1_000_000m, safe.CurrentBalance);
+        Assert.DoesNotContain(cashbookRepo.Items, e => e.SourceType == "ADJUSTMENT");
+        Assert.Contains("[CHỦ XÁC MINH LẠI SỐ TIỀN (owner-1)]", shift.Notes);
+
+        // 3. Gọi duyệt lại lần 2 bị chặn
+        var dupEx = await Assert.ThrowsAsync<BusinessException>(() =>
+            shiftService.ConfirmHandoverAsync(shiftId, new ConfirmHandoverRequest(HandoverStatus.CONFIRMED), "owner-1"));
+        Assert.Equal("HANDOVER_ALREADY_CONFIRMED", dupEx.ErrorCode);
+    }
+
+    [Fact]
+    public async Task ConfirmHandover_OpeningDiscrepancy_RequiresAck_AndIncludesReasonOnAdjustmentEntries()
+    {
+        var branchId = Guid.NewGuid();
+        var tenant = new TestTenantContext { CurrentRole = "STORE_OWNER", CurrentBranchId = branchId };
+        var uow = new TestUnitOfWork();
+        var cashbookRepo = new TestCashbookRepo();
+        var cashbookService = new CashbookService(cashbookRepo, cashbookRepo.AccountRepo, tenant, uow);
+
+        var till = new FinanceAccount
+        {
+            Id = Guid.NewGuid(),
+            TenantId = tenant.CurrentTenantId,
+            BranchId = branchId,
+            AccountType = FinanceAccountType.Till,
+            AccountName = "Két quầy 1",
+            CurrentBalance = 1_500_000m,
+            IsActive = true
+        };
+        cashbookRepo.AccountRepo.Items.Add(till);
+
+        var prevShift = new ShiftZReport
+        {
+            Id = Guid.NewGuid(),
+            RetainedFloatAmount = 1_500_000m
+        };
+        var shiftId = Guid.NewGuid();
+        var shift = new ShiftZReport
+        {
+            Id = shiftId,
+            TenantId = tenant.CurrentTenantId,
+            BranchId = branchId,
+            TillId = till.Id,
+            PrevShiftId = prevShift.Id,
+            PrevShift = prevShift,
+            ShiftCode = "CA-20261209-11",
+            ShiftName = "Ca tối",
+            Status = ShiftState.Closed,
+            HandoverStatus = HandoverStatus.PENDING,
+            CashbookPostingStatus = CashbookPostingStatus.NotPosted,
+            OpeningFloat = 0m,
+            TotalCashSales = 500_000m,
+            ExpectedCash = 500_000m,
+            ActualCashCounted = 450_000m,
+            Discrepancy = -50_000m,
+            RetainedFloatAmount = 200_000m,
+            DroppedToSafeAmount = 250_000m,
+            Notes = "Rút tiền mặt quên lập phiếu và thiếu 50k tiền thối",
+            CashMovements = new List<ShiftCashMovement>()
+        };
+
+        var shiftRepo = new Mock<IShiftRepository>();
+        shiftRepo.Setup(r => r.GetByIdAsync(shiftId, It.IsAny<CancellationToken>())).ReturnsAsync(shift);
+        var shiftService = new ShiftService(shiftRepo.Object, uow, tenant, cashbookService);
+
+        // Chưa tick xác nhận lệch đầu ca -> bị chặn
+        var ackEx = await Assert.ThrowsAsync<BusinessException>(() =>
+            shiftService.ConfirmHandoverAsync(shiftId, new ConfirmHandoverRequest(HandoverStatus.CONFIRMED), "owner-1"));
+        Assert.Equal("OPENING_DISCREPANCY_ACK_REQUIRED", ackEx.ErrorCode);
+        Assert.Equal(CashbookPostingStatus.NotPosted, shift.CashbookPostingStatus);
+
+        // Đã tick xác nhận -> hạch toán thành công và phiếu ADJ / OPEN-ADJ có kèm lý do
+        await shiftService.ConfirmHandoverAsync(
+            shiftId,
+            new ConfirmHandoverRequest(HandoverStatus.CONFIRMED, AcknowledgeOpeningDiscrepancy: true),
+            "owner-1");
+
+        Assert.Equal(HandoverStatus.CONFIRMED, shift.HandoverStatus);
+        Assert.Equal(CashbookPostingStatus.Posted, shift.CashbookPostingStatus);
+        Assert.Equal(200_000m, till.CurrentBalance);
+        Assert.Contains(cashbookRepo.Items, e =>
+            e.ReferenceCode == "OPEN-ADJ-CA-20261209-11"
+            && e.Description.Contains("Rút tiền mặt quên lập phiếu"));
+        Assert.Contains(cashbookRepo.Items, e =>
+            e.ReferenceCode == "ADJ-CA-20261209-11"
+            && e.Amount == 50_000m
+            && e.Description.Contains("Rút tiền mặt quên lập phiếu"));
+    }
+
+    [Fact]
+    public async Task ConfirmHandover_VerifiedOverrideValidation_RejectsMissingNoteOrMismatch()
+    {
+        var branchId = Guid.NewGuid();
+        var tenant = new TestTenantContext { CurrentRole = "STORE_OWNER", CurrentBranchId = branchId };
+        var uow = new TestUnitOfWork();
+        var shiftId = Guid.NewGuid();
+        var shift = new ShiftZReport
+        {
+            Id = shiftId,
+            TenantId = tenant.CurrentTenantId,
+            BranchId = branchId,
+            ShiftCode = "CA-20261209-12",
+            Status = ShiftState.Closed,
+            HandoverStatus = HandoverStatus.PENDING,
+            ExpectedCash = 1_000_000m,
+            ActualCashCounted = 900_000m,
+            CashMovements = new List<ShiftCashMovement>()
+        };
+
+        var shiftRepo = new Mock<IShiftRepository>();
+        shiftRepo.Setup(r => r.GetByIdAsync(shiftId, It.IsAny<CancellationToken>())).ReturnsAsync(shift);
+        var shiftService = new ShiftService(shiftRepo.Object, uow, tenant, cashbookService: null);
+
+        var mismatchEx = await Assert.ThrowsAsync<BusinessException>(() =>
+            shiftService.ConfirmHandoverAsync(
+                shiftId,
+                new ConfirmHandoverRequest(
+                    HandoverStatus.CONFIRMED,
+                    VerifiedActualCashCounted: 1_000_000m,
+                    VerifiedRetainedFloatAmount: 400_000m,
+                    VerifiedDroppedToSafeAmount: 500_000m,
+                    ResolutionNote: "Đếm lại"),
+                "owner-1"));
+        Assert.Equal("VERIFIED_CASH_MISMATCH", mismatchEx.ErrorCode);
+
+        var missingNoteEx = await Assert.ThrowsAsync<BusinessException>(() =>
+            shiftService.ConfirmHandoverAsync(
+                shiftId,
+                new ConfirmHandoverRequest(
+                    HandoverStatus.CONFIRMED,
+                    VerifiedActualCashCounted: 1_000_000m,
+                    VerifiedRetainedFloatAmount: 400_000m,
+                    VerifiedDroppedToSafeAmount: 600_000m,
+                    ResolutionNote: "   "),
+                "owner-1"));
+        Assert.Equal("RESOLUTION_NOTE_REQUIRED", missingNoteEx.ErrorCode);
+    }
 }

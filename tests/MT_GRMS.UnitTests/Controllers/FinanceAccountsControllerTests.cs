@@ -175,33 +175,75 @@ public class FinanceAccountsControllerTests
     }
 
     [Fact]
-    public async Task CashFund_BlocksDuplicateCreation_AndBlocksDeactivatingOrDeletingActiveFund()
+    public async Task CashFund_SafeRemainsSinglePerBranch_AndTillAllowsMultipleWithMinOneActive()
     {
         var (db, tenant, branchId) = CreateSeededContext();
         await using var _ = db;
         var controller = BuildController(db, tenantContext: tenant);
 
-        var createResp = await controller.Create(
-            new SaveFinanceAccountRequest("Két quầy 1", "Till", branchId, "VCB", "Vietcombank", "999999", "OWNER", true, true),
+        // 1. Safe cố định 1:1 — cấm tạo Két sắt thứ 2, cấm tắt/xóa Két sắt đang hoạt động
+        var safeResp = await controller.Create(
+            new SaveFinanceAccountRequest("Két sắt 1", "Safe", branchId, "VCB", "Vietcombank", "999999", "OWNER", true, true),
             CancellationToken.None);
-        var created = Assert.IsType<ApiResponse<FinanceAccountDto>>(Assert.IsType<OkObjectResult>(createResp.Result).Value).Data!;
-        Assert.Null(created.BankCode);
-        Assert.False(created.IsDefaultForVietQr);
+        var safe1 = Assert.IsType<ApiResponse<FinanceAccountDto>>(Assert.IsType<OkObjectResult>(safeResp.Result).Value).Data!;
+        Assert.Null(safe1.BankCode);
+        Assert.False(safe1.IsDefaultForVietQr);
 
-        // BR-FA-02: Cấm tạo két quầy thứ 2 khi chi nhánh đã có két đang hoạt động
-        var dupEx = await Assert.ThrowsAsync<BusinessException>(() => controller.Create(
-            new SaveFinanceAccountRequest("Két quầy 2", "Till", branchId, null, null, null, null, false, true),
+        var dupSafeEx = await Assert.ThrowsAsync<BusinessException>(() => controller.Create(
+            new SaveFinanceAccountRequest("Két sắt 2", "Safe", branchId, null, null, null, null, false, true),
             CancellationToken.None));
-        Assert.Equal("CASH_FUND_ALREADY_EXISTS", dupEx.ErrorCode);
+        Assert.Equal("CASH_FUND_ALREADY_EXISTS", dupSafeEx.ErrorCode);
 
-        // BR-FA-03: Cấm tạm ngưng và cấm xóa két chính đang hoạt động
-        var deactivateEx = await Assert.ThrowsAsync<BusinessException>(() =>
-            controller.SetStatus(created.Id, new SetFinanceAccountStatusRequest(false), CancellationToken.None));
-        Assert.Equal("CASH_FUND_CANNOT_DEACTIVATE", deactivateEx.ErrorCode);
+        var deactivateSafeEx = await Assert.ThrowsAsync<BusinessException>(() =>
+            controller.SetStatus(safe1.Id, new SetFinanceAccountStatusRequest(false), CancellationToken.None));
+        Assert.Equal("CASH_FUND_CANNOT_DEACTIVATE", deactivateSafeEx.ErrorCode);
 
-        var deleteEx = await Assert.ThrowsAsync<BusinessException>(() =>
-            controller.Delete(created.Id, CancellationToken.None));
-        Assert.Equal("CASH_FUND_CANNOT_DEACTIVATE", deleteEx.ErrorCode);
+        var deleteSafeEx = await Assert.ThrowsAsync<BusinessException>(() =>
+            controller.Delete(safe1.Id, CancellationToken.None));
+        Assert.Equal("CASH_FUND_CANNOT_DEACTIVATE", deleteSafeEx.ErrorCode);
+
+        // 2. Till cho phép 1..N két hoạt động song song; chỉ chặn tắt/xóa khi chỉ còn 1 két quầy hoạt động
+        var till1Resp = await controller.Create(
+            new SaveFinanceAccountRequest("Két quầy 1", "Till", branchId, null, null, null, null, false, true),
+            CancellationToken.None);
+        var till1 = Assert.IsType<ApiResponse<FinanceAccountDto>>(Assert.IsType<OkObjectResult>(till1Resp.Result).Value).Data!;
+
+        var deactivateLastTillEx = await Assert.ThrowsAsync<BusinessException>(() =>
+            controller.SetStatus(till1.Id, new SetFinanceAccountStatusRequest(false), CancellationToken.None));
+        Assert.Equal("CASH_FUND_CANNOT_DEACTIVATE", deactivateLastTillEx.ErrorCode);
+
+        var till2Resp = await controller.Create(
+            new SaveFinanceAccountRequest("Két quầy 2", "Till", branchId, null, null, null, null, false, true),
+            CancellationToken.None);
+        var till2 = Assert.IsType<ApiResponse<FinanceAccountDto>>(Assert.IsType<OkObjectResult>(till2Resp.Result).Value).Data!;
+        Assert.True(till2.IsActive);
+        Assert.True(till2.CanToggleStatus);
+        Assert.True(till2.CanDelete);
+
+        // Ca mở trên Két quầy 1 không được chặn tạm ngưng Két quầy 2 (số dư = 0, vẫn còn Két quầy 1 active)
+        db.ShiftZReports.Add(new ShiftZReport
+        {
+            Id = Guid.NewGuid(),
+            TenantId = tenant.CurrentTenantId,
+            BranchId = branchId,
+            TillId = till1.Id,
+            CashierUserId = Guid.NewGuid(),
+            ShiftCode = "CA-TILL1-OPEN",
+            Status = ShiftState.Open,
+            HandoverStatus = HandoverStatus.PENDING
+        });
+        await db.SaveChangesAsync();
+
+        var pauseTill2Resp = await controller.SetStatus(till2.Id, new SetFinanceAccountStatusRequest(false), CancellationToken.None);
+        Assert.IsType<OkObjectResult>(pauseTill2Resp.Result);
+        Assert.False((await db.FinanceAccounts.FindAsync(till2.Id))!.IsActive);
+        Assert.True((await db.FinanceAccounts.FindAsync(till1.Id))!.IsActive);
+
+        // Kích hoạt lại Két quầy 2 không tắt Két quầy 1
+        var resumeTill2Resp = await controller.SetStatus(till2.Id, new SetFinanceAccountStatusRequest(true), CancellationToken.None);
+        Assert.IsType<OkObjectResult>(resumeTill2Resp.Result);
+        Assert.True((await db.FinanceAccounts.FindAsync(till2.Id))!.IsActive);
+        Assert.True((await db.FinanceAccounts.FindAsync(till1.Id))!.IsActive);
     }
 
     [Fact]
@@ -439,7 +481,7 @@ public class FinanceAccountsControllerTests
 
         var controller = BuildController(db, tenantContext: tenant);
         var ex = await Assert.ThrowsAsync<BusinessException>(() => controller.Create(
-            new SaveFinanceAccountRequest("Két quầy mới", "Till", branchId, null, null, null, null, false, true),
+            new SaveFinanceAccountRequest("Két sắt mới", "Safe", branchId, null, null, null, null, false, true),
             CancellationToken.None));
         Assert.Equal(expectedErrorCode, ex.ErrorCode);
     }
@@ -511,6 +553,61 @@ public class FinanceAccountsControllerTests
         var list = Assert.IsType<ApiResponse<List<FinanceAccountDto>>>(Assert.IsType<OkObjectResult>(listResp.Result).Value).Data!;
         var safe = Assert.Single(list, x => x.AccountType == "Safe");
         Assert.False(safe.CanToggleStatus);
-        Assert.Equal("Két chính của chi nhánh luôn duy trì hoạt động để phục vụ bán hàng và sổ quỹ.", safe.ToggleStatusBlockedReason);
+        Assert.Equal("Két sắt của chi nhánh luôn duy trì hoạt động để phục vụ sổ quỹ.", safe.ToggleStatusBlockedReason);
+    }
+
+    [Fact]
+    public async Task GetVietQrOptions_ReturnsOwnBranchAndSharedActiveBanks_ExcludesOtherBranchAndInactive()
+    {
+        var (db, tenant, branchAId) = CreateSeededContext();
+        await using var _ = db;
+        var branchBId = Guid.NewGuid();
+        db.Branches.Add(new Branch { Id = branchBId, TenantId = tenant.CurrentTenantId, BranchCode = "CNB", Name = "Chi nhánh B" });
+        await db.SaveChangesAsync();
+
+        var ownerCtrl = BuildController(db, tenantContext: tenant);
+        var branchADefault = Assert.IsType<ApiResponse<FinanceAccountDto>>(
+            Assert.IsType<OkObjectResult>((await ownerCtrl.Create(
+                new SaveFinanceAccountRequest("VCB CN A", "Bank", branchAId, "VCB", "Vietcombank", "1111222233", "OWNER", true, true),
+                CancellationToken.None)).Result).Value).Data!;
+        var branchAInactive = Assert.IsType<ApiResponse<FinanceAccountDto>>(
+            Assert.IsType<OkObjectResult>((await ownerCtrl.Create(
+                new SaveFinanceAccountRequest("ACB CN A Tắt", "Bank", branchAId, "ACB", "ACB", "1111222244", "OWNER", false, false),
+                CancellationToken.None)).Result).Value).Data!;
+        var branchBBank = Assert.IsType<ApiResponse<FinanceAccountDto>>(
+            Assert.IsType<OkObjectResult>((await ownerCtrl.Create(
+                new SaveFinanceAccountRequest("TCB CN B", "Bank", branchBId, "TCB", "Techcombank", "2222333344", "OWNER", true, true),
+                CancellationToken.None)).Result).Value).Data!;
+        var sharedBank = Assert.IsType<ApiResponse<FinanceAccountDto>>(
+            Assert.IsType<OkObjectResult>((await ownerCtrl.Create(
+                new SaveFinanceAccountRequest("MB Dùng Chung", "Bank", null, "MB", "MBBank", "3333444455", "OWNER", false, true),
+                CancellationToken.None)).Result).Value).Data!;
+
+        // Nhân viên Chi nhánh A gọi vietqr-options -> thấy TK riêng CN A (mặc định đầu tiên) + TK dùng chung; không thấy TK tắt & không thấy TK CN B
+        var staffTenantMock = new Mock<ITenantContext>();
+        staffTenantMock.SetupGet(t => t.CurrentTenantId).Returns(tenant.CurrentTenantId);
+        staffTenantMock.SetupGet(t => t.CurrentRole).Returns(SystemRoles.Staff);
+        staffTenantMock.SetupGet(t => t.CurrentBranchId).Returns(branchAId);
+        var staffCtrl = BuildController(db, tenantContext: staffTenantMock.Object);
+        staffCtrl.ControllerContext.HttpContext.User = new ClaimsPrincipal(new ClaimsIdentity(
+            [
+                new Claim(ClaimTypes.Role, SystemRoles.Staff),
+                new Claim("branch_id", branchAId.ToString())
+            ],
+            "TestAuth"));
+
+        var okResp = await staffCtrl.GetVietQrOptions(branchAId, CancellationToken.None);
+        var options = Assert.IsType<ApiResponse<List<VietQrOptionDto>>>(Assert.IsType<OkObjectResult>(okResp.Result).Value).Data!;
+        Assert.Equal(2, options.Count);
+        Assert.Equal(branchADefault.Id, options[0].Id);
+        Assert.True(options[0].IsDefaultForVietQr);
+        Assert.Equal("Branch", options[0].Scope);
+        Assert.Equal(sharedBank.Id, options[1].Id);
+        Assert.Equal("Shared", options[1].Scope);
+        Assert.DoesNotContain(options, x => x.Id == branchAInactive.Id || x.Id == branchBBank.Id);
+
+        // Nhân viên CN A hỏi chéo sang CN B -> 403 Forbid
+        var forbidResp = await staffCtrl.GetVietQrOptions(branchBId, CancellationToken.None);
+        Assert.IsType<ForbidResult>(forbidResp.Result);
     }
 }

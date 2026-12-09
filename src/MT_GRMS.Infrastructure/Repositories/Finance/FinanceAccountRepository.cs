@@ -110,7 +110,9 @@ public class FinanceAccountRepository : IFinanceAccountRepository
         var shifts = await _db.ShiftZReports.AsNoTracking()
             .Where(s =>
                 !s.IsDeleted &&
-                (s.BranchId == branchId || (tillId.HasValue && s.TillId == tillId.Value)) &&
+                (tillId.HasValue && tillId.Value != Guid.Empty
+                    ? s.TillId == tillId.Value
+                    : s.BranchId == branchId) &&
                 (s.Status == ShiftState.Open ||
                  s.Status == ShiftState.Closing ||
                  ((s.Status == ShiftState.Closed || s.Status == ShiftState.ForceClosed) &&
@@ -183,7 +185,7 @@ public class FinanceAccountRepository : IFinanceAccountRepository
         }
     }
 
-    public Task<FinanceAccount?> GetActiveBankForBranchAsync(
+    public async Task<FinanceAccount?> GetActiveBankForBranchAsync(
         Guid? bankId,
         string tenantId,
         Guid branchId,
@@ -191,14 +193,44 @@ public class FinanceAccountRepository : IFinanceAccountRepository
     {
         var query = _db.FinanceAccounts.AsNoTracking().Where(x =>
             x.TenantId == tenantId &&
-            x.BranchId == branchId &&
+            (x.BranchId == branchId || x.BranchId == null) &&
             x.AccountType == FinanceAccountType.Bank &&
             x.IsActive &&
-            !x.IsDeleted);
+            !x.IsDeleted &&
+            !string.IsNullOrWhiteSpace(x.BankCode) &&
+            !string.IsNullOrWhiteSpace(x.AccountNumber));
 
-        return bankId.HasValue
-            ? query.FirstOrDefaultAsync(x => x.Id == bankId.Value, ct)
-            : query.OrderByDescending(x => x.IsDefaultForVietQr).FirstOrDefaultAsync(ct);
+        if (bankId.HasValue)
+        {
+            var matched = await query.FirstOrDefaultAsync(x => x.Id == bankId.Value, ct);
+            if (matched != null) return matched;
+        }
+
+        return await query
+            .OrderByDescending(x => x.BranchId == branchId)
+            .ThenByDescending(x => x.IsDefaultForVietQr)
+            .ThenBy(x => x.CreatedAt)
+            .FirstOrDefaultAsync(ct);
+    }
+
+    public Task<List<FinanceAccount>> GetActiveBanksForBranchAsync(
+        string tenantId,
+        Guid branchId,
+        CancellationToken ct = default)
+    {
+        return _db.FinanceAccounts.AsNoTracking()
+            .Where(x =>
+                x.TenantId == tenantId &&
+                (x.BranchId == branchId || x.BranchId == null) &&
+                x.AccountType == FinanceAccountType.Bank &&
+                x.IsActive &&
+                !x.IsDeleted &&
+                !string.IsNullOrWhiteSpace(x.BankCode) &&
+                !string.IsNullOrWhiteSpace(x.AccountNumber))
+            .OrderByDescending(x => x.BranchId == branchId)
+            .ThenByDescending(x => x.IsDefaultForVietQr)
+            .ThenBy(x => x.CreatedAt)
+            .ToListAsync(ct);
     }
 
     public void AddAccount(FinanceAccount account) => _db.FinanceAccounts.Add(account);

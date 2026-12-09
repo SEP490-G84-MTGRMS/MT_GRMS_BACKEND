@@ -93,7 +93,6 @@ public record PurchaseSubscriptionRequest(
     bool HasStaffManagementAddon = false,
     string PaymentMethod = "Wallet",
     int ExtraWarehouses = 0,
-    int ExtraStorageGb = 0,
     Guid? RequestId = null,
     DateTime? QuoteAt = null,
     DateTime? ExpectedExpiry = null,

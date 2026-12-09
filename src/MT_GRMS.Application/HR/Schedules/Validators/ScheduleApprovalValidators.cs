@@ -21,12 +21,6 @@ public class CreateScheduleApprovalRequestValidator : AbstractValidator<CreateSc
                 .LessThanOrEqualTo(480).WithMessage("Số phút OT tối đa là 480 phút (8 giờ).");
         });
 
-        When(x => x.RequestType == ScheduleRequestType.LeaveRequest, () =>
-        {
-            RuleFor(x => x.LeaveType)
-                .NotNull().WithMessage("Vui lòng chọn loại nghỉ phép (phép năm, ốm, việc riêng...).");
-        });
-
         When(x => x.RequestType == ScheduleRequestType.CheckInIncident, () =>
         {
             RuleFor(x => x)

@@ -114,4 +114,13 @@ public interface IOrderRepository : IRepository<Order>
 
     /// <summary>Lấy danh sách hóa đơn trong khoảng thời gian phục vụ thống kê tổng hợp doanh thu.</summary>
     Task<IReadOnlyList<Order>> GetAllOrdersForSummaryAsync(Guid? branchId, DateTime? fromDate, DateTime? toDate, CancellationToken cancellationToken = default);
+
+    /// <summary>Xác thực &amp; tìm tài khoản ngân hàng đang hoạt động hợp lệ cho chi nhánh (riêng chi nhánh hoặc dùng chung toàn cửa hàng).</summary>
+    Task<Guid?> ResolveActiveBankAccountIdForBranchAsync(
+        string tenantId,
+        Guid branchId,
+        Guid? requestedBankAccountId,
+        Guid? branchDefaultBankAccountId,
+        CancellationToken cancellationToken = default)
+        => Task.FromResult(requestedBankAccountId ?? branchDefaultBankAccountId);
 }

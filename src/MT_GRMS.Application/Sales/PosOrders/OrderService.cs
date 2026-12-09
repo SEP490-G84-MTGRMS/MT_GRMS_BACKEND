@@ -9,6 +9,7 @@ using Microsoft.Extensions.Configuration;
 using MT_GRMS.Application.Batches;
 using MT_GRMS.Application.Cashbook;
 using MT_GRMS.Application.Common;
+using MT_GRMS.Application.GoodsReceipts;
 using MT_GRMS.Application.Inventory;
 using MT_GRMS.Application.PosOrders.Dtos;
 using MT_GRMS.Application.Stocktakes;
@@ -514,16 +515,16 @@ public class OrderService : IOrderService
             await _orderRepository.AddBranchStockAsync(targetStock, cancellationToken);
         }
 
-        // Cập nhật lại giá vốn bình quân gia quyền vào Products.CostPrice nếu nhập giá mới khác giá cũ
-        var oldCost = product.CostPrice ?? 0m;
-        if (prevQty > 0m && oldCost > 0m && oldCost != resolvedCost)
-        {
-            product.CostPrice = Math.Round(((prevQty * oldCost) + (request.Quantity * resolvedCost)) / (prevQty + request.Quantity), 2);
-        }
-        else if (oldCost <= 0m || request.CostPrice.HasValue)
-        {
-            product.CostPrice = Math.Round(resolvedCost, 2);
-        }
+        // Đồng bộ công thức giá vốn bình quân gia quyền chuẩn 4 số lẻ (AwayFromZero) với phân hệ Nhập hàng GRN
+        var effectiveOldCost = prevQty > 0m && (!product.CostPrice.HasValue || product.CostPrice.Value <= 0m)
+            ? resolvedCost
+            : product.CostPrice;
+        product.CostPrice = GoodsReceiptCostCalculator.CalculateNewWeightedAverageCost(
+            product.ProductCode ?? product.Name,
+            prevQty,
+            effectiveOldCost,
+            request.Quantity,
+            request.Quantity * resolvedCost);
         product.UpdatedAt = utcNow;
 
         var note = string.IsNullOrWhiteSpace(request.Note)
@@ -878,14 +879,16 @@ public class OrderService : IOrderService
             }
         }
 
-        // 1b. Kiểm tra ca bán hàng của chi nhánh (REQ-SHIFT-SHARED-03 & REQ-OWNER-SHIFTLESS-04)
+        // 1b. Kiểm tra ca bán hàng riêng theo tài khoản thu ngân (tách biệt ShiftZReport theo CashierUserId)
         bool isOwnerOrAdmin = IsOwnerCaller();
+        var currentUserId = _tenantContext?.CurrentUserId ?? Guid.Empty;
+        Guid? lookupCashierId = !isOwnerOrAdmin && currentUserId != Guid.Empty ? currentUserId : null;
         ShiftZReport? activeShift = null;
         if (_shiftRepository != null)
         {
             activeShift = request.ShiftId.HasValue
                 ? await _shiftRepository.GetByIdAsync(request.ShiftId.Value, cancellationToken)
-                : await _shiftRepository.GetActiveShiftAsync(branchId, cancellationToken: cancellationToken);
+                : await _shiftRepository.GetActiveShiftAsync(branchId, tillId: null, cashierUserId: lookupCashierId, cancellationToken: cancellationToken);
             if (!isOwnerOrAdmin)
             {
                 if (_tenantContext != null
@@ -895,14 +898,14 @@ public class OrderService : IOrderService
                 {
                     throw new BusinessException(
                         "SHIFT_NOT_OPEN",
-                        "Chi nhánh chưa mở ca bán hàng. Thu ngân vui lòng mở ca trước khi thanh toán.");
+                        "Bạn chưa mở ca bán hàng. Vui lòng mở ca cho tài khoản của bạn trước khi thanh toán.");
                 }
 
                 if (activeShift != null && activeShift.Status == ShiftState.Closing)
                 {
                     throw new BusinessException(
                         "SHIFT_CLOSING_LOCKDOWN",
-                        "Ca bán hàng của chi nhánh đang trong trạng thái kiểm đếm chốt ca (Closing). Không thể tạo đơn mới.");
+                        "Ca bán hàng của bạn đang trong trạng thái kiểm đếm chốt ca (Closing). Không thể tạo đơn mới.");
                 }
             }
             if (request.ShiftId.HasValue)
@@ -919,6 +922,13 @@ public class OrderService : IOrderService
                     throw new BusinessException(
                         "SHIFT_CLOSED_OR_INVALID",
                         "Ca bán hàng được chọn đã kết thúc hoặc không tồn tại trên chi nhánh hiện tại. Vui lòng kiểm tra lại chế độ bán hàng.");
+                }
+
+                if (!isOwnerOrAdmin && currentUserId != Guid.Empty && activeShift.CashierUserId != Guid.Empty && activeShift.CashierUserId != currentUserId)
+                {
+                    throw new BusinessException(
+                        "SHIFT_OWNERSHIP_MISMATCH",
+                        "Ca bán hàng không thuộc tài khoản của bạn. Vui lòng mở ca riêng trước khi thanh toán.");
                 }
             }
         }
@@ -1050,25 +1060,7 @@ public class OrderService : IOrderService
         {
             var item = request.Items[itemIndex];
             var prod = products[item.ProductId];
-
-            decimal resolvedUnitPrice;
-            if (item.UnitId.HasValue && item.UnitId.Value != Guid.Empty)
-            {
-                var matchedUnit = prod.Units?.FirstOrDefault(u => u.Id == item.UnitId.Value && !u.IsDeleted);
-                if (matchedUnit != null && matchedUnit.Price > 0)
-                {
-                    resolvedUnitPrice = matchedUnit.Price;
-                }
-                else
-                {
-                    var conversion = matchedUnit?.ConversionRate > 0 ? matchedUnit.ConversionRate : 1.00m;
-                    resolvedUnitPrice = prod.GetBaseSellingPrice() * conversion;
-                }
-            }
-            else
-            {
-                resolvedUnitPrice = prod.GetBaseSellingPrice();
-            }
+            decimal resolvedUnitPrice = ResolveCatalogSellingPrice(item, prod);
 
             if (item.IsGift)
             {
@@ -1133,15 +1125,8 @@ public class OrderService : IOrderService
                 continue;
             }
 
-            decimal effectiveUnitPrice;
-            if (item.UnitId.HasValue && item.UnitId.Value != Guid.Empty)
-            {
-                effectiveUnitPrice = (item.UnitPrice > 0 && item.UnitPrice != prod.GetBaseSellingPrice()) ? item.UnitPrice : resolvedUnitPrice;
-            }
-            else
-            {
-                effectiveUnitPrice = item.UnitPrice > 0 ? item.UnitPrice : resolvedUnitPrice;
-            }
+            // Chốt đơn giá theo bảng giá danh mục (Product/ProductUnit); chỉ fallback item.UnitPrice khi danh mục chưa có giá (> 0)
+            decimal effectiveUnitPrice = resolvedUnitPrice > 0m ? resolvedUnitPrice : Math.Max(0m, item.UnitPrice);
 
             decimal lineTotal = item.Quantity * effectiveUnitPrice;
             var lineAllocations = allocationsByItem[itemIndex];
@@ -1480,13 +1465,13 @@ public class OrderService : IOrderService
                 customer.UpdatedAt = DateTime.UtcNow;
             }
 
-            if (isLoyaltyEnabled)
+            if (!request.IsPendingPayment)
             {
-                if (!request.IsPendingPayment)
+                customer.TotalSpending += finalAmount;
+                if (isLoyaltyEnabled)
                 {
                     int earnedPoints = (int)(finalAmount / loyalty.EarningRateAmount) * loyalty.EarningPoints;
                     customer.RewardPoints += earnedPoints;
-                    customer.TotalSpending += finalAmount;
                 }
                 customer.UpdatedAt = DateTime.UtcNow;
             }
@@ -1529,10 +1514,31 @@ public class OrderService : IOrderService
             : combinedPromoSummary;
 
         string orderCode = $"HD{DateTime.UtcNow:yyMMddHHmmss}{Random.Shared.Next(100, 999)}";
-        var requiresBankAccount = isWaitingForBankQr;
-        if (requiresBankAccount && !branch.CurrentBankFinanceAccountId.HasValue)
+        string orderTenantId = branch.TenantId ?? (_tenantContext?.CurrentTenantId ?? string.Empty);
+        bool usesBankPayment = isWaitingForBankQr || bankAllocated > 0m;
+        Guid? resolvedBankAccountId = null;
+        if (usesBankPayment)
         {
-            throw new BusinessException("BANK_ACCOUNT_NOT_CONFIGURED", "Chi nhánh chưa chọn tài khoản ngân hàng nhận chuyển khoản.");
+            resolvedBankAccountId = await _orderRepository.ResolveActiveBankAccountIdForBranchAsync(
+                orderTenantId,
+                branchId,
+                request.FinanceAccountId,
+                branch.CurrentBankFinanceAccountId,
+                cancellationToken);
+
+            if (request.FinanceAccountId.HasValue && request.FinanceAccountId.Value != Guid.Empty && !resolvedBankAccountId.HasValue)
+            {
+                throw new BusinessException(
+                    "BANK_ACCOUNT_INVALID_FOR_BRANCH",
+                    "Tài khoản ngân hàng đã chọn không hoạt động hoặc không thuộc phạm vi chi nhánh này.");
+            }
+
+            if (isWaitingForBankQr && !resolvedBankAccountId.HasValue)
+            {
+                throw new BusinessException(
+                    "BANK_ACCOUNT_NOT_CONFIGURED",
+                    "Chi nhánh chưa có tài khoản ngân hàng đang hoạt động để nhận chuyển khoản.");
+            }
         }
 
         decimal initialDepositAmount;
@@ -1560,10 +1566,9 @@ public class OrderService : IOrderService
         var order = new Order
         {
             Id = Guid.NewGuid(),
-            TenantId = branch.TenantId ?? (_tenantContext?.CurrentTenantId ?? string.Empty),
+            TenantId = orderTenantId,
             BranchId = branchId,
-            FinanceAccountId = requiresBankAccount
-                ? branch.CurrentBankFinanceAccountId : null,
+            FinanceAccountId = resolvedBankAccountId,
             CustomerId = request.CustomerId,
             ShiftId = shiftId,
             OrderCode = orderCode,
@@ -1637,18 +1642,14 @@ public class OrderService : IOrderService
         if (isImmediateBank && _cashbookService != null)
         {
             Guid bankAccountId;
-            if (branch.CurrentBankFinanceAccountId.HasValue)
+            if (order.FinanceAccountId.HasValue)
             {
-                bankAccountId = branch.CurrentBankFinanceAccountId.Value;
+                bankAccountId = order.FinanceAccountId.Value;
             }
             else
             {
                 var bankAcc = await _cashbookService.GetOrCreateBankAccountAsync(branchId, ct: cancellationToken);
                 bankAccountId = bankAcc.Id;
-            }
-
-            if (!order.FinanceAccountId.HasValue)
-            {
                 order.FinanceAccountId = bankAccountId;
                 await _unitOfWork.SaveChangesAsync(cancellationToken);
             }
@@ -1947,7 +1948,10 @@ public class OrderService : IOrderService
                 if (nProd.BranchId != originalOrder.BranchId || nProd.Status != ProductStatus.Active)
                     throw new BusinessException("PRODUCT_NOT_IN_BRANCH", $"Sản phẩm '{nProd.Name}' chưa được kích hoạt hoặc không thuộc danh mục bán của chi nhánh.");
 
-                decimal lineTotal = newItem.Quantity * newItem.UnitPrice;
+                // Chốt đơn giá hàng đổi mới theo bảng giá danh mục Product/ProductUnit (khóa giá giống CreateOrder, chống gửi giá tùy ý từ client)
+                decimal resolvedNewUnitPrice = ResolveCatalogSellingPrice(newItem, nProd);
+                decimal effectiveNewUnitPrice = resolvedNewUnitPrice > 0m ? resolvedNewUnitPrice : Math.Max(0m, newItem.UnitPrice);
+                decimal lineTotal = newItem.Quantity * effectiveNewUnitPrice;
                 decimal itemDiscount = newItem.DiscountAmount ?? 0m;
                 if (itemDiscount > lineTotal)
                     throw new InvalidOperationException($"Chiết khấu sản phẩm '{nProd.Name}' không được vượt quá thành tiền.");
@@ -2030,13 +2034,27 @@ public class OrderService : IOrderService
         if (cashFundSource == "SAFE" && !IsOwnerCaller())
             throw new UnauthorizedAccessException("Chỉ Chủ cửa hàng được chi từ két sắt.");
 
+        var returnActorUserId = _tenantContext?.CurrentUserId ?? Guid.Empty;
+        Guid? returnLookupCashierId = !IsOwnerCaller() && returnActorUserId != Guid.Empty ? returnActorUserId : null;
         ShiftZReport? currentOpenShift = cashFundSource == "SHIFT" && _shiftRepository != null
-            ? await _shiftRepository.GetActiveShiftAsync(originalOrder.BranchId, cancellationToken: cancellationToken)
+            ? await _shiftRepository.GetActiveShiftAsync(originalOrder.BranchId, tillId: null, cashierUserId: returnLookupCashierId, cancellationToken: cancellationToken)
             : null;
         if (cashFundSource == "SHIFT" && currentOpenShift == null)
-            throw new BusinessException("OPEN_SHIFT_REQUIRED", "Chi nhánh chưa có ca mở để thu hoặc hoàn tiền tại két quầy.");
+            throw new BusinessException("OPEN_SHIFT_REQUIRED", "Bạn chưa có ca mở để thu hoặc hoàn tiền tại két quầy.");
 
         bool isBankSettlement = settlementMethodUpper is "BANK" or "VIETQR" or "TRANSFER";
+        Guid? selectedBankAccountId = null;
+        if (netAmount > 0m && isBankSettlement && request.FinanceAccountId.HasValue)
+        {
+            selectedBankAccountId = await _orderRepository.ResolveActiveBankAccountIdForBranchAsync(
+                originalOrder.TenantId,
+                originalOrder.BranchId,
+                request.FinanceAccountId.Value,
+                branchDefaultBankAccountId: null,
+                cancellationToken);
+            if (!selectedBankAccountId.HasValue)
+                throw new BusinessException("INVALID_FINANCE_ACCOUNT", "Tài khoản ngân hàng đã chọn không tồn tại, đã tạm ngưng hoặc không thuộc phạm vi chi nhánh này.");
+        }
         bool isDebtOffsetSettlement = netAmount < 0 && settlementMethodUpper is "REDUCE_DEBT" or "DEBT";
         decimal plannedDebtOffset = isDebtOffsetSettlement
             ? Math.Min(Math.Max(0m, customer!.TotalDebt), Math.Abs(netAmount))
@@ -2063,8 +2081,8 @@ public class OrderService : IOrderService
                 throw new InvalidOperationException($"Số dư tiền mặt trong két quầy không đủ để hoàn trả (Hiện có: {availableShiftCash:N0} đ, Cần hoàn: {plannedCashRefund:N0} đ). Vui lòng nạp thêm tiền vào két ca.");
         }
 
-        // 6. Hoàn tồn kho hàng trả (Restock) / tách hàng lỗi (Damaged) và trừ kho FEFO hàng đổi mới
-        var damagedReturns = await ApplyReturnedItemsStockChangesAsync(originalOrder, resolvedReturns, cancellationToken);
+        // 6. Hoàn tồn kho hàng trả (Restock) / tách hàng lỗi (Damaged), tính giá vốn trả đích danh và trừ kho FEFO hàng đổi mới
+        var (damagedReturns, returnedCogs) = await ApplyReturnedItemsStockChangesAsync(originalOrder, resolvedReturns, cancellationToken);
 
         var newOrderDetails = new List<OrderDetail>();
         if (hasNew && newProducts != null)
@@ -2077,9 +2095,11 @@ public class OrderService : IOrderService
                 decimal rate = ResolveExchangeConversionRate(item, prod);
                 var allocations = DeductSellableFefo(branchStocks, item.Quantity * rate, pName, "đổi hàng");
 
-                decimal lineTotal = item.Quantity * item.UnitPrice;
+                decimal resolvedNewUnitPrice = ResolveCatalogSellingPrice(item, prod);
+                decimal effectiveNewUnitPrice = resolvedNewUnitPrice > 0m ? resolvedNewUnitPrice : Math.Max(0m, item.UnitPrice);
+                decimal lineTotal = item.Quantity * effectiveNewUnitPrice;
                 decimal itemDiscount = item.DiscountAmount ?? 0m;
-                decimal actualPrice = item.Quantity > 0 ? Math.Max(0, (lineTotal - itemDiscount) / item.Quantity) : item.UnitPrice;
+                decimal actualPrice = item.Quantity > 0 ? Math.Max(0, (lineTotal - itemDiscount) / item.Quantity) : effectiveNewUnitPrice;
                 decimal vatRate = ResolveEffectiveProductVatRate(prod.VatRate, DateTime.UtcNow, _taxPolicy);
                 string unitName = !string.IsNullOrWhiteSpace(item.UnitName)
                     ? item.UnitName
@@ -2091,7 +2111,7 @@ public class OrderService : IOrderService
                     ProductId = item.ProductId,
                     LineNumber = lineNumber++,
                     Qty = item.Quantity,
-                    UnitPrice = item.UnitPrice,
+                    UnitPrice = effectiveNewUnitPrice,
                     DiscountAmount = itemDiscount,
                     ActualPrice = actualPrice,
                     CostPriceAtSale = (prod.CostPrice ?? 0m) * rate,
@@ -2250,6 +2270,7 @@ public class OrderService : IOrderService
             DiscountAmount = 0m,
             FinalAmount = Math.Max(0, netAmount),
             ReturnedAmount = totalReturnAmount,
+            ReturnedCogs = returnedCogs,
             DebtOffsetAmount = debtOffsetAmount,
             DepositAmount = netAmount > 0 && settlementMethodUpper != "DEBT" ? netAmount : 0m,
             PaymentMethod = settlementMethodUpper,
@@ -2278,11 +2299,12 @@ public class OrderService : IOrderService
         {
             if (isBankSettlement)
             {
-                var bankAccount = await _cashbookService.GetOrCreateBankAccountAsync(originalOrder.BranchId, ct: cancellationToken);
+                Guid targetBankAccountId = selectedBankAccountId
+                    ?? (await _cashbookService.GetOrCreateBankAccountAsync(originalOrder.BranchId, ct: cancellationToken)).Id;
                 await _cashbookService.ReceiveCashAsync(
-                    bankAccount.Id, FinanceAccountType.Bank, netAmount, "EXCHANGE_EXTRA",
+                    targetBankAccountId, FinanceAccountType.Bank, netAmount, "EXCHANGE_EXTRA",
                     exchangeOrder.Id, exchangeOrder.OrderCode, $"Thu thêm chuyển khoản chênh lệch đổi/trả đơn '{exchangeOrder.OrderCode}'", cancellationToken);
-                exchangeOrder.FinanceAccountId = bankAccount.Id;
+                exchangeOrder.FinanceAccountId = targetBankAccountId;
                 exchangeOrder.Note = AppendOrderNoteTag(exchangeOrder.Note, "[ĐÃ VÀO NGÂN HÀNG]");
                 await _unitOfWork.SaveChangesAsync(cancellationToken);
             }
@@ -2300,13 +2322,14 @@ public class OrderService : IOrderService
         return MapToOrderResponse(exchangeOrder, cashTendered, changeAmount);
     }
 
-    /// <summary>Hoàn tồn kho lô hàng trả (Restock) hoặc tách lô hàng lỗi (Damaged) và cập nhật ReturnedBase trên đơn gốc.</summary>
-    private async Task<Dictionary<Guid, (BranchStock Stock, decimal Quantity, decimal UnitCost)>> ApplyReturnedItemsStockChangesAsync(
+    /// <summary>Hoàn tồn kho lô hàng trả (Restock) hoặc tách lô hàng lỗi (Damaged), tính tổng giá vốn trả đích danh và cập nhật ReturnedBase trên đơn gốc.</summary>
+    private async Task<(Dictionary<Guid, (BranchStock Stock, decimal Quantity, decimal UnitCost)> DamagedReturns, decimal ReturnedCogs)> ApplyReturnedItemsStockChangesAsync(
         Order originalOrder,
         List<(ReturnItemDto RetItem, OrderDetail OrigDetail)> resolvedReturns,
         CancellationToken cancellationToken)
     {
         var damagedReturns = new Dictionary<Guid, (BranchStock Stock, decimal Quantity, decimal UnitCost)>();
+        decimal totalReturnedCogs = 0m;
         foreach (var (retItem, origDetail) in resolvedReturns)
         {
             var allocations = ResolveDetailAllocationsWithFallback(origDetail);
@@ -2317,13 +2340,21 @@ public class OrderService : IOrderService
             if (!batchId.HasValue)
                 throw new BusinessException("RETURN_BATCH_REQUIRED", "Chọn lô thực tế của hàng trả trước khi hoàn kho.");
 
-            decimal baseQty = retItem.Quantity * (origDetail.ConversionRate > 0m ? origDetail.ConversionRate : 1m);
+            decimal convRate = origDetail.ConversionRate > 0m ? origDetail.ConversionRate : 1m;
+            decimal baseQty = retItem.Quantity * convRate;
             int allocationIndex = allocations.FindIndex(a => a.BranchStockId == batchId.Value);
             if (allocationIndex < 0 || allocations[allocationIndex].QuantityBase - allocations[allocationIndex].ReturnedBase < baseQty)
                 throw new BusinessException("RETURN_BATCH_QUANTITY", "Lô hoàn phải là lô đã xuất và số lượng trả không được vượt lượng còn có thể trả của lô.");
 
             var stock = await _orderRepository.GetBranchStockByIdAsync(originalOrder.BranchId, retItem.ProductId, batchId.Value, cancellationToken)
                 ?? throw new BusinessException("RETURN_BATCH_NOT_FOUND", "Lô hàng trả không còn thuộc sản phẩm/chi nhánh của hóa đơn.");
+
+            decimal unitBaseCost = allocations[allocationIndex].CostPerBase > 0m
+                ? allocations[allocationIndex].CostPerBase
+                : (origDetail.CostPriceAtSale > 0m
+                    ? origDetail.CostPriceAtSale / convRate
+                    : (origDetail.Product?.CostPrice ?? 0m));
+            totalReturnedCogs += baseQty * unitBaseCost;
 
             bool isDamaged = string.Equals(retItem.Condition?.Trim(), "Damaged", StringComparison.OrdinalIgnoreCase);
             if (!isDamaged)
@@ -2336,21 +2367,20 @@ public class OrderService : IOrderService
             }
             else
             {
-                decimal unitCost = origDetail.Product?.CostPrice
-                    ?? (origDetail.ConversionRate > 0m ? origDetail.CostPriceAtSale / origDetail.ConversionRate : origDetail.CostPriceAtSale);
+                decimal damagedUnitCost = origDetail.Product?.CostPrice ?? Math.Max(0m, unitBaseCost);
                 damagedReturns[stock.Id] = damagedReturns.TryGetValue(stock.Id, out var existing)
-                    ? (stock, existing.Quantity + baseQty, unitCost)
-                    : (stock, baseQty, unitCost);
+                    ? (stock, existing.Quantity + baseQty, damagedUnitCost)
+                    : (stock, baseQty, damagedUnitCost);
             }
 
             allocations[allocationIndex] = allocations[allocationIndex] with { ReturnedBase = allocations[allocationIndex].ReturnedBase + baseQty };
             origDetail.StockAllocationsJson = JsonSerializer.Serialize(allocations);
         }
 
-        return damagedReturns;
+        return (damagedReturns, Math.Round(totalReturnedCogs, 2, MidpointRounding.AwayFromZero));
     }
 
-    /// <summary>Sinh phiếu kiểm kê hoàn tất (COMPLETED) ghi nhận các lô hàng khách trả ở tình trạng Lỗi/Hỏng không cộng lại kho bán.</summary>
+    /// <summary>Sinh phiếu kiểm kê ở trạng thái nháp (DRAFT) ghi nhận các lô hàng khách trả ở tình trạng Lỗi/Hỏng chờ Chủ cửa hàng xác nhận.</summary>
     private async Task CreateDamagedReturnStocktakeAsync(
         Order originalOrder,
         Order exchangeOrder,
@@ -2369,12 +2399,12 @@ public class OrderService : IOrderService
             BranchId = originalOrder.BranchId,
             Code = await _stocktakeRepository.GenerateCodeAsync(originalOrder.TenantId, cancellationToken),
             Scope = "LOT",
-            ReasonType = "CUSTOMER_RETURN",
-            Status = "COMPLETED",
+            ReasonType = StocktakeReasonType.CustomerReturn,
+            Status = StocktakeStatus.Draft,
             StartedAt = now,
-            CompletedAt = now,
+            CompletedAt = null,
             CreatedByName = exchangeCashierName,
-            Note = $"Hàng lỗi đổi/trả từ đơn {originalOrder.OrderCode}; phiếu {exchangeOrder.OrderCode}. Không cộng lại kho bán.",
+            Note = $"Hàng lỗi đổi/trả từ đơn {originalOrder.OrderCode}; phiếu {exchangeOrder.OrderCode}. Không cộng lại kho bán, chờ Chủ cửa hàng xác nhận.",
             Lines = damagedReturns.Values.Select(x => new StocktakeDetail
             {
                 Id = Guid.NewGuid(),
@@ -2433,7 +2463,10 @@ public class OrderService : IOrderService
         int completedCount = orders.Count(o => o.Status == "Completed");
         int cancelledCount = orders.Count(o => o.Status == "Cancelled");
 
-        decimal totalRevenue = orders.Where(o => o.Status == "Completed").Sum(o => o.FinalAmount);
+        // Doanh thu thuần khớp công thức Dashboard: Gross - Discount - ReturnedAmount
+        decimal totalRevenue = orders
+            .Where(o => o.Status == "Completed")
+            .Sum(o => Math.Max(0m, o.TotalAmount - o.DiscountAmount) - o.ReturnedAmount);
 
         decimal cashRevenue = 0m;
         decimal transferRevenue = 0m;
@@ -2441,6 +2474,23 @@ public class OrderService : IOrderService
         {
             if (order.Status == "Cancelled" || order.Status == "PendingPayment")
             {
+                continue;
+            }
+
+            decimal netBeforeReturn = Math.Max(0m, order.TotalAmount - order.DiscountAmount);
+            if (order.ReturnedAmount > netBeforeReturn)
+            {
+                decimal netRefund = order.ReturnedAmount - netBeforeReturn;
+                decimal cashOrBankRefund = Math.Max(0m, netRefund - order.DebtOffsetAmount);
+                var pm = (order.PaymentMethod ?? string.Empty).Trim().ToUpperInvariant();
+                if (pm is "BANK" or "VIETQR" or "TRANSFER")
+                {
+                    transferRevenue -= cashOrBankRefund;
+                }
+                else
+                {
+                    cashRevenue -= cashOrBankRefund;
+                }
                 continue;
             }
 
@@ -3230,6 +3280,34 @@ public class OrderService : IOrderService
     }
 
     /// <summary>Tính đơn giá hoàn hợp lệ của dòng hàng trả (khóa 0đ với quà tặng, không vượt ActualPrice hóa đơn gốc).</summary>
+    /// <summary>Xác định đơn giá bán niêm yết chuẩn từ danh mục Product/ProductUnit (dùng chung cho tạo đơn POS và hàng đổi mới).</summary>
+    private static decimal ResolveCatalogSellingPrice(OrderItemCreateDto item, Product prod)
+    {
+        ProductUnit? matchedUnit = null;
+        if (item.UnitId.HasValue && item.UnitId.Value != Guid.Empty)
+        {
+            matchedUnit = prod.Units?.FirstOrDefault(u => u.Id == item.UnitId.Value && !u.IsDeleted);
+        }
+        else if (!string.IsNullOrWhiteSpace(item.UnitName))
+        {
+            matchedUnit = prod.Units?.FirstOrDefault(u =>
+                !u.IsDeleted &&
+                string.Equals(u.UnitName, item.UnitName.Trim(), StringComparison.OrdinalIgnoreCase));
+        }
+
+        if (matchedUnit != null)
+        {
+            if (matchedUnit.Price > 0m) return matchedUnit.Price;
+            var conversion = matchedUnit.ConversionRate > 0m ? matchedUnit.ConversionRate : 1.00m;
+            return prod.GetBaseSellingPrice() * conversion;
+        }
+
+        var basePrice = prod.GetBaseSellingPrice();
+        if (basePrice <= 0m) return 0m;
+        decimal conv = item.ConversionRate > 0m ? item.ConversionRate : 1.00m;
+        return basePrice * conv;
+    }
+
     private static decimal ComputeRefundableUnitPrice(OrderDetail origDetail, decimal requestedUnitPrice)
     {
         if (origDetail.IsGift) return 0m;

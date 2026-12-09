@@ -16,11 +16,17 @@ public record CashMovementRequest(
 );
 
 /// <summary>
-/// Yêu cầu xác nhận hoặc khiếu nại bàn giao ca từ nhân viên ca kế tiếp hoặc Chủ cửa hàng.
+/// Yêu cầu xác nhận hoặc khiếu nại bàn giao ca từ Chủ cửa hàng / Quản trị.
+/// Hỗ trợ tùy chọn chốt lại số tiền thực nhận sau đối soát và xác nhận chênh lệch đầu ca.
 /// </summary>
 public record ConfirmHandoverRequest(
     HandoverStatus Status,
-    string? DisputeReason = null
+    string? DisputeReason = null,
+    decimal? VerifiedActualCashCounted = null,
+    decimal? VerifiedRetainedFloatAmount = null,
+    decimal? VerifiedDroppedToSafeAmount = null,
+    string? ResolutionNote = null,
+    bool AcknowledgeOpeningDiscrepancy = false
 );
 
 /// <summary>
@@ -161,7 +167,8 @@ public record ShiftDetailResponse(
     Guid? ClosedScheduleId = null,
     decimal TotalCashSales = 0m,
     decimal TotalCashRefunds = 0m,
-    int ReturnOrdersCount = 0
+    int ReturnOrdersCount = 0,
+    string? TillName = null
 );
 
 /// <summary>

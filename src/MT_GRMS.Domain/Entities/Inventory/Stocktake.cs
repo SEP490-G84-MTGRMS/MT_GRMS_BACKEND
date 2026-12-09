@@ -2,11 +2,12 @@ using System.ComponentModel.DataAnnotations;
 using System.ComponentModel.DataAnnotations.Schema;
 using MT_GRMS.Domain.Common;
 using MT_GRMS.Domain.Entities.SaaS;
+using MT_GRMS.Domain.Enums;
 
 namespace MT_GRMS.Domain.Entities.Inventory;
 
 /// <summary>
-/// Bảng Stocktakes (Phiếu kiểm kê hàng hóa tại chi nhánh — tối giản 2 trạng thái DRAFT / COMPLETED, không qua bước duyệt).
+/// Bảng Stocktakes (Phiếu kiểm kê hàng hóa tại chi nhánh — 2 trạng thái DRAFT / COMPLETED; riêng phiếu CUSTOMER_RETURN ở DRAFT chờ Chủ cửa hàng xác nhận).
 /// </summary>
 public class Stocktake : ITenantEntity
 {
@@ -24,11 +25,17 @@ public class Stocktake : ITenantEntity
     [Required, MaxLength(50)]
     public string Scope { get; set; } = "LOT"; // ALL, LOT
 
-    [Required, MaxLength(50)]
-    public string ReasonType { get; set; } = "PERIODIC"; // PERIODIC, ANOMALY, OWNER_REQUEST, CUSTOMER_RETURN
+    /// <summary>
+    /// Phân loại mục đích / lý do kiểm kê (lưu DB dạng chuỗi qua StocktakeReasonTypeExtensions):
+    /// - Periodic ("PERIODIC"): Kiểm kê &amp; Cân bằng kho — định kỳ, đột xuất, đổ vỡ, hết hạn, thất thoát, tách/gộp lô (mặc định; lệch âm -> Hao hụt kiểm kho).
+    /// - InternalUse ("INTERNAL_USE"): Xuất dùng nội bộ (lệch âm -> Chi phí vận hành "Xuất dùng nội bộ").
+    /// - OffPosSale ("OFF_POS_SALE"): Cân bằng tồn kho hàng bán ngoài POS (lệch âm -> Giá vốn hàng bán COGS).
+    /// - CustomerReturn ("CUSTOMER_RETURN"): Hàng lỗi đổi/trả phát sinh tự động từ POS (không cộng lại tồn bán).
+    /// </summary>
+    public StocktakeReasonType ReasonType { get; set; } = StocktakeReasonType.Periodic;
 
-    [Required, MaxLength(50)]
-    public string Status { get; set; } = "DRAFT"; // DRAFT, COMPLETED
+    /// <summary>Trạng thái phiếu kiểm kê (lưu DB dạng chuỗi "DRAFT" / "COMPLETED").</summary>
+    public StocktakeStatus Status { get; set; } = StocktakeStatus.Draft;
 
     [MaxLength(150)]
     public string? CreatedByName { get; set; }

@@ -16,6 +16,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Moq;
 using MT_GRMS.Api.Controllers;
+using MT_GRMS.Domain.Enums;
 using MT_GRMS.Application.Admin.Dtos;
 using MT_GRMS.Application.Admin.Services;
 using MT_GRMS.Application.Catalog;
@@ -121,14 +122,7 @@ public class AdvancedOperationsBranchCoverageTests
             HttpContext = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity(claims, "TestAuth")) }
         };
 
-        // 1. ExtraStorageGb < 0 or > 100 -> 400
-        var reqStorageNeg = new PurchaseSubscriptionRequest("PRO", 12, ExtraStorageGb: -1);
-        var resStorageNeg = await controller.PurchaseSubscription(reqStorageNeg, CancellationToken.None);
-        Assert.IsType<BadRequestObjectResult>(resStorageNeg);
-
-        var reqStorageOver = new PurchaseSubscriptionRequest("PRO", 12, ExtraStorageGb: 105);
-        var resStorageOver = await controller.PurchaseSubscription(reqStorageOver, CancellationToken.None);
-        Assert.IsType<BadRequestObjectResult>(resStorageOver);
+        // 1. Invalid PlanCode -> 400 INVALID_PLAN_CODE
 
         // 2. PlanCode contains TRIAL -> 400 TRIAL_ENDPOINT_REQUIRED
         var reqTrial = new PurchaseSubscriptionRequest("TRIAL", 12);
@@ -150,8 +144,7 @@ public class AdvancedOperationsBranchCoverageTests
             PlanCode: "PRO",
             Months: 24,
             PaymentMethod: "WALLET",
-            ExtraBranches: 2,
-            ExtraStorageGb: 10
+            ExtraBranches: 2
         );
 
         var resPro24 = await controller.PurchaseSubscription(reqPro24, CancellationToken.None);
@@ -160,7 +153,6 @@ public class AdvancedOperationsBranchCoverageTests
         Assert.True(apiResPro24.Success);
         Assert.Equal("PRO", tenant.CurrentPlan);
         Assert.Equal(2, tenant.ExtraBranches);
-        Assert.Equal(10, tenant.ExtraStorageGb);
         Assert.True(tenant.WalletBalance < 20000000m);
 
         // 6. Idempotency test: same RequestId -> returns existing transaction
@@ -316,7 +308,7 @@ public class AdvancedOperationsBranchCoverageTests
             Id = stId,
             TenantId = "tenant-stk-cov",
             BranchId = Guid.NewGuid(),
-            Status = "COMPLETED"
+            Status = StocktakeStatus.Completed
         };
         stRepoMock.Setup(r => r.GetByIdAsync("tenant-stk-cov", stId, It.IsAny<CancellationToken>()))
             .ReturnsAsync(completedStk);
@@ -329,7 +321,7 @@ public class AdvancedOperationsBranchCoverageTests
             Id = stId,
             TenantId = "tenant-stk-cov",
             BranchId = branchId,
-            Status = "DRAFT",
+            Status = StocktakeStatus.Draft,
             Lines = new List<StocktakeDetail>()
         };
         stRepoMock.Setup(r => r.GetByIdAsync("tenant-stk-cov", stId, It.IsAny<CancellationToken>()))
@@ -350,7 +342,7 @@ public class AdvancedOperationsBranchCoverageTests
 
         var completeRes = await service.CompleteAsync(stId);
         Assert.NotNull(completeRes);
-        Assert.Equal("COMPLETED", draftStk.Status);
+        Assert.Equal(StocktakeStatus.Completed, draftStk.Status);
         Assert.NotNull(draftStk.CompletedAt);
     }
 
