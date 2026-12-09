@@ -1339,6 +1339,141 @@ public class PayslipServiceTests
     }
 
     [Fact]
+    public async Task GenerateMonthlyPayroll_ShiftEmployeeWithOvertimeShift_DoesNotDoubleCountBaseShift()
+    {
+        var context = CreateService();
+        var branchId = Guid.NewGuid();
+
+        var shiftEmp = new Employee
+        {
+            Id = Guid.NewGuid(),
+            BranchId = branchId,
+            EmployeeCode = "NV_SHIFT_OT",
+            FullName = "Nguyen Shift OT",
+            SalaryType = SalaryType.Shift,
+            BaseRate = 200_000m,
+            OtWeekday = "150%",
+            Status = EmployeeStatus.Active
+        };
+        context.empRepo.Employees.Add(shiftEmp);
+
+        // 1 ca thường 8h
+        context.schedRepo.Schedules.Add(new EmployeeSchedule
+        {
+            Id = Guid.NewGuid(),
+            EmployeeId = shiftEmp.Id,
+            BranchId = branchId,
+            WorkDate = new DateTime(2026, 11, 2),
+            DurationHours = 8.0m,
+            ActualWorkHours = 8.0m,
+            Status = ScheduleStatus.Completed
+        });
+
+        // 1 ca OVERTIME_SHIFT 4h ngày thường (ActualWorkHours = 0, OvertimeMinutes = 240)
+        context.schedRepo.Schedules.Add(new EmployeeSchedule
+        {
+            Id = Guid.NewGuid(),
+            EmployeeId = shiftEmp.Id,
+            BranchId = branchId,
+            WorkDate = new DateTime(2026, 11, 3),
+            DurationHours = 4.0m,
+            ActualWorkHours = 0m,
+            OvertimeMinutes = 240,
+            ApprovalType = "OVERTIME_SHIFT",
+            ApprovalStatus = ScheduleApprovalStatus.Approved,
+            Status = ScheduleStatus.Completed
+        });
+
+        var result = await context.service.GenerateMonthlyPayrollAsync(new GeneratePayrollBatchRequest("2026-11", branchId));
+
+        var payslip = Assert.Single(result);
+        // Chỉ đếm 1 ca thường vào lương cơ bản, không đếm trùng ca OVERTIME_SHIFT
+        Assert.Equal(1, payslip.TotalShifts);
+        Assert.Equal(200_000m, payslip.BaseSalaryEarned);
+        Assert.Equal(4.0m, payslip.OtHours);
+        // 4h * (200,000 / 4h) * 1.5 = 300,000 đ
+        Assert.Equal(300_000m, payslip.OvertimePay);
+        Assert.Equal(500_000m, payslip.NetSalary);
+    }
+
+    [Fact]
+    public async Task GenerateMonthlyPayroll_MonthlyWithTwoShiftsPerDayAndOvertimeShift_CountsStandardDaysByDistinctRegularDates()
+    {
+        var context = CreateService();
+        var branchId = Guid.NewGuid();
+
+        var monthlyEmp = new Employee
+        {
+            Id = Guid.NewGuid(),
+            BranchId = branchId,
+            EmployeeCode = "NV_MONTH_2SHIFTS",
+            FullName = "Tran Monthly MultiShift",
+            SalaryType = SalaryType.Monthly,
+            BaseRate = 10_000_000m,
+            Status = EmployeeStatus.Active
+        };
+        context.empRepo.Employees.Add(monthlyEmp);
+
+        // Tháng 11/2026 có 25 ngày không phải Chủ nhật.
+        // Phân 2 ca 4h mỗi ngày trên đúng 25 ngày thường (= 50 ca) + 1 ca OVERTIME_SHIFT Chủ nhật.
+        int regularDaysAdded = 0;
+        for (int day = 1; day <= 30; day++)
+        {
+            var workDate = new DateTime(2026, 11, day);
+            if (workDate.DayOfWeek == DayOfWeek.Sunday)
+            {
+                continue;
+            }
+
+            regularDaysAdded++;
+            context.schedRepo.Schedules.Add(new EmployeeSchedule
+            {
+                Id = Guid.NewGuid(),
+                EmployeeId = monthlyEmp.Id,
+                BranchId = branchId,
+                WorkDate = workDate,
+                DurationHours = 4.0m,
+                ActualWorkHours = 4.0m,
+                Status = ScheduleStatus.Completed
+            });
+            context.schedRepo.Schedules.Add(new EmployeeSchedule
+            {
+                Id = Guid.NewGuid(),
+                EmployeeId = monthlyEmp.Id,
+                BranchId = branchId,
+                WorkDate = workDate,
+                DurationHours = 4.0m,
+                ActualWorkHours = 4.0m,
+                Status = ScheduleStatus.Completed
+            });
+        }
+
+        // Thêm 1 ca OVERTIME_SHIFT vào Chủ nhật 01/11/2026
+        context.schedRepo.Schedules.Add(new EmployeeSchedule
+        {
+            Id = Guid.NewGuid(),
+            EmployeeId = monthlyEmp.Id,
+            BranchId = branchId,
+            WorkDate = new DateTime(2026, 11, 1),
+            DurationHours = 4.0m,
+            ActualWorkHours = 0m,
+            OvertimeMinutes = 240,
+            ApprovalType = "OVERTIME_SHIFT",
+            ApprovalStatus = ScheduleApprovalStatus.Approved,
+            Status = ScheduleStatus.Completed
+        });
+
+        var result = await context.service.GenerateMonthlyPayrollAsync(new GeneratePayrollBatchRequest("2026-11", branchId));
+
+        var payslip = Assert.Single(result);
+        Assert.Equal(25, regularDaysAdded);
+        // StandardDays phải giữ nguyên 25 ngày (không bị đội thành 51 ca làm mất 50% lương tháng)
+        Assert.Equal(25m, payslip.StandardDays);
+        Assert.Equal(25m, payslip.WorkedDays);
+        Assert.Equal(10_000_000m, payslip.BaseSalaryEarned);
+    }
+
+    [Fact]
     public async Task GenerateMonthlyPayroll_MonthlyWithCustomInsuranceBase_CalculatesInsuranceFromConfiguredBase()
     {
         var (service, _, empRepo, schedRepo, _, _, _) = CreateService();

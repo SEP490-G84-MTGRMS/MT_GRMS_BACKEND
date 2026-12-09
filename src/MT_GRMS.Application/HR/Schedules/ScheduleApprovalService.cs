@@ -351,27 +351,35 @@ public class ScheduleApprovalService : IScheduleApprovalService
             case ScheduleRequestType.Overtime:
                 int extraOutsideMinutes = CalculateExtraMinutesOutsideShift(schedule);
                 bool hasCompletedAttendance = schedule.CheckInTime.HasValue && schedule.CheckOutTime.HasValue;
+                if (hasCompletedAttendance && extraOutsideMinutes <= 0)
+                {
+                    throw new BusinessException(
+                        "NO_OVERTIME_OUTSIDE_SHIFT",
+                        "Nhân viên không có thời gian làm thêm sau giờ kết thúc ca (0 phút) nên không thể duyệt OT. Vui lòng từ chối đơn.");
+                }
+
                 int overtimeMinutes;
                 if (dto.ApprovedOvertimeMinutes.HasValue)
                 {
-                    overtimeMinutes = hasCompletedAttendance && extraOutsideMinutes > 0
-                        ? Math.Min(dto.ApprovedOvertimeMinutes.Value, extraOutsideMinutes)
-                        : dto.ApprovedOvertimeMinutes.Value;
+                    overtimeMinutes = dto.ApprovedOvertimeMinutes.Value;
                 }
-                else if (extraOutsideMinutes > 0)
+                else if (request.RequestedOvertimeMinutes.HasValue)
                 {
-                    if (request.RequestedOvertimeMinutes.HasValue && request.RequestedOvertimeMinutes.Value > 0)
-                    {
-                        overtimeMinutes = Math.Min(request.RequestedOvertimeMinutes.Value, extraOutsideMinutes);
-                    }
-                    else
-                    {
-                        overtimeMinutes = extraOutsideMinutes;
-                    }
+                    overtimeMinutes = request.RequestedOvertimeMinutes.Value;
                 }
                 else
                 {
-                    overtimeMinutes = request.RequestedOvertimeMinutes ?? 0;
+                    overtimeMinutes = extraOutsideMinutes;
+                }
+
+                if (overtimeMinutes < 0)
+                {
+                    overtimeMinutes = 0;
+                }
+
+                if (hasCompletedAttendance && overtimeMinutes > extraOutsideMinutes)
+                {
+                    overtimeMinutes = extraOutsideMinutes;
                 }
 
                 await ValidateOvertimeRequestAsync(schedule, overtimeMinutes, request.Id, cancellationToken);

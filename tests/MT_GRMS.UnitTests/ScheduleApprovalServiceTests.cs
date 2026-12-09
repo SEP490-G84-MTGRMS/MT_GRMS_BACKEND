@@ -1560,4 +1560,100 @@ public class ScheduleApprovalServiceTests
             service.CreateRequestAsync(otShift.Id, userId, dto));
         Assert.Equal("OVERTIME_NOT_ALLOWED_ON_OVERTIME_SHIFT", ex.ErrorCode);
     }
+
+    [Fact]
+    public async Task ReviewRequestAsync_OvertimeAfterOnTimeCheckOut_ClampsApprovedMinutesToZero()
+    {
+        var service = CreateService();
+        var emp = new Employee { Id = Guid.NewGuid(), FullName = "NV OnTime Out", TenantId = _tenantContext.CurrentTenantId, UserId = "user_ontime_ot" };
+        _employees.Add(emp);
+
+        var workDate = new DateTime(2026, 12, 9);
+        var schedule = new EmployeeSchedule
+        {
+            Id = Guid.NewGuid(),
+            TenantId = _tenantContext.CurrentTenantId,
+            EmployeeId = emp.Id,
+            BranchId = _tenantContext.CurrentBranchId ?? Guid.NewGuid(),
+            WorkDate = workDate,
+            PlannedStartTime = new TimeSpan(8, 0, 0),
+            PlannedEndTime = new TimeSpan(16, 0, 0),
+            DurationHours = 8m,
+            CheckInTime = workDate.AddHours(8),
+            CheckOutTime = workDate.AddHours(16), // Về đúng giờ => extraOutsideMinutes = 0
+            Status = ScheduleStatus.Completed
+        };
+        _scheduleRepo.Schedules.Add(schedule);
+
+        var req = new ScheduleApprovalRequest
+        {
+            Id = Guid.NewGuid(),
+            TenantId = _tenantContext.CurrentTenantId,
+            ScheduleId = schedule.Id,
+            Schedule = schedule,
+            EmployeeId = emp.Id,
+            RequestType = ScheduleRequestType.Overtime,
+            RequestedOvertimeMinutes = 120,
+            Status = ScheduleApprovalStatus.Pending,
+            Reason = "Xin tang ca nhung thuc te ve dung gio"
+        };
+        _requestRepo.Requests.Add(req);
+
+        var ex = await Assert.ThrowsAsync<BusinessException>(() =>
+            service.ReviewRequestAsync(
+                req.Id,
+                "owner_1",
+                new ReviewScheduleApprovalRequestDto(IsApproved: true, ReviewNote: "Duyet", ApprovedOvertimeMinutes: 120)));
+
+        Assert.Equal("NO_OVERTIME_OUTSIDE_SHIFT", ex.ErrorCode);
+        Assert.Equal(0, schedule.OvertimeMinutes);
+    }
+
+    [Fact]
+    public async Task ReviewRequestAsync_OvertimeBeforeCheckOut_ApprovesRequestedMinutesForLivePosExtension()
+    {
+        var service = CreateService();
+        var emp = new Employee { Id = Guid.NewGuid(), FullName = "NV Live OT", TenantId = _tenantContext.CurrentTenantId, UserId = "user_live_ot" };
+        _employees.Add(emp);
+
+        var workDate = new DateTime(2026, 12, 9);
+        var schedule = new EmployeeSchedule
+        {
+            Id = Guid.NewGuid(),
+            TenantId = _tenantContext.CurrentTenantId,
+            EmployeeId = emp.Id,
+            BranchId = _tenantContext.CurrentBranchId ?? Guid.NewGuid(),
+            WorkDate = workDate,
+            PlannedStartTime = new TimeSpan(8, 0, 0),
+            PlannedEndTime = new TimeSpan(16, 0, 0),
+            DurationHours = 8m,
+            CheckInTime = workDate.AddHours(8),
+            CheckOutTime = null, // Chưa check-out => cần giữ nguyên số phút duyệt để mở rộng khung ca POS
+            Status = ScheduleStatus.InProgress
+        };
+        _scheduleRepo.Schedules.Add(schedule);
+
+        var req = new ScheduleApprovalRequest
+        {
+            Id = Guid.NewGuid(),
+            TenantId = _tenantContext.CurrentTenantId,
+            ScheduleId = schedule.Id,
+            Schedule = schedule,
+            EmployeeId = emp.Id,
+            RequestType = ScheduleRequestType.Overtime,
+            RequestedOvertimeMinutes = 90,
+            Status = ScheduleApprovalStatus.Pending,
+            Reason = "Xin tang ca them 90p"
+        };
+        _requestRepo.Requests.Add(req);
+
+        bool reviewed = await service.ReviewRequestAsync(
+            req.Id,
+            "owner_1",
+            new ReviewScheduleApprovalRequestDto(IsApproved: true, ReviewNote: "Duyet", ApprovedOvertimeMinutes: 90));
+
+        Assert.True(reviewed);
+        Assert.Equal(90, req.ApprovedOvertimeMinutes);
+        Assert.Equal(90, schedule.OvertimeMinutes);
+    }
 }

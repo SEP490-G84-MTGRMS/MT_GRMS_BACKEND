@@ -2257,14 +2257,7 @@ public class ScheduleService : IScheduleService
         {
             if (schedule.OvertimeMinutes > 0)
             {
-                if (extraOutsideMinutes > 0)
-                {
-                    approvedOtMinutes = Math.Min(schedule.OvertimeMinutes, extraOutsideMinutes);
-                }
-                else
-                {
-                    approvedOtMinutes = schedule.OvertimeMinutes;
-                }
+                approvedOtMinutes = Math.Min(schedule.OvertimeMinutes, extraOutsideMinutes);
             }
             else
             {

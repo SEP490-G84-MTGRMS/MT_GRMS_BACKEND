@@ -507,21 +507,27 @@ public class PayslipService : IPayslipService
             standardDayHours = 8.00m;
         }
 
-        var assignedScheduleIds = new HashSet<Guid>();
+        var assignedWorkDates = new HashSet<DateTime>();
         foreach (EmployeeSchedule activeSchedule in activeSchedulesInMonth)
         {
-            if (activeSchedule.EmployeeId == employee.Id)
+            if (activeSchedule.EmployeeId == employee.Id
+                && activeSchedule.Status != ScheduleStatus.Cancelled
+                && !IsOvertimeShift(activeSchedule))
             {
-                assignedScheduleIds.Add(activeSchedule.Id);
+                assignedWorkDates.Add(activeSchedule.WorkDate.Date);
             }
         }
         foreach (EmployeeSchedule completedSchedule in employeeSchedules)
         {
-            assignedScheduleIds.Add(completedSchedule.Id);
+            if (completedSchedule.Status != ScheduleStatus.Cancelled
+                && !IsOvertimeShift(completedSchedule))
+            {
+                assignedWorkDates.Add(completedSchedule.WorkDate.Date);
+            }
         }
 
-        int assignedShiftCount = assignedScheduleIds.Count;
-        decimal standardDays = Math.Max((decimal)defaultCalendarStandardDays, (decimal)assignedShiftCount);
+        int assignedWorkDayCount = assignedWorkDates.Count;
+        decimal standardDays = Math.Max((decimal)defaultCalendarStandardDays, (decimal)assignedWorkDayCount);
 
         var workingSchedules = new List<EmployeeSchedule>();
         var paidLeaveSchedules = new List<EmployeeSchedule>();
@@ -549,7 +555,7 @@ public class PayslipService : IPayslipService
         }
 
         decimal totalWorkHours = workingSchedules.Sum(GetInShiftWorkHours);
-        int totalShifts = workingSchedules.Count;
+        int totalShifts = workingSchedules.Count(s => !IsOvertimeShift(s));
         decimal workedDays = CalculateWorkedDays(workingSchedules, totalWorkHours, standardDayHours, policy);
         decimal paidLeaveDays = (decimal)paidLeaveSchedules.Count;
         decimal unpaidLeaveDays = (decimal)unpaidLeaveSchedules.Count;
@@ -1354,6 +1360,11 @@ public class PayslipService : IPayslipService
         return string.Equals(schedule.ApprovalType, "UNPAID_LEAVE", StringComparison.OrdinalIgnoreCase)
                || string.Equals(schedule.CheckInMethod, "MANUAL_UNPAID_LEAVE", StringComparison.OrdinalIgnoreCase)
                || (schedule.IsLeave && !schedule.IsPaidLeave);
+    }
+
+    private static bool IsOvertimeShift(EmployeeSchedule schedule)
+    {
+        return string.Equals(schedule.ApprovalType, "OVERTIME_SHIFT", StringComparison.OrdinalIgnoreCase);
     }
 
     private static decimal GetInShiftWorkHours(EmployeeSchedule schedule)
