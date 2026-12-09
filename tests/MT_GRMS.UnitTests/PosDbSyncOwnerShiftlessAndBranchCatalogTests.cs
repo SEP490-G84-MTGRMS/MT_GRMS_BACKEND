@@ -142,7 +142,7 @@ public class PosDbSyncOwnerShiftlessAndBranchCatalogTests
             ExpectedCash = 500000m
         };
         var shiftRepoMock = new Mock<IShiftRepository>();
-        shiftRepoMock.Setup(r => r.GetActiveShiftAsync(_branchId, null, It.IsAny<CancellationToken>()))
+        shiftRepoMock.Setup(r => r.GetActiveShiftAsync(_branchId, null, It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(closingShift);
 
         var safeAccount = new FinanceAccount
@@ -196,7 +196,7 @@ public class PosDbSyncOwnerShiftlessAndBranchCatalogTests
         cashbookMock.Verify(c => c.ReceiveCashAsync(safeAccount.Id, FinanceAccountType.Safe, 50000m, "POS_SALE", It.IsAny<Guid?>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Once);
 
         // Staff spoofing creatorRole = "STORE_OWNER" when no shift is open MUST be rejected with SHIFT_NOT_OPEN
-        shiftRepoMock.Setup(r => r.GetActiveShiftAsync(_branchId, null, It.IsAny<CancellationToken>()))
+        shiftRepoMock.Setup(r => r.GetActiveShiftAsync(_branchId, null, It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync((ShiftZReport?)null);
         var staffCtx = new TenantContext();
         staffCtx.SetContext("tenant_an_nhien_02", TenantContext.ResolveDeterministicGuid("usr_employee_annhien_02"), _branchId);

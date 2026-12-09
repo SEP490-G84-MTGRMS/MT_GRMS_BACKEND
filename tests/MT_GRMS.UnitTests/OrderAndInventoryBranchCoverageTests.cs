@@ -83,7 +83,7 @@ public class OrderAndInventoryBranchCoverageTests
             Status = ShiftState.Closing
         };
 
-        shiftRepoMock.Setup(r => r.GetActiveShiftAsync(It.IsAny<Guid>(), It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
+        shiftRepoMock.Setup(r => r.GetActiveShiftAsync(It.IsAny<Guid>(), It.IsAny<Guid?>(), It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(activeShift);
         shiftRepoMock.Setup(r => r.GetByIdAsync(shiftId, It.IsAny<CancellationToken>()))
             .ReturnsAsync(activeShift);

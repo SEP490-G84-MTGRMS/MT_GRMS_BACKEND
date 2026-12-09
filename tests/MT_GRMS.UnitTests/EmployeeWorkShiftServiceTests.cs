@@ -184,7 +184,7 @@ public class EmployeeWorkShiftServiceTests
         _scheduleRepo.Setup(r => r.GetListAsync(It.Is<ScheduleQueryFilter>(f => f.FromDate == todayVn.AddDays(-1)), It.IsAny<CancellationToken>()))
             .ReturnsAsync(Array.Empty<EmployeeSchedule>());
 
-        _shiftRepo.Setup(r => r.GetActiveShiftAsync(_branchId, null, It.IsAny<CancellationToken>()))
+        _shiftRepo.Setup(r => r.GetActiveShiftAsync(_branchId, It.IsAny<Guid?>(), It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync((ShiftZReport?)null);
         _shiftRepo.Setup(r => r.GetLatestClosedShiftAsync(_branchId, _tillId, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new ShiftZReport { Id = prevShiftId, RetainedFloatAmount = 500_000m });
@@ -403,5 +403,328 @@ public class EmployeeWorkShiftServiceTests
         Assert.NotNull(summary.ClosedAtUtc);
         Assert.Equal(DateTimeKind.Unspecified, summary.ClosedAtUtc!.Value.Kind);
         Assert.Equal(expectedClosedVn, summary.ClosedAtUtc.Value);
+    }
+
+    [Fact]
+    public async Task GetBranchTillsForOpenAsync_MarksOccupiedTillAndReturnsSuggestedFloatForFreeTill()
+    {
+        var till1Id = Guid.NewGuid();
+        var till2Id = Guid.NewGuid();
+        var till1 = new FinanceAccount { Id = till1Id, BranchId = _branchId, AccountType = FinanceAccountType.Till, AccountName = "Két quầy 1", AccountNumber = "TILL-01", IsActive = true };
+        var till2 = new FinanceAccount { Id = till2Id, BranchId = _branchId, AccountType = FinanceAccountType.Till, AccountName = "Két quầy 2", AccountNumber = "TILL-02", IsActive = true };
+
+        _shiftRepo.Setup(r => r.GetBranchTillsAsync(_branchId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[] { till1, till2 });
+        _shiftRepo.Setup(r => r.GetActiveShiftsByBranchAsync(_branchId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[]
+            {
+                new ShiftZReport
+                {
+                    Id = Guid.NewGuid(),
+                    BranchId = _branchId,
+                    TillId = till1Id,
+                    ShiftCode = "CA-20261208-01",
+                    CashierUserId = _userId,
+                    Status = ShiftState.Open,
+                    ParticipantsJson = "[{\"FullName\":\"Nguyễn Văn A\"}]"
+                }
+            });
+        _shiftRepo.Setup(r => r.GetLatestClosedShiftAsync(_branchId, till2Id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ShiftZReport { Id = Guid.NewGuid(), TillId = till2Id, RetainedFloatAmount = 350_000m });
+
+        var service = CreateService(DateTime.UtcNow);
+        var tills = await service.GetBranchTillsForOpenAsync(_branchId);
+
+        Assert.Equal(2, tills.Count);
+        Assert.True(tills[0].IsOccupied);
+        Assert.Equal("CA-20261208-01", tills[0].OccupiedByShiftCode);
+        Assert.Equal("Nguyễn Văn A", tills[0].OccupiedByCashierName);
+        Assert.Null(tills[0].SuggestedOpeningFloat);
+
+        Assert.False(tills[1].IsOccupied);
+        Assert.Equal(350_000m, tills[1].SuggestedOpeningFloat);
+    }
+
+    [Fact]
+    public async Task OpenWorkShift_SecondEmployeeSelectsOccupiedTill_ThrowsTillAlreadyInUse()
+    {
+        var nowUtc = new DateTime(2026, 12, 8, 2, 0, 0, DateTimeKind.Utc);
+        var todayVn = new DateTime(2026, 12, 8);
+        var userB = Guid.NewGuid();
+        var empB = Guid.NewGuid();
+        var till1Id = Guid.NewGuid();
+
+        _employeeRepo.Setup(r => r.GetByUserIdAsync(userB.ToString(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new Employee { Id = empB, FullName = "Trần Thị B", UserId = userB.ToString() });
+        _scheduleRepo.Setup(r => r.GetListAsync(It.Is<ScheduleQueryFilter>(f => f.EmployeeId == empB && f.FromDate == todayVn), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[]
+            {
+                new EmployeeSchedule
+                {
+                    Id = Guid.NewGuid(), EmployeeId = empB, BranchId = _branchId,
+                    WorkDate = todayVn, ShiftName = "Ca Sáng",
+                    PlannedStartTime = new TimeSpan(8, 0, 0), PlannedEndTime = new TimeSpan(12, 0, 0),
+                    CheckInTime = todayVn.AddHours(8)
+                }
+            });
+        _scheduleRepo.Setup(r => r.GetListAsync(It.Is<ScheduleQueryFilter>(f => f.EmployeeId == empB && f.FromDate == todayVn.AddDays(-1)), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Array.Empty<EmployeeSchedule>());
+
+        _shiftRepo.Setup(r => r.GetBranchTillsAsync(_branchId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[] { new FinanceAccount { Id = till1Id, BranchId = _branchId, AccountType = FinanceAccountType.Till, AccountName = "Két quầy 1", IsActive = true } });
+        _shiftRepo.Setup(r => r.GetActiveShiftAsync(_branchId, null, userB, It.IsAny<CancellationToken>()))
+            .ReturnsAsync((ShiftZReport?)null);
+        _shiftRepo.Setup(r => r.GetActiveShiftAsync(_branchId, till1Id, null, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ShiftZReport { Id = Guid.NewGuid(), BranchId = _branchId, TillId = till1Id, ShiftCode = "CA-20261208-01", CashierUserId = _userId, Status = ShiftState.Open });
+
+        var service = CreateService(nowUtc);
+        var ex = await Assert.ThrowsAsync<BusinessException>(() =>
+            service.OpenWorkShiftAsync(userB, "STAFF", new OpenEmployeeWorkShiftRequest(_branchId, 500_000m, TillId: till1Id)));
+
+        Assert.Equal("TILL_ALREADY_IN_USE", ex.ErrorCode);
+    }
+
+    [Fact]
+    public async Task OpenWorkShift_TwoEmployeesOnDifferentTills_BothOpenIndependently()
+    {
+        var nowUtc = new DateTime(2026, 12, 8, 2, 0, 0, DateTimeKind.Utc);
+        var todayVn = new DateTime(2026, 12, 8);
+        var userB = Guid.NewGuid();
+        var empB = Guid.NewGuid();
+        var till1Id = Guid.NewGuid();
+        var till2Id = Guid.NewGuid();
+
+        _employeeRepo.Setup(r => r.GetByUserIdAsync(userB.ToString(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new Employee { Id = empB, FullName = "Trần Thị B", UserId = userB.ToString() });
+        _scheduleRepo.Setup(r => r.GetListAsync(It.Is<ScheduleQueryFilter>(f => f.EmployeeId == empB && f.FromDate == todayVn), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[]
+            {
+                new EmployeeSchedule
+                {
+                    Id = Guid.NewGuid(), EmployeeId = empB, BranchId = _branchId,
+                    WorkDate = todayVn, ShiftName = "Ca Sáng",
+                    PlannedStartTime = new TimeSpan(8, 0, 0), PlannedEndTime = new TimeSpan(12, 0, 0),
+                    CheckInTime = todayVn.AddHours(8)
+                }
+            });
+        _scheduleRepo.Setup(r => r.GetListAsync(It.Is<ScheduleQueryFilter>(f => f.EmployeeId == empB && f.FromDate == todayVn.AddDays(-1)), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Array.Empty<EmployeeSchedule>());
+
+        _shiftRepo.Setup(r => r.GetBranchTillsAsync(_branchId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[]
+            {
+                new FinanceAccount { Id = till1Id, BranchId = _branchId, AccountType = FinanceAccountType.Till, AccountName = "Két quầy 1", IsActive = true },
+                new FinanceAccount { Id = till2Id, BranchId = _branchId, AccountType = FinanceAccountType.Till, AccountName = "Két quầy 2", IsActive = true }
+            });
+        _shiftRepo.Setup(r => r.GetActiveShiftAsync(_branchId, null, userB, It.IsAny<CancellationToken>()))
+            .ReturnsAsync((ShiftZReport?)null);
+        _shiftRepo.Setup(r => r.GetActiveShiftAsync(_branchId, till2Id, null, It.IsAny<CancellationToken>()))
+            .ReturnsAsync((ShiftZReport?)null);
+        _shiftRepo.Setup(r => r.GenerateNextShiftCodeAsync(_branchId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync("CA-20261208-02");
+
+        var service = CreateService(nowUtc);
+        var summary = await service.OpenWorkShiftAsync(userB, "STAFF", new OpenEmployeeWorkShiftRequest(_branchId, 300_000m, TillId: till2Id));
+
+        Assert.Equal(till2Id, summary.TillId);
+        Assert.Equal("Két quầy 2", summary.TillName);
+        Assert.Equal(userB, summary.CashierUserId);
+        Assert.Equal("CA-20261208-02", summary.ShiftCode);
+    }
+
+    [Fact]
+    public async Task CloseWorkShift_DifferentEmployeeCannotCloseAnothersShift_ThrowsShiftCloseForbidden()
+    {
+        var nowUtc = new DateTime(2026, 12, 8, 2, 0, 0, DateTimeKind.Utc);
+        var todayVn = new DateTime(2026, 12, 8);
+        var userB = Guid.NewGuid();
+        var empB = Guid.NewGuid();
+        var shiftAId = Guid.NewGuid();
+
+        _employeeRepo.Setup(r => r.GetByUserIdAsync(userB.ToString(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new Employee { Id = empB, FullName = "Trần Thị B", UserId = userB.ToString() });
+        _scheduleRepo.Setup(r => r.GetListAsync(It.Is<ScheduleQueryFilter>(f => f.EmployeeId == empB && f.FromDate == todayVn), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[]
+            {
+                new EmployeeSchedule
+                {
+                    Id = Guid.NewGuid(), EmployeeId = empB, BranchId = _branchId,
+                    WorkDate = todayVn, ShiftName = "Ca Sáng",
+                    PlannedStartTime = new TimeSpan(8, 0, 0), PlannedEndTime = new TimeSpan(12, 0, 0),
+                    CheckInTime = todayVn.AddHours(8)
+                }
+            });
+        _scheduleRepo.Setup(r => r.GetListAsync(It.Is<ScheduleQueryFilter>(f => f.EmployeeId == empB && f.FromDate == todayVn.AddDays(-1)), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Array.Empty<EmployeeSchedule>());
+
+        _shiftRepo.Setup(r => r.GetByIdAsync(shiftAId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ShiftZReport
+            {
+                Id = shiftAId,
+                BranchId = _branchId,
+                TillId = _tillId,
+                CashierUserId = _userId, // Ca của NV A
+                Status = ShiftState.Open,
+                OpeningFloat = 500_000m
+            });
+
+        var service = CreateService(nowUtc);
+        var ex = await Assert.ThrowsAsync<BusinessException>(() =>
+            service.CloseWorkShiftAsync(shiftAId, userB, "STAFF", new CloseEmployeeWorkShiftRequest(500_000m, 500_000m, 0m)));
+
+        Assert.Equal("SHIFT_CLOSE_FORBIDDEN", ex.ErrorCode);
+    }
+
+    [Fact]
+    public async Task GetActiveWorkShiftAsync_IsolatesByCashierUserId()
+    {
+        var userB = Guid.NewGuid();
+        var shiftA = new ShiftZReport
+        {
+            Id = Guid.NewGuid(),
+            BranchId = _branchId,
+            TillId = _tillId,
+            ShiftCode = "CA-20261208-01",
+            CashierUserId = _userId,
+            Status = ShiftState.Open,
+            OpeningFloat = 500_000m,
+            OpenedAtUtc = new DateTime(2026, 12, 8, 8, 0, 0)
+        };
+
+        _shiftRepo.Setup(r => r.GetActiveShiftAsync(_branchId, null, _userId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(shiftA);
+        _shiftRepo.Setup(r => r.GetActiveShiftAsync(_branchId, null, userB, It.IsAny<CancellationToken>()))
+            .ReturnsAsync((ShiftZReport?)null);
+
+        var service = CreateService(DateTime.UtcNow);
+        var resultA = await service.GetActiveWorkShiftAsync(_branchId, _userId);
+        var resultB = await service.GetActiveWorkShiftAsync(_branchId, userB);
+
+        Assert.NotNull(resultA);
+        Assert.Equal(_userId, resultA!.CashierUserId);
+        Assert.Null(resultB);
+    }
+
+    [Fact]
+    public async Task OpenWorkShiftAsync_OpeningDiscrepancyWithoutNote_ThrowsOpeningDiscrepancyReasonRequired()
+    {
+        var nowUtc = new DateTime(2026, 12, 9, 2, 0, 0, DateTimeKind.Utc); // 09:00 VN
+        var todayVn = new DateTime(2026, 12, 9);
+        var till = new FinanceAccount
+        {
+            Id = _tillId,
+            BranchId = _branchId,
+            AccountType = FinanceAccountType.Till,
+            AccountName = "Két quầy 1",
+            CurrentBalance = 1_500_000m,
+            IsActive = true
+        };
+
+        _employeeRepo.Setup(r => r.GetByUserIdAsync(_userId.ToString(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new Employee { Id = _employeeId, FullName = "Nguyễn Văn A", UserId = _userId.ToString() });
+        _scheduleRepo.Setup(r => r.GetListAsync(It.Is<ScheduleQueryFilter>(f => f.FromDate == todayVn), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[]
+            {
+                new EmployeeSchedule
+                {
+                    Id = Guid.NewGuid(), EmployeeId = _employeeId, BranchId = _branchId,
+                    WorkDate = todayVn, ShiftName = "Ca Sáng",
+                    PlannedStartTime = new TimeSpan(8, 0, 0), PlannedEndTime = new TimeSpan(12, 0, 0),
+                    CheckInTime = todayVn.AddHours(8)
+                }
+            });
+        _scheduleRepo.Setup(r => r.GetListAsync(It.Is<ScheduleQueryFilter>(f => f.FromDate == todayVn.AddDays(-1)), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Array.Empty<EmployeeSchedule>());
+        _shiftRepo.Setup(r => r.GetBranchTillsAsync(_branchId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[] { till });
+        _shiftRepo.Setup(r => r.GetLatestClosedShiftAsync(_branchId, _tillId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ShiftZReport
+            {
+                Id = Guid.NewGuid(),
+                BranchId = _branchId,
+                TillId = _tillId,
+                Status = ShiftState.Closed,
+                CashbookPostingStatus = CashbookPostingStatus.Posted,
+                RetainedFloatAmount = 1_500_000m
+            });
+
+        var service = CreateService(nowUtc);
+        var ex = await Assert.ThrowsAsync<BusinessException>(() =>
+            service.OpenWorkShiftAsync(_userId, "STAFF", new OpenEmployeeWorkShiftRequest(_branchId, 0m, _tillId, Notes: null)));
+
+        Assert.Equal("OPENING_DISCREPANCY_REASON_REQUIRED", ex.ErrorCode);
+        Assert.Equal(1_500_000m, till.CurrentBalance); // Không ghi đè số dư két
+    }
+
+    [Fact]
+    public async Task OpenWorkShiftAsync_OpeningDiscrepancyWithNote_SavesTaggedNoteAndNotifiesOwner()
+    {
+        var nowUtc = new DateTime(2026, 12, 9, 2, 0, 0, DateTimeKind.Utc); // 09:00 VN
+        var todayVn = new DateTime(2026, 12, 9);
+        var till = new FinanceAccount
+        {
+            Id = _tillId,
+            BranchId = _branchId,
+            AccountType = FinanceAccountType.Till,
+            AccountName = "Két quầy 1",
+            CurrentBalance = 1_500_000m,
+            IsActive = true
+        };
+
+        _employeeRepo.Setup(r => r.GetByUserIdAsync(_userId.ToString(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new Employee { Id = _employeeId, FullName = "Nguyễn Văn A", UserId = _userId.ToString() });
+        _scheduleRepo.Setup(r => r.GetListAsync(It.Is<ScheduleQueryFilter>(f => f.FromDate == todayVn), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[]
+            {
+                new EmployeeSchedule
+                {
+                    Id = Guid.NewGuid(), EmployeeId = _employeeId, BranchId = _branchId,
+                    WorkDate = todayVn, ShiftName = "Ca Sáng",
+                    PlannedStartTime = new TimeSpan(8, 0, 0), PlannedEndTime = new TimeSpan(12, 0, 0),
+                    CheckInTime = todayVn.AddHours(8)
+                }
+            });
+        _scheduleRepo.Setup(r => r.GetListAsync(It.Is<ScheduleQueryFilter>(f => f.FromDate == todayVn.AddDays(-1)), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Array.Empty<EmployeeSchedule>());
+        _shiftRepo.Setup(r => r.GetBranchTillsAsync(_branchId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[] { till });
+        _shiftRepo.Setup(r => r.GetLatestClosedShiftAsync(_branchId, _tillId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ShiftZReport
+            {
+                Id = Guid.NewGuid(),
+                BranchId = _branchId,
+                TillId = _tillId,
+                Status = ShiftState.Closed,
+                CashbookPostingStatus = CashbookPostingStatus.Posted,
+                RetainedFloatAmount = 1_500_000m
+            });
+        _shiftRepo.Setup(r => r.GenerateNextShiftCodeAsync(_branchId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync("CA-20261209-01");
+
+        ShiftZReport? savedShift = null;
+        _shiftRepo.Setup(r => r.AddShiftAsync(It.IsAny<ShiftZReport>(), It.IsAny<CancellationToken>()))
+            .Callback<ShiftZReport, CancellationToken>((s, _) => savedShift = s)
+            .Returns(Task.CompletedTask);
+
+        var service = CreateService(nowUtc);
+        var result = await service.OpenWorkShiftAsync(
+            _userId,
+            "STAFF",
+            new OpenEmployeeWorkShiftRequest(_branchId, 1_000_000m, _tillId, Notes: "Chủ đã lấy 500k đi đổi tiền lẻ"));
+
+        Assert.NotNull(savedShift);
+        Assert.Equal(1_000_000m, result.OpeningFloat);
+        Assert.Equal(1_500_000m, till.CurrentBalance); // Số dư két vẫn giữ nguyên
+        Assert.Contains("[Lệch đầu ca", savedShift!.Notes);
+        Assert.Contains("Chủ đã lấy 500k đi đổi tiền lẻ", savedShift.Notes);
+        _notifications.Verify(
+            n => n.NotifyTenantOwnersAsync(
+                "tenant-1",
+                "SHIFT_OPENING_DISCREPANCY",
+                It.Is<string>(t => t.Contains("CA-20261209-01")),
+                It.Is<string>(m => m.Contains("Chủ đã lấy 500k đi đổi tiền lẻ")),
+                It.IsAny<string>(),
+                It.IsAny<CancellationToken>()),
+            Times.Once);
     }
 }

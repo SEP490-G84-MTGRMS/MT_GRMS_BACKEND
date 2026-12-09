@@ -161,7 +161,8 @@ public record ShiftDetailResponse(
     Guid? ClosedScheduleId = null,
     decimal TotalCashSales = 0m,
     decimal TotalCashRefunds = 0m,
-    int ReturnOrdersCount = 0
+    int ReturnOrdersCount = 0,
+    string? TillName = null
 );
 
 /// <summary>
