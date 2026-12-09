@@ -77,7 +77,7 @@ public class ShiftRepository : GenericRepository<ShiftZReport>, IShiftRepository
     public async Task<ShiftZReport?> GetLatestClosedShiftAsync(Guid branchId, Guid? tillId = null, CancellationToken cancellationToken = default)
     {
         var query = _context.ShiftZReports
-            .Where(s => s.BranchId == branchId && s.Status == ShiftState.Closed);
+            .Where(s => s.BranchId == branchId && (s.Status == ShiftState.Closed || s.Status == ShiftState.ForceClosed));
 
         if (tillId.HasValue && tillId.Value != Guid.Empty)
         {

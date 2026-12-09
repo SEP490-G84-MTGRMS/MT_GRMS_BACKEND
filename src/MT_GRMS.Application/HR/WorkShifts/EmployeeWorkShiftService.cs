@@ -270,6 +270,8 @@ public class EmployeeWorkShiftService : IEmployeeWorkShiftService
             {
                 var prevShift = await _shiftRepository.GetLatestClosedShiftAsync(branchId, till.Id, cancellationToken);
                 decimal expectedOpeningFloat = ResolveExpectedOpeningFloat(till, prevShift);
+                bool hasPendingHandover = prevShift != null
+                    && prevShift.CashbookPostingStatus != CashbookPostingStatus.Posted;
                 decimal? suggestedOpeningFloat = expectedOpeningFloat > 0m
                     ? expectedOpeningFloat
                     : prevShift?.RetainedFloatAmount;
@@ -282,7 +284,8 @@ public class EmployeeWorkShiftService : IEmployeeWorkShiftService
                     OccupiedByCashierName: null,
                     SuggestedOpeningFloat: suggestedOpeningFloat,
                     SystemDrawerBalance: till.CurrentBalance,
-                    ExpectedOpeningFloat: expectedOpeningFloat));
+                    ExpectedOpeningFloat: expectedOpeningFloat,
+                    HasPendingHandover: hasPendingHandover));
             }
         }
 

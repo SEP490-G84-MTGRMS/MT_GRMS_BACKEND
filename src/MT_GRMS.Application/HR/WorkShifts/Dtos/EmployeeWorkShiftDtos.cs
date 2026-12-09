@@ -17,7 +17,8 @@ public record WorkShiftTillOptionDto(
     string? OccupiedByCashierName,
     decimal? SuggestedOpeningFloat,
     decimal SystemDrawerBalance = 0m,
-    decimal ExpectedOpeningFloat = 0m
+    decimal ExpectedOpeningFloat = 0m,
+    bool HasPendingHandover = false
 );
 
 /// <summary>
