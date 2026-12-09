@@ -93,13 +93,13 @@ public class EmployeeWorkShiftService : IEmployeeWorkShiftService
             return Denied(role, "EMPLOYEE_NOT_FOUND", "Không xác định được tài khoản nhân viên đang đăng nhập.");
         }
 
-        var rawUserId = (userId == Guid.Empty || userId == _tenantContext.CurrentUserId)
+        var rawUserId = userId == _tenantContext.CurrentUserId
             && !string.IsNullOrWhiteSpace(_tenantContext.CurrentRawUserId)
             ? _tenantContext.CurrentRawUserId
             : userId.ToString();
 
         var employee = await _employeeRepository.GetByUserIdAsync(rawUserId, cancellationToken);
-        if (employee == null && userId != Guid.Empty && !string.Equals(rawUserId, userId.ToString(), StringComparison.OrdinalIgnoreCase))
+        if (employee == null && !string.Equals(rawUserId, userId.ToString(), StringComparison.OrdinalIgnoreCase))
         {
             employee = await _employeeRepository.GetByUserIdAsync(userId.ToString(), cancellationToken);
         }
@@ -560,7 +560,7 @@ public class EmployeeWorkShiftService : IEmployeeWorkShiftService
             throw new BusinessException("SHIFT_ALREADY_CLOSED", "Ca làm việc này đã được chốt trước đó.");
 
         var closingEligibility = await CheckEligibilityAsync(shift.BranchId, userId, role, cancellationToken);
-        EnsureCanCloseShift(shift, userId, role, closingEligibility);
+        EnsureCanCloseShift(shift, userId, role);
 
         if (shift.CashMovements.Any(m => !m.IsDeleted && m.Status == CashMovementStatus.PendingApproval))
         {
@@ -801,8 +801,7 @@ public class EmployeeWorkShiftService : IEmployeeWorkShiftService
     private static void EnsureCanCloseShift(
         ShiftZReport shift,
         Guid userId,
-        string? role,
-        CashierShiftEligibilityDto eligibility)
+        string? role)
     {
         if (IsExemptRole(role)) return;
         if (shift.CashierUserId == userId) return;

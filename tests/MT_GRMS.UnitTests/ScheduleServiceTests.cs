@@ -1799,7 +1799,7 @@ public class ScheduleServiceTests
         };
         scheduleRepo.Schedules.Add(sched1);
 
-        var service = new ScheduleService(scheduleRepo, employeeRepo, shiftConfigRepo, uow, tenantContext, policyRepo, null, payslipRepo);
+        var service = new ScheduleService(scheduleRepo, employeeRepo, shiftConfigRepo, uow, tenantContext, policyRepo, payslipRepo);
 
         var ex1 = await Assert.ThrowsAsync<BusinessException>(() => service.ResetManualAttendanceAsync(scheduleId1, null));
         Assert.Equal("PAYSLIP_LOCKED", ex1.ErrorCode);
@@ -2642,7 +2642,7 @@ public class ScheduleServiceTests
             Status = PayslipStatus.Paid
         });
 
-        var service = new ScheduleService(scheduleRepo, employeeRepo, shiftConfigRepo, uow, tenantContext, policyRepo, null, payslipRepo);
+        var service = new ScheduleService(scheduleRepo, employeeRepo, shiftConfigRepo, uow, tenantContext, policyRepo, payslipRepo);
 
         var exSingle = await Assert.ThrowsAsync<BusinessException>(() => service.CreateAsync(new CreateScheduleItemRequest(
             EmployeeId: empId,

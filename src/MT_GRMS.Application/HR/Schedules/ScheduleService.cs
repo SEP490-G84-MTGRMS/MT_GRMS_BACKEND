@@ -2,8 +2,6 @@ using System.Text.Json;
 using MT_GRMS.Application.Branches;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Domain.Common;
-using MT_GRMS.Application.Common.DTOs;
-using MT_GRMS.Application.Common.Interfaces;
 using MT_GRMS.Application.HR.AttendancePolicies;
 using MT_GRMS.Application.HR.Employees;
 using MT_GRMS.Application.HR.Payslips;
@@ -55,7 +53,6 @@ public class ScheduleService : IScheduleService
         IUnitOfWork unitOfWork,
         ITenantContext tenantContext,
         IBranchRepository? branchRepository = null,
-        ICloudinaryService? cloudinaryService = null,
         IPayslipRepository? payslipRepository = null,
         INotificationService? notificationService = null,
         IShiftRepository? shiftRepository = null)
@@ -904,19 +901,7 @@ public class ScheduleService : IScheduleService
         schedule.PlannedStartTime = startTime;
         schedule.PlannedEndTime = endTime;
         schedule.IsCheckInNextDay = isNextDay;
-
-        if (request.DurationHours.HasValue)
-        {
-            schedule.DurationHours = request.DurationHours.Value;
-        }
-        else if (shiftConfig != null)
-        {
-            schedule.DurationHours = shiftConfig.DurationHours;
-        }
-        else
-        {
-            schedule.DurationHours = newDurationHours;
-        }
+        schedule.DurationHours = newDurationHours;
 
         if (request.Status.HasValue)
         {

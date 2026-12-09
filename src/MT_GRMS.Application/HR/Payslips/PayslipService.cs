@@ -23,9 +23,6 @@ namespace MT_GRMS.Application.HR.Payslips;
 
 public class PayslipService : IPayslipService
 {
-    private const string DefaultConversionRulesJson =
-        "[{\"id\":\"rule-1\",\"type\":\"range\",\"fromHours\":1,\"fromMinutes\":0,\"toHours\":4,\"toMinutes\":30,\"workUnits\":0.5,\"workUnitsLabel\":\"nửa công\"},{\"id\":\"rule-2\",\"type\":\"gte\",\"fromHours\":4,\"fromMinutes\":30,\"workUnits\":1,\"workUnitsLabel\":\"1 công\"}]";
-
     private static DateTime VnNow => VietnamTime.Now;
 
     private readonly IPayslipRepository _payslipRepository;
@@ -164,7 +161,6 @@ public class PayslipService : IPayslipService
             if (existingPayslip != null)
             {
                 cashbookAdvance = await GetPayslipAdvanceFromCashbookAsync(
-                    employee.BranchId,
                     existingPayslip.Id,
                     existingPayslip.PayslipCode,
                     cancellationToken);
@@ -351,8 +347,6 @@ public class PayslipService : IPayslipService
             throw new NotFoundException("Employee", payslip.EmployeeId);
         }
 
-        DateTime paidAtUtc = DateTime.UtcNow;
-
         string method;
         if (string.IsNullOrWhiteSpace(request.PaymentMethod))
         {
@@ -434,7 +428,6 @@ public class PayslipService : IPayslipService
         }
 
         string method = request.PaymentMethod.Trim().ToUpper();
-        DateTime paidAtUtc = DateTime.UtcNow;
         DateTime paidAtVn = VietnamTime.Now;
         string employeeName = payslip.Employee?.FullName ?? payslip.EmployeeId.ToString();
 
@@ -1136,7 +1129,6 @@ public class PayslipService : IPayslipService
     }
 
     private async Task<decimal> GetPayslipAdvanceFromCashbookAsync(
-        Guid branchId,
         Guid payslipId,
         string payslipCode,
         CancellationToken cancellationToken)
@@ -1284,51 +1276,6 @@ public class PayslipService : IPayslipService
         startDateUtc = new DateTime(year, month, 1, 0, 0, 0, DateTimeKind.Utc);
         endDateUtc = startDateUtc.AddMonths(1).AddTicks(-1);
         return true;
-    }
-
-    private static void ResolvePaymentTimes(
-        DateTime? requestedPaidAt,
-        out DateTime paidAtVn,
-        out DateTime paidAtUtc)
-    {
-        if (!requestedPaidAt.HasValue)
-        {
-            paidAtUtc = DateTime.UtcNow;
-            paidAtVn = VietnamTime.Normalize(paidAtUtc);
-            return;
-        }
-
-        DateTime requested = requestedPaidAt.Value;
-        if (requested.Kind == DateTimeKind.Utc)
-        {
-            paidAtUtc = requested;
-        }
-        else if (requested.Kind == DateTimeKind.Local)
-        {
-            paidAtUtc = requested.ToUniversalTime();
-        }
-        else
-        {
-            paidAtUtc = DateTime.SpecifyKind(requested, DateTimeKind.Utc);
-        }
-
-        paidAtVn = VietnamTime.Normalize(paidAtUtc);
-    }
-
-    private static FinanceAccountType InferPaymentSourceType(string method)
-    {
-        string normalized = (method ?? string.Empty).Trim().ToUpperInvariant();
-        bool isBankTransfer = normalized.Contains("BANK")
-            || normalized.Contains("TRANSFER")
-            || normalized.Contains("VIETQR")
-            || normalized == "QR";
-
-        if (isBankTransfer)
-        {
-            return FinanceAccountType.Bank;
-        }
-
-        return FinanceAccountType.Safe;
     }
 
     private static decimal ParseOtMultiplier(string? otRateStr, decimal fallbackMultiplier)
