@@ -126,7 +126,7 @@ public class CashbookRepository : GenericRepository<CashbookEntry>, ICashbookRep
             var branchId = filter.BranchId.Value;
             query = query.Where(e =>
                 e.BranchId == branchId ||
-                (e.Account != null && e.Account.AccountType == FinanceAccountType.Bank && !e.Account.BranchId.HasValue));
+                (!e.BranchId.HasValue && e.Account != null && e.Account.AccountType == FinanceAccountType.Bank && !e.Account.BranchId.HasValue));
         }
 
         if (filter.FromUtc.HasValue)

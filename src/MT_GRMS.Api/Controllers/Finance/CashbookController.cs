@@ -101,7 +101,7 @@ public class CashbookController : BaseApiController
 
     /// <summary>Hủy phiếu thu/chi thủ công bằng bút toán đảo COMPENSATING trỏ ReversedEntryId về phiếu gốc.</summary>
     [HttpPost("entries/{id:guid}/void")]
-    [RequireIdempotency]
+    [RequireIdempotency(transactional: true)]
     [Authorize(Roles = SystemRoles.StoreOwner)]
     public async Task<ActionResult<ApiResponse<CashbookEntryResponse>>> VoidTransaction(
         [FromRoute] Guid id,
@@ -146,14 +146,20 @@ public class CashbookController : BaseApiController
 
     private void ApplyRequestedBranchContextIfMissing()
     {
-        if (_tenantContext == null ||
-            (_tenantContext.CurrentBranchId.HasValue && _tenantContext.CurrentBranchId.Value != Guid.Empty))
+        if (_tenantContext == null)
         {
             return;
         }
 
         var rawBranchId = HttpContext?.Request?.Query["branchId"].FirstOrDefault()
             ?? HttpContext?.Request?.Headers["X-Branch-Id"].FirstOrDefault();
+
+        // Với Chủ cửa hàng đổi chi nhánh qua Topbar, ưu tiên X-Branch-Id gửi lên (được CashbookService xác thực thuộc Tenant)
+        var isOwner = string.Equals(_tenantContext.CurrentRole?.Trim(), SystemRoles.StoreOwner, StringComparison.OrdinalIgnoreCase);
+        if (!isOwner && _tenantContext.CurrentBranchId.HasValue && _tenantContext.CurrentBranchId.Value != Guid.Empty)
+        {
+            return;
+        }
 
         if (Guid.TryParse(rawBranchId, out var parsedBranchId) && parsedBranchId != Guid.Empty)
         {

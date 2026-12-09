@@ -16,8 +16,12 @@ public interface ICashbookService
     /// <summary>Ghi một khoản thu tự động từ phân hệ gốc (POS, Thu nợ, Bàn giao ca...).</summary>
     Task<CashbookEntryResponse> ReceiveCashAsync(Guid accountId, FinanceAccountType accountType, decimal amount, string sourceType, Guid? sourceId, string referenceCode, string description, CancellationToken ct = default);
 
-    /// <summary>Ghi một khoản thu tự động có đối tượng nộp và ràng buộc quỹ (Luật 2 két / chống trùng SePay).</summary>
+    /// <summary>Ghi một khoản thu tự động có đối tượng nộp và ràng buộc quỹ (Luật 2 két).</summary>
     Task<CashbookEntryResponse> ReceiveCashAsync(SystemCashReceiptRequest request, CancellationToken ct = default)
+        => throw new NotSupportedException();
+
+    /// <summary>Ghi một khoản chi tự động kèm đầy đủ BranchId, ShiftId và OperationId.</summary>
+    Task<CashbookEntryResponse> DisburseCashAsync(SystemCashDisbursementRequest request, CancellationToken ct = default)
         => throw new NotSupportedException();
 
     Task<List<CashbookEntryResponse>> GetEntriesAsync(Guid? accountId, Guid? branchId, DateTime? fromDate, DateTime? toDate, int page = 1, int pageSize = 50, CashbookEntryType? entryType = null, string? sourceType = null, string? keyword = null, CancellationToken ct = default);

@@ -87,13 +87,20 @@ public sealed class HouseholdTaxRepository : IHouseholdTaxRepository
         var allOrderIdsForVat = orderHeaders.Select(o => o.Id).Concat(origOrderIdByCode.Values).Distinct().ToList();
         var vatSplitByOrder = await LoadOrderVatSplitMapAsync(allOrderIdsForVat, cancellationToken);
 
+        var returnedLegacyOriginCodes = orderHeaders
+            .Where(o => o.ReturnedAmount > 0m && !o.OrderCode.StartsWith("DT", StringComparison.OrdinalIgnoreCase))
+            .Select(o => o.OrderCode)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
         var orders = orderHeaders.Select(o =>
         {
             var b = branchMap.GetValueOrDefault(o.BranchId, (string.Empty, string.Empty));
             var gross = o.TotalAmount;
             var discount = o.DiscountAmount;
-            var returned = o.ReturnedAmount;
-            var origCode = returned > 0m ? ExtractOriginalOrderCode(o.Note) : null;
+            var origCode = o.ReturnedAmount > 0m ? ExtractOriginalOrderCode(o.Note) : null;
+            var returned = (!string.IsNullOrWhiteSpace(origCode) && returnedLegacyOriginCodes.Contains(origCode))
+                ? 0m
+                : o.ReturnedAmount;
             Guid? origOrderId = origCode != null && origOrderIdByCode.TryGetValue(origCode, out var oid) ? oid : null;
             var (taxable, nonTaxable) = SplitOrderWithReturnVatAmounts(
                 gross, discount, returned, o.Id, origOrderId, vatSplitByOrder);

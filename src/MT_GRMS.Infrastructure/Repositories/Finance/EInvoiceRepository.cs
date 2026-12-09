@@ -116,13 +116,14 @@ public sealed class EInvoiceRepository : IEInvoiceRepository
         Guid originalInvoiceId,
         CancellationToken cancellationToken = default)
     {
+        // Chỉ tính Increase đã Submitted vào trần giảm trừ; tính tất cả Decrease chưa xóa để chống tạo nháp Tăng rồi xóa để lách trần.
         var totals = await _context.EInvoices
             .AsNoTracking()
             .Where(e => !e.IsDeleted &&
                         e.TenantId == tenantId &&
                         e.OriginalInvoiceId == originalInvoiceId &&
                         e.Nature == EInvoiceNature.Adjusted &&
-                        (e.AdjustmentType == EInvoiceAdjustmentType.Increase ||
+                        ((e.AdjustmentType == EInvoiceAdjustmentType.Increase && e.SubmissionStatus == EInvoiceSubmissionStatus.Submitted) ||
                          e.AdjustmentType == EInvoiceAdjustmentType.Decrease))
             .GroupBy(e => e.AdjustmentType!.Value)
             .Select(g => new { Type = g.Key, Sum = g.Sum(x => x.Amount) })

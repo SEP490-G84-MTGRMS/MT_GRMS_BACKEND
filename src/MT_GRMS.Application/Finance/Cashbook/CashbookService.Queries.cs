@@ -36,6 +36,8 @@ public partial class CashbookService
     {
         // Bước 1: Kiểm tra quyền Chủ, chuẩn hóa & xác thực tham số lọc (cấm fallback im lặng khi truyền sai giá trị)
         RequireOwner();
+        if (query.EntryType.HasValue && !Enum.IsDefined(typeof(CashbookEntryType), query.EntryType.Value))
+            throw new BusinessException("INVALID_FILTER", "Loại phiếu lọc không hợp lệ.");
         var (fromUtc, toUtc) = ResolveDateRangeUtc(query.FromDate, query.ToDate);
         var page = Math.Max(1, query.Page);
         var pageSize = Math.Clamp(query.PageSize, 1, 500);
@@ -86,7 +88,7 @@ public partial class CashbookService
 
             var entries = await _cashbookRepo.FindAsync(e =>
                 (!query.AccountId.HasValue || e.AccountId == query.AccountId.Value) &&
-                (!query.BranchId.HasValue || e.BranchId == query.BranchId.Value || unallocatedBankIds.Contains(e.AccountId)) &&
+                (!query.BranchId.HasValue || e.BranchId == query.BranchId.Value || (!e.BranchId.HasValue && unallocatedBankIds.Contains(e.AccountId))) &&
                 (!fromUtc.HasValue || e.OccurredAtUtc >= fromUtc.Value) &&
                 (!toUtc.HasValue || e.OccurredAtUtc < toUtc.Value) &&
                 (!query.EntryType.HasValue || (e.EntryType == query.EntryType.Value && e.SourceType != CashbookSourceTypes.Adjustment)) &&
@@ -176,24 +178,19 @@ public partial class CashbookService
         if (toDate.HasValue)
         {
             var rawTo = toDate.Value;
-            if (rawTo.Kind == DateTimeKind.Utc)
-            {
-                toExclusiveUtc = rawTo.TimeOfDay == TimeSpan.Zero
-                    ? rawTo.AddDays(1)
-                    : rawTo.AddTicks(10);
-            }
-            else if (rawTo.Kind == DateTimeKind.Local)
-            {
-                var utcVal = rawTo.ToUniversalTime();
-                toExclusiveUtc = rawTo.TimeOfDay == TimeSpan.Zero
-                    ? utcVal.AddDays(1)
-                    : utcVal.AddTicks(10);
-            }
-            else
+            if (rawTo.Kind == DateTimeKind.Unspecified)
             {
                 toExclusiveUtc = rawTo.TimeOfDay == TimeSpan.Zero
                     ? new DateTimeOffset(rawTo.Date.AddDays(1), VietnamUtcOffset).UtcDateTime
                     : new DateTimeOffset(rawTo, VietnamUtcOffset).UtcDateTime.AddTicks(10);
+            }
+            else
+            {
+                var utcVal = rawTo.Kind == DateTimeKind.Utc ? rawTo : rawTo.ToUniversalTime();
+                var vnVal = utcVal + VietnamUtcOffset;
+                toExclusiveUtc = (vnVal.TimeOfDay == TimeSpan.Zero || rawTo.TimeOfDay == TimeSpan.Zero)
+                    ? utcVal.AddDays(1)
+                    : utcVal.AddTicks(10);
             }
         }
 
@@ -206,11 +203,14 @@ public partial class CashbookService
     private async Task<HashSet<Guid>> ResolveVoidedEntryIdsAsync(IReadOnlyList<CashbookEntry> entries, CancellationToken ct)
     {
         var entryIds = entries
-            .Where(e => e.SourceType != CashbookSourceTypes.Compensating && e.SourceType != CashbookSourceTypes.ExpenseReversal)
+            .Where(e => !CashbookSourceTypes.IsReversal(e.SourceType))
             .Select(e => e.Id)
             .ToArray();
         var voidedIds = entryIds.Length > 0
-            ? (await _cashbookRepo.FindAsync(e => e.SourceType == CashbookSourceTypes.Compensating &&
+            ? (await _cashbookRepo.FindAsync(e =>
+                (e.SourceType == CashbookSourceTypes.Compensating ||
+                 e.SourceType == CashbookSourceTypes.Reversal ||
+                 e.SourceType == CashbookSourceTypes.ExpenseReversal) &&
                 ((e.SourceId.HasValue && entryIds.Contains(e.SourceId.Value)) ||
                  (e.ReversedEntryId.HasValue && entryIds.Contains(e.ReversedEntryId.Value))), ct))
                 .Select(e => e.ReversedEntryId ?? e.SourceId!.Value)

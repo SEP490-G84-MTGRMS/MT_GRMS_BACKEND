@@ -208,8 +208,21 @@ public sealed class EInvoiceService : IEInvoiceService
 
         if (!string.IsNullOrWhiteSpace(request.InvoiceSymbol))
             invoice.InvoiceSymbol = request.InvoiceSymbol.Trim().ToUpperInvariant();
-        if (request.InvoiceDate.HasValue)
+        if (request.InvoiceDate.HasValue && request.InvoiceDate.Value != invoice.InvoiceDate)
+        {
+            if (_lockGuard != null && invoice.Nature == EInvoiceNature.Adjusted)
+            {
+                await _lockGuard.ValidateTaxPeriodUnlockedAsync(
+                    ToVietnamMidnightUtc(invoice.InvoiceDate),
+                    "đổi ngày hóa đơn điều chỉnh",
+                    cancellationToken);
+                await _lockGuard.ValidateTaxPeriodUnlockedAsync(
+                    ToVietnamMidnightUtc(request.InvoiceDate.Value),
+                    "đổi ngày hóa đơn điều chỉnh",
+                    cancellationToken);
+            }
             invoice.InvoiceDate = request.InvoiceDate.Value;
+        }
         if (!string.IsNullOrWhiteSpace(request.PaymentMethod))
             invoice.PaymentMethod = request.PaymentMethod.Trim().ToUpperInvariant();
 
@@ -244,10 +257,9 @@ public sealed class EInvoiceService : IEInvoiceService
         if (request.InvoiceDate < origin.InvoiceDate)
             throw new BusinessException("INVALID_ADJUSTMENT_DATE", "Ngày lập hóa đơn điều chỉnh không được sớm hơn ngày phát hành hóa đơn gốc.");
 
+        // Q1 + NĐ 70/2025: Cho phép lập hóa đơn điều chỉnh cho hóa đơn gốc lịch sử kể cả khi chi nhánh đã ngừng hoạt động (chỉ chặn chi nhánh bị xóa)
         var branch = await _repository.GetBranchAsync(origin.BranchId, cancellationToken)
             ?? throw new BusinessException("BRANCH_INVALID", "Không tìm thấy chi nhánh phát hành hóa đơn.");
-        if (!branch.IsActive)
-            throw new BusinessException("BRANCH_INACTIVE", "Chi nhánh đã ngừng hoạt động nên không thể lập hóa đơn điều chỉnh.");
 
         if (_lockGuard != null)
         {
@@ -346,9 +358,59 @@ public sealed class EInvoiceService : IEInvoiceService
         {
             var pendingBranchIds = pendingInvoices.Select(x => x.BranchId).Distinct().ToList();
             var branches = await _repository.GetBranchesMapAsync(pendingBranchIds, cancellationToken);
-            if (pendingInvoices.Any(x => !branches.TryGetValue(x.BranchId, out var b) || !b.IsActive))
+            if (pendingInvoices.Any(x => !branches.TryGetValue(x.BranchId, out var b) ||
+                                         (!b.IsActive && x.Nature != EInvoiceNature.Adjusted)))
             {
                 throw new BusinessException("BRANCH_INACTIVE", "Chi nhánh đã ngừng hoạt động nên không thể xác nhận nộp hóa đơn điện tử.");
+            }
+
+            // Kiểm tra khóa kỳ thuế & trần giảm trừ lũy kế tại thời điểm xác nhận nộp cho hóa đơn điều chỉnh
+            var pendingAdjustments = pendingInvoices.Where(x => x.Nature == EInvoiceNature.Adjusted).ToList();
+            if (pendingAdjustments.Count > 0)
+            {
+                var originIds = pendingAdjustments
+                    .Where(x => x.OriginalInvoiceId.HasValue)
+                    .Select(x => x.OriginalInvoiceId!.Value)
+                    .Distinct()
+                    .ToList();
+                var originsById = new Dictionary<Guid, EInvoice>();
+                foreach (var oid in originIds)
+                {
+                    var orig = await _repository.GetByIdAsync(oid, cancellationToken);
+                    if (orig != null) originsById[oid] = orig;
+                }
+
+                foreach (var adj in pendingAdjustments)
+                {
+                    originsById.TryGetValue(adj.OriginalInvoiceId ?? Guid.Empty, out var orig);
+                    if (_lockGuard != null)
+                    {
+                        if (orig != null)
+                        {
+                            await _lockGuard.ValidateTaxPeriodUnlockedAsync(
+                                ToVietnamMidnightUtc(orig.InvoiceDate),
+                                "xác nhận nộp hóa đơn điều chỉnh về kỳ gốc",
+                                cancellationToken);
+                        }
+                        await _lockGuard.ValidateTaxPeriodUnlockedAsync(
+                            ToVietnamMidnightUtc(adj.InvoiceDate),
+                            "xác nhận nộp hóa đơn điều chỉnh",
+                            cancellationToken);
+                    }
+
+                    if (adj.AdjustmentType == EInvoiceAdjustmentType.Decrease && orig != null)
+                    {
+                        var (sumSubmittedIncrease, sumDecreaseAll) = await _repository.GetAdjustmentTotalsAsync(orig.TenantId, orig.Id, cancellationToken);
+                        var otherDecreases = Math.Max(0m, sumDecreaseAll - adj.Amount);
+                        var remainingNet = orig.Amount + sumSubmittedIncrease - otherDecreases;
+                        if (adj.Amount > remainingNet)
+                        {
+                            throw new BusinessException(
+                                "ADJUSTMENT_EXCEEDS_ORIGIN",
+                                $"Số tiền điều chỉnh giảm ({adj.Amount:N0} đ) vượt quá giá trị thuần còn lại của hóa đơn gốc ({remainingNet:N0} đ).");
+                        }
+                    }
+                }
             }
 
             var checkedDtos = await BuildInvoiceDtosAsync(pendingInvoices, cancellationToken);
@@ -589,7 +651,9 @@ public sealed class EInvoiceService : IEInvoiceService
         {
             errors.Add("Chi nhánh phát hành không hợp lệ hoặc đã bị xóa.");
         }
-        else if (!branch.IsActive && invoice.SubmissionStatus != EInvoiceSubmissionStatus.Submitted)
+        else if (!branch.IsActive &&
+                 invoice.SubmissionStatus != EInvoiceSubmissionStatus.Submitted &&
+                 invoice.Nature != EInvoiceNature.Adjusted)
         {
             errors.Add("Chi nhánh phát hành đã ngừng hoạt động.");
         }
@@ -725,6 +789,38 @@ public sealed class EInvoiceService : IEInvoiceService
                         LineTotal = adjustedTotal,
                         UnitPrice = adjustedUnitPrice
                     };
+                }
+                else if (currentSum > 0m && targetTotal >= 0m)
+                {
+                    // Khi tổng dòng vượt targetTotal nhiều hơn 1 dòng đơn lẻ (VD: phiếu đổi hàng DT... có ReturnedAmount),
+                    // phân bổ tỷ lệ trên mọi dòng LineType == 1 để đảm bảo sum(items) === targetTotal và không có dòng âm.
+                    decimal running = 0m;
+                    var nonGiftIndices = items
+                        .Select((it, idx) => (it, idx))
+                        .Where(x => x.it.LineType == 1)
+                        .Select(x => x.idx)
+                        .ToList();
+                    foreach (var idx in nonGiftIndices)
+                    {
+                        var it = items[idx];
+                        var scaledTotal = idx == largestNonGiftIdx
+                            ? 0m
+                            : Math.Round(it.LineTotal * targetTotal / currentSum, 0, MidpointRounding.AwayFromZero);
+                        if (idx != largestNonGiftIdx)
+                        {
+                            running += scaledTotal;
+                            var scaledUnit = it.Quantity > 0m
+                                ? Math.Round(scaledTotal / it.Quantity, 2, MidpointRounding.AwayFromZero)
+                                : 0m;
+                            items[idx] = it with { LineTotal = scaledTotal, UnitPrice = scaledUnit };
+                        }
+                    }
+
+                    var lastTotal = Math.Max(0m, targetTotal - running);
+                    var lastUnit = target.Quantity > 0m
+                        ? Math.Round(lastTotal / target.Quantity, 2, MidpointRounding.AwayFromZero)
+                        : 0m;
+                    items[largestNonGiftIdx] = target with { LineTotal = lastTotal, UnitPrice = lastUnit };
                 }
             }
 

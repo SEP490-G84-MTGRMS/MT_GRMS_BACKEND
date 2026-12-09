@@ -137,6 +137,10 @@ public sealed class HouseholdTaxService : IHouseholdTaxService
             {
                 AddBranchRevenue(entry.BranchId.Value, entry.BranchCode, entry.BranchName, entry.NetAmount, 0m);
             }
+            else
+            {
+                AddBranchRevenue(Guid.Empty, "ALL", "Toàn hệ thống", entry.NetAmount, 0m);
+            }
         }
 
         // 2c. Hóa đơn điện tử điều chỉnh (định tuyến về đúng quý của hóa đơn gốc theo nguyên tắc khai bổ sung)
@@ -165,7 +169,8 @@ public sealed class HouseholdTaxService : IHouseholdTaxService
             }
         }
 
-        // 3. Clamp >= 0 theo từng quý (giữ bất biến VatTaxable + VatNonTaxable == TotalRevenue) và xác định Nhóm 1/2
+        // 3. Xác định Nhóm 1/2 từ tổng đại số cả năm (khớp OperationalReminderWorker);
+        // từng quý giữ bất biến bảo toàn VatTaxable + VatNonTaxable == TotalRevenue >= 0.
         var qRevenueArr = new decimal[5];
         var qVatTaxableArr = new decimal[5];
         var qVatNonTaxableArr = new decimal[5];
@@ -183,7 +188,8 @@ public sealed class HouseholdTaxService : IHouseholdTaxService
         var totalPosNet = Math.Max(0m, posNetByQ.Skip(1).Sum());
         var totalOffPos = Math.Max(0m, cashbookByQ.Skip(1).Sum());
         var totalAdjDelta = adjDeltaByQ.Skip(1).Sum();
-        var consolidatedAnnualRevenue = qRevenueArr.Skip(1).Sum();
+        var rawAnnualRevenue = vatTaxableByQ.Skip(1).Sum() + vatNonTaxableByQ.Skip(1).Sum();
+        var consolidatedAnnualRevenue = Math.Max(0m, rawAnnualRevenue);
         var isGroup2 = consolidatedAnnualRevenue > ExemptionThresholdVnd;
 
         var group = isGroup2 ? HouseholdTaxGroup.Group2_RevenuePercent : HouseholdTaxGroup.Group1_Exempt;
@@ -340,6 +346,9 @@ public sealed class HouseholdTaxService : IHouseholdTaxService
         var order = await _repository.GetOrderByIdForUpdateAsync(orderId, cancellationToken)
             ?? throw new NotFoundException("Không tìm thấy đơn hàng cần loại bỏ.");
 
+        if (!string.Equals(order.Status, "Completed", StringComparison.OrdinalIgnoreCase))
+            throw new BusinessException("ORDER_NOT_COMPLETED", "Chỉ có thể loại trừ đơn hàng đã hoàn tất khỏi sổ doanh thu.");
+
         if (await _repository.HasActiveEInvoiceForOrderAsync(orderId, cancellationToken))
             throw new BusinessException("ORDER_HAS_EINVOICE", "Đơn hàng này đã lập hóa đơn điện tử nên không thể loại trừ khỏi sổ doanh thu. Vui lòng xóa bản nháp hóa đơn trước hoặc lập hóa đơn điều chỉnh nếu đã nộp.");
 
@@ -455,10 +464,10 @@ public sealed class HouseholdTaxService : IHouseholdTaxService
         var total = 0m;
         for (var q = 1; q <= 4; q++)
         {
-            total += Math.Max(0m, vatTaxableByQ[q] + vatNonTaxableByQ[q]);
+            total += vatTaxableByQ[q] + vatNonTaxableByQ[q];
         }
 
-        return total;
+        return Math.Max(0m, total);
     }
 
     public static TimeZoneInfo GetVietnamTimeZone()

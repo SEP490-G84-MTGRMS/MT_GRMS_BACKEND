@@ -136,10 +136,45 @@ public partial class CashbookService : ICashbookService
                 ReferenceCode: request.ReferenceCode,
                 Description: request.Description,
                 SourceId: request.SourceId,
+                BranchId: request.BranchId,
+                ShiftId: request.ShiftId,
+                OperationId: request.OperationId,
                 CounterpartyType: request.CounterpartyType,
                 CounterpartyName: request.CounterpartyName,
                 OccurredAtUtc: request.OccurredAtUtc,
                 AllowInactiveAccount: request.AllowInactiveAccount);
+            var entry = await RecordCashMovementAsync(account, movement, token);
+            await _unitOfWork.SaveChangesAsync(token);
+            var creatorName = await ResolveCreatorDisplayNameAsync(entry, token);
+            return CashbookMapper.ToEntryResponse(entry, account, creatorName);
+        }, ct);
+    }
+
+    public async Task<CashbookEntryResponse> DisburseCashAsync(SystemCashDisbursementRequest request, CancellationToken ct = default)
+    {
+        if (request.Amount <= 0m)
+            throw new BusinessException("INVALID_AMOUNT", "Số tiền chi phải lớn hơn 0.");
+
+        return await _unitOfWork.ExecuteInTransactionAsync(async token =>
+        {
+            var account = await _cashbookRepo.GetAccountWithLockAsync(request.AccountId, token)
+                ?? throw new NotFoundException("Không tìm thấy tài khoản quỹ.");
+
+            var movement = new CashMovementInput(
+                EntryType: CashbookEntryType.Payment,
+                Amount: request.Amount,
+                SourceType: request.SourceType,
+                ReferenceCode: request.ReferenceCode,
+                Description: request.Description,
+                SourceId: request.SourceId,
+                BranchId: request.BranchId,
+                ShiftId: request.ShiftId,
+                OperationId: request.OperationId,
+                CounterpartyType: request.CounterpartyType,
+                CounterpartyName: request.CounterpartyName,
+                OccurredAtUtc: request.OccurredAtUtc,
+                AllowInactiveAccount: request.AllowInactiveAccount,
+                InsufficientFundsErrorCode: "INSUFFICIENT_FUNDS");
             var entry = await RecordCashMovementAsync(account, movement, token);
             await _unitOfWork.SaveChangesAsync(token);
             var creatorName = await ResolveCreatorDisplayNameAsync(entry, token);
@@ -204,19 +239,32 @@ public partial class CashbookService : ICashbookService
         if (isPayment && account.CurrentBalance < input.Amount)
         {
             var message = $"Tài khoản '{account.AccountName}' không đủ số dư để chi (Hiện có: {account.CurrentBalance:N0}đ, Yêu cầu: {input.Amount:N0}đ).";
-            throw !string.IsNullOrEmpty(input.InsufficientFundsErrorCode)
-                ? new BusinessException(input.InsufficientFundsErrorCode, message)
-                : new InsufficientStockException(message);
+            var errorCode = !string.IsNullOrEmpty(input.InsufficientFundsErrorCode)
+                ? input.InsufficientFundsErrorCode
+                : "INSUFFICIENT_FUNDS";
+            throw new BusinessException(errorCode, message);
         }
-
-        account.CurrentBalance += isPayment ? -input.Amount : input.Amount;
-        account.UpdatedAt = DateTime.UtcNow;
 
         var entryBranchId = account.BranchId
             ?? (input.BranchId.HasValue && input.BranchId.Value != Guid.Empty ? input.BranchId.Value : (Guid?)null)
             ?? (_tenantContext.CurrentBranchId.HasValue && _tenantContext.CurrentBranchId.Value != Guid.Empty
                 ? _tenantContext.CurrentBranchId.Value
                 : (Guid?)null);
+
+        // Chống giả mạo X-Branch-Id trên tài khoản dùng chung: xác thực chi nhánh phải thuộc Tenant hiện tại
+        if (!account.BranchId.HasValue && entryBranchId.HasValue && _branchRepo != null)
+        {
+            var branch = await _branchRepo.GetByIdAsync(entryBranchId.Value, ct);
+            if (branch == null || branch.IsDeleted ||
+                (!string.IsNullOrWhiteSpace(_tenantContext.CurrentTenantId) &&
+                 !string.Equals(branch.TenantId, _tenantContext.CurrentTenantId, StringComparison.Ordinal)))
+            {
+                throw new BusinessException("BRANCH_NOT_FOUND", "Chi nhánh gắn với giao dịch không tồn tại hoặc không thuộc cửa hàng hiện tại.");
+            }
+        }
+
+        account.CurrentBalance += isPayment ? -input.Amount : input.Amount;
+        account.UpdatedAt = DateTime.UtcNow;
 
         return await BuildAndAddEntryAsync(account, entryBranchId, input, ct);
     }
@@ -275,7 +323,7 @@ public partial class CashbookService : ICashbookService
 
     public async Task<FinanceAccount> GetOrCreateTillAsync(Guid branchId, string tillName, CancellationToken ct = default)
     {
-        RequireOwner();
+        RequireBranchFundAccess(branchId);
         var existing = (await FindAccountsReadOnlyAsync(
             t => t.BranchId == branchId && t.AccountType == FinanceAccountType.Till && t.IsActive && !t.IsDeleted, ct))
             .OrderBy(t => t.CreatedAt)
@@ -299,7 +347,7 @@ public partial class CashbookService : ICashbookService
 
     public async Task<FinanceAccount?> GetTillByIdAsync(Guid tillId, Guid branchId, CancellationToken ct = default)
     {
-        RequireOwner();
+        RequireBranchFundAccess(branchId);
         if (tillId == Guid.Empty) return null;
 
         return (await FindAccountsReadOnlyAsync(
@@ -309,7 +357,7 @@ public partial class CashbookService : ICashbookService
 
     public async Task<FinanceAccount> GetOrCreateSafeAsync(Guid branchId, CancellationToken ct = default)
     {
-        RequireOwner();
+        RequireBranchFundAccess(branchId);
         var existing = (await FindAccountsReadOnlyAsync(
             s => s.BranchId == branchId && s.AccountType == FinanceAccountType.Safe && s.IsActive && !s.IsDeleted, ct))
             .OrderBy(s => s.CreatedAt)
@@ -364,8 +412,11 @@ public partial class CashbookService : ICashbookService
             throw new BusinessException("INVALID_CASHBOOK_ACCOUNT", "Phương thức chuyển khoản chỉ áp dụng cho tài khoản ngân hàng.");
         if (!isBank && account.AccountType == FinanceAccountType.Bank)
             throw new BusinessException("INVALID_CASHBOOK_ACCOUNT", "Phương thức tiền mặt không áp dụng cho tài khoản ngân hàng.");
-        if (account.AccountType != FinanceAccountType.Bank && account.BranchId.HasValue && branchId != Guid.Empty && account.BranchId.Value != branchId)
+        if (account.BranchId.HasValue && branchId != Guid.Empty && account.BranchId.Value != branchId)
             throw new BusinessException("INVALID_CASHBOOK_ACCOUNT", "Tài khoản quỹ được chọn không thuộc chi nhánh thực hiện giao dịch.");
+        // Luật 2 két (BR-CB-03): Không cho phép thanh toán lương/NCC/nhập hàng trực tiếp từ Két quầy POS (Till)
+        if (account.AccountType == FinanceAccountType.Till)
+            throw new BusinessException("TILL_DISBURSEMENT_DENIED", "Két quầy chỉ dùng cho bán hàng trong ca nhân viên. Vui lòng chọn Két sắt chi nhánh hoặc Tài khoản ngân hàng.");
 
         return account;
     }
@@ -377,7 +428,7 @@ public partial class CashbookService : ICashbookService
         string? accountHolderName = null,
         CancellationToken ct = default)
     {
-        RequireOwner();
+        RequireBranchFundAccess(branchId);
         var existingBanks = await FindAccountsReadOnlyAsync(b => b.AccountType == FinanceAccountType.Bank && !b.IsDeleted, ct);
         if (_branchRepo != null)
         {
@@ -468,8 +519,12 @@ public partial class CashbookService : ICashbookService
             return new EntryClassification(source, "Doanh thu bán hàng POS", true);
         if (source is CashbookSourceTypes.Debt or CashbookSourceTypes.DebtRepayment)
             return new EntryClassification("DEBT_COLLECTION", "Thu nợ khách hàng", false);
-        if (source is CashbookSourceTypes.SupplierPayment or CashbookSourceTypes.ApPayment)
+        if (source is CashbookSourceTypes.SupplierPayment or CashbookSourceTypes.SupplierApPayment or CashbookSourceTypes.ApPayment)
             return new EntryClassification(CashbookSourceTypes.SupplierPayment, "Thanh toán công nợ NCC", false);
+        if (source is CashbookSourceTypes.GoodsReceipt or CashbookSourceTypes.GoodsReceiptCancel or CashbookSourceTypes.GoodsReceiptReturn)
+            return new EntryClassification(source, "Nhập / Trả hàng NCC", false);
+        if (source == CashbookSourceTypes.PreorderCancelRefund)
+            return new EntryClassification(source, "Hoàn tiền hủy đặt trước", false);
         // Chi thối tiền khách chuyển thừa VietQR (không phải doanh thu chịu thuế)
         if (source == CashbookSourceTypes.OverpaymentRefund)
             return new EntryClassification(source, "Hoàn tiền thối thừa VietQR", false);
@@ -535,4 +590,29 @@ public partial class CashbookService : ICashbookService
     }
 
     private void RequireOwner() => TenantRoleGuard.RequireStoreOwner(_tenantContext, "sổ quỹ và tài chính");
+
+    /// <summary>
+    /// Cho phép Chủ cửa hàng truy cập quỹ toàn chuỗi; nhân viên (STAFF/EMPLOYEE/CASHIER) chỉ được phép
+    /// tra quỹ thuộc đúng chi nhánh mình đang công tác (phục vụ POS/Đổi trả, chặn tuyệt đối chéo chi nhánh).
+    /// </summary>
+    private void RequireBranchFundAccess(Guid? branchId)
+    {
+        if (string.Equals(_tenantContext.CurrentRole?.Trim(), SystemRoles.StoreOwner, StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        var normalizedRole = (_tenantContext.CurrentRole ?? string.Empty).Trim().ToUpperInvariant();
+        if (normalizedRole is "STAFF" or "EMPLOYEE" or "CASHIER")
+        {
+            if (branchId.HasValue && branchId.Value != Guid.Empty &&
+                _tenantContext.CurrentBranchId.HasValue && _tenantContext.CurrentBranchId.Value == branchId.Value)
+            {
+                return;
+            }
+            throw new UnauthorizedAccessException("Bạn không có quyền truy cập tài khoản quỹ của chi nhánh khác.");
+        }
+
+        RequireOwner();
+    }
 }

@@ -1,5 +1,4 @@
 using System;
-using System.Security.Claims;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Http;
@@ -11,6 +10,7 @@ using MT_GRMS.Api.Controllers;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Application.Finance.Payments;
 using MT_GRMS.Application.Finance.Payments.Dtos;
+using MT_GRMS.Application.PosOrders;
 using MT_GRMS.Domain.Constants;
 using MT_GRMS.Domain.Entities.Finance;
 using MT_GRMS.Domain.Entities.SaaS;
@@ -45,11 +45,11 @@ public class PaymentsControllerTests
         return new AppDbContext(options, _mockTenant.Object);
     }
 
-    private PaymentsController CreateController(AppDbContext db, ITenantContext? tenantContext = null)
+    private PosSalesController CreateController(AppDbContext db, ITenantContext? tenantContext = null)
     {
         var ctx = tenantContext ?? _mockTenant.Object;
         var service = new PosPaymentService(new PosPaymentRepository(db), ctx);
-        return new PaymentsController(service, ctx)
+        return new PosSalesController(new Mock<IOrderService>().Object, service, ctx)
         {
             ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
         };
@@ -81,9 +81,12 @@ public class PaymentsControllerTests
         await db.SaveChangesAsync();
 
         var controller = CreateController(db);
-        var resp = await controller.GetPublicQrConfig(TenantId, branchId, null, CancellationToken.None);
+        var resp = await controller.GetPublicQrConfig(
+            new PublicQrConfigQuery { TenantId = TenantId, BranchId = branchId },
+            CancellationToken.None);
         var ok = Assert.IsType<OkObjectResult>(resp.Result);
-        var data = Assert.IsType<PublicQrConfigResponse>(ok.Value);
+        var envelope = Assert.IsType<ApiResponse<PublicQrConfigResponse>>(ok.Value);
+        var data = Assert.IsType<PublicQrConfigResponse>(envelope.Data);
 
         Assert.Equal("MB", data.BankCode);
         Assert.Equal("0123456789", data.BankAccountNumber);
@@ -103,7 +106,9 @@ public class PaymentsControllerTests
 
         var controller = CreateController(db);
         await Assert.ThrowsAsync<NotFoundException>(() =>
-            controller.GetPublicQrConfig(TenantId, branchId, null, CancellationToken.None));
+            controller.GetPublicQrConfig(
+                new PublicQrConfigQuery { TenantId = TenantId, BranchId = branchId },
+                CancellationToken.None));
     }
 
     [Fact]
@@ -126,9 +131,10 @@ public class PaymentsControllerTests
         await db.SaveChangesAsync();
 
         var controller = CreateController(db);
-        var resp = await controller.CheckOrderStatus("HD20261208001", CancellationToken.None);
+        var resp = await controller.CheckOrderPaymentStatus("HD20261208001", CancellationToken.None);
         var ok = Assert.IsType<OkObjectResult>(resp.Result);
-        var data = Assert.IsType<OrderPaymentStatusResponse>(ok.Value);
+        var envelope = Assert.IsType<ApiResponse<OrderPaymentStatusResponse>>(ok.Value);
+        var data = Assert.IsType<OrderPaymentStatusResponse>(envelope.Data);
 
         Assert.True(data.IsPaid);
         Assert.Equal("PAID", data.PaymentStatus);
@@ -182,24 +188,32 @@ public class PaymentsControllerTests
         var controller = CreateController(db);
 
         // 1. Chi nhánh A có TK riêng -> trả đúng TK riêng mặc định của chi nhánh A
-        var respA = await controller.GetPublicQrConfig(TenantId, branchAId, null, CancellationToken.None);
-        var dataA = Assert.IsType<PublicQrConfigResponse>(Assert.IsType<OkObjectResult>(respA.Result).Value);
+        var respA = await controller.GetPublicQrConfig(
+            new PublicQrConfigQuery { TenantId = TenantId, BranchId = branchAId },
+            CancellationToken.None);
+        var dataA = Assert.IsType<ApiResponse<PublicQrConfigResponse>>(Assert.IsType<OkObjectResult>(respA.Result).Value).Data!;
         Assert.Equal(branchABankId, dataA.FinanceAccountId);
         Assert.Equal("VCB", dataA.BankCode);
 
         // 2. Chi nhánh B chưa gắn TK riêng -> tự động fallback sang TK dùng chung toàn cửa hàng (không mượn TK chi nhánh A)
-        var respB = await controller.GetPublicQrConfig(TenantId, branchBId, null, CancellationToken.None);
-        var dataB = Assert.IsType<PublicQrConfigResponse>(Assert.IsType<OkObjectResult>(respB.Result).Value);
+        var respB = await controller.GetPublicQrConfig(
+            new PublicQrConfigQuery { TenantId = TenantId, BranchId = branchBId },
+            CancellationToken.None);
+        var dataB = Assert.IsType<ApiResponse<PublicQrConfigResponse>>(Assert.IsType<OkObjectResult>(respB.Result).Value).Data!;
         Assert.Equal(sharedBankId, dataB.FinanceAccountId);
         Assert.Equal("MB", dataB.BankCode);
 
         // 3. Chi nhánh A chọn đích danh TK dùng chung trên dropdown POS -> hợp lệ
-        var respAShared = await controller.GetPublicQrConfig(TenantId, branchAId, null, CancellationToken.None, sharedBankId);
-        var dataAShared = Assert.IsType<PublicQrConfigResponse>(Assert.IsType<OkObjectResult>(respAShared.Result).Value);
+        var respAShared = await controller.GetPublicQrConfig(
+            new PublicQrConfigQuery { TenantId = TenantId, BranchId = branchAId, FinanceAccountId = sharedBankId },
+            CancellationToken.None);
+        var dataAShared = Assert.IsType<ApiResponse<PublicQrConfigResponse>>(Assert.IsType<OkObjectResult>(respAShared.Result).Value).Data!;
         Assert.Equal(sharedBankId, dataAShared.FinanceAccountId);
 
         // 4. Chi nhánh B cố gọi đích danh TK riêng của chi nhánh A -> bị chặn (NotFound)
         await Assert.ThrowsAsync<NotFoundException>(() =>
-            controller.GetPublicQrConfig(TenantId, branchBId, null, CancellationToken.None, branchABankId));
+            controller.GetPublicQrConfig(
+                new PublicQrConfigQuery { TenantId = TenantId, BranchId = branchBId, FinanceAccountId = branchABankId },
+                CancellationToken.None));
     }
 }

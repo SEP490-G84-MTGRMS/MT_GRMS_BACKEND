@@ -879,6 +879,15 @@ public class OrderService : IOrderService
             }
         }
 
+        // Chặn tạo đơn hàng bán lẻ vào kỳ thuế đã đánh dấu đã nộp (đối xứng với Cancel/Return/ConfirmPayment)
+        if (_taxPeriodLockGuard != null)
+        {
+            await _taxPeriodLockGuard.ValidateTaxPeriodUnlockedAsync(
+                DateTime.UtcNow,
+                "tạo đơn hàng bán lẻ",
+                cancellationToken);
+        }
+
         // 1b. Kiểm tra ca bán hàng riêng theo tài khoản thu ngân (tách biệt ShiftZReport theo CashierUserId)
         bool isOwnerOrAdmin = IsOwnerCaller();
         var currentUserId = _tenantContext?.CurrentUserId ?? Guid.Empty;
@@ -1465,7 +1474,7 @@ public class OrderService : IOrderService
                 customer.UpdatedAt = DateTime.UtcNow;
             }
 
-            if (!request.IsPendingPayment)
+            if (!isWaitingForBankQr)
             {
                 customer.TotalSpending += finalAmount;
                 if (isLoyaltyEnabled)
@@ -2248,8 +2257,11 @@ public class OrderService : IOrderService
         {
             $"Đổi/Trả từ đơn '{originalOrder.OrderCode}'. Tiền hàng trả: {totalReturnAmount.ToString("N0", viCulture)} đ. Tiền hàng mới: {totalNewAmount.ToString("N0", viCulture)} đ. Chênh lệch: {netAmount.ToString("N0", viCulture)} đ."
         };
-        if (debtOffsetAmount > 0m && changeAmount > 0m)
+        var isOwnerCallerForNote = IsOwnerCaller();
+        if (isOwnerCallerForNote && debtOffsetAmount > 0m && changeAmount > 0m)
             noteSegments.Add($"Đã trừ nợ: {debtOffsetAmount.ToString("N0", viCulture)} đ, hoàn tiền mặt: {changeAmount.ToString("N0", viCulture)} đ.");
+        else if (!isOwnerCallerForNote && debtOffsetAmount > 0m && changeAmount > 0m)
+            noteSegments.Add($"Đã cấn trừ công nợ đơn hàng, hoàn tiền mặt: {changeAmount.ToString("N0", viCulture)} đ.");
         if (returnExchangePointsDelta != 0)
             noteSegments.Add($"[ĐIỂM ĐIỀU CHỈNH: {(returnExchangePointsDelta > 0 ? $"+{returnExchangePointsDelta}" : returnExchangePointsDelta.ToString())} điểm]");
         if (returnedItemSummaries.Count > 0) noteSegments.Add($"[HÀNG TRẢ: {string.Join("; ", returnedItemSummaries)}]");
@@ -2463,10 +2475,29 @@ public class OrderService : IOrderService
         int completedCount = orders.Count(o => o.Status == "Completed");
         int cancelledCount = orders.Count(o => o.Status == "Cancelled");
 
-        // Doanh thu thuần khớp công thức Dashboard: Gross - Discount - ReturnedAmount
-        decimal totalRevenue = orders
-            .Where(o => o.Status == "Completed")
-            .Sum(o => Math.Max(0m, o.TotalAmount - o.DiscountAmount) - o.ReturnedAmount);
+        // Doanh thu thuần khớp công thức Dashboard & Thuế: loại đơn nội bộ (TaxExcludeReason) và khử trùng ReturnedAmount cũ
+        var revenueOrders = orders
+            .Where(o => o.Status == "Completed" && string.IsNullOrWhiteSpace(o.TaxExcludeReason))
+            .ToList();
+        var returnedLegacyOriginCodes = revenueOrders
+            .Where(o => o.ReturnedAmount > 0m && !o.OrderCode.StartsWith("DT", StringComparison.OrdinalIgnoreCase))
+            .Select(o => o.OrderCode)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        decimal totalRevenue = 0m;
+        foreach (var o in revenueOrders)
+        {
+            string? originCode = null;
+            if (o.ReturnedAmount > 0m && !string.IsNullOrWhiteSpace(o.Note))
+            {
+                var m = System.Text.RegularExpressions.Regex.Match(o.Note, @"từ đơn '([^']+)'", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                if (m.Success) originCode = m.Groups[1].Value.Trim();
+            }
+            var effectiveReturned = (!string.IsNullOrEmpty(originCode) && returnedLegacyOriginCodes.Contains(originCode))
+                ? 0m
+                : o.ReturnedAmount;
+            totalRevenue += Math.Max(0m, o.TotalAmount - o.DiscountAmount) - effectiveReturned;
+        }
 
         decimal cashRevenue = 0m;
         decimal transferRevenue = 0m;
@@ -2535,7 +2566,8 @@ public class OrderService : IOrderService
             throw new InvalidOperationException($"Đơn hàng '{order.OrderCode}' đã bị hủy, không thể xác nhận thanh toán.");
         }
 
-        if (order.Status == "Completed" && (order.PaymentStatus == "PAID" || order.PaymentStatus == "PARTIALLY_PAID"))
+        // Mọi đơn đã Completed (bao gồm PAID, PARTIALLY_PAID và DEBT) đều đã chốt thanh toán — không chạy lại xác nhận QR
+        if (order.Status == "Completed")
         {
             return MapToOrderResponse(order, order.DepositAmount, 0m);
         }
@@ -2675,9 +2707,9 @@ public class OrderService : IOrderService
                         var pointsEarned = (int)(order.FinalAmount / loyalty.EarningRateAmount) * loyalty.EarningPoints;
                         customer.RewardPoints += pointsEarned;
                     }
+                    customer.TotalSpending += order.FinalAmount;
+                    customer.UpdatedAt = DateTime.UtcNow;
                 }
-                customer.TotalSpending += order.FinalAmount;
-                customer.UpdatedAt = DateTime.UtcNow;
 
                 if (!isWalkInCustomer && existingCredit > 0m && _notificationOutbox != null)
                 {

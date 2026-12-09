@@ -36,6 +36,14 @@ public partial class CashbookService
             throw new BusinessException("INVALID_AMOUNT", isPayment ? "Số tiền chi phải lớn hơn 0." : "Số tiền thu phải lớn hơn 0.");
         if (string.IsNullOrWhiteSpace(request.CategoryCode))
             throw new BusinessException("CATEGORY_REQUIRED", "Phiếu thu/chi bắt buộc có mã danh mục nghiệp vụ.");
+        if (request.CategoryCode.Trim().Length > 50)
+            throw new BusinessException("CATEGORY_TOO_LONG", "Mã danh mục nghiệp vụ không được vượt quá 50 ký tự.");
+        if (request.Category?.Trim().Length > 120)
+            throw new BusinessException("CATEGORY_TOO_LONG", "Tên loại thu/chi không được vượt quá 120 ký tự.");
+        if (request.CounterpartyName?.Trim().Length > 200)
+            throw new BusinessException("COUNTERPARTY_TOO_LONG", "Tên đối tượng nộp/nhận không được vượt quá 200 ký tự.");
+        if (request.EntryCode?.Trim().Length > 50)
+            throw new BusinessException("ENTRY_CODE_TOO_LONG", "Mã phiếu không được vượt quá 50 ký tự.");
         if (request.ReferenceCode?.Trim().Length > 100)
             throw new BusinessException("REFERENCE_TOO_LONG", "Mã chứng từ không được vượt quá 100 ký tự.");
 
@@ -210,7 +218,7 @@ public partial class CashbookService
             if (voidDescription.Length > 500)
                 throw new BusinessException("DESCRIPTION_TOO_LONG", "Diễn giải bút toán gạch bỏ không được vượt quá 500 ký tự. Vui lòng rút ngắn lý do.");
 
-            // Kiểm tra số dư (nếu đảo phiếu Thu thành Chi) và ghi bút toán đảo ngay trong RecordCashMovementAsync
+            // Kiểm tra số dư (nếu đảo phiếu Thu thành Chi) và ghi bút toán đảo ngay trong RecordCashMovementAsync (kế thừa BranchId gốc)
             var compEntry = await RecordCashMovementAsync(lockedAccount, new CashMovementInput(
                 EntryType: reverseType,
                 Amount: origEntry.Amount,
@@ -218,6 +226,7 @@ public partial class CashbookService
                 ReferenceCode: $"GB-{DateTime.UtcNow:yyyyMMdd}-{Random.Shared.Next(100, 999)}",
                 Description: voidDescription,
                 SourceId: origEntry.Id,
+                BranchId: origEntry.BranchId,
                 Classification: new EntryClassification(origEntry.CategoryCode, origEntry.CategoryName ?? origEntry.CategoryCode, origEntry.IsTaxApplicable),
                 ShiftId: origEntry.ShiftId,
                 CounterpartyType: origEntry.CounterpartyType,
