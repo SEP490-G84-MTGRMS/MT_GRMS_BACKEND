@@ -221,6 +221,70 @@ public class InfrastructureServicesTests
     }
 
     [Fact]
+    public async Task StoreOwnerDashboardService_SubscriptionExpense_ShouldIncludePaidPlanAndExcludeTopup()
+    {
+        using var db = CreateDbContext();
+        var branch1 = new Branch { Id = Guid.NewGuid(), TenantId = TenantId, BranchCode = "BR-01", Name = "CN 1", IsActive = true, CreatedAt = DateTime.UtcNow };
+        var branch2 = new Branch { Id = Guid.NewGuid(), TenantId = TenantId, BranchCode = "BR-02", Name = "CN 2", IsActive = true, CreatedAt = DateTime.UtcNow };
+        db.Branches.AddRange(branch1, branch2);
+
+        var nowUtc = DateTime.UtcNow;
+        db.WalletTransactions.AddRange(
+            new WalletTransaction { TenantId = TenantId, TransactionCode = "SUB-1", Type = "PURCHASE_PLAN", Amount = 275_000m, Status = "SUCCESS", CreatedAt = nowUtc.AddMinutes(-10), CompletedAt = nowUtc.AddMinutes(-10) },
+            new WalletTransaction { TenantId = TenantId, TransactionCode = "SUB-2", Type = "PURCHASE_ADDON", Amount = 88_000m, Status = "SUCCESS", CreatedAt = nowUtc.AddMinutes(-5) },
+            new WalletTransaction { TenantId = TenantId, TransactionCode = "TOPUP-1", Type = "TOPUP", Amount = 500_000m, Status = "SUCCESS", CreatedAt = nowUtc.AddMinutes(-15), CompletedAt = nowUtc.AddMinutes(-15) },
+            new WalletTransaction { TenantId = TenantId, TransactionCode = "SUB-FAIL", Type = "UPGRADE_PLAN", Amount = 100_000m, Status = "FAILED", CreatedAt = nowUtc.AddMinutes(-4) },
+            new WalletTransaction { TenantId = "other-tenant", TransactionCode = "SUB-OTHER", Type = "PURCHASE_PLAN", Amount = 999_000m, Status = "SUCCESS", CreatedAt = nowUtc.AddMinutes(-4) }
+        );
+        await db.SaveChangesAsync();
+
+        var realRepo = new StoreOwnerDashboardRepository(db);
+        var mockRepo = new Mock<IStoreOwnerDashboardRepository>();
+        mockRepo.Setup(r => r.GetActiveBranchesAsync(TenantId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync([new DashboardBranchInfo(branch1.Id, branch1.Name), new DashboardBranchInfo(branch2.Id, branch2.Name)]);
+        mockRepo.Setup(r => r.GetOrderSummaryAsync(It.IsAny<Guid?>(), It.IsAny<IReadOnlySet<Guid>>(), It.IsAny<DateTime>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new DashboardOrderSummary(2_000_000m, 0m, 0m, 4));
+        mockRepo.Setup(r => r.GetCashbookPnlFlowsAsync(It.IsAny<Guid?>(), It.IsAny<IReadOnlySet<Guid>>(), It.IsAny<DateTime>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new DashboardCashbookFlows(0m, [new DashboardExpenseLineDto("Chi phi dien", 100_000m)], 0m));
+        mockRepo.Setup(r => r.GetCogsSummaryAsync(It.IsAny<Guid?>(), It.IsAny<IReadOnlySet<Guid>>(), It.IsAny<DateTime>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new DashboardCogsSummary(1_000_000m, "ACTUAL", null));
+        mockRepo.Setup(r => r.GetShrinkageLossAsync(It.IsAny<Guid?>(), It.IsAny<IReadOnlySet<Guid>>(), It.IsAny<DateTime>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(0m);
+        mockRepo.Setup(r => r.GetSubscriptionExpenseAsync(TenantId, It.IsAny<DateTime>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>()))
+            .Returns<string, DateTime, DateTime, CancellationToken>((tid, from, to, ct) => realRepo.GetSubscriptionExpenseAsync(tid, from, to, ct));
+        mockRepo.Setup(r => r.GetNetRevenueAsync(It.IsAny<Guid?>(), It.IsAny<DateTime>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(0m);
+        mockRepo.Setup(r => r.GetLiveFundBalancesAsync(It.IsAny<Guid?>(), It.IsAny<IReadOnlySet<Guid>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new DashboardFundBalances(0m, 0m, 0m, 0m));
+        mockRepo.Setup(r => r.GetRevenueTrendAsync(It.IsAny<Guid?>(), It.IsAny<IReadOnlySet<Guid>>(), It.IsAny<DateTime>(), It.IsAny<DateTime>(), It.IsAny<bool>(), It.IsAny<TimeZoneInfo>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Array.Empty<DashboardRevenueTrendPointDto>());
+        mockRepo.Setup(r => r.GetTopSellingProductsAsync(It.IsAny<Guid?>(), It.IsAny<IReadOnlySet<Guid>>(), It.IsAny<DateTime>(), It.IsAny<DateTime>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Array.Empty<DashboardTopProductDto>());
+        mockRepo.Setup(r => r.GetExpiryWarningCountAsync(TenantId, It.IsAny<Guid?>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(0);
+
+        var mockInv = new Mock<IInventoryService>();
+        mockInv.Setup(i => i.GetPagedStockSummaryAsync(It.IsAny<InventoryFilterQuery>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new InventoryPagedResultDto(new List<InventoryStockItemDto>(), 0, 1, 1, new InventoryKpiSummaryDto(0, 0, 0, 0, 0, 0)));
+
+        var service = new StoreOwnerDashboardService(mockRepo.Object, mockInv.Object, new TestTenantContext());
+
+        // Toàn bộ chi nhánh -> tính 275k + 88k = 363k (bỏ TOPUP 500k, FAILED 100k, other-tenant 999k)
+        var allBranches = await service.GetAsync("today", null);
+        Assert.NotNull(allBranches);
+        Assert.Contains(allBranches!.Finance.ExpenseBreakdown, x => x.Label == "Dịch vụ gói hệ thống" && x.Amount == 363_000m);
+        Assert.Equal(463_000m, allBranches.Finance.OperatingExpenses);
+        Assert.Equal(537_000m, allBranches.Finance.NetProfit);
+
+        // Lọc 1 chi nhánh lẻ trong chuỗi 2 chi nhánh -> không cộng chi phí gói toàn gian hàng
+        var singleBranch = await service.GetAsync("today", branch1.Id);
+        Assert.NotNull(singleBranch);
+        Assert.DoesNotContain(singleBranch!.Finance.ExpenseBreakdown, x => x.Label == "Dịch vụ gói hệ thống");
+        Assert.Equal(100_000m, singleBranch.Finance.OperatingExpenses);
+        Assert.Equal(900_000m, singleBranch.Finance.NetProfit);
+    }
+
+    [Fact]
     public async Task CloudinaryService_Unconfigured_ShouldThrowInvalidOperationException()
     {
         var options = Options.Create(new CloudinarySettings

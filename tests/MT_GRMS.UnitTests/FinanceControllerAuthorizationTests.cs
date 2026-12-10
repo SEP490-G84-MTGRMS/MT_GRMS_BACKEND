@@ -16,14 +16,14 @@ public class FinanceControllerAuthorizationTests
     }
 
     [Fact]
-    public void PaymentEndpoints_RequireAuthentication_ExceptPublicQrConfig()
+    public void PaymentEndpoints_RequireAuthentication()
     {
         Assert.NotNull(typeof(PosSalesController).GetCustomAttribute<AuthorizeAttribute>());
         Assert.Null(typeof(PosSalesController).GetCustomAttribute<AllowAnonymousAttribute>());
 
         var publicQr = typeof(PosSalesController).GetMethod(nameof(PosSalesController.GetPublicQrConfig));
         Assert.NotNull(publicQr);
-        Assert.NotNull(publicQr!.GetCustomAttribute<AllowAnonymousAttribute>());
+        Assert.Null(publicQr!.GetCustomAttribute<AllowAnonymousAttribute>());
 
         var checkOrder = typeof(PosSalesController).GetMethod(nameof(PosSalesController.CheckOrderPaymentStatus));
         Assert.NotNull(checkOrder);

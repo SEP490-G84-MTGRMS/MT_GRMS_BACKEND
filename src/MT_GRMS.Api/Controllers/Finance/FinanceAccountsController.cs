@@ -67,6 +67,7 @@ public class FinanceAccountsController : BaseApiController
         return Ok(ApiResponse<List<VietQrOptionDto>>.Ok(items));
     }
 
+    /// <summary>Xác định phạm vi chi nhánh được phép lấy danh sách tài khoản nhận VietQR (Chủ xem mọi CN; Nhân viên chỉ xem đúng CN được gán).</summary>
     private (bool Allowed, Guid? EffectiveBranchId) ResolveVietQrBranchScope(Guid? requestedBranchId)
     {
         var isOwner = User?.IsInRole(SystemRoles.StoreOwner) == true ||

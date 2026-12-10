@@ -7,13 +7,12 @@ using MT_GRMS.Application.Finance.Payments.Dtos;
 using MT_GRMS.Domain.Entities.Finance;
 using MT_GRMS.Domain.Entities.SaaS;
 using MT_GRMS.Domain.Entities.Sales;
-using MT_GRMS.Domain.Enums;
 using MT_GRMS.Domain.Exceptions;
 
 namespace MT_GRMS.Application.Finance.Payments;
 
 /// <summary>
-/// Cài đặt nghiệp vụ lấy cấu hình VietQR công khai và kiểm tra trạng thái thanh toán cho màn Bán hàng POS.
+/// Cài đặt nghiệp vụ lấy cấu hình VietQR và kiểm tra trạng thái thanh toán cho màn Bán hàng POS.
 /// </summary>
 public class PosPaymentService : IPosPaymentService
 {
@@ -28,7 +27,7 @@ public class PosPaymentService : IPosPaymentService
         _tenantContext = tenantContext;
     }
 
-    /// <summary>Lấy cấu hình VietQR công khai của chi nhánh/đơn hàng (không fallback sai chi nhánh).</summary>
+    /// <summary>Lấy cấu hình VietQR của chi nhánh/đơn hàng cho quầy POS (yêu cầu đăng nhập, không fallback sai chi nhánh).</summary>
     public async Task<PublicQrConfigResponse> GetPublicQrConfigAsync(
         PublicQrConfigQuery query,
         string? headerTenantId,
@@ -44,6 +43,10 @@ public class PosPaymentService : IPosPaymentService
         if (query.BranchId.HasValue && query.BranchId.Value != Guid.Empty)
         {
             branch = await _repository.GetBranchByIdAsync(resolvedTenantId, query.BranchId.Value, cancellationToken);
+            if (branch != null && !string.IsNullOrWhiteSpace(_tenantContext.CurrentRole))
+            {
+                BranchScopeGuard.EnsureCanAccessBranch(_tenantContext, branch.Id);
+            }
         }
 
         Order? order = null;
@@ -123,7 +126,7 @@ public class PosPaymentService : IPosPaymentService
             BankName: bank.BankName ?? string.Empty,
             BankAccountNumber: bank.AccountNumber ?? string.Empty,
             BankAccountName: bank.AccountHolderName ?? string.Empty,
-            IsActive: true,
+            IsActive: bank.IsActive,
             VerificationMode: "MANUAL"
         );
     }
@@ -182,9 +185,14 @@ public class PosPaymentService : IPosPaymentService
         );
     }
 
-    /// <summary>Xác định TenantId theo thứ tự ưu tiên: query -> header X-Tenant-Id -> phiên đăng nhập.</summary>
+    /// <summary>Xác định TenantId: luôn ưu tiên phiên đăng nhập đã xác thực để tránh dò chéo gian hàng.</summary>
     private string ResolveTenantId(string? queryTenantId, string? headerTenantId)
     {
+        if (!string.IsNullOrWhiteSpace(_tenantContext.CurrentTenantId))
+        {
+            return _tenantContext.CurrentTenantId.Trim();
+        }
+
         if (!string.IsNullOrWhiteSpace(queryTenantId))
         {
             return queryTenantId.Trim();
@@ -193,11 +201,6 @@ public class PosPaymentService : IPosPaymentService
         if (!string.IsNullOrWhiteSpace(headerTenantId))
         {
             return headerTenantId.Trim();
-        }
-
-        if (!string.IsNullOrWhiteSpace(_tenantContext.CurrentTenantId))
-        {
-            return _tenantContext.CurrentTenantId.Trim();
         }
 
         return string.Empty;
@@ -209,18 +212,6 @@ public class PosPaymentService : IPosPaymentService
         if (string.IsNullOrWhiteSpace(tenantId))
         {
             return "MT01";
-        }
-        if (tenantId.Contains("an_nhien_02", StringComparison.OrdinalIgnoreCase))
-        {
-            return "AN02";
-        }
-        if (tenantId.Contains("an_nhien_01", StringComparison.OrdinalIgnoreCase))
-        {
-            return "AN01";
-        }
-        if (tenantId.Contains("cau_giay", StringComparison.OrdinalIgnoreCase))
-        {
-            return "CG01";
         }
 
         var clean = new string(tenantId.Where(char.IsLetterOrDigit).ToArray()).ToUpperInvariant();
