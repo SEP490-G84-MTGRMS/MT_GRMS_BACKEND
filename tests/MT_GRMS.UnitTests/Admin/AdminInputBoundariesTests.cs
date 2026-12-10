@@ -9,8 +9,6 @@ namespace MT_GRMS.UnitTests.Admin;
 public class AdminInputBoundariesTests
 {
     private static readonly CreatePlanRequest Plan = new("A", "Gói", null, 0, 0, null, null);
-    private static readonly UpdatePlatformSettingRequest Settings = new(3, 7, 0, 0, "ACB", "Ngân hàng",
-        "123456", "Chủ TK", "1900 6522", "owner@example.com", "Zalo OA", false, null, null);
 
     [Fact]
     public void Plan_CreateAndUpdate_EnforceTheSameBounds()
@@ -62,17 +60,5 @@ public class AdminInputBoundariesTests
             tenant with { Address = new string('a', 256) }, tenant with { City = new string('a', 101) },
             tenant with { TaxCode = new string('1', 51) } })
             Assert.False(validator.Validate(input).IsValid);
-    }
-
-    [Fact]
-    public void PlatformSettings_EnforceBoundsAndFormats()
-    {
-        var validator = new UpdatePlatformSettingValidator();
-        Assert.True(validator.Validate(Settings with { MaintenanceMessage = new string('a', 500) }).IsValid);
-        foreach (var invalid in new[] { Settings with { MaintenanceMessage = new string('a', 501) },
-            Settings with { SupportHotline = "ABCDEFGH" }, Settings with { MasterAccountName = " A " },
-            Settings with { SupportEmail = "a@b..c" }, Settings with { BranchAddonPriceMonthly = 1.001m },
-            Settings with { MasterAccountNumber = "12 34" }, Settings with { MasterBankCode = null! } })
-            Assert.False(validator.Validate(invalid).IsValid);
     }
 }

@@ -90,7 +90,7 @@ public static class DependencyInjection
         services.AddScoped<Application.AuditLogs.IAuditLogRepository, AuditLogRepository>();
         services.AddMemoryCache();
         services.AddSingleton<IRegistrationOtpStore, RegistrationOtpStore>();
-        services.AddScoped<Application.SaaS.Services.ITrialOnboardingBackfillService, Services.TrialOnboardingBackfillService>();
+        services.AddScoped<Application.SaaS.Repositories.ITrialOnboardingBackfillRepository, TrialOnboardingBackfillRepository>();
         services.AddScoped<IInventoryRepository, InventoryRepository>();
         services.AddScoped<Application.Transfers.ITransferRepository, TransferRepository>();
         services.AddScoped<IOrderRepository, OrderRepository>();
@@ -120,9 +120,8 @@ public static class DependencyInjection
         services.AddScoped<IScheduleApprovalRequestRepository, ScheduleApprovalRequestRepository>();
         services.AddScoped<IPayslipRepository, PayslipRepository>();
         services.AddScoped<ISubscriptionPlanRepository, SubscriptionPlanRepository>();
-        services.AddScoped<TenantSubscriptionService>();
+        services.AddScoped<Application.SaaS.Repositories.ITenantSubscriptionRepository, TenantSubscriptionRepository>();
         services.AddScoped<ITenantRepository, TenantRepository>();
-        services.AddScoped<Application.Admin.Services.IPlatformSettingService, Services.PlatformSettingService>();
 
         // Cấu hình & Đăng ký dịch vụ lưu trữ đám mây Cloudinary
         services.Configure<CloudinarySettings>(configuration.GetSection(CloudinarySettings.SectionName));
@@ -136,9 +135,10 @@ public static class DependencyInjection
         services.AddHostedService<OperationalReminderWorker>();
         services.AddHostedService<PendingPaymentExpirationWorker>();
 
-        // Cấu hình SePay & Dịch vụ Ví gian hàng (chỉ phục vụ luồng nạp ví gia hạn gói SaaS)
+        // Cấu hình SePay & Repository Ví gian hàng (chỉ phục vụ luồng nạp ví gia hạn gói SaaS)
         services.Configure<MT_GRMS.Application.Common.SePaySettings>(configuration.GetSection(MT_GRMS.Application.Common.SePaySettings.SectionName));
-        services.AddScoped<MT_GRMS.Application.SaaS.Services.IWalletService, Services.WalletService>();
+        services.AddScoped(sp => sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<MT_GRMS.Application.Common.SePaySettings>>().Value);
+        services.AddScoped<Application.SaaS.Repositories.IWalletRepository, WalletRepository>();
 
         // Cấu hình Email & Dịch vụ gửi thư điện tử OTP (Đăng nhập 2FA, Đăng ký & Khôi phục mật khẩu)
         services.Configure<EmailSettings>(configuration.GetSection(EmailSettings.SectionName));

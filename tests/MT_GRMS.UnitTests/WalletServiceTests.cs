@@ -1,10 +1,10 @@
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Options;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Application.SaaS.Dtos;
+using MT_GRMS.Application.SaaS.Services;
 using MT_GRMS.Domain.Entities.SaaS;
 using MT_GRMS.Infrastructure.Persistence;
-using MT_GRMS.Infrastructure.Services;
+using MT_GRMS.Infrastructure.Repositories;
 using Xunit;
 
 namespace MT_GRMS.UnitTests;
@@ -36,16 +36,16 @@ public class WalletServiceTests
         return new AppDbContext(options, new FakeTenantContext());
     }
 
-    private IOptions<SePaySettings> CreateDefaultSettings()
+    private SePaySettings CreateDefaultSettings()
     {
-        return Options.Create(new SePaySettings
+        return new SePaySettings
         {
             ApiKey = "TEST_API_KEY",
             BankCode = "MBBank",
             BankName = "MB Bank (Ngân hàng Quân Đội)",
             AccountNumber = "190065228888",
             AccountName = "CONG TY TNHH PHAN MEM MT-GRMS"
-        });
+        };
     }
 
     [Fact]
@@ -64,7 +64,7 @@ public class WalletServiceTests
         context.Tenants.Add(tenant);
         await context.SaveChangesAsync();
 
-        var service = new WalletService(context, CreateDefaultSettings());
+        var service = new WalletService(new WalletRepository(context), CreateDefaultSettings());
 
         // Act
         var result = await service.CreateTopupOrderAsync("tenant-001", new CreateTopupOrderRequest(1000000));
@@ -114,7 +114,7 @@ public class WalletServiceTests
     {
         // Arrange
         using var context = CreateInMemoryDbContext();
-        var service = new WalletService(context, CreateDefaultSettings());
+        var service = new WalletService(new WalletRepository(context), CreateDefaultSettings());
 
         // Act & Assert
         await Assert.ThrowsAsync<ArgumentException>(() =>
@@ -150,7 +150,7 @@ public class WalletServiceTests
         context.WalletTransactions.Add(order);
         await context.SaveChangesAsync();
 
-        var service = new WalletService(context, CreateDefaultSettings());
+        var service = new WalletService(new WalletRepository(context), CreateDefaultSettings());
 
         var webhookPayload = new SepayWebhookPayload
         {
@@ -224,7 +224,7 @@ public class WalletServiceTests
         context.WalletTransactions.Add(existingTx);
         await context.SaveChangesAsync();
 
-        var service = new WalletService(context, CreateDefaultSettings());
+        var service = new WalletService(new WalletRepository(context), CreateDefaultSettings());
 
         var duplicateWebhook = new SepayWebhookPayload
         {
@@ -251,7 +251,7 @@ public class WalletServiceTests
     {
         // Arrange
         using var context = CreateInMemoryDbContext();
-        var service = new WalletService(context, CreateDefaultSettings());
+        var service = new WalletService(new WalletRepository(context), CreateDefaultSettings());
 
         var outgoingPayload = new SepayWebhookPayload
         {
@@ -282,7 +282,7 @@ public class WalletServiceTests
         context.Tenants.Add(tenant);
         await context.SaveChangesAsync();
 
-        var service = new WalletService(context, CreateDefaultSettings());
+        var service = new WalletService(new WalletRepository(context), CreateDefaultSettings());
 
         // Act
         await service.DeductWalletAsync("tenant-001", 4356000, "Thanh toán gói Chuyên Nghiệp", "SUB-001");
@@ -312,7 +312,7 @@ public class WalletServiceTests
         context.Tenants.Add(tenant);
         await context.SaveChangesAsync();
 
-        var service = new WalletService(context, CreateDefaultSettings());
+        var service = new WalletService(new WalletRepository(context), CreateDefaultSettings());
 
         // Act & Assert
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
@@ -325,7 +325,7 @@ public class WalletServiceTests
     public async Task CreateTopupOrder_TenantNotFound_ThrowsKeyNotFoundException()
     {
         using var context = CreateInMemoryDbContext();
-        var service = new WalletService(context, CreateDefaultSettings());
+        var service = new WalletService(new WalletRepository(context), CreateDefaultSettings());
 
         await Assert.ThrowsAsync<KeyNotFoundException>(() =>
             service.CreateTopupOrderAsync("unknown-tenant", new CreateTopupOrderRequest(100000)));
@@ -339,8 +339,8 @@ public class WalletServiceTests
         context.Tenants.Add(tenant);
         await context.SaveChangesAsync();
 
-        var emptySettings = Options.Create(new SePaySettings());
-        var service = new WalletService(context, emptySettings);
+        var emptySettings = new SePaySettings();
+        var service = new WalletService(new WalletRepository(context), emptySettings);
 
         var result = await service.CreateTopupOrderAsync("tenant-001", new CreateTopupOrderRequest(50000));
         Assert.NotNull(result);
@@ -381,7 +381,7 @@ public class WalletServiceTests
         });
         await context.SaveChangesAsync();
 
-        var service = new WalletService(context, CreateDefaultSettings());
+        var service = new WalletService(new WalletRepository(context), CreateDefaultSettings());
 
         // Not found
         var notFound = await service.GetTopupOrderStatusAsync("tenant-001", "999999");
@@ -404,7 +404,7 @@ public class WalletServiceTests
     public async Task GetWalletBalance_And_Transactions_ShouldHandle_VariousFilters()
     {
         using var context = CreateInMemoryDbContext();
-        var service = new WalletService(context, CreateDefaultSettings());
+        var service = new WalletService(new WalletRepository(context), CreateDefaultSettings());
 
         // Unknown tenant
         var emptyBalance = await service.GetWalletBalanceAsync("unknown");
@@ -469,7 +469,7 @@ public class WalletServiceTests
     public async Task ProcessSepayWebhook_CandidateCodeFallback_And_NoTenantFound()
     {
         using var context = CreateInMemoryDbContext();
-        var service = new WalletService(context, CreateDefaultSettings());
+        var service = new WalletService(new WalletRepository(context), CreateDefaultSettings());
 
         // No tenant in DB at all
         var payloadNoTenant = new SepayWebhookPayload
@@ -537,7 +537,7 @@ public class WalletServiceTests
         context.Tenants.Add(tenant);
         await context.SaveChangesAsync();
 
-        var service = new WalletService(context, CreateDefaultSettings());
+        var service = new WalletService(new WalletRepository(context), CreateDefaultSettings());
 
         var result = await service.ProcessSepayWebhookAsync(new SepayWebhookPayload
         {
@@ -559,7 +559,7 @@ public class WalletServiceTests
     public async Task DeductWallet_TenantNotFound_ThrowsKeyNotFoundException()
     {
         using var context = CreateInMemoryDbContext();
-        var service = new WalletService(context, CreateDefaultSettings());
+        var service = new WalletService(new WalletRepository(context), CreateDefaultSettings());
 
         await Assert.ThrowsAsync<KeyNotFoundException>(() =>
             service.DeductWalletAsync("unknown", 50000, "Desc", "REF01"));

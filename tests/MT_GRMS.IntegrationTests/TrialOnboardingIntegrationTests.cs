@@ -25,6 +25,7 @@ using MT_GRMS.Application.Auth;
 using MT_GRMS.Application.Auth.Dtos;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Application.Common.Interfaces;
+using MT_GRMS.Application.SaaS.Services;
 using MT_GRMS.Domain.Entities.Identity;
 using MT_GRMS.Domain.Entities.SaaS;
 using MT_GRMS.Domain.Entities.System;
@@ -274,7 +275,7 @@ public class TrialOnboardingIntegrationTests
             new TenantUser { TenantId = "tenant-B", UserId = "usr-trial-1", Role = "STORE_OWNER", IsActive = true });
         await db1.SaveChangesAsync();
 
-        var controller1 = new TenantStoreController(new StubTenantService(db1), new StubPlanService(), db1, new TenantSubscriptionService(db1))
+        var controller1 = new TenantStoreController(new StubTenantService(db1), new StubPlanService(), db1, new TenantSubscriptionService(new TenantSubscriptionRepository(db1)))
         {
             ControllerContext = new ControllerContext
             {
@@ -283,7 +284,7 @@ public class TrialOnboardingIntegrationTests
         };
         controller1.Request.Headers["X-Tenant-Id"] = "tenant-B";
 
-        var controller2 = new TenantStoreController(new StubTenantService(db2), new StubPlanService(), db2, new TenantSubscriptionService(db2))
+        var controller2 = new TenantStoreController(new StubTenantService(db2), new StubPlanService(), db2, new TenantSubscriptionService(new TenantSubscriptionRepository(db2)))
         {
             ControllerContext = new ControllerContext
             {
@@ -307,7 +308,7 @@ public class TrialOnboardingIntegrationTests
         Assert.Equal(1, await verifyDb.AuditLogs.CountAsync(a => a.ActionType == "TRIAL_ACTIVATED"));
 
         // Account đã dùng Trial trên tenant A -> thử kích hoạt trên tenant B bị 409 TRIAL_ALREADY_USED
-        var controllerB = new TenantStoreController(new StubTenantService(verifyDb), new StubPlanService(), verifyDb, new TenantSubscriptionService(verifyDb))
+        var controllerB = new TenantStoreController(new StubTenantService(verifyDb), new StubPlanService(), verifyDb, new TenantSubscriptionService(new TenantSubscriptionRepository(verifyDb)))
         {
             ControllerContext = new ControllerContext
             {
@@ -407,7 +408,7 @@ public class TrialOnboardingIntegrationTests
         db.TenantUsers.Add(new TenantUser { TenantId = "t-paid", UserId = "usr-paid", Role = "STORE_OWNER", IsActive = true });
         await db.SaveChangesAsync();
 
-        var controller = new TenantStoreController(new StubTenantService(db), new StubPlanService(), db, new TenantSubscriptionService(db))
+        var controller = new TenantStoreController(new StubTenantService(db), new StubPlanService(), db, new TenantSubscriptionService(new TenantSubscriptionRepository(db)))
         {
             ControllerContext = new ControllerContext
             {
@@ -461,7 +462,7 @@ public class TrialOnboardingIntegrationTests
         await db.SaveChangesAsync();
 
         var settings = Options.Create(new SePaySettings { ApiKey = "LIVE_SECRET_KEY_123" });
-        var walletService = new WalletService(db, settings);
+        var walletService = new WalletService(new WalletRepository(db), settings.Value);
         var controller = new SepayWebhookController(walletService, settings, NullLogger<SepayWebhookController>.Instance)
         {
             ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
@@ -548,7 +549,7 @@ public class TrialOnboardingIntegrationTests
         });
         await db.SaveChangesAsync();
 
-        var backfill = new TrialOnboardingBackfillService(db);
+        var backfill = new TrialOnboardingBackfillService(new TrialOnboardingBackfillRepository(db));
 
         // 1. Dry-run không ghi DB
         var dryReport = await backfill.DryRunAsync();
@@ -654,7 +655,7 @@ public class TrialOnboardingIntegrationTests
         await middleware.InvokeAsync(accessCtx, db);
         Assert.True(nextCalled);
 
-        var controller = new TenantStoreController(new StubTenantService(db), new StubPlanService(), db, new TenantSubscriptionService(db))
+        var controller = new TenantStoreController(new StubTenantService(db), new StubPlanService(), db, new TenantSubscriptionService(new TenantSubscriptionRepository(db)))
         {
             ControllerContext = new ControllerContext { HttpContext = accessCtx }
         };

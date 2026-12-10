@@ -1,26 +1,14 @@
 using System.Text.Json;
 using System.Text.RegularExpressions;
-using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Options;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Application.SaaS.Dtos;
-using MT_GRMS.Application.SaaS.Services;
+using MT_GRMS.Application.SaaS.Repositories;
 using MT_GRMS.Domain.Entities.SaaS;
-using MT_GRMS.Infrastructure.Persistence;
 
-namespace MT_GRMS.Infrastructure.Services;
+namespace MT_GRMS.Application.SaaS.Services;
 
-public class WalletService : IWalletService
+public class WalletService(IWalletRepository repository, SePaySettings sepaySettings) : IWalletService
 {
-    private readonly AppDbContext _context;
-    private readonly SePaySettings _sepaySettings;
-
-    public WalletService(AppDbContext context, IOptions<SePaySettings> sepayOptions)
-    {
-        _context = context;
-        _sepaySettings = sepayOptions.Value;
-    }
-
     public async Task<TopupOrderResponse> CreateTopupOrderAsync(
         string tenantId,
         CreateTopupOrderRequest request,
@@ -31,7 +19,7 @@ public class WalletService : IWalletService
             throw new ArgumentException("Số tiền nạp tối thiểu là 50.000 đ");
         }
 
-        var tenant = await ResolveTenantAsync(tenantId, cancellationToken);
+        var tenant = await repository.FindTenantAsync(tenantId, cancellationToken);
         if (tenant == null)
         {
             throw new KeyNotFoundException("Không tìm thấy thông tin gian hàng.");
@@ -42,10 +30,10 @@ public class WalletService : IWalletService
         var orderCode = $"FIXED-{DateTimeOffset.UtcNow.ToUnixTimeSeconds()}";
 
         var defaults = new SePaySettings();
-        var bankCode = string.IsNullOrWhiteSpace(_sepaySettings.BankCode) ? defaults.BankCode : _sepaySettings.BankCode;
-        var bankName = string.IsNullOrWhiteSpace(_sepaySettings.BankName) ? defaults.BankName : _sepaySettings.BankName;
-        var accountNumber = string.IsNullOrWhiteSpace(_sepaySettings.AccountNumber) ? defaults.AccountNumber : _sepaySettings.AccountNumber;
-        var accountName = string.IsNullOrWhiteSpace(_sepaySettings.AccountName) ? defaults.AccountName : _sepaySettings.AccountName;
+        var bankCode = string.IsNullOrWhiteSpace(sepaySettings.BankCode) ? defaults.BankCode : sepaySettings.BankCode;
+        var bankName = string.IsNullOrWhiteSpace(sepaySettings.BankName) ? defaults.BankName : sepaySettings.BankName;
+        var accountNumber = string.IsNullOrWhiteSpace(sepaySettings.AccountNumber) ? defaults.AccountNumber : sepaySettings.AccountNumber;
+        var accountName = string.IsNullOrWhiteSpace(sepaySettings.AccountName) ? defaults.AccountName : sepaySettings.AccountName;
 
         var qrUrl = $"https://qr.sepay.vn/img?acc={accountNumber}&bank={bankCode}&amount={(long)request.Amount}&des={Uri.EscapeDataString(transferContent)}";
         var expiresAt = DateTime.UtcNow.AddYears(10);
@@ -68,7 +56,7 @@ public class WalletService : IWalletService
         string orderCode,
         CancellationToken cancellationToken = default)
     {
-        var tenant = await ResolveTenantAsync(tenantId, cancellationToken);
+        var tenant = await repository.FindTenantAsync(tenantId, cancellationToken);
         if (tenant == null)
         {
             return null;
@@ -79,13 +67,7 @@ public class WalletService : IWalletService
             && long.TryParse(orderCode[6..], out var sinceUnix))
         {
             var sinceUtc = DateTimeOffset.FromUnixTimeSeconds(sinceUnix).UtcDateTime;
-            var latestSuccess = await _context.WalletTransactions.AsNoTracking()
-                .Where(t => t.TenantId == tenant.Id
-                    && t.Type == "TOPUP"
-                    && t.Status == "SUCCESS"
-                    && (t.CompletedAt ?? t.CreatedAt) >= sinceUtc)
-                .OrderByDescending(t => t.CompletedAt ?? t.CreatedAt)
-                .FirstOrDefaultAsync(cancellationToken);
+            var latestSuccess = await repository.GetLatestSuccessfulTopupSinceAsync(tenant.Id, sinceUtc, cancellationToken);
 
             if (latestSuccess != null)
             {
@@ -108,11 +90,7 @@ public class WalletService : IWalletService
         }
 
         // Trường hợp 2: Đơn nạp cũ theo OrderCode lưu trong bảng WalletTransactions
-        var order = await _context.WalletTransactions.AsNoTracking()
-            .SingleOrDefaultAsync(t => t.TenantId == tenant.Id
-                && t.Type == "TOPUP"
-                && t.OrderCode != null
-                && t.OrderCode == orderCode, cancellationToken);
+        var order = await repository.GetTopupOrderByCodeAsync(tenant.Id, orderCode, cancellationToken);
         if (order == null)
         {
             return null;
@@ -149,15 +127,13 @@ public class WalletService : IWalletService
         string tenantId,
         CancellationToken cancellationToken = default)
     {
-        var tenant = await ResolveTenantAsync(tenantId, cancellationToken);
+        var tenant = await repository.FindTenantAsync(tenantId, cancellationToken);
         if (tenant == null)
         {
             return new WalletBalanceResponse(0, 0, 0);
         }
 
-        var transactions = await _context.WalletTransactions
-            .Where(t => t.TenantId == tenant.Id && t.Status == "SUCCESS")
-            .ToListAsync(cancellationToken);
+        var transactions = await repository.GetSuccessfulTransactionsAsync(tenant.Id, null, cancellationToken);
 
         var totalTopup = transactions
             .Where(t => t.Type == "TOPUP")
@@ -179,22 +155,15 @@ public class WalletService : IWalletService
         string? type = null,
         CancellationToken cancellationToken = default)
     {
-        var tenant = await ResolveTenantAsync(tenantId, cancellationToken);
+        var tenant = await repository.FindTenantAsync(tenantId, cancellationToken);
         if (tenant == null)
         {
             return Array.Empty<WalletTransactionDto>();
         }
 
-        var query = _context.WalletTransactions
-            .Where(t => t.TenantId == tenant.Id && t.Status == "SUCCESS");
+        var transactions = await repository.GetSuccessfulTransactionsAsync(tenant.Id, type, cancellationToken);
 
-        if (!string.IsNullOrWhiteSpace(type) && type != "ALL")
-        {
-            query = query.Where(t => t.Type == type);
-        }
-
-        return await query
-            .OrderByDescending(t => t.CompletedAt ?? t.CreatedAt)
+        return transactions
             .Select(t => new WalletTransactionDto(
                 t.Id,
                 t.TransactionCode,
@@ -208,7 +177,7 @@ public class WalletService : IWalletService
                 t.ReferenceCode,
                 t.CompletedAt ?? t.CreatedAt
             ))
-            .ToListAsync(cancellationToken);
+            .ToList();
     }
 
     public async Task<SepayWebhookResult> ProcessSepayWebhookAsync(
@@ -226,10 +195,10 @@ public class WalletService : IWalletService
         }
 
         // Kiểm tra đúng số tài khoản nhận tiền nạp ví của hệ thống (nếu webhook có gửi kèm)
-        if (!string.IsNullOrWhiteSpace(_sepaySettings.AccountNumber)
+        if (!string.IsNullOrWhiteSpace(sepaySettings.AccountNumber)
             && !string.IsNullOrWhiteSpace(payload.AccountNumber))
         {
-            var expectedAccount = NormalizeAlphaNumeric(_sepaySettings.AccountNumber);
+            var expectedAccount = NormalizeAlphaNumeric(sepaySettings.AccountNumber);
             var actualAccount = NormalizeAlphaNumeric(payload.AccountNumber);
             if (!string.Equals(expectedAccount, actualAccount, StringComparison.OrdinalIgnoreCase))
             {
@@ -237,68 +206,42 @@ public class WalletService : IWalletService
             }
         }
 
-        var strategy = _context.Database.CreateExecutionStrategy();
-        return await strategy.ExecuteAsync(async () =>
-        {
-            for (var attempt = 0; ; attempt++)
-            {
-                try
-                {
-                    if (!_context.Database.IsRelational())
-                    {
-                        return await RecordSepayTransferAsync(payload, cancellationToken);
-                    }
-
-                    // Serialize webhook decisions across API instances. Other wallet writers
-                    // are protected by the concurrency token on Tenant.WalletBalance.
-                    _context.ChangeTracker.Clear();
-                    await using var transaction = await _context.Database.BeginTransactionAsync(cancellationToken);
-                    await _context.Database.ExecuteSqlRawAsync(
-                        "SELECT pg_advisory_xact_lock(164711, 1)", cancellationToken);
-                    var result = await RecordSepayTransferAsync(payload, cancellationToken);
-                    await transaction.CommitAsync(cancellationToken);
-                    return result;
-                }
-                catch (DbUpdateConcurrencyException) when (attempt < 2 && _context.Database.IsRelational())
-                {
-                    // Retry the entire operation with the newly committed balance.
-                }
-            }
-        });
+        return await repository.ExecuteSerializedWebhookAsync(
+            ct => RecordSepayTransferAsync(payload, ct),
+            cancellationToken);
     }
 
     private async Task<SepayWebhookResult> RecordSepayTransferAsync(
-        SepayWebhookPayload payload, CancellationToken cancellationToken)
+        SepayWebhookPayload payload,
+        CancellationToken cancellationToken)
     {
         long? sepayId = payload.Id > 0 ? payload.Id : null;
-        string reference;
-        if (string.IsNullOrWhiteSpace(payload.ReferenceCode))
-        {
-            reference = $"SEPAY-{payload.Id}";
-        }
-        else
-        {
-            reference = payload.ReferenceCode.Trim();
-        }
+        var reference = string.IsNullOrWhiteSpace(payload.ReferenceCode)
+            ? $"SEPAY-{payload.Id}"
+            : payload.ReferenceCode.Trim();
 
         // 1. Chống cộng trùng giao dịch (Idempotent)
-        var existing = await _context.WalletTransactions.IgnoreQueryFilters().AsNoTracking()
-            .FirstOrDefaultAsync(t => t.Type == "TOPUP"
-                && (t.Status == "SUCCESS" || t.Status == "REVIEW")
-                && (t.ReferenceCode == reference || (sepayId != null && t.SepayTransactionId == sepayId)),
-                cancellationToken);
+        var existing = await repository.FindExistingSepayTopupIgnoringFiltersAsync(reference, sepayId, cancellationToken);
         if (existing != null)
         {
-            return new SepayWebhookResult(true, "Giao dịch đã được xử lý trước đó (Idempotent)",
-                existing.OrderCode ?? existing.ReconciliationOrderCode, existing.TenantId, existing.Amount);
+            return new SepayWebhookResult(
+                true,
+                "Giao dịch đã được xử lý trước đó (Idempotent)",
+                existing.OrderCode ?? existing.ReconciliationOrderCode,
+                existing.TenantId,
+                existing.Amount);
         }
 
         // 2. Xác định gian hàng (và đơn nạp cũ nếu có) từ nội dung chuyển khoản
         var (tenant, order, unmatchedCode) = await ResolveTransferTargetAsync(payload.Content, cancellationToken);
         if (tenant == null)
         {
-            return new SepayWebhookResult(false, "Không xác định được gian hàng từ nội dung chuyển khoản.",
-                unmatchedCode, null, payload.TransferAmount);
+            return new SepayWebhookResult(
+                false,
+                "Không xác định được gian hàng từ nội dung chuyển khoản.",
+                unmatchedCode,
+                null,
+                payload.TransferAmount);
         }
 
         var metadataJson = JsonSerializer.Serialize(new
@@ -330,11 +273,15 @@ public class WalletService : IWalletService
                 SepayTransactionId = sepayId,
                 Metadata = metadataJson
             };
-            _context.WalletTransactions.Add(reviewTx);
-            await _context.SaveChangesAsync(cancellationToken);
+            repository.AddTransaction(reviewTx);
+            await repository.SaveChangesAsync(cancellationToken);
 
-            return new SepayWebhookResult(true, "Đã lưu khoản chuyển chờ đối soát.",
-                order.OrderCode, tenant.Id, payload.TransferAmount);
+            return new SepayWebhookResult(
+                true,
+                "Đã lưu khoản chuyển chờ đối soát.",
+                order.OrderCode,
+                tenant.Id,
+                payload.TransferAmount);
         }
 
         // 4. Cộng tiền vào ví và ghi sổ cái giao dịch
@@ -351,7 +298,7 @@ public class WalletService : IWalletService
                 TransactionCode = $"WAL-{Guid.NewGuid():N}",
                 Type = "TOPUP"
             };
-            _context.WalletTransactions.Add(walletTx);
+            repository.AddTransaction(walletTx);
         }
 
         var balanceBefore = tenant.WalletBalance;
@@ -368,9 +315,13 @@ public class WalletService : IWalletService
         walletTx.SepayTransactionId = sepayId;
         walletTx.Metadata = metadataJson;
 
-        await _context.SaveChangesAsync(cancellationToken);
-        return new SepayWebhookResult(true, "Đã cộng tiền vào ví.",
-            order?.OrderCode, tenant.Id, payload.TransferAmount);
+        await repository.SaveChangesAsync(cancellationToken);
+        return new SepayWebhookResult(
+            true,
+            "Đã cộng tiền vào ví.",
+            order?.OrderCode,
+            tenant.Id,
+            payload.TransferAmount);
     }
 
     private async Task<(Tenant? Tenant, WalletTransaction? Order, string MatchedCode)> ResolveTransferTargetAsync(
@@ -391,18 +342,13 @@ public class WalletService : IWalletService
         // Cách 1: Khớp mã nạp cố định theo Tenant.Code (hoặc Tenant.Id nếu Code rỗng)
         if (!string.IsNullOrEmpty(normalizedCode))
         {
-            var tenantByCode = await _context.Tenants.SingleOrDefaultAsync(
-                t => t.Code != "" && (t.Code.ToUpper() == rawCode
-                    || t.Code.Replace("-", "").Replace("_", "").ToUpper() == normalizedCode),
-                cancellationToken);
+            var tenantByCode = await repository.FindTenantByTopupCodeAsync(rawCode, normalizedCode, cancellationToken);
             if (tenantByCode != null)
             {
                 return (tenantByCode, null, fallbackCode);
             }
 
-            var emptyCodeTenants = await _context.Tenants
-                .Where(t => t.Code == "")
-                .ToListAsync(cancellationToken);
+            var emptyCodeTenants = await repository.GetTenantsWithEmptyCodeAsync(cancellationToken);
             var tenantById = emptyCodeTenants.SingleOrDefault(t => GetTenantTopupCode(t) == normalizedCode);
             if (tenantById != null)
             {
@@ -414,13 +360,10 @@ public class WalletService : IWalletService
         if (!string.IsNullOrEmpty(rawCode))
         {
             var transferContent = $"WAL {rawCode}";
-            var order = await _context.WalletTransactions
-                .SingleOrDefaultAsync(t => t.Type == "TOPUP" && t.OrderCode != null
-                    && (t.OrderCode == rawCode || t.OrderCode == normalizedCode || t.TransferContent == transferContent),
-                    cancellationToken);
+            var order = await repository.FindTopupOrderForWebhookAsync(rawCode, normalizedCode, transferContent, cancellationToken);
             if (order != null)
             {
-                var orderTenant = await _context.Tenants.FindAsync(new object[] { order.TenantId }, cancellationToken);
+                var orderTenant = await repository.FindTenantByIdAsync(order.TenantId, cancellationToken);
                 return (orderTenant, order, fallbackCode);
             }
         }
@@ -430,7 +373,7 @@ public class WalletService : IWalletService
         var compactAfterWal = NormalizeAlphaNumeric(afterWal);
         if (compactAfterWal.Length >= 4)
         {
-            var allTenants = await _context.Tenants.ToListAsync(cancellationToken);
+            var allTenants = await repository.GetAllTenantsAsync(cancellationToken);
             var candidates = allTenants
                 .Select(t => (Tenant: t, TopupCode: GetTenantTopupCode(t)))
                 .Where(x => x.TopupCode.Length >= 4 && compactAfterWal.StartsWith(x.TopupCode, StringComparison.Ordinal))
@@ -457,7 +400,7 @@ public class WalletService : IWalletService
         string referenceCode,
         CancellationToken cancellationToken = default)
     {
-        var tenant = await ResolveTenantAsync(tenantId, cancellationToken);
+        var tenant = await repository.FindTenantAsync(tenantId, cancellationToken);
         if (tenant == null)
         {
             throw new KeyNotFoundException("Không tìm thấy thông tin gian hàng.");
@@ -487,8 +430,8 @@ public class WalletService : IWalletService
             ReferenceCode = referenceCode
         };
 
-        _context.WalletTransactions.Add(walletTx);
-        await _context.SaveChangesAsync(cancellationToken);
+        repository.AddTransaction(walletTx);
+        await repository.SaveChangesAsync(cancellationToken);
     }
 
     private static string GetTenantTopupCode(Tenant tenant)
@@ -510,13 +453,4 @@ public class WalletService : IWalletService
         => string.IsNullOrWhiteSpace(value)
             ? string.Empty
             : Regex.Replace(value, @"[^0-9A-Za-z]", string.Empty).ToUpperInvariant();
-
-    private async Task<Tenant?> ResolveTenantAsync(string tenantId, CancellationToken cancellationToken)
-    {
-        return await _context.Tenants.FirstOrDefaultAsync(
-            t => tenantId != "" && tenantId != "DEFAULT"
-                && (t.Id == tenantId || t.Subdomain == tenantId || t.Code == tenantId),
-            cancellationToken);
-    }
 }
-
