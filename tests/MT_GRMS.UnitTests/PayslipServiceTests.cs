@@ -2300,4 +2300,189 @@ public class PayslipServiceTests
         Assert.Contains("Quen dong phuc (05/11)", payslip.AllowancesDetailJson);
         Assert.Contains("Th\\u01B0\\u1EDFng ca (06/11)", payslip.AllowancesDetailJson);
     }
+
+    [Fact]
+    public async Task GenerateMonthlyPayrollAsync_MonthlyEmployee_4hPaidLeaveShift_CountsAsHalfWorkday()
+    {
+        // Arrange: TC-PAY-02 — NV lương tháng 26 công chuẩn (8h/ngày), mỗi ngày 2 ca 4h:
+        // 24 ngày đi làm đủ 2 ca 4h (24.0 công) + ngày 25 làm 1 ca 4h (0.5 công) và nghỉ có lương 1 ca 4h (0.5 công)
+        // => WorkedDays = 24.5, PaidLeaveDays = 0.5, Tổng công tính lương = 25.0 (không bị đội lên 25.5)
+        var fixture = CreateService();
+        PayslipService service = fixture.service;
+        FakeEmployeeRepository empRepo = fixture.empRepo;
+        FakeScheduleRepository schedRepo = fixture.schedRepo;
+        Guid branchId = Guid.NewGuid();
+        Guid employeeId = Guid.NewGuid();
+
+        empRepo.Employees.Add(new Employee
+        {
+            Id = employeeId,
+            BranchId = branchId,
+            EmployeeCode = "NV0202",
+            FullName = "Nguyen Monthly 4H",
+            SalaryType = SalaryType.Monthly,
+            BaseRate = 13_500_000m, // 500,000 đ / ngày công (Tháng 12/2026 có 27 ngày công chuẩn)
+            Status = EmployeeStatus.Active
+        });
+
+        for (int day = 1; day <= 24; day++)
+        {
+            DateTime workDate = new DateTime(2026, 12, day, 0, 0, 0, DateTimeKind.Utc);
+            schedRepo.Schedules.Add(new EmployeeSchedule
+            {
+                Id = Guid.NewGuid(),
+                EmployeeId = employeeId,
+                BranchId = branchId,
+                WorkDate = workDate,
+                DurationHours = 4.0m,
+                ActualWorkHours = 4.0m,
+                Status = ScheduleStatus.Completed
+            });
+            schedRepo.Schedules.Add(new EmployeeSchedule
+            {
+                Id = Guid.NewGuid(),
+                EmployeeId = employeeId,
+                BranchId = branchId,
+                WorkDate = workDate,
+                DurationHours = 4.0m,
+                ActualWorkHours = 4.0m,
+                Status = ScheduleStatus.Completed
+            });
+        }
+
+        // Ngày 25: 1 ca 4h đi làm + 1 ca 4h nghỉ có lương
+        DateTime day25 = new DateTime(2026, 12, 25, 0, 0, 0, DateTimeKind.Utc);
+        schedRepo.Schedules.Add(new EmployeeSchedule
+        {
+            Id = Guid.NewGuid(),
+            EmployeeId = employeeId,
+            BranchId = branchId,
+            WorkDate = day25,
+            DurationHours = 4.0m,
+            ActualWorkHours = 4.0m,
+            Status = ScheduleStatus.Completed
+        });
+        schedRepo.Schedules.Add(new EmployeeSchedule
+        {
+            Id = Guid.NewGuid(),
+            EmployeeId = employeeId,
+            BranchId = branchId,
+            WorkDate = day25,
+            DurationHours = 4.0m,
+            ActualWorkHours = 0m,
+            IsLeave = true,
+            IsPaidLeave = true,
+            ApprovalType = "PAID_LEAVE",
+            ApprovalStatus = ScheduleApprovalStatus.Approved,
+            Status = ScheduleStatus.OnLeave
+        });
+
+        // Act
+        IReadOnlyList<PayslipResponse> result = await service.GenerateMonthlyPayrollAsync(
+            new GeneratePayrollBatchRequest("2026-12", branchId));
+
+        // Assert
+        PayslipResponse payslip = Assert.Single(result);
+        Assert.Equal(27, payslip.StandardDays);
+        Assert.Equal(24.5m, payslip.WorkedDays);
+        Assert.Equal(0.5m, payslip.PaidLeaveDays);
+        // (24.5 + 0.5) / 27 * 13,500,000 = 25 * 500,000 = 12,500,000 đ (KHÔNG phải 25.5 * 500,000 = 12,750,000 đ)
+        Assert.Equal(12_500_000m, payslip.BaseSalaryEarned);
+    }
+
+    [Fact]
+    public async Task GenerateMonthlyPayrollAsync_MonthlyEmployee_Two5hShiftsPerDay_MergesDailyHoursBeforePolicy()
+    {
+        // Arrange: Policy mặc định (>= 4h30 tính 1 công), mỗi ngày có 2 ca 5h:
+        // - Ngày 1: Đi làm cả 2 ca 5h (10h) => worked = 1.0
+        // - Ngày 2: Đi làm 1 ca 5h + nghỉ có lương 1 ca 5h (tổng 10h) => worked = 1.0, paidLeave = 0.0 (không đội thành 2.0)
+        // - Ngày 3: Nghỉ có lương cả 2 ca 5h (10h) => worked = 0.0, paidLeave = 1.0 (không đội thành 2.0)
+        // - Ngày 4: Nghỉ không lương cả 2 ca 5h (10h) => unpaidLeave = 1.0 (không đội thành 2.0)
+        var fixture = CreateService();
+        PayslipService service = fixture.service;
+        FakeEmployeeRepository empRepo = fixture.empRepo;
+        FakeScheduleRepository schedRepo = fixture.schedRepo;
+        Guid branchId = Guid.NewGuid();
+        Guid employeeId = Guid.NewGuid();
+
+        empRepo.Employees.Add(new Employee
+        {
+            Id = employeeId,
+            BranchId = branchId,
+            EmployeeCode = "NV0505",
+            FullName = "Nguyen Monthly 5H",
+            SalaryType = SalaryType.Monthly,
+            BaseRate = 13_500_000m, // 500,000 đ / ngày công (27 công chuẩn tháng 12/2026)
+            Status = EmployeeStatus.Active
+        });
+
+        // Ngày 1: 2 ca 5h đi làm
+        DateTime day1 = new DateTime(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc);
+        schedRepo.Schedules.Add(new EmployeeSchedule
+        {
+            Id = Guid.NewGuid(), EmployeeId = employeeId, BranchId = branchId, WorkDate = day1,
+            DurationHours = 5.0m, ActualWorkHours = 5.0m, Status = ScheduleStatus.Completed
+        });
+        schedRepo.Schedules.Add(new EmployeeSchedule
+        {
+            Id = Guid.NewGuid(), EmployeeId = employeeId, BranchId = branchId, WorkDate = day1,
+            DurationHours = 5.0m, ActualWorkHours = 5.0m, Status = ScheduleStatus.Completed
+        });
+
+        // Ngày 2: 1 ca 5h đi làm + 1 ca 5h nghỉ có lương
+        DateTime day2 = new DateTime(2026, 12, 2, 0, 0, 0, DateTimeKind.Utc);
+        schedRepo.Schedules.Add(new EmployeeSchedule
+        {
+            Id = Guid.NewGuid(), EmployeeId = employeeId, BranchId = branchId, WorkDate = day2,
+            DurationHours = 5.0m, ActualWorkHours = 5.0m, Status = ScheduleStatus.Completed
+        });
+        schedRepo.Schedules.Add(new EmployeeSchedule
+        {
+            Id = Guid.NewGuid(), EmployeeId = employeeId, BranchId = branchId, WorkDate = day2,
+            DurationHours = 5.0m, ActualWorkHours = 0m, IsLeave = true, IsPaidLeave = true,
+            ApprovalType = "PAID_LEAVE", ApprovalStatus = ScheduleApprovalStatus.Approved, Status = ScheduleStatus.OnLeave
+        });
+
+        // Ngày 3: 2 ca 5h nghỉ có lương
+        DateTime day3 = new DateTime(2026, 12, 3, 0, 0, 0, DateTimeKind.Utc);
+        schedRepo.Schedules.Add(new EmployeeSchedule
+        {
+            Id = Guid.NewGuid(), EmployeeId = employeeId, BranchId = branchId, WorkDate = day3,
+            DurationHours = 5.0m, ActualWorkHours = 0m, IsLeave = true, IsPaidLeave = true,
+            ApprovalType = "PAID_LEAVE", ApprovalStatus = ScheduleApprovalStatus.Approved, Status = ScheduleStatus.OnLeave
+        });
+        schedRepo.Schedules.Add(new EmployeeSchedule
+        {
+            Id = Guid.NewGuid(), EmployeeId = employeeId, BranchId = branchId, WorkDate = day3,
+            DurationHours = 5.0m, ActualWorkHours = 0m, IsLeave = true, IsPaidLeave = true,
+            ApprovalType = "PAID_LEAVE", ApprovalStatus = ScheduleApprovalStatus.Approved, Status = ScheduleStatus.OnLeave
+        });
+
+        // Ngày 4: 2 ca 5h nghỉ không lương
+        DateTime day4 = new DateTime(2026, 12, 4, 0, 0, 0, DateTimeKind.Utc);
+        schedRepo.Schedules.Add(new EmployeeSchedule
+        {
+            Id = Guid.NewGuid(), EmployeeId = employeeId, BranchId = branchId, WorkDate = day4,
+            DurationHours = 5.0m, ActualWorkHours = 0m, IsLeave = true, IsPaidLeave = false,
+            ApprovalType = "UNPAID_LEAVE", ApprovalStatus = ScheduleApprovalStatus.Approved, Status = ScheduleStatus.Cancelled
+        });
+        schedRepo.Schedules.Add(new EmployeeSchedule
+        {
+            Id = Guid.NewGuid(), EmployeeId = employeeId, BranchId = branchId, WorkDate = day4,
+            DurationHours = 5.0m, ActualWorkHours = 0m, IsLeave = true, IsPaidLeave = false,
+            ApprovalType = "UNPAID_LEAVE", ApprovalStatus = ScheduleApprovalStatus.Approved, Status = ScheduleStatus.Cancelled
+        });
+
+        // Act
+        IReadOnlyList<PayslipResponse> result = await service.GenerateMonthlyPayrollAsync(
+            new GeneratePayrollBatchRequest("2026-12", branchId));
+
+        // Assert
+        PayslipResponse payslip = Assert.Single(result);
+        Assert.Equal(2.0m, payslip.WorkedDays);
+        Assert.Equal(1.0m, payslip.PaidLeaveDays);
+        Assert.Equal(1.0m, payslip.UnpaidLeaveDays);
+        // (2.0 + 1.0) / 27 * 13,500,000 = 1,500,000 đ
+        Assert.Equal(1_500_000m, payslip.BaseSalaryEarned);
+    }
 }

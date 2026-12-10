@@ -562,8 +562,18 @@ public class PayslipService : IPayslipService
         decimal totalWorkHours = workingSchedules.Sum(GetInShiftWorkHours);
         int totalShifts = workingSchedules.Count(s => !IsOvertimeShift(s));
         decimal workedDays = CalculateWorkedDays(workingSchedules, totalWorkHours, standardDayHours, policy);
-        decimal paidLeaveDays = (decimal)paidLeaveSchedules.Count;
-        decimal unpaidLeaveDays = (decimal)unpaidLeaveSchedules.Count;
+        decimal paidLeaveDays;
+        decimal unpaidLeaveDays;
+        if (employee.SalaryType == SalaryType.Monthly)
+        {
+            paidLeaveDays = CalculateMonthlyPaidLeaveDays(workingSchedules, paidLeaveSchedules, standardDayHours, policy);
+            unpaidLeaveDays = CalculateMonthlyUnpaidLeaveDays(unpaidLeaveSchedules, standardDayHours, policy);
+        }
+        else
+        {
+            paidLeaveDays = (decimal)paidLeaveSchedules.Count;
+            unpaidLeaveDays = (decimal)unpaidLeaveSchedules.Count;
+        }
         int totalLateMinutes = workingSchedules.Sum(s => CalculateEffectiveLateMinutes(s, policy));
         int totalEarlyLeaveMinutes = workingSchedules.Sum(s => CalculateEffectiveEarlyLeaveMinutes(s, policy));
 
@@ -1431,6 +1441,89 @@ public class PayslipService : IPayslipService
         }
 
         return 0m;
+    }
+
+    private static decimal CalculateMonthlyPaidLeaveDays(
+        IReadOnlyList<EmployeeSchedule> workingSchedules,
+        IReadOnlyList<EmployeeSchedule> paidLeaveSchedules,
+        decimal standardDayHours,
+        Branch? policy)
+    {
+        if (paidLeaveSchedules.Count == 0)
+        {
+            return 0m;
+        }
+
+        bool shouldConvertHoursToDays = policy == null || policy.IsConvertHoursToDays;
+        if (shouldConvertHoursToDays)
+        {
+            Dictionary<DateTime, decimal> workedHoursByDate = workingSchedules
+                .GroupBy(s => s.WorkDate.Date)
+                .ToDictionary(g => g.Key, g => g.Sum(GetInShiftWorkHours));
+
+            IEnumerable<IGrouping<DateTime, EmployeeSchedule>> leaveByDate = paidLeaveSchedules
+                .GroupBy(s => s.WorkDate.Date);
+
+            decimal totalPaidLeaveUnits = 0m;
+            foreach (IGrouping<DateTime, EmployeeSchedule> dayGroup in leaveByDate)
+            {
+                decimal leaveHours = dayGroup.Sum(s => s.DurationHours > 0m ? s.DurationHours : standardDayHours);
+                decimal workedHours = workedHoursByDate.GetValueOrDefault(dayGroup.Key, 0m);
+
+                decimal workedUnits = WorkdayConversionHelper.CalculateWorkUnits(workedHours, policy);
+                decimal combinedPaidUnits = WorkdayConversionHelper.CalculateWorkUnits(workedHours + leaveHours, policy);
+                decimal additionalPaidLeaveUnits = combinedPaidUnits - workedUnits;
+                if (additionalPaidLeaveUnits > 0m)
+                {
+                    totalPaidLeaveUnits += additionalPaidLeaveUnits;
+                }
+            }
+
+            return Math.Round(totalPaidLeaveUnits, 2);
+        }
+
+        if (standardDayHours > 0m)
+        {
+            decimal totalLeaveHours = paidLeaveSchedules.Sum(s => s.DurationHours > 0m ? s.DurationHours : standardDayHours);
+            return Math.Round(totalLeaveHours / standardDayHours, 2);
+        }
+
+        return (decimal)paidLeaveSchedules.Count;
+    }
+
+    private static decimal CalculateMonthlyUnpaidLeaveDays(
+        IReadOnlyList<EmployeeSchedule> unpaidLeaveSchedules,
+        decimal standardDayHours,
+        Branch? policy)
+    {
+        if (unpaidLeaveSchedules.Count == 0)
+        {
+            return 0m;
+        }
+
+        bool shouldConvertHoursToDays = policy == null || policy.IsConvertHoursToDays;
+        if (shouldConvertHoursToDays)
+        {
+            decimal totalUnpaidLeaveUnits = 0m;
+            IEnumerable<IGrouping<DateTime, EmployeeSchedule>> leaveByDate = unpaidLeaveSchedules
+                .GroupBy(s => s.WorkDate.Date);
+
+            foreach (IGrouping<DateTime, EmployeeSchedule> dayGroup in leaveByDate)
+            {
+                decimal dayLeaveHours = dayGroup.Sum(s => s.DurationHours > 0m ? s.DurationHours : standardDayHours);
+                totalUnpaidLeaveUnits += WorkdayConversionHelper.CalculateWorkUnits(dayLeaveHours, policy);
+            }
+
+            return Math.Round(totalUnpaidLeaveUnits, 2);
+        }
+
+        if (standardDayHours > 0m)
+        {
+            decimal totalLeaveHours = unpaidLeaveSchedules.Sum(s => s.DurationHours > 0m ? s.DurationHours : standardDayHours);
+            return Math.Round(totalLeaveHours / standardDayHours, 2);
+        }
+
+        return (decimal)unpaidLeaveSchedules.Count;
     }
 
     private static PayslipResponse MapToResponse(Payslip payslip)
