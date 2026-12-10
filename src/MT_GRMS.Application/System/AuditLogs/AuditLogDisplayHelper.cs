@@ -1,9 +1,9 @@
 using System.Text.Json.Nodes;
 using MT_GRMS.Application.Common.Interfaces;
 
-namespace MT_GRMS.Api.Controllers;
+namespace MT_GRMS.Application.AuditLogs;
 
-internal static class AuditLogDisplayHelper
+public static class AuditLogDisplayHelper
 {
     public static readonly IReadOnlyDictionary<string, string> ModuleLabels = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
     {

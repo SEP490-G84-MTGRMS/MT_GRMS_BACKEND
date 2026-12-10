@@ -87,6 +87,7 @@ public static class DependencyInjection
         // Đăng ký Repository cụ thể cho từng module
         services.AddScoped<IUserRepository, UserRepository>();
         services.AddScoped<Application.Notifications.INotificationRepository, NotificationRepository>();
+        services.AddScoped<Application.AuditLogs.IAuditLogRepository, AuditLogRepository>();
         services.AddMemoryCache();
         services.AddSingleton<IRegistrationOtpStore, RegistrationOtpStore>();
         services.AddScoped<Application.SaaS.Services.ITrialOnboardingBackfillService, Services.TrialOnboardingBackfillService>();
