@@ -972,4 +972,118 @@ public class ProductExcelServiceTests
         var newCat = await db.Categories.SingleAsync(c => c.Name == "Nhóm hoàn toàn mới");
         Assert.Equal("DM004", newCat.CategoryCode);
     }
+
+    [Fact]
+    public async Task ImportInitialInventoryAsync_SyncedCreateValidationRules_ShouldRejectInvalidRows()
+    {
+        var fixture = CreateFixture();
+        var db = fixture.Db;
+        var service = fixture.Service;
+
+        var branch = new Branch
+        {
+            Id = Guid.NewGuid(),
+            TenantId = TenantId,
+            BranchCode = "CN-SYNC",
+            Name = "CN Sync Validate"
+        };
+        db.Branches.Add(branch);
+        await db.SaveChangesAsync();
+
+        using var wb = new XLWorkbook();
+        var ws = wb.Worksheets.Add(ProductExcelService.ProductSheetName);
+        string[] headers =
+        [
+            "Mã hàng", "Tên hàng (*)", "Nhóm hàng (*)", "Mã vạch", "ĐVT (*)",
+            "Mã ĐVT Cơ bản", "Quy đổi", "Giá bán (*)", "Giá vốn", "Tồn kho"
+        ];
+        for (var i = 0; i < headers.Length; i++) ws.Cell(1, i + 1).Value = headers[i];
+
+        // Row 2: SP mới có tồn kho > 0 nhưng Giá bán = 0 -> ERROR
+        ws.Cell(2, 1).Value = "SP-ZERO-PRICE";
+        ws.Cell(2, 2).Value = "SP giá bán 0 có tồn";
+        ws.Cell(2, 3).Value = "DM001";
+        ws.Cell(2, 5).Value = "Cái";
+        ws.Cell(2, 8).Value = 0;
+        ws.Cell(2, 9).Value = 5000;
+        ws.Cell(2, 10).Value = 10;
+
+        // Row 3: Giá bán vượt trần 1.000.000.000 đ & Mã vạch chứa khoảng trắng & Tên nhóm > 100 ký tự -> ERROR
+        ws.Cell(3, 1).Value = "SP-OVER-CAP";
+        ws.Cell(3, 2).Value = "SP vượt trần giá";
+        ws.Cell(3, 3).Value = new string('A', 101);
+        ws.Cell(3, 4).Value = "893 123456";
+        ws.Cell(3, 5).Value = "Cái";
+        ws.Cell(3, 8).Value = 1_500_000_000m;
+        ws.Cell(3, 9).Value = 1_200_000_000m;
+        ws.Cell(3, 10).Value = 0;
+
+        // Row 4: SP gốc hợp lệ có tồn kho ban đầu > 0 (để test các dòng ĐVT quy đổi bên dưới)
+        ws.Cell(4, 1).Value = "SP-BASE-OK";
+        ws.Cell(4, 2).Value = "SP gốc hợp lệ";
+        ws.Cell(4, 3).Value = "DM001";
+        ws.Cell(4, 5).Value = "Lon";
+        ws.Cell(4, 8).Value = 10000;
+        ws.Cell(4, 9).Value = 7000;
+        ws.Cell(4, 10).Value = 20;
+
+        // Row 5: ĐVT quy đổi trùng BaseUnit ("Lon"), giá bán = 0 khi SP có tồn, tỷ lệ > 100_000, barcode có khoảng trắng -> ERROR
+        ws.Cell(5, 5).Value = "Lon";
+        ws.Cell(5, 6).Value = "SP-BASE-OK";
+        ws.Cell(5, 7).Value = 100001;
+        ws.Cell(5, 8).Value = 0;
+        ws.Cell(5, 4).Value = "893 999999";
+
+        // Row 6: ĐVT quy đổi tên > 30 ký tự -> ERROR
+        ws.Cell(6, 5).Value = new string('B', 31);
+        ws.Cell(6, 6).Value = "SP-BASE-OK";
+        ws.Cell(6, 7).Value = 24;
+        ws.Cell(6, 8).Value = 220000;
+
+        // Row 7: ĐVT quy đổi hợp lệ ("Thùng") -> OK
+        ws.Cell(7, 5).Value = "Thùng";
+        ws.Cell(7, 6).Value = "SP-BASE-OK";
+        ws.Cell(7, 7).Value = 24;
+        ws.Cell(7, 8).Value = 220000;
+
+        // Row 8: ĐVT quy đổi trùng tên "Thùng" trong cùng file -> ERROR
+        ws.Cell(8, 5).Value = "Thùng";
+        ws.Cell(8, 6).Value = "SP-BASE-OK";
+        ws.Cell(8, 7).Value = 12;
+        ws.Cell(8, 8).Value = 110000;
+
+        using var ms = new MemoryStream();
+        wb.SaveAs(ms);
+        ms.Position = 0;
+
+        var preview = await service.ImportInitialInventoryAsync(ms, "sync-validate.xlsx", branch.Id, previewOnly: true);
+
+        Assert.Equal(1, preview.CreateCount);
+        Assert.Equal(1, preview.UpdateCount);
+        Assert.Equal(5, preview.ErrorCount);
+
+        Assert.Equal("ERROR", preview.Rows[0].Action);
+        Assert.Contains("bắt buộc phải nhập Giá bán > 0", preview.Rows[0].Message);
+
+        Assert.Equal("ERROR", preview.Rows[1].Action);
+        Assert.Contains("Tên nhóm hàng tối đa 100 ký tự", preview.Rows[1].Message);
+        Assert.Contains("Mã vạch không được chứa khoảng trắng", preview.Rows[1].Message);
+        Assert.Contains("1.000.000.000", preview.Rows[1].Message);
+
+        Assert.Equal("CREATE", preview.Rows[2].Action);
+
+        Assert.Equal("ERROR", preview.Rows[3].Action);
+        Assert.Contains("không được vượt quá 100.000", preview.Rows[3].Message);
+        Assert.Contains("không được chứa khoảng trắng", preview.Rows[3].Message);
+        Assert.Contains("không được trùng với ĐVT cơ bản", preview.Rows[3].Message);
+        Assert.Contains("phải lớn hơn 0 khi sản phẩm có tồn kho ban đầu", preview.Rows[3].Message);
+
+        Assert.Equal("ERROR", preview.Rows[4].Action);
+        Assert.Contains("tối đa 30 ký tự", preview.Rows[4].Message);
+
+        Assert.Equal("UPDATE", preview.Rows[5].Action);
+
+        Assert.Equal("ERROR", preview.Rows[6].Action);
+        Assert.Contains("bị trùng trong file Excel", preview.Rows[6].Message);
+    }
 }
