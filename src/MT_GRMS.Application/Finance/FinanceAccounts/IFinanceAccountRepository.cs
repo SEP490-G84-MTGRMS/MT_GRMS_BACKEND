@@ -45,8 +45,6 @@ public interface IFinanceAccountRepository
 
     Task<List<Branch>> GetBranchesLinkedToBankAsync(Guid bankAccountId, CancellationToken ct = default);
 
-    Task<Tenant?> GetTenantByIdAsync(string tenantId, CancellationToken ct = default);
-
     Task<BranchShiftBlockStatus> GetBranchShiftBlockStatusAsync(
         Guid branchId,
         Guid? tillId = null,

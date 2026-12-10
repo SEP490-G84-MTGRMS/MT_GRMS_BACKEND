@@ -114,8 +114,11 @@ public class ProductExcelService : IProductExcelService
         "hop khay",
     };
     private const int MaxBaseUnitLength = 30;
-    private const int MaxConversionUnitLength = 50;
+    private const int MaxConversionUnitLength = 30;
     private const int MaxDescriptionLength = 1000;
+    private const int MaxCategoryNameLength = 100;
+    private const decimal MaxAllowedPrice = 1_000_000_000m;
+    private const decimal MaxConversionRate = 100_000m;
 
     private readonly AppDbContext _db;
     private readonly ICatalogService _catalogService;
@@ -611,6 +614,7 @@ public class ProductExcelService : IProductExcelService
         }
 
         List<string> allCategoryCodes = await _db.Categories
+            .IgnoreQueryFilters()
             .AsNoTracking()
             .Where(c => c.TenantId == tenantId && c.CategoryCode.StartsWith("DM"))
             .Select(c => c.CategoryCode)
@@ -666,10 +670,15 @@ public class ProductExcelService : IProductExcelService
         }
 
         TryParseDecimal(rawRow.ConversionRate, out decimal conversionRate);
-        decimal unitPrice = 0m;
-        if (!TryParseDecimal(rawRow.SellingPrice, out unitPrice) || unitPrice < 0m)
+        if (conversionRate > MaxConversionRate)
         {
-            errors.Add($"Giá bán ĐVT '{rawRow.SellingPrice.Raw}' phải là số ≥ 0.");
+            errors.Add($"Tỷ lệ quy đổi của '{unitName}' không được vượt quá 100.000.");
+        }
+
+        decimal unitPrice = 0m;
+        if (!TryParseDecimal(rawRow.SellingPrice, out unitPrice) || unitPrice < 0m || unitPrice > MaxAllowedPrice)
+        {
+            errors.Add($"Giá bán ĐVT '{rawRow.SellingPrice.Raw}' phải từ 0 đến 1.000.000.000 đ.");
         }
 
         string? unitBarcode = string.IsNullOrWhiteSpace(rawRow.Barcode) ? null : rawRow.Barcode.Trim();
@@ -682,6 +691,10 @@ public class ProductExcelService : IProductExcelService
             else if (unitBarcode.Length > 50)
             {
                 errors.Add("Mã vạch ĐVT quy đổi tối đa 50 ký tự.");
+            }
+            else if (unitBarcode.Any(char.IsWhiteSpace))
+            {
+                errors.Add("Mã vạch ĐVT quy đổi không được chứa khoảng trắng.");
             }
             else if (lookup.SeenBarcodesInFile.Contains(unitBarcode))
             {
@@ -699,11 +712,32 @@ public class ProductExcelService : IProductExcelService
             }
         }
 
-        bool parentExists = lookup.ExistingByCode.ContainsKey(parentCode)
-            || lookup.SeenCodesInFile.Contains(parentCode);
+        lookup.ExistingByCode.TryGetValue(parentCode, out Product? existingParent);
+        lookup.StagedNewProductsByCode.TryGetValue(parentCode, out StagedNewProductInfo? stagedParent);
+        bool parentExists = existingParent != null || stagedParent != null || lookup.SeenCodesInFile.Contains(parentCode);
         if (!parentExists)
         {
             errors.Add($"Không tìm thấy sản phẩm gốc '{parentCode}' cho ĐVT quy đổi '{unitName}'.");
+        }
+        else
+        {
+            string? parentBaseUnit = existingParent?.BaseUnit ?? stagedParent?.BaseUnit;
+            if (!string.IsNullOrWhiteSpace(parentBaseUnit)
+                && string.Equals(unitName, parentBaseUnit, StringComparison.OrdinalIgnoreCase))
+            {
+                errors.Add($"ĐVT quy đổi '{unitName}' không được trùng với ĐVT cơ bản của '{parentCode}'.");
+            }
+
+            string conversionUnitKey = $"{parentCode}|{unitName}";
+            if (lookup.SeenConversionUnitsInFile.Contains(conversionUnitKey))
+            {
+                errors.Add($"ĐVT quy đổi '{unitName}' của '{parentCode}' bị trùng trong file Excel.");
+            }
+
+            if (stagedParent != null && stagedParent.TotalStockQty > 0m && unitPrice <= 0m)
+            {
+                errors.Add($"Giá bán ĐVT '{unitName}' phải lớn hơn 0 khi sản phẩm có tồn kho ban đầu.");
+            }
         }
 
         string displayName = string.IsNullOrWhiteSpace(rawRow.ProductName)
@@ -720,6 +754,7 @@ public class ProductExcelService : IProductExcelService
             return;
         }
 
+        lookup.SeenConversionUnitsInFile.Add($"{parentCode}|{unitName}");
         if (!string.IsNullOrWhiteSpace(unitBarcode))
         {
             lookup.SeenBarcodesInFile.Add(unitBarcode);
@@ -819,8 +854,8 @@ public class ProductExcelService : IProductExcelService
             rawRow.InitialStock, rawRow.ExpiryDate, hasBatches, existingProduct != null,
             headerMap.ContainsKey("ExpiryDate"), errors, warnings);
 
-        // 9. Validate Giá vốn:
-        //    - SP mới có tồn ban đầu > 0: bắt buộc Giá vốn > 0 (ERROR)
+        // 9. Validate Giá vốn & Giá bán khi có tồn kho ban đầu:
+        //    - SP mới có tồn ban đầu > 0: bắt buộc Giá vốn > 0 và Giá bán > 0 (ERROR)
         //    - SP mới không có tồn ban đầu nhưng nhập Giá vốn = 0: cảnh báo (WARNING)
         //    - SP đã tồn tại (UPDATE): không cho ghi đè Giá vốn, luôn giữ nguyên existingProduct.CostPrice
         if (existingProduct == null)
@@ -830,6 +865,10 @@ public class ProductExcelService : IProductExcelService
                 if (!costPrice.HasValue || costPrice.Value <= 0m)
                 {
                     errors.Add("Sản phẩm có tồn kho (> 0) bắt buộc phải nhập Giá vốn > 0.");
+                }
+                if (sellingPrice <= 0m)
+                {
+                    errors.Add("Sản phẩm có tồn kho (> 0) bắt buộc phải nhập Giá bán > 0.");
                 }
             }
             else if (!rawRow.CostPrice.IsEmpty && costPrice.HasValue && costPrice.Value == 0m)
@@ -1049,9 +1088,9 @@ public class ProductExcelService : IProductExcelService
         decimal? effectiveCostPrice = stagedParent.CostPrice;
         if (!rawRow.CostPrice.IsEmpty)
         {
-            if (!TryParseDecimal(rawRow.CostPrice, out decimal parsedCost) || parsedCost < 0m)
+            if (!TryParseDecimal(rawRow.CostPrice, out decimal parsedCost) || parsedCost < 0m || parsedCost > MaxAllowedPrice)
             {
-                errors.Add($"Giá vốn '{rawRow.CostPrice.Raw}' phải là số ≥ 0.");
+                errors.Add($"Giá vốn '{rawRow.CostPrice.Raw}' phải từ 0 đến 1.000.000.000 đ.");
             }
             else
             {
@@ -1176,15 +1215,17 @@ public class ProductExcelService : IProductExcelService
             return new CategoryResolutionResult(existingByName, false, normalizedKey);
         }
 
-        string truncatedName = cleanCategoryName.Length > 100
-            ? cleanCategoryName[..100]
-            : cleanCategoryName;
+        if (cleanCategoryName.Length > MaxCategoryNameLength)
+        {
+            errors.Add($"Tên nhóm hàng tối đa {MaxCategoryNameLength} ký tự.");
+            return new CategoryResolutionResult(null, false, null);
+        }
 
         Category pendingCategory = new Category
         {
             Id = Uuid7.NewGuid(),
             TenantId = tenantId,
-            Name = truncatedName,
+            Name = cleanCategoryName,
             CreatedAt = DateTime.UtcNow,
         };
 
@@ -1213,6 +1254,11 @@ public class ProductExcelService : IProductExcelService
         if (trimmedBarcode.Length > 50)
         {
             errors.Add("Mã vạch tối đa 50 ký tự.");
+            return new BarcodeResolutionResult(trimmedBarcode, null, existingProduct, false);
+        }
+        if (trimmedBarcode.Any(char.IsWhiteSpace))
+        {
+            errors.Add("Mã vạch không được chứa khoảng trắng.");
             return new BarcodeResolutionResult(trimmedBarcode, null, existingProduct, false);
         }
         if (lookup.SeenBarcodesInFile.Contains(trimmedBarcode))
@@ -1266,9 +1312,9 @@ public class ProductExcelService : IProductExcelService
     {
         if (!rawSellingPrice.IsEmpty)
         {
-            if (!TryParseDecimal(rawSellingPrice, out decimal parsedPrice) || parsedPrice < 0m)
+            if (!TryParseDecimal(rawSellingPrice, out decimal parsedPrice) || parsedPrice < 0m || parsedPrice > MaxAllowedPrice)
             {
-                errors.Add($"Giá bán '{rawSellingPrice.Raw}' phải là số ≥ 0.");
+                errors.Add($"Giá bán '{rawSellingPrice.Raw}' phải từ 0 đến 1.000.000.000 đ.");
                 return 0m;
             }
             return parsedPrice;
@@ -1290,9 +1336,9 @@ public class ProductExcelService : IProductExcelService
             return existingProduct?.CostPrice;
         }
 
-        if (!TryParseDecimal(rawCostPrice, out decimal parsedCost) || parsedCost < 0m)
+        if (!TryParseDecimal(rawCostPrice, out decimal parsedCost) || parsedCost < 0m || parsedCost > MaxAllowedPrice)
         {
-            errors.Add($"Giá vốn '{rawCostPrice.Raw}' phải là số ≥ 0.");
+            errors.Add($"Giá vốn '{rawCostPrice.Raw}' phải từ 0 đến 1.000.000.000 đ.");
             return existingProduct?.CostPrice;
         }
 
@@ -2287,6 +2333,7 @@ public class ProductExcelService : IProductExcelService
         public HashSet<string> SeenCodesInFile { get; } = new(StringComparer.OrdinalIgnoreCase);
         public Dictionary<string, StagedNewProductInfo> StagedNewProductsByCode { get; } = new(StringComparer.OrdinalIgnoreCase);
         public HashSet<string> SeenBarcodesInFile { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public HashSet<string> SeenConversionUnitsInFile { get; } = new(StringComparer.OrdinalIgnoreCase);
         public Dictionary<string, Category> PendingCategories { get; } = new(StringComparer.OrdinalIgnoreCase);
         public int NextCategoryNumber { get; set; }
 

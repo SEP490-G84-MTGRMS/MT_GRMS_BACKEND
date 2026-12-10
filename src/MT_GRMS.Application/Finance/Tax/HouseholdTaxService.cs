@@ -98,9 +98,9 @@ public sealed class HouseholdTaxService : IHouseholdTaxService
 
         var branchAccum = new Dictionary<Guid, (string Code, string Name, decimal VatTaxable, decimal VatNonTaxable)>();
 
-        void AddBranchRevenue(Guid branchId, string code, string name, decimal taxable, decimal nonTaxable)
+        void AddBranchRevenue(Guid branchId, string code, string name, decimal taxable, decimal nonTaxable, bool allowUnassigned = false)
         {
-            if (branchId == Guid.Empty) return;
+            if (branchId == Guid.Empty && !allowUnassigned) return;
             if (!branchAccum.TryGetValue(branchId, out var current))
             {
                 current = (code, name, 0m, 0m);
@@ -137,6 +137,10 @@ public sealed class HouseholdTaxService : IHouseholdTaxService
             {
                 AddBranchRevenue(entry.BranchId.Value, entry.BranchCode, entry.BranchName, entry.NetAmount, 0m);
             }
+            else
+            {
+                AddBranchRevenue(Guid.Empty, "ALL", "Toàn hệ thống", entry.NetAmount, 0m, allowUnassigned: true);
+            }
         }
 
         // 2c. Hóa đơn điện tử điều chỉnh (định tuyến về đúng quý của hóa đơn gốc theo nguyên tắc khai bổ sung)
@@ -165,25 +169,12 @@ public sealed class HouseholdTaxService : IHouseholdTaxService
             }
         }
 
-        // 3. Clamp >= 0 theo từng quý (giữ bất biến VatTaxable + VatNonTaxable == TotalRevenue) và xác định Nhóm 1/2
-        var qRevenueArr = new decimal[5];
-        var qVatTaxableArr = new decimal[5];
-        var qVatNonTaxableArr = new decimal[5];
-        for (var q = 1; q <= 4; q++)
-        {
-            var qRev = Math.Max(0m, vatTaxableByQ[q] + vatNonTaxableByQ[q]);
-            var qTaxable = Math.Clamp(vatTaxableByQ[q], 0m, qRev);
-            var qNonTaxable = qRev - qTaxable;
-
-            qRevenueArr[q] = qRev;
-            qVatTaxableArr[q] = qTaxable;
-            qVatNonTaxableArr[q] = qNonTaxable;
-        }
-
+        // 3. Xác định Nhóm 1/2 từ tổng đại số cả năm (khớp OperationalReminderWorker và bảng phân bổ chi nhánh)
         var totalPosNet = Math.Max(0m, posNetByQ.Skip(1).Sum());
         var totalOffPos = Math.Max(0m, cashbookByQ.Skip(1).Sum());
         var totalAdjDelta = adjDeltaByQ.Skip(1).Sum();
-        var consolidatedAnnualRevenue = qRevenueArr.Skip(1).Sum();
+        var rawAnnualRevenue = vatTaxableByQ.Skip(1).Sum() + vatNonTaxableByQ.Skip(1).Sum();
+        var consolidatedAnnualRevenue = Math.Max(0m, rawAnnualRevenue);
         var isGroup2 = consolidatedAnnualRevenue > ExemptionThresholdVnd;
 
         var group = isGroup2 ? HouseholdTaxGroup.Group2_RevenuePercent : HouseholdTaxGroup.Group1_Exempt;
@@ -193,34 +184,56 @@ public sealed class HouseholdTaxService : IHouseholdTaxService
         var formCode = isGroup2 ? "01/CNKD" : "01/TKN-CNKD";
         var bookCode = isGroup2 ? "S2a-HKD" : "S1a-HKD";
 
-        // 4. Tính thuế GTGT (1% trên toàn bộ doanh thu chịu GTGT, KHÔNG trừ 1 tỷ) và TNCN (0,5% FIFO phần vượt 1 tỷ) qua Q1..Q4
+        // 4. Tính thuế lũy kế từng quý (bù trừ quý hoàn trả âm trong năm):
+        // Bảo toàn tuyệt đối: Sum(4 quý) == Cả năm ở mọi chỉ tiêu (Doanh thu, Chịu GTGT, Miễn TNCN 1 tỷ, Chịu TNCN, Thuế phải nộp).
         var quarters = new List<QuarterlyTaxBreakdownDto>(4);
-        var remainingPitQuota = ExemptionThresholdVnd;
+        decimal cumRawRev = 0m;
+        decimal cumRawVatTaxable = 0m;
+        decimal prevClampedRev = 0m;
+        decimal prevClampedVatTaxable = 0m;
+        decimal prevClampedVatNonTaxable = 0m;
+        decimal prevVatAmount = 0m;
+        decimal prevPitQuotaUsed = 0m;
+        decimal prevPitTaxable = 0m;
+        decimal prevPitAmount = 0m;
 
         for (var q = 1; q <= 4; q++)
         {
-            var qRevenue = qRevenueArr[q];
-            var qVatTaxable = qVatTaxableArr[q];
-            var qVatNonTaxable = qVatNonTaxableArr[q];
+            cumRawRev += vatTaxableByQ[q] + vatNonTaxableByQ[q];
+            cumRawVatTaxable += vatTaxableByQ[q];
 
-            var qVatAmount = isGroup2 ? Math.Round(qVatTaxable * (RetailVatRate / 100m), 0, MidpointRounding.AwayFromZero) : 0m;
-            decimal qQuotaUsed;
-            decimal qPitTaxable;
-            decimal qPitAmount;
+            var currClampedRev = Math.Max(0m, cumRawRev);
+            var currClampedVatTaxable = Math.Clamp(cumRawVatTaxable, 0m, currClampedRev);
+            var currClampedVatNonTaxable = currClampedRev - currClampedVatTaxable;
 
-            if (isGroup2)
-            {
-                qQuotaUsed = Math.Min(qRevenue, remainingPitQuota);
-                remainingPitQuota -= qQuotaUsed;
-                qPitTaxable = Math.Max(0m, qRevenue - qQuotaUsed);
-                qPitAmount = Math.Round(qPitTaxable * (RetailPitRate / 100m), 0, MidpointRounding.AwayFromZero);
-            }
-            else
-            {
-                qQuotaUsed = qRevenue;
-                qPitTaxable = 0m;
-                qPitAmount = 0m;
-            }
+            var currVatAmount = isGroup2
+                ? Math.Round(currClampedVatTaxable * (RetailVatRate / 100m), 0, MidpointRounding.AwayFromZero)
+                : 0m;
+            var currPitQuotaUsed = isGroup2
+                ? Math.Min(currClampedRev, ExemptionThresholdVnd)
+                : currClampedRev;
+            var currPitTaxable = isGroup2
+                ? Math.Max(0m, currClampedRev - currPitQuotaUsed)
+                : 0m;
+            var currPitAmount = isGroup2
+                ? Math.Round(currPitTaxable * (RetailPitRate / 100m), 0, MidpointRounding.AwayFromZero)
+                : 0m;
+
+            var qRevenue = currClampedRev - prevClampedRev;
+            var qVatTaxable = currClampedVatTaxable - prevClampedVatTaxable;
+            var qVatNonTaxable = currClampedVatNonTaxable - prevClampedVatNonTaxable;
+            var qVatAmount = currVatAmount - prevVatAmount;
+            var qQuotaUsed = currPitQuotaUsed - prevPitQuotaUsed;
+            var qPitTaxable = currPitTaxable - prevPitTaxable;
+            var qPitAmount = currPitAmount - prevPitAmount;
+
+            prevClampedRev = currClampedRev;
+            prevClampedVatTaxable = currClampedVatTaxable;
+            prevClampedVatNonTaxable = currClampedVatNonTaxable;
+            prevVatAmount = currVatAmount;
+            prevPitQuotaUsed = currPitQuotaUsed;
+            prevPitTaxable = currPitTaxable;
+            prevPitAmount = currPitAmount;
 
             filingsByQuarter.TryGetValue(q, out var qFiling);
             var qStatus = qFiling?.Status ?? TaxFilingStatus.Unsubmitted;
@@ -340,6 +353,9 @@ public sealed class HouseholdTaxService : IHouseholdTaxService
         var order = await _repository.GetOrderByIdForUpdateAsync(orderId, cancellationToken)
             ?? throw new NotFoundException("Không tìm thấy đơn hàng cần loại bỏ.");
 
+        if (!string.Equals(order.Status, "Completed", StringComparison.OrdinalIgnoreCase))
+            throw new BusinessException("ORDER_NOT_COMPLETED", "Chỉ có thể loại trừ đơn hàng đã hoàn tất khỏi sổ doanh thu.");
+
         if (await _repository.HasActiveEInvoiceForOrderAsync(orderId, cancellationToken))
             throw new BusinessException("ORDER_HAS_EINVOICE", "Đơn hàng này đã lập hóa đơn điện tử nên không thể loại trừ khỏi sổ doanh thu. Vui lòng xóa bản nháp hóa đơn trước hoặc lập hóa đơn điều chỉnh nếu đã nộp.");
 
@@ -455,10 +471,10 @@ public sealed class HouseholdTaxService : IHouseholdTaxService
         var total = 0m;
         for (var q = 1; q <= 4; q++)
         {
-            total += Math.Max(0m, vatTaxableByQ[q] + vatNonTaxableByQ[q]);
+            total += vatTaxableByQ[q] + vatNonTaxableByQ[q];
         }
 
-        return total;
+        return Math.Max(0m, total);
     }
 
     public static TimeZoneInfo GetVietnamTimeZone()
@@ -473,7 +489,7 @@ public sealed class HouseholdTaxService : IHouseholdTaxService
         }
     }
 
-    public static DateOnly ConvertToVietnamDate(DateTime dateTime)
+    public static DateTime ConvertToVietnamDateTime(DateTime dateTime)
     {
         var utc = dateTime.Kind switch
         {
@@ -481,7 +497,12 @@ public sealed class HouseholdTaxService : IHouseholdTaxService
             DateTimeKind.Local => dateTime.ToUniversalTime(),
             _ => DateTime.SpecifyKind(dateTime, DateTimeKind.Utc)
         };
-        return DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(utc, GetVietnamTimeZone()));
+        return TimeZoneInfo.ConvertTimeFromUtc(utc, GetVietnamTimeZone());
+    }
+
+    public static DateOnly ConvertToVietnamDate(DateTime dateTime)
+    {
+        return DateOnly.FromDateTime(ConvertToVietnamDateTime(dateTime));
     }
 
     /// <summary>

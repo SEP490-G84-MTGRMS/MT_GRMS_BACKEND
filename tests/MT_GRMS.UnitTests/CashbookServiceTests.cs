@@ -124,14 +124,15 @@ public class CashbookServiceTests
     }
 
     [Fact]
-    public async Task DisburseCashAsync_WhenTillHasInsufficientBalance_ShouldThrowInsufficientStockException()
+    public async Task DisburseCashAsync_WhenTillHasInsufficientBalance_ShouldThrowInsufficientFundsBusinessException()
     {
         var till = new FinanceAccount { Id = Guid.NewGuid(), BranchId = Guid.NewGuid(), AccountType = FinanceAccountType.Till, AccountName = "Quầy test", CurrentBalance = 100_000m };
         _cashbookRepo.Accounts.Add(till);
 
-        // Chi 150k trong khi két chỉ có 100k -> Chống âm két tức thì
-        await Assert.ThrowsAsync<InsufficientStockException>(() =>
+        // Chi 150k trong khi két chỉ có 100k -> Chống âm két tức thì với đúng mã lỗi phân hệ Tiền (INSUFFICIENT_FUNDS)
+        var ex = await Assert.ThrowsAsync<BusinessException>(() =>
             _service.DisburseCashAsync(till.Id, FinanceAccountType.Till, 150_000m, "EXPENSE", Guid.NewGuid(), "REF01", "Chi tiền thừa"));
+        Assert.Equal("INSUFFICIENT_FUNDS", ex.ErrorCode);
     }
 
     [Fact]

@@ -104,7 +104,7 @@ public class CustomerDebtRepository : GenericRepository<Customer>, ICustomerDebt
             .Take(limit)
             .Select(x => new CustomerInvoiceSummaryResponse(
                 x.OrderCode,
-                x.OrderDate.ToString("yyyy-MM-dd"),
+                MT_GRMS.Application.Tax.HouseholdTaxService.ConvertToVietnamDate(x.OrderDate).ToString("yyyy-MM-dd"),
                 x.DebtAmount,
                 "Debt",
                 x.PaymentMethod,
@@ -158,6 +158,29 @@ public class CustomerDebtRepository : GenericRepository<Customer>, ICustomerDebt
                 if (!string.IsNullOrEmpty(displayName))
                     userNames[guid] = displayName;
             }
+
+            // Bước 2: Hỗ trợ tài khoản seed có Users.Id không phải GUID chuẩn (tra qua TenantUsers theo TenantId)
+            var unresolved = creatorIds.Where(id => !userNames.ContainsKey(id)).ToHashSet();
+            if (unresolved.Count > 0)
+            {
+                var tenantUsers = await _context.TenantUsers.AsNoTracking()
+                    .Where(tu => tu.TenantId == tenantId)
+                    .Join(
+                        _context.Users.AsNoTracking(),
+                        tu => tu.UserId,
+                        u => u.Id,
+                        (tu, u) => new { u.Id, u.FullName, u.UserName })
+                    .ToListAsync(ct);
+
+                foreach (var u in tenantUsers)
+                {
+                    var guid = MT_GRMS.Application.Common.TenantContext.ResolveDeterministicGuid(u.Id);
+                    if (!unresolved.Contains(guid)) continue;
+                    var displayName = !string.IsNullOrWhiteSpace(u.FullName) ? u.FullName.Trim() : u.UserName?.Trim();
+                    if (!string.IsNullOrEmpty(displayName))
+                        userNames[guid] = displayName;
+                }
+            }
         }
 
         return activeReceipts.Select(e =>
@@ -167,8 +190,8 @@ public class CustomerDebtRepository : GenericRepository<Customer>, ICustomerDebt
                 : null;
             var accountType = accountTypes.GetValueOrDefault(e.AccountId, FinanceAccountType.Safe);
             return new CustomerPaymentSummaryResponse(
-                string.IsNullOrEmpty(e.ReferenceCode) ? e.EntryCode : e.ReferenceCode,
-                e.OccurredAtUtc.ToString("yyyy-MM-dd HH:mm"),
+                !string.IsNullOrWhiteSpace(e.EntryCode) ? e.EntryCode : e.ReferenceCode,
+                MT_GRMS.Application.Tax.HouseholdTaxService.ConvertToVietnamDateTime(e.OccurredAtUtc).ToString("yyyy-MM-dd HH:mm"),
                 e.Amount,
                 accountType.ToString(),
                 staffName,
@@ -187,6 +210,7 @@ public class CustomerDebtRepository : GenericRepository<Customer>, ICustomerDebt
     {
         var candidates = await _context.Orders.AsNoTracking()
             .Where(o => o.TenantId == tenantId && o.CustomerId.HasValue && !o.IsDeleted &&
+                o.Status == "Completed" && o.FinalAmount > 0m &&
                 o.OrderCode.ToLower().Contains(keywordLower) &&
                 (o.PaymentMethod == "DEBT" || o.PaymentMethod == "CREDIT" || o.PaymentMethod == "MIXED"))
             .Select(o => new { CustomerId = o.CustomerId!.Value, o.PaymentMethod, o.PaymentSplitsJson, o.FinalAmount })

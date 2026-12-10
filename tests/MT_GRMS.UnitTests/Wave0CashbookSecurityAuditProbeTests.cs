@@ -22,7 +22,9 @@ using MT_GRMS.Application.Cashbook.Dtos;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Application.Finance.FinanceAccounts;
 using MT_GRMS.Application.Finance.Payments;
+using MT_GRMS.Application.Finance.Payments.Dtos;
 using MT_GRMS.Application.Notifications;
+using MT_GRMS.Application.PosOrders;
 using MT_GRMS.Application.Reports;
 using MT_GRMS.Application.Tax;
 using MT_GRMS.Domain.Common;
@@ -48,7 +50,7 @@ namespace MT_GRMS.UnitTests;
 public class Wave0CashbookSecurityAuditProbeTests
 {
     [Fact]
-    public async Task PaymentsController_CheckOrderStatus_CrossBranchStaff_RejectsForbidden()
+    public async Task PosSalesController_CheckOrderPaymentStatus_CrossBranchStaff_RejectsForbidden()
     {
         const string tenantId = "tenant-check-branch";
         var branchA = Guid.NewGuid();
@@ -70,14 +72,14 @@ public class Wave0CashbookSecurityAuditProbeTests
         });
         await db.SaveChangesAsync();
 
-        var controller = CreatePaymentsController(db, tenantCtx);
+        var controller = CreatePosSalesController(db, tenantCtx);
         controller.ControllerContext = CreateControllerContext(SystemRoles.Staff, tenantId, branchA);
 
         IActionResult? actionResult = null;
         BusinessException? thrownBizEx = null;
         try
         {
-            var resp = await controller.CheckOrderStatus("HD20261201001", CancellationToken.None);
+            var resp = await controller.CheckOrderPaymentStatus("HD20261201001", CancellationToken.None);
             actionResult = resp.Result;
         }
         catch (BusinessException ex)
@@ -101,7 +103,7 @@ public class Wave0CashbookSecurityAuditProbeTests
     }
 
     [Fact]
-    public async Task PaymentsController_MissingTenantContext_RejectsWithoutHardcodedFallback()
+    public async Task PosSalesController_MissingTenantContext_RejectsWithoutHardcodedFallback()
     {
         var tenantCtx = new ProbeTenantContext(string.Empty, Guid.Empty, null, string.Empty);
         await using var db = CreateInMemoryDbContext(tenantCtx);
@@ -141,35 +143,25 @@ public class Wave0CashbookSecurityAuditProbeTests
         });
         await db.SaveChangesAsync();
 
-        var controller = CreatePaymentsController(db, tenantCtx);
+        var controller = CreatePosSalesController(db, tenantCtx);
         controller.ControllerContext = new ControllerContext
         {
             HttpContext = new DefaultHttpContext() // Anonymous, no X-Tenant-Id header, no tenant_id claim
         };
 
-        var resultWithBranch = (await controller.GetPublicQrConfig(
-            tenantId: null,
-            branchId: fallbackBranchId,
-            orderCode: null,
-            CancellationToken.None)).Result;
+        var exWithBranch = await Assert.ThrowsAsync<BusinessException>(() =>
+            controller.GetPublicQrConfig(
+                new PublicQrConfigQuery { TenantId = null, BranchId = fallbackBranchId, OrderCode = null },
+                CancellationToken.None));
+        var exNoBranch = await Assert.ThrowsAsync<BusinessException>(() =>
+            controller.GetPublicQrConfig(
+                new PublicQrConfigQuery { TenantId = null, BranchId = null, OrderCode = null },
+                CancellationToken.None));
 
-        var resultNoBranch = (await controller.GetPublicQrConfig(
-            tenantId: null,
-            branchId: null,
-            orderCode: null,
-            CancellationToken.None)).Result;
-
-        // Before Wave 2 fix: ResolveTenantId falls back to "tenant_an_nhien_02" -> resultWithBranch returns 200 OK leaking bank config!
-        Assert.IsNotType<OkObjectResult>(resultWithBranch);
-        var statusCode = (resultWithBranch as IStatusCodeActionResult)?.StatusCode;
-        Assert.True(
-            statusCode is StatusCodes.Status401Unauthorized or StatusCodes.Status404NotFound or StatusCodes.Status400BadRequest,
-            $"Expected 401/404/400 when tenant context is missing, got {statusCode}.");
-
-        var serializedWithBranch = JsonSerializer.Serialize((resultWithBranch as ObjectResult)?.Value);
-        var serializedNoBranch = JsonSerializer.Serialize((resultNoBranch as ObjectResult)?.Value);
-        Assert.DoesNotContain(hardcodedFallbackTenant, serializedWithBranch, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain(hardcodedFallbackTenant, serializedNoBranch, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal("TENANT_REQUIRED", exWithBranch.ErrorCode);
+        Assert.Equal("TENANT_REQUIRED", exNoBranch.ErrorCode);
+        Assert.DoesNotContain(hardcodedFallbackTenant, exWithBranch.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(hardcodedFallbackTenant, exNoBranch.Message, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
@@ -525,10 +517,10 @@ public class Wave0CashbookSecurityAuditProbeTests
         return new AppDbContext(options, tenantContext);
     }
 
-    private static PaymentsController CreatePaymentsController(AppDbContext db, ITenantContext tenantContext)
+    private static PosSalesController CreatePosSalesController(AppDbContext db, ITenantContext tenantContext)
     {
         var paymentService = new PosPaymentService(new PosPaymentRepository(db), tenantContext);
-        return new PaymentsController(paymentService, tenantContext);
+        return new PosSalesController(new Mock<IOrderService>().Object, paymentService, tenantContext);
     }
 
     private static ControllerContext CreateControllerContext(string role, string tenantId, Guid? branchId)

@@ -337,4 +337,98 @@ public class HouseholdTaxServiceTests
             service.ExcludeOrderFromTaxAsync(order.Id, new ExcludeOrderFromTaxRequest("Thử loại đơn đã xuất HĐĐT")));
         Assert.Equal("ORDER_HAS_EINVOICE", ex.ErrorCode);
     }
+
+    [Fact]
+    public async Task GetTaxSummaryAsync_SharedOffPosReceiptWithoutBranch_AppearsInToanHeThongBreakdownOnce()
+    {
+        var (db, service, _, _, branch) = CreateSut();
+        var sharedBank = new FinanceAccount
+        {
+            Id = Guid.NewGuid(),
+            TenantId = TenantId,
+            BranchId = null,
+            AccountType = FinanceAccountType.Bank,
+            AccountName = "VCB Dùng chung",
+            IsActive = true
+        };
+        db.FinanceAccounts.Add(sharedBank);
+        db.CashbookEntries.AddRange(
+            new CashbookEntry
+            {
+                Id = Guid.NewGuid(), TenantId = TenantId, BranchId = branch.Id, AccountId = sharedBank.Id,
+                EntryCode = "PT-BR-01", EntryType = CashbookEntryType.Receipt, Amount = 120_000_000m,
+                SourceType = CashbookSourceTypes.Manual, CategoryCode = "OFF_POS_SALE", IsTaxApplicable = true,
+                ReferenceCode = "PT-BR-01", Description = "Thu chịu thuế chi nhánh 1",
+                OccurredAtUtc = new DateTime(2026, 2, 10, 5, 0, 0, DateTimeKind.Utc)
+            },
+            new CashbookEntry
+            {
+                Id = Guid.NewGuid(), TenantId = TenantId, BranchId = null, AccountId = sharedBank.Id,
+                EntryCode = "PT-ALL-01", EntryType = CashbookEntryType.Receipt, Amount = 80_000_000m,
+                SourceType = CashbookSourceTypes.Manual, CategoryCode = "OFF_POS_SALE", IsTaxApplicable = true,
+                ReferenceCode = "PT-ALL-01", Description = "Thu chịu thuế dùng chung toàn hệ thống",
+                OccurredAtUtc = new DateTime(2026, 2, 11, 5, 0, 0, DateTimeKind.Utc)
+            });
+        await db.SaveChangesAsync();
+
+        var summary = await service.GetTaxSummaryAsync(2026);
+
+        Assert.Equal(200_000_000m, summary.ConsolidatedAnnualRevenue);
+        Assert.Equal(200_000_000m, summary.Quarters[0].TotalRevenue);
+        Assert.Equal(2, summary.BranchBreakdowns.Count);
+        Assert.Single(summary.BranchBreakdowns, b => b.BranchId == branch.Id && b.TotalRevenue == 120_000_000m);
+        Assert.Single(summary.BranchBreakdowns, b => b.BranchId == Guid.Empty && b.BranchCode == "ALL" && b.BranchName == "Toàn hệ thống" && b.TotalRevenue == 80_000_000m);
+        Assert.Equal(summary.ConsolidatedAnnualRevenue, summary.BranchBreakdowns.Sum(b => b.TotalRevenue));
+    }
+
+    [Fact]
+    public async Task GetTaxSummaryAsync_LargeNegativeReturnQuarter_ReconcilesAnnualQuartersBranchesAndReminder()
+    {
+        var (db, service, _, _, branch) = CreateSut();
+        var prodVat = new Product { Id = Guid.NewGuid(), TenantId = TenantId, BranchId = branch.Id, ProductCode = "SP-V1", Name = "Hàng 1%", CategoryId = Guid.NewGuid() };
+        db.Products.Add(prodVat);
+
+        // Ca tái hiện: Q1 = 600tr, Q2 = 600tr, Q3 = -100tr (trả hàng lớn), Q4 = 0 -> Tổng năm = 1,1 tỷ (không bị đội thành 1,2 tỷ)
+        db.Orders.AddRange(
+            new Order
+            {
+                Id = Guid.NewGuid(), TenantId = TenantId, BranchId = branch.Id, OrderCode = "HD-Q1",
+                OrderDate = new DateTime(2026, 2, 10, 5, 0, 0, DateTimeKind.Utc),
+                TotalAmount = 600_000_000m, FinalAmount = 600_000_000m, PaymentStatus = "PAID", Status = "Completed",
+                Details = [new OrderDetail { Id = Guid.NewGuid(), ProductId = prodVat.Id, Qty = 1, UnitPrice = 600_000_000m, ActualPrice = 600_000_000m, AppliedVatRate = 0.01m }]
+            },
+            new Order
+            {
+                Id = Guid.NewGuid(), TenantId = TenantId, BranchId = branch.Id, OrderCode = "HD-Q2",
+                OrderDate = new DateTime(2026, 5, 10, 5, 0, 0, DateTimeKind.Utc),
+                TotalAmount = 600_000_000m, FinalAmount = 600_000_000m, PaymentStatus = "PAID", Status = "Completed",
+                Details = [new OrderDetail { Id = Guid.NewGuid(), ProductId = prodVat.Id, Qty = 1, UnitPrice = 600_000_000m, ActualPrice = 600_000_000m, AppliedVatRate = 0.01m }]
+            },
+            new Order
+            {
+                Id = Guid.NewGuid(), TenantId = TenantId, BranchId = branch.Id, OrderCode = "DT-Q3",
+                OrderDate = new DateTime(2026, 8, 10, 5, 0, 0, DateTimeKind.Utc),
+                TotalAmount = 0m, ReturnedAmount = 100_000_000m, FinalAmount = 0m, PaymentStatus = "PAID", Status = "Completed",
+                Note = "Đổi/Trả từ đơn 'HD-Q2'. Tiền hàng trả: 100,000,000 đ."
+            });
+        await db.SaveChangesAsync();
+
+        var summary = await service.GetTaxSummaryAsync(2026);
+        var workerIsGroup2 = await MT_GRMS.Infrastructure.Workers.OperationalReminderWorker.IsGroup2TaxpayerAsync(db, TenantId, 2026, CancellationToken.None);
+
+        Assert.True(workerIsGroup2);
+        Assert.Equal(HouseholdTaxGroup.Group2_RevenuePercent, summary.HouseholdGroup);
+        Assert.Equal(1_100_000_000m, summary.ConsolidatedAnnualRevenue);
+        Assert.Equal(1_100_000_000m, summary.Quarters.Sum(q => q.TotalRevenue));
+        Assert.Equal(1_100_000_000m, summary.VatTaxableRevenue);
+        Assert.Equal(11_000_000m, summary.TotalVatAmount);
+        Assert.Equal(1_000_000_000m, summary.PitExemptQuotaUsed);
+        Assert.Equal(100_000_000m, summary.PitTaxableRevenue);
+        Assert.Equal(500_000m, summary.TotalPitAmount);
+        Assert.Equal(11_500_000m, summary.TotalTaxAmount);
+        Assert.Equal(1_100_000_000m, summary.BranchBreakdowns.Sum(b => b.TotalRevenue));
+        Assert.Equal(-100_000_000m, summary.Quarters[2].TotalRevenue);
+        Assert.Equal(-100_000_000m, summary.Quarters[2].PitTaxableRevenue);
+        Assert.Equal(-500_000m, summary.Quarters[2].PitAmount);
+    }
 }

@@ -65,7 +65,39 @@ public sealed record SystemCashReceiptRequest(
     string? CounterpartyName = null,
     bool DisallowTill = false,
     DateTime? OccurredAtUtc = null,
-    bool AllowInactiveAccount = false
+    bool AllowInactiveAccount = false,
+    Guid? BranchId = null,
+    Guid? ShiftId = null,
+    Guid? OperationId = null
+);
+
+/// <summary>
+/// Yêu cầu ghi khoản chi tự động từ phân hệ gốc (Chốt ca, Hoàn tiền, Lương...) kèm BranchId/ShiftId/OperationId.
+/// </summary>
+public sealed record SystemCashDisbursementRequest(
+    Guid AccountId,
+    decimal Amount,
+    string SourceType,
+    Guid? SourceId,
+    string ReferenceCode,
+    string Description,
+    CounterpartyType? CounterpartyType = null,
+    string? CounterpartyName = null,
+    DateTime? OccurredAtUtc = null,
+    bool AllowInactiveAccount = false,
+    Guid? BranchId = null,
+    Guid? ShiftId = null,
+    Guid? OperationId = null
+);
+
+/// <summary>Thông tin tóm tắt bút toán Sổ quỹ đang hiệu lực (chưa xóa và chưa đảo sổ) gắn với chứng từ nghiệp vụ gốc.</summary>
+public sealed record SourceCashbookEntrySummary(
+    Guid EntryId,
+    Guid AccountId,
+    FinanceAccountType AccountType,
+    CashbookEntryType EntryType,
+    decimal Amount,
+    Guid? BranchId
 );
 
 /// <summary>

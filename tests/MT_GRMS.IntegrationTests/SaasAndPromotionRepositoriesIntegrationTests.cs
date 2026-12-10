@@ -315,13 +315,19 @@ public class SaasAndPromotionRepositoriesIntegrationTests
             await repo.RestoreOrderPromotionsOnCancelAsync(promo.Id, 10_000m, "VOUCHER-TET-01", 50_000m, TenantId);
 
             // 9. GetProductSellingPricesAsync
+            var prod1Id = Guid.NewGuid();
             var prod1 = new Product
             {
-                Id = Guid.NewGuid(),
+                Id = prod1Id,
                 TenantId = TenantId,
                 ProductCode = "SP-PR-1",
                 Name = "SanPham1",
-                CreatedAt = DateTime.UtcNow
+                BaseUnit = "Cái",
+                CreatedAt = DateTime.UtcNow,
+                Units = new List<ProductUnit>
+                {
+                    new(prod1Id, "Cái", 1m, 120_000m, isBaseUnit: true) { TenantId = TenantId }
+                }
             };
             await context.Products.AddAsync(prod1);
             await context.SaveChangesAsync();

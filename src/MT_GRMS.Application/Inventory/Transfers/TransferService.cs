@@ -190,6 +190,7 @@ public sealed class TransferService(
             var actorId = ResolveCurrentUserId();
             var code = await GenerateTransferCodeAsync(codeAttemptOffset, token);
 
+            var headerNote = ValidateNoteLength(request.Note, "Ghi chú phiếu chuyển kho");
             var transfer = new Transfer
             {
                 TenantId = tenant.CurrentTenantId,
@@ -197,7 +198,7 @@ public sealed class TransferService(
                 FromBranchId = request.FromBranchId,
                 ToBranchId = request.ToBranchId,
                 Status = TransferStatus.Pending,
-                Note = TrimOrNull(request.Note),
+                Note = headerNote,
                 CreatedBy = actorId,
                 CreatedAt = nowUtc
             };
@@ -277,6 +278,8 @@ public sealed class TransferService(
                     $"Không đủ tồn khả dụng cho {product.Name} (lô {stock.BatchCode}); còn {available:0.###}, yêu cầu {baseQty:0.###}.");
             }
 
+            ValidateNoteLength(item.Note, "Ghi chú dòng sản phẩm");
+
             result.Add(new TransferDetail
             {
                 TenantId = tenant.CurrentTenantId,
@@ -340,10 +343,11 @@ public sealed class TransferService(
                 stocks.Update(stock);
 
                 // BR-TRF-08: Snapshot UnitCost from source product WAC at exact Dispatch moment.
-                if (productMap.TryGetValue(stock.ProductId, out var sourceProduct))
+                if (!productMap.TryGetValue(stock.ProductId, out var sourceProduct) || sourceProduct.Status != ProductStatus.Active)
                 {
-                    line.UnitCost = Math.Round(Math.Max(0m, sourceProduct.CostPrice ?? 0m), 4, MidpointRounding.AwayFromZero);
+                    throw new BusinessException("PRODUCT_INACTIVE", "Sản phẩm nguồn đã ngừng kinh doanh hoặc bị xóa, không thể xuất chuyển kho.");
                 }
+                line.UnitCost = Math.Round(Math.Max(0m, sourceProduct.CostPrice ?? 0m), 4, MidpointRounding.AwayFromZero);
 
                 line.UpdatedAt = nowUtc;
                 details.Update(line);
@@ -435,9 +439,21 @@ public sealed class TransferService(
         var incomingByDestProduct = new Dictionary<Guid, (Product Product, decimal OldQty, decimal InQty, decimal InValue)>();
         var createdDestStocks = new Dictionary<(Guid DestProductId, DateTime? Expiry), BranchStock>();
 
-        // Sort deterministically by SourceBranchStockId to avoid cross-transaction lock inversion.
+        // Sort deterministically by canonical product key (Barcode ?? ProductCode) so concurrent receives
+        // from different source branches into the same destination branch always acquire Product locks in the same order.
         var orderedInputs = request.Items
-            .OrderBy(i => linesById[i.DetailId].SourceBranchStockId)
+            .OrderBy(i =>
+            {
+                var srcStockId = linesById[i.DetailId].SourceBranchStockId;
+                if (sourceStockMap.TryGetValue(srcStockId, out var st) && sourceProductMap.TryGetValue(st.ProductId, out var prod))
+                {
+                    return !string.IsNullOrWhiteSpace(prod.Barcode)
+                        ? prod.Barcode.Trim().ToUpperInvariant()
+                        : prod.ProductCode.Trim().ToUpperInvariant();
+                }
+                return string.Empty;
+            }, StringComparer.Ordinal)
+            .ThenBy(i => linesById[i.DetailId].SourceBranchStockId)
             .ToList();
 
         foreach (var input in orderedInputs)
@@ -638,6 +654,7 @@ public sealed class TransferService(
             var stockMap = lockedStocks.ToDictionary(s => s.Id);
             var nowUtc = DateTime.UtcNow;
 
+            var returnedBySourceProduct = new Dictionary<Guid, (decimal OldQty, decimal InQty, decimal InValue)>();
             foreach (var line in activeLines)
             {
                 if (!stockMap.TryGetValue(line.SourceBranchStockId, out var stock) || stock.BranchId != transfer.FromBranchId)
@@ -645,9 +662,36 @@ public sealed class TransferService(
                     throw new BusinessException("BATCH_NOT_FOUND", "Không tìm thấy lô tồn kho nguồn để hoàn trả hàng.");
                 }
 
+                if (!returnedBySourceProduct.TryGetValue(stock.ProductId, out var bucket))
+                {
+                    var oldQty = await transferRepository.GetTotalStockQuantityByProductAsync(
+                        tenant.CurrentTenantId, transfer.FromBranchId, stock.ProductId, token);
+                    bucket = (oldQty, 0m, 0m);
+                }
+
                 stock.QuantityOnHand += line.SentQuantity;
                 stock.UpdatedAt = nowUtc;
                 stocks.Update(stock);
+
+                returnedBySourceProduct[stock.ProductId] = (
+                    bucket.OldQty,
+                    bucket.InQty + line.SentQuantity,
+                    bucket.InValue + (line.SentQuantity * line.UnitCost));
+            }
+
+            // Recalculate source product WAC if returned stock carries cost back alongside new receipts made during InTransit
+            foreach (var (productId, bucket) in returnedBySourceProduct.OrderBy(kv => kv.Key))
+            {
+                if (bucket.InQty <= 0m || bucket.InValue <= 0m) continue;
+                var sourceProd = await transferRepository.GetProductForUpdateAsync(tenant.CurrentTenantId, productId, token);
+                if (sourceProd == null) continue;
+                sourceProd.CostPrice = GoodsReceiptCostCalculator.CalculateNewWeightedAverageCost(
+                    sourceProd.ProductCode,
+                    bucket.OldQty,
+                    sourceProd.CostPrice,
+                    bucket.InQty,
+                    bucket.InValue);
+                sourceProd.UpdatedAt = nowUtc;
             }
 
             transfer.Status = TransferStatus.Returned;
@@ -893,6 +937,22 @@ public sealed class TransferService(
         {
             throw new BusinessException("INVALID_FILTER", "Danh sách trạng thái lọc chứa giá trị không hợp lệ.");
         }
+
+        if (!string.IsNullOrWhiteSpace(filter.DateField) &&
+            !string.Equals(filter.DateField.Trim(), "transfer", StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(filter.DateField.Trim(), "dispatch", StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(filter.DateField.Trim(), "receive", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new BusinessException("INVALID_FILTER", "Trường lọc thời gian không hợp lệ (chỉ hỗ trợ ngày chuyển hoặc ngày nhận).");
+        }
+
+        if (!string.IsNullOrWhiteSpace(filter.ReceiveStatus) &&
+            !string.Equals(filter.ReceiveStatus.Trim(), "all", StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(filter.ReceiveStatus.Trim(), "match", StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(filter.ReceiveStatus.Trim(), "mismatch", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new BusinessException("INVALID_FILTER", "Trạng thái tình trạng nhận hàng không hợp lệ.");
+        }
     }
 
     private async Task<string> GenerateTransferCodeAsync(int attemptOffset, CancellationToken ct)
@@ -916,16 +976,26 @@ public sealed class TransferService(
         return combined.Length <= 500 ? combined : combined[..500];
     }
 
+    private static string? ValidateNoteLength(string? value, string fieldLabel)
+    {
+        var trimmed = TrimOrNull(value);
+        if (trimmed != null && trimmed.Length > 500)
+        {
+            throw new BusinessException("NOTE_TOO_LONG", $"{fieldLabel} không được vượt quá 500 ký tự.");
+        }
+        return trimmed;
+    }
+
     private static string? ResolveReceiveLineNote(TransferDetail line, ReceiveTransferLineRequest input, string? headerNote)
     {
         if (!string.IsNullOrWhiteSpace(input.Note))
         {
-            return input.Note.Trim();
+            return ValidateNoteLength(input.Note, "Ghi chú dòng nhận hàng");
         }
 
         if (input.ReceivedQuantity < line.SentQuantity && !string.IsNullOrWhiteSpace(headerNote))
         {
-            return headerNote.Trim();
+            return ValidateNoteLength(headerNote, "Ghi chú nhận hàng");
         }
 
         return line.Note;
@@ -942,8 +1012,8 @@ public sealed class TransferService(
 
         var canViewCost = IsOwner;
         var branchIds = pageTransfers.SelectMany(t => new[] { t.FromBranchId, t.ToBranchId }).Distinct().ToHashSet();
-        var branchMap = (await branches.FindAsync(b => branchIds.Contains(b.Id), ct))
-            .ToDictionary(b => b.Id, b => b.Name);
+        var branchMap = await transferRepository.GetBranchNamesByIdsAsync(tenant.CurrentTenantId, branchIds, ct)
+            ?? (await branches.FindAsync(b => branchIds.Contains(b.Id), ct)).ToDictionary(b => b.Id, b => b.Name);
 
         var allStockIds = pageTransfers
             .SelectMany(t => t.Details.Where(d => !d.IsDeleted))

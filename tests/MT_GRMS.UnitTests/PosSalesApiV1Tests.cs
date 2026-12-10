@@ -384,10 +384,24 @@ public class PosSalesApiV1Tests
         Assert.Equal("PAID", confirmed.PaymentStatus);
 
         cashbook.Verify(c => c.ReceiveCashAsync(
-            bankAccountId, FinanceAccountType.Bank, 150000m, "POS_SALE", created.Id, created.OrderCode, It.IsAny<string>(), It.IsAny<CancellationToken>()),
+            It.Is<MT_GRMS.Application.Cashbook.Dtos.SystemCashReceiptRequest>(r =>
+                r.AccountId == bankAccountId &&
+                r.Amount == 150000m &&
+                r.SourceType == "POS_SALE" &&
+                r.SourceId == created.Id &&
+                r.ReferenceCode == created.OrderCode &&
+                r.BranchId == branchId),
+            It.IsAny<CancellationToken>()),
             Times.Once);
         cashbook.Verify(c => c.ReceiveCashAsync(
-            safeAccountId, FinanceAccountType.Safe, 100000m, "POS_SALE", created.Id, created.OrderCode, It.IsAny<string>(), It.IsAny<CancellationToken>()),
+            It.Is<MT_GRMS.Application.Cashbook.Dtos.SystemCashReceiptRequest>(r =>
+                r.AccountId == safeAccountId &&
+                r.Amount == 100000m &&
+                r.SourceType == "POS_SALE" &&
+                r.SourceId == created.Id &&
+                r.ReferenceCode == created.OrderCode &&
+                r.BranchId == branchId),
+            It.IsAny<CancellationToken>()),
             Times.Once);
     }
 

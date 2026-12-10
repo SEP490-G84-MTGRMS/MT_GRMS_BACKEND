@@ -4,6 +4,7 @@ using MT_GRMS.Application.Common;
 using MT_GRMS.Application.SaaS.Dtos;
 using MT_GRMS.Application.SaaS.Repositories;
 using MT_GRMS.Domain.Entities.SaaS;
+using MT_GRMS.Domain.Exceptions;
 
 namespace MT_GRMS.Application.SaaS.Services;
 
@@ -29,11 +30,21 @@ public class WalletService(IWalletRepository repository, SePaySettings sepaySett
         var transferContent = $"WAL {fixedCode}";
         var orderCode = $"FIXED-{DateTimeOffset.UtcNow.ToUnixTimeSeconds()}";
 
-        var defaults = new SePaySettings();
-        var bankCode = string.IsNullOrWhiteSpace(sepaySettings.BankCode) ? defaults.BankCode : sepaySettings.BankCode;
-        var bankName = string.IsNullOrWhiteSpace(sepaySettings.BankName) ? defaults.BankName : sepaySettings.BankName;
-        var accountNumber = string.IsNullOrWhiteSpace(sepaySettings.AccountNumber) ? defaults.AccountNumber : sepaySettings.AccountNumber;
-        var accountName = string.IsNullOrWhiteSpace(sepaySettings.AccountName) ? defaults.AccountName : sepaySettings.AccountName;
+        var bankCode = sepaySettings.BankCode?.Trim() ?? string.Empty;
+        var accountNumber = sepaySettings.AccountNumber?.Trim() ?? string.Empty;
+        var accountName = sepaySettings.AccountName?.Trim() ?? string.Empty;
+        if (string.IsNullOrWhiteSpace(bankCode)
+            || string.IsNullOrWhiteSpace(accountNumber)
+            || string.IsNullOrWhiteSpace(accountName))
+        {
+            throw new BusinessException(
+                "SEPAY_CONFIG_MISSING",
+                "Hệ thống chưa cấu hình đầy đủ tài khoản ngân hàng nhận tiền nạp ví (SePay: BankCode, AccountNumber, AccountName). Vui lòng cấu hình trước khi tạo mã QR.");
+        }
+
+        var bankName = !string.IsNullOrWhiteSpace(sepaySettings.BankName)
+            ? sepaySettings.BankName.Trim()
+            : bankCode;
 
         var qrUrl = $"https://qr.sepay.vn/img?acc={accountNumber}&bank={bankCode}&amount={(long)request.Amount}&des={Uri.EscapeDataString(transferContent)}";
         var expiresAt = DateTime.UtcNow.AddYears(10);

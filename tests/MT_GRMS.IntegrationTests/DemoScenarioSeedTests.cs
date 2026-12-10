@@ -40,7 +40,7 @@ public class DemoScenarioSeedTests
             Assert.Equal(tenant.WalletBalance, balance);
         }
         pro.Name = "Tên cửa hàng đã sửa";
-        var editedReceipt = await db.GoodsReceipts.IgnoreQueryFilters().SingleAsync(r => r.Code == "DM-PRO-NHAP-1-APPROVED-GRN");
+        var editedReceipt = await db.GoodsReceipts.IgnoreQueryFilters().SingleAsync(r => r.Code == "GRN-DEMO-1-COMPLETED");
         editedReceipt.Note = "Phiếu đã được chỉnh trong buổi demo";
         var plan = await db.SubscriptionPlans.SingleAsync(p => p.PlanCode == "PRO");
         plan.PriceMonthly = 300000;

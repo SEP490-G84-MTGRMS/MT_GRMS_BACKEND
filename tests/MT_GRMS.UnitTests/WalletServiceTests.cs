@@ -332,20 +332,22 @@ public class WalletServiceTests
     }
 
     [Fact]
-    public async Task CreateTopupOrder_EmptySettings_FallsBackToDefaultValues()
+    public async Task CreateTopupOrder_EmptySettings_ThrowsSePayConfigMissing()
     {
         using var context = CreateInMemoryDbContext();
         var tenant = new Tenant { Id = "tenant-001", Name = "Store", Code = "ST1" };
         context.Tenants.Add(tenant);
         await context.SaveChangesAsync();
 
-        var emptySettings = new SePaySettings();
-        var service = new WalletService(new WalletRepository(context), emptySettings);
+        var defaultSettings = new SePaySettings();
+        Assert.Equal(string.Empty, defaultSettings.BankCode);
+        Assert.Equal(string.Empty, defaultSettings.AccountNumber);
+        Assert.Equal(string.Empty, defaultSettings.AccountName);
 
-        var result = await service.CreateTopupOrderAsync("tenant-001", new CreateTopupOrderRequest(50000));
-        Assert.NotNull(result);
-        Assert.Equal("MBBank", result.BankCode);
-        Assert.Equal("190065228888", result.AccountNumber);
+        var service = new WalletService(new WalletRepository(context), defaultSettings);
+        var ex = await Assert.ThrowsAsync<MT_GRMS.Domain.Exceptions.BusinessException>(() =>
+            service.CreateTopupOrderAsync("tenant-001", new CreateTopupOrderRequest(50000)));
+        Assert.Equal("SEPAY_CONFIG_MISSING", ex.ErrorCode);
     }
 
     [Fact]

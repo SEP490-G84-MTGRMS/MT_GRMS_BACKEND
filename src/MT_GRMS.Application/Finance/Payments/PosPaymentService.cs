@@ -40,8 +40,6 @@ public class PosPaymentService : IPosPaymentService
             throw new BusinessException("TENANT_REQUIRED", "Không xác định được cửa hàng để lấy cấu hình VietQR.");
         }
 
-        var tenant = await _repository.GetTenantByIdAsync(resolvedTenantId, cancellationToken);
-
         Branch? branch = null;
         if (query.BranchId.HasValue && query.BranchId.Value != Guid.Empty)
         {
