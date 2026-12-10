@@ -31,7 +31,12 @@ public class ScheduleApprovalRequestRepository : GenericRepository<ScheduleAppro
             .ToListAsync(cancellationToken);
     }
 
-    public async Task<IReadOnlyList<ScheduleApprovalRequest>> GetRequestsAsync(Guid? branchId, ScheduleRequestType? requestType, ScheduleApprovalStatus? status, CancellationToken cancellationToken = default)
+    public async Task<IReadOnlyList<ScheduleApprovalRequest>> GetRequestsAsync(
+        Guid? branchId,
+        ScheduleRequestType? requestType,
+        ScheduleApprovalStatus? status,
+        DateTime? workDate = null,
+        CancellationToken cancellationToken = default)
     {
         var query = _dbSet
             .Include(r => r.Schedule)
@@ -52,6 +57,12 @@ public class ScheduleApprovalRequestRepository : GenericRepository<ScheduleAppro
         if (requestType.HasValue)
         {
             query = query.Where(r => r.RequestType == requestType.Value);
+        }
+
+        if (workDate.HasValue)
+        {
+            DateTime targetDate = workDate.Value.Date;
+            query = query.Where(r => r.Schedule != null && r.Schedule.WorkDate.Date == targetDate);
         }
 
         return await query

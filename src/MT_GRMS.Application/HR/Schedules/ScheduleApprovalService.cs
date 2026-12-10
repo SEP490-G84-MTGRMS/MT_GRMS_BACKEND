@@ -172,16 +172,17 @@ public class ScheduleApprovalService : IScheduleApprovalService
         ScheduleRequestType? requestType,
         CancellationToken cancellationToken = default)
     {
-        return GetAllRequestsAsync(branchId, requestType, ScheduleApprovalStatus.Pending, cancellationToken);
+        return GetAllRequestsAsync(branchId, requestType, ScheduleApprovalStatus.Pending, null, cancellationToken);
     }
 
     public async Task<PendingApprovalRequestsResponse> GetAllRequestsAsync(
         Guid? branchId,
         ScheduleRequestType? requestType,
         ScheduleApprovalStatus? status,
+        DateTime? workDate = null,
         CancellationToken cancellationToken = default)
     {
-        IReadOnlyList<ScheduleApprovalRequest> items = await _approvalRepository.GetRequestsAsync(branchId, requestType, status, cancellationToken);
+        IReadOnlyList<ScheduleApprovalRequest> items = await _approvalRepository.GetRequestsAsync(branchId, requestType, status, workDate, cancellationToken);
         List<ScheduleApprovalRequestDto> dtos = items.Select(MapToDto).ToList();
         return new PendingApprovalRequestsResponse(dtos.Count, dtos);
     }

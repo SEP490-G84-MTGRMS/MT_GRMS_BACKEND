@@ -26,6 +26,7 @@ public interface IScheduleApprovalService
         Guid? branchId,
         ScheduleRequestType? requestType,
         ScheduleApprovalStatus? status,
+        DateTime? workDate = null,
         CancellationToken cancellationToken = default);
 
     Task<bool> ReviewRequestAsync(

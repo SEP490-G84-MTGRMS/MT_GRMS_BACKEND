@@ -155,7 +155,12 @@ public class ScheduleApprovalServiceTests
                 .ToList());
         }
 
-        public Task<IReadOnlyList<ScheduleApprovalRequest>> GetRequestsAsync(Guid? branchId, ScheduleRequestType? requestType, ScheduleApprovalStatus? status, CancellationToken cancellationToken = default)
+        public Task<IReadOnlyList<ScheduleApprovalRequest>> GetRequestsAsync(
+            Guid? branchId,
+            ScheduleRequestType? requestType,
+            ScheduleApprovalStatus? status,
+            DateTime? workDate = null,
+            CancellationToken cancellationToken = default)
         {
             var query = Requests.Where(r => !r.IsDeleted);
             if (status.HasValue)
@@ -164,6 +169,11 @@ public class ScheduleApprovalServiceTests
                 query = query.Where(r => r.BranchId == branchId.Value);
             if (requestType.HasValue)
                 query = query.Where(r => r.RequestType == requestType.Value);
+            if (workDate.HasValue)
+            {
+                DateTime targetDate = workDate.Value.Date;
+                query = query.Where(r => r.Schedule != null && r.Schedule.WorkDate.Date == targetDate);
+            }
             return Task.FromResult((IReadOnlyList<ScheduleApprovalRequest>)query.ToList());
         }
 
