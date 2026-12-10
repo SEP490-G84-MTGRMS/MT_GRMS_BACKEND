@@ -114,9 +114,10 @@ public class ScheduleApprovalRequestsController : BaseApiController
         [FromQuery] Guid? branchId,
         [FromQuery] ScheduleRequestType? requestType,
         [FromQuery] ScheduleApprovalStatus? status,
-        CancellationToken cancellationToken)
+        [FromQuery] DateTime? workDate = null,
+        CancellationToken cancellationToken = default)
     {
-        PendingApprovalRequestsResponse result = await _approvalService.GetAllRequestsAsync(branchId, requestType, status, cancellationToken);
+        PendingApprovalRequestsResponse result = await _approvalService.GetAllRequestsAsync(branchId, requestType, status, workDate, cancellationToken);
         return Ok(ApiResponse<PendingApprovalRequestsResponse>.Ok(result));
     }
 

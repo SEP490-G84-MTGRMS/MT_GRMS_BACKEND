@@ -299,6 +299,7 @@ public class ProductsController : BaseApiController
         [FromQuery] bool replaceDuplicateName = false,
         [FromQuery] bool replaceDuplicateBarcode = false,
         [FromQuery] bool updateDescription = false,
+        [FromQuery] bool updateSellingPrice = true,
         CancellationToken cancellationToken = default)
     {
         if (_productExcelService == null)
@@ -321,7 +322,8 @@ public class ProductsController : BaseApiController
             var options = new InitialImportOptions(
                 ReplaceDuplicateName: replaceDuplicateName,
                 ReplaceDuplicateBarcode: replaceDuplicateBarcode,
-                UpdateDescription: updateDescription);
+                UpdateDescription: updateDescription,
+                UpdateSellingPrice: updateSellingPrice);
 
             await using var stream = file.OpenReadStream();
             var result = await _productExcelService.ImportInitialInventoryAsync(

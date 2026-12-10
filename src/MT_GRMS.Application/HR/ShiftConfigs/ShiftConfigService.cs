@@ -50,19 +50,6 @@ public class ShiftConfigService : IShiftConfigService
         };
     }
 
-    public async Task<IReadOnlyList<ShiftConfigResponse>> GetShiftConfigsByBranchAsync(
-        Guid? branchId,
-        bool? isActive = null,
-        CancellationToken cancellationToken = default)
-    {
-        IEnumerable<ShiftConfig> shifts = await _repository.GetByBranchIdAsync(branchId, isActive, cancellationToken);
-        List<ShiftConfigResponse> responses = shifts
-            .Select(MapToResponse)
-            .ToList();
-
-        return responses;
-    }
-
     public async Task<ShiftConfigResponse> GetShiftConfigByIdAsync(
         Guid id,
         CancellationToken cancellationToken = default)
@@ -122,8 +109,12 @@ public class ShiftConfigService : IShiftConfigService
             }
         }
 
-        // 3. Kiểm tra trùng tên ca không dấu, trùng 100% khung giờ và thời lượng hợp lệ
-        await EnsureNoDuplicateShiftNameAsync(primaryBranchId, request.ShiftName, excludeShiftId: null, cancellationToken);
+        // 3. Kiểm tra trùng tên ca không dấu trên tất cả chi nhánh áp dụng, trùng 100% khung giờ và thời lượng hợp lệ
+        List<Guid> nameCheckBranchIds = branchIds.Count > 0 ? branchIds : new List<Guid> { primaryBranchId };
+        foreach (Guid branchIdToCheck in nameCheckBranchIds)
+        {
+            await EnsureNoDuplicateShiftNameAsync(branchIdToCheck, request.ShiftName, excludeShiftId: null, cancellationToken);
+        }
         await EnsureNoDuplicateTimeRangeAsync(branchIds, request.StartTime, request.EndTime, excludeShiftId: null, cancellationToken);
 
         decimal durationHours = ResolveAndValidateDuration(request.StartTime, request.EndTime, request.DurationHours);
@@ -217,9 +208,13 @@ public class ShiftConfigService : IShiftConfigService
             shift.ShiftCode = normalizedCode;
         }
 
-        // Kiểm tra trùng tên ca không dấu & trùng 100% khung giờ (loại trừ chính ca đang sửa)
-        await EnsureNoDuplicateShiftNameAsync(shift.BranchId, request.ShiftName, excludeShiftId: id, cancellationToken);
+        // Kiểm tra trùng tên ca không dấu trên tất cả chi nhánh áp dụng & trùng 100% khung giờ (loại trừ chính ca đang sửa)
         List<Guid> effectiveBranchIds = ParseBranchIds(shift.BranchIds, shift.BranchId);
+        List<Guid> nameCheckBranchIds = effectiveBranchIds.Count > 0 ? effectiveBranchIds : new List<Guid> { shift.BranchId };
+        foreach (Guid branchIdToCheck in nameCheckBranchIds)
+        {
+            await EnsureNoDuplicateShiftNameAsync(branchIdToCheck, request.ShiftName, excludeShiftId: id, cancellationToken);
+        }
         await EnsureNoDuplicateTimeRangeAsync(effectiveBranchIds, request.StartTime, request.EndTime, excludeShiftId: id, cancellationToken);
 
         shift.ShiftName = request.ShiftName.Trim();

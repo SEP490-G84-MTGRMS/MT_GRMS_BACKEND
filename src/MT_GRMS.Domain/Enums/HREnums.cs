@@ -56,15 +56,6 @@ public enum ScheduleRequestType
 }
 
 /// <summary>
-/// Hình thức đổi ca làm việc (Chủ cửa hàng điều phối lịch)
-/// </summary>
-public enum ShiftSwapType
-{
-    CrossSwap = 1, // Đổi chéo ca (Ca A đổi lấy Ca B của đồng nghiệp)
-    Cover = 2      // Nhờ làm thay (Chuyển ca của A cho đồng nghiệp)
-}
-
-/// <summary>
 /// Trạng thái thanh toán của phiếu lương
 /// </summary>
 public enum PayslipStatus

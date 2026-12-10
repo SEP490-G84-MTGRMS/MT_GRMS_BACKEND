@@ -16,7 +16,6 @@ namespace MT_GRMS.Application.HR.Employees;
 
 public class EmployeeService : IEmployeeService
 {
-    private const string DefaultTenantId = "tenant_mt_mart_01";
     private const string EmployeeMediaFolder = "mtgrms/employees";
     private static readonly JsonSerializerOptions AllowanceJsonOptions = new JsonSerializerOptions
     {
@@ -140,7 +139,11 @@ public class EmployeeService : IEmployeeService
         string normalizedCitizenId = NormalizeCitizenId(request.CitizenId);
         string normalizedPhone = NormalizePhoneNumber(request.Phone);
         List<string> phoneVariants = BuildPhoneVariants(normalizedPhone);
-        string currentTenantId = _tenantContext.CurrentTenantId ?? DefaultTenantId;
+        string currentTenantId = _tenantContext.CurrentTenantId;
+        if (string.IsNullOrWhiteSpace(currentTenantId))
+        {
+            throw new BusinessException("TENANT_REQUIRED", "Không xác định được cửa hàng (Tenant) hiện tại.");
+        }
 
         // 1. Kiểm tra trùng CCCD & SĐT (hỗ trợ cả 0xxx và +84xxx) trong cùng Tenant
         bool citizenIdExists = await _employeeRepository.ExistsAsync(e => e.CitizenId == normalizedCitizenId, cancellationToken);
@@ -159,9 +162,8 @@ public class EmployeeService : IEmployeeService
         ValidateOtRates(request.OtWeekday, request.OtSunday);
 
         // 4. Upload/chuẩn hóa ảnh đại diện
-        Dictionary<string, string> uploadedCache = new Dictionary<string, string>(StringComparer.Ordinal);
         string? resolvedAvatarUrl = await ResolveAvatarUrlAsync(
-            request.AvatarUrl, employeeCode, uploadedCache, cancellationToken);
+            request.AvatarUrl, employeeCode, cancellationToken);
 
         SalaryType salaryType = ParseSalaryType(request.SalaryType);
         bool isMonthlyContract = salaryType == SalaryType.Monthly && request.HasLaborContract;
@@ -301,9 +303,8 @@ public class EmployeeService : IEmployeeService
 
         if (request.AvatarUrl != null)
         {
-            Dictionary<string, string> uploadedCache = new Dictionary<string, string>(StringComparer.Ordinal);
             employee.AvatarUrl = await ResolveAvatarUrlAsync(
-                request.AvatarUrl, employee.EmployeeCode, uploadedCache, cancellationToken);
+                request.AvatarUrl, employee.EmployeeCode, cancellationToken);
         }
 
         employee.UpdatedAt = VnNow;
@@ -455,7 +456,11 @@ public class EmployeeService : IEmployeeService
         if (!string.IsNullOrEmpty(employee.UserId))
             throw new BusinessException("CONFLICT", "Nhân viên này đã được cấp tài khoản đăng nhập trước đó.");
 
-        string currentTenantId = _tenantContext.CurrentTenantId ?? DefaultTenantId;
+        string currentTenantId = _tenantContext.CurrentTenantId;
+        if (string.IsNullOrWhiteSpace(currentTenantId))
+        {
+            throw new BusinessException("TENANT_REQUIRED", "Không xác định được cửa hàng (Tenant) hiện tại.");
+        }
         string displayName = TrimOrNull(request.DisplayName) ?? employee.FullName;
 
         User newUser = await CreateAndLinkIdentityUserAsync(
@@ -654,23 +659,26 @@ public class EmployeeService : IEmployeeService
         Guid? excludeId,
         CancellationToken cancellationToken)
     {
-        Employee? deletedMatch = await _employeeRepository.GetDeletedDuplicateAsync(
+        IReadOnlyList<Employee> deletedMatches = await _employeeRepository.GetDeletedDuplicatesAsync(
             tenantId, citizenId, phone, employeeCode, excludeId, cancellationToken);
 
-        while (deletedMatch != null)
+        foreach (Employee deletedMatch in deletedMatches)
         {
             string suffix = $"_del_{deletedMatch.Id.ToString("N")[..6]}";
             if (deletedMatch.CitizenId == citizenId)
+            {
                 deletedMatch.CitizenId = Truncate(deletedMatch.CitizenId + suffix, 20);
+            }
             if (deletedMatch.Phone == phone)
+            {
                 deletedMatch.Phone = Truncate(deletedMatch.Phone + suffix, 20);
+            }
             if (!string.IsNullOrEmpty(employeeCode) && deletedMatch.EmployeeCode == employeeCode)
+            {
                 deletedMatch.EmployeeCode = Truncate(deletedMatch.EmployeeCode + suffix, 30);
+            }
 
             _employeeRepository.Update(deletedMatch);
-
-            deletedMatch = await _employeeRepository.GetDeletedDuplicateAsync(
-                tenantId, citizenId, phone, employeeCode, deletedMatch.Id, cancellationToken);
         }
     }
 
@@ -739,7 +747,6 @@ public class EmployeeService : IEmployeeService
     private async Task<string?> ResolveAvatarUrlAsync(
         string? rawAvatarUrl,
         string employeeCode,
-        Dictionary<string, string> uploadedCache,
         CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(rawAvatarUrl))
@@ -748,7 +755,7 @@ public class EmployeeService : IEmployeeService
         }
 
         return await CloudinaryDataUrlHelper.ResolveImageUrlAsync(
-            _cloudinaryService, rawAvatarUrl, EmployeeMediaFolder, employeeCode, cancellationToken, uploadedCache);
+            _cloudinaryService, rawAvatarUrl, EmployeeMediaFolder, employeeCode, cancellationToken);
     }
 
     private static EmployeeResponse MapToResponse(Employee e)

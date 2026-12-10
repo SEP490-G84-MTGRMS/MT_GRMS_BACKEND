@@ -94,9 +94,9 @@ public class EmployeeServiceTests
     {
         public List<Employee> Employees { get; } = new();
 
-        public Task<IReadOnlyList<Employee>> GetActiveEmployeesAsync(Guid? branchId, CancellationToken cancellationToken = default)
+        public Task<IReadOnlyList<Employee>> GetEmployeesForPayrollAsync(Guid? branchId, CancellationToken cancellationToken = default)
         {
-            var query = Employees.Where(e => !e.IsDeleted && e.Status == Domain.Enums.EmployeeStatus.Active);
+            var query = Employees.Where(e => !e.IsDeleted);
             if (branchId.HasValue && branchId.Value != Guid.Empty)
             {
                 query = query.Where(e => e.BranchId == branchId.Value);
@@ -107,21 +107,6 @@ public class EmployeeServiceTests
         public Task<Employee?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default)
         {
             return Task.FromResult(Employees.FirstOrDefault(e => e.Id == id && !e.IsDeleted));
-        }
-
-        public Task<Employee?> GetByCodeAsync(string code, CancellationToken cancellationToken = default)
-        {
-            return Task.FromResult(Employees.FirstOrDefault(e => string.Equals(e.EmployeeCode, code, StringComparison.OrdinalIgnoreCase) && !e.IsDeleted));
-        }
-
-        public Task<Employee?> GetByCitizenIdAsync(string citizenId, CancellationToken cancellationToken = default)
-        {
-            return Task.FromResult(Employees.FirstOrDefault(e => e.CitizenId == citizenId && !e.IsDeleted));
-        }
-
-        public Task<Employee?> GetByPhoneAsync(string phone, CancellationToken cancellationToken = default)
-        {
-            return Task.FromResult(Employees.FirstOrDefault(e => e.Phone == phone && !e.IsDeleted));
         }
 
         public Task<Employee?> GetByUserIdAsync(string userId, CancellationToken cancellationToken = default)
@@ -185,13 +170,14 @@ public class EmployeeServiceTests
             return Task.FromResult(Employees.Any(compiled));
         }
 
-        public Task<Employee?> GetDeletedDuplicateAsync(string tenantId, string citizenId, string phone, string? employeeCode = null, Guid? excludeId = null, CancellationToken cancellationToken = default)
+        public Task<IReadOnlyList<Employee>> GetDeletedDuplicatesAsync(string tenantId, string citizenId, string phone, string? employeeCode = null, Guid? excludeId = null, CancellationToken cancellationToken = default)
         {
-            var match = Employees.FirstOrDefault(e =>
+            var matches = Employees.Where(e =>
                 e.IsDeleted
                 && (!excludeId.HasValue || e.Id != excludeId.Value)
-                && (e.CitizenId == citizenId || e.Phone == phone || (!string.IsNullOrEmpty(employeeCode) && e.EmployeeCode == employeeCode)));
-            return Task.FromResult(match);
+                && (e.CitizenId == citizenId || e.Phone == phone || (!string.IsNullOrEmpty(employeeCode) && e.EmployeeCode == employeeCode)))
+                .ToList();
+            return Task.FromResult<IReadOnlyList<Employee>>(matches);
         }
 
         public Task AddAsync(Employee employee, CancellationToken cancellationToken = default)
@@ -201,7 +187,6 @@ public class EmployeeServiceTests
         }
 
         public void Update(Employee employee) { }
-        public void Delete(Employee employee) { Employees.Remove(employee); }
 
         public HashSet<Guid> EmployeesWithWorkHistory { get; } = new();
 

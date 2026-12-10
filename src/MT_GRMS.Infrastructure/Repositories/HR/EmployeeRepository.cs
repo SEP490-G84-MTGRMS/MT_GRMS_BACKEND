@@ -28,25 +28,6 @@ public class EmployeeRepository : IEmployeeRepository
             .FirstOrDefaultAsync(e => e.Id == id, cancellationToken);
     }
 
-    public async Task<Employee?> GetByCodeAsync(string code, CancellationToken cancellationToken = default)
-    {
-        var normalizedCode = code.Trim().ToUpper();
-        return await _dbSet
-            .FirstOrDefaultAsync(e => e.EmployeeCode.ToUpper() == normalizedCode, cancellationToken);
-    }
-
-    public async Task<Employee?> GetByPhoneAsync(string phone, CancellationToken cancellationToken = default)
-    {
-        return await _dbSet
-            .FirstOrDefaultAsync(e => e.Phone == phone, cancellationToken);
-    }
-
-    public async Task<Employee?> GetByCitizenIdAsync(string citizenId, CancellationToken cancellationToken = default)
-    {
-        return await _dbSet
-            .FirstOrDefaultAsync(e => e.CitizenId == citizenId, cancellationToken);
-    }
-
     public async Task<Employee?> GetByUserIdAsync(string userId, CancellationToken cancellationToken = default)
     {
         return await _dbSet
@@ -141,16 +122,17 @@ public class EmployeeRepository : IEmployeeRepository
         return await _dbSet.IgnoreQueryFilters().AnyAsync(predicate, cancellationToken);
     }
 
-    public async Task<Employee?> GetDeletedDuplicateAsync(string tenantId, string citizenId, string phone, string? employeeCode = null, Guid? excludeId = null, CancellationToken cancellationToken = default)
+    public async Task<IReadOnlyList<Employee>> GetDeletedDuplicatesAsync(string tenantId, string citizenId, string phone, string? employeeCode = null, Guid? excludeId = null, CancellationToken cancellationToken = default)
     {
         return await _dbSet
             .IgnoreQueryFilters()
-            .Where(e => e.TenantId == tenantId && e.IsDeleted && (!excludeId.HasValue || e.Id != excludeId.Value))
-            .FirstOrDefaultAsync(e =>
-                e.CitizenId == citizenId
-                || e.Phone == phone
-                || (!string.IsNullOrEmpty(employeeCode) && e.EmployeeCode == employeeCode),
-                cancellationToken);
+            .Where(e => e.TenantId == tenantId
+                && e.IsDeleted
+                && (!excludeId.HasValue || e.Id != excludeId.Value)
+                && (e.CitizenId == citizenId
+                    || e.Phone == phone
+                    || (!string.IsNullOrEmpty(employeeCode) && e.EmployeeCode == employeeCode)))
+            .ToListAsync(cancellationToken);
     }
 
     public async Task AddAsync(Employee employee, CancellationToken cancellationToken = default)
@@ -165,11 +147,6 @@ public class EmployeeRepository : IEmployeeRepository
         {
             _dbSet.Update(employee);
         }
-    }
-
-    public void Delete(Employee employee)
-    {
-        _dbSet.Remove(employee);
     }
 
     /// <summary>
@@ -187,11 +164,11 @@ public class EmployeeRepository : IEmployeeRepository
         return hasPayslips;
     }
 
-    public async Task<IReadOnlyList<Employee>> GetActiveEmployeesAsync(Guid? branchId, CancellationToken cancellationToken = default)
+    public async Task<IReadOnlyList<Employee>> GetEmployeesForPayrollAsync(Guid? branchId, CancellationToken cancellationToken = default)
     {
         var query = _dbSet
             .Include(e => e.Branch)
-            .Where(e => e.Status == EmployeeStatus.Active);
+            .AsQueryable();
 
         if (branchId.HasValue && branchId.Value != Guid.Empty)
         {

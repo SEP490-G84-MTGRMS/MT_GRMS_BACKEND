@@ -43,6 +43,7 @@ public class EmployeeWorkShiftService : IEmployeeWorkShiftService
     private readonly IScheduleRepository _scheduleRepository;
     private readonly ICashbookService? _cashbookService;
     private readonly INotificationService? _notificationService;
+    private readonly IScheduleApprovalRequestRepository? _approvalRequestRepository;
     private readonly Func<DateTime> _utcNowProvider;
 
     public EmployeeWorkShiftService(
@@ -53,7 +54,8 @@ public class EmployeeWorkShiftService : IEmployeeWorkShiftService
         IScheduleRepository scheduleRepository,
         ICashbookService? cashbookService = null,
         INotificationService? notificationService = null,
-        Func<DateTime>? utcNowProvider = null)
+        Func<DateTime>? utcNowProvider = null,
+        IScheduleApprovalRequestRepository? approvalRequestRepository = null)
     {
         _shiftRepository = shiftRepository;
         _unitOfWork = unitOfWork;
@@ -62,6 +64,7 @@ public class EmployeeWorkShiftService : IEmployeeWorkShiftService
         _scheduleRepository = scheduleRepository;
         _cashbookService = cashbookService;
         _notificationService = notificationService;
+        _approvalRequestRepository = approvalRequestRepository;
         _utcNowProvider = utcNowProvider ?? (() => DateTime.UtcNow);
     }
 
@@ -90,13 +93,13 @@ public class EmployeeWorkShiftService : IEmployeeWorkShiftService
             return Denied(role, "EMPLOYEE_NOT_FOUND", "Không xác định được tài khoản nhân viên đang đăng nhập.");
         }
 
-        var rawUserId = (userId == Guid.Empty || userId == _tenantContext.CurrentUserId)
+        var rawUserId = userId == _tenantContext.CurrentUserId
             && !string.IsNullOrWhiteSpace(_tenantContext.CurrentRawUserId)
             ? _tenantContext.CurrentRawUserId
             : userId.ToString();
 
         var employee = await _employeeRepository.GetByUserIdAsync(rawUserId, cancellationToken);
-        if (employee == null && userId != Guid.Empty && !string.Equals(rawUserId, userId.ToString(), StringComparison.OrdinalIgnoreCase))
+        if (employee == null && !string.Equals(rawUserId, userId.ToString(), StringComparison.OrdinalIgnoreCase))
         {
             employee = await _employeeRepository.GetByUserIdAsync(userId.ToString(), cancellationToken);
         }
@@ -138,6 +141,11 @@ public class EmployeeWorkShiftService : IEmployeeWorkShiftService
 
         foreach (var s in schedules)
         {
+            if (s.Status == ScheduleStatus.Cancelled)
+            {
+                continue;
+            }
+
             if (s.IsLeave || s.Status == ScheduleStatus.OnLeave)
             {
                 hasLeaveSchedule = true;
@@ -167,7 +175,7 @@ public class EmployeeWorkShiftService : IEmployeeWorkShiftService
                         ApprovedOvertimeMinutes: window.ApprovedOvertimeMinutes);
                 }
 
-                if (nowVn > window.EffectiveEnd)
+                if (nowVn > window.EffectiveEnd && (expiredEffectiveEnd == null || window.EffectiveEnd > expiredEffectiveEnd))
                 {
                     expiredCheckedIn = s;
                     expiredEffectiveEnd = window.EffectiveEnd;
@@ -175,29 +183,46 @@ public class EmployeeWorkShiftService : IEmployeeWorkShiftService
                 continue;
             }
 
-            if (!s.CheckInTime.HasValue)
+            if (!s.CheckInTime.HasValue && !s.CheckOutTime.HasValue && nowVn <= window.EffectiveEnd)
             {
-                pendingCheckIn ??= s;
+                if (pendingCheckIn == null)
+                {
+                    pendingCheckIn = s;
+                }
             }
             else if (s.CheckOutTime.HasValue)
             {
-                checkedOutSchedule ??= s;
+                if (checkedOutSchedule == null)
+                {
+                    checkedOutSchedule = s;
+                }
             }
         }
 
         if (expiredCheckedIn != null)
         {
+            bool hasPendingOtRequest = _approvalRequestRepository != null
+                && await _approvalRequestRepository.HasPendingRequestOfTypeAsync(
+                    expiredCheckedIn.Id,
+                    ScheduleRequestType.Overtime,
+                    cancellationToken);
+
+            string expiredReasonCode = hasPendingOtRequest ? "SHIFT_EXPIRED_OT_PENDING" : "SHIFT_EXPIRED_NEED_OT";
+            string expiredReason = hasPendingOtRequest
+                ? $"Ca '{expiredCheckedIn.ShiftName}' đã hết giờ hiệu lực ({expiredEffectiveEnd:HH:mm}). Đơn tăng ca (OT) của bạn đang chờ Chủ cửa hàng phê duyệt — vui lòng đợi duyệt để bán tiếp hoặc chốt ca bàn giao két."
+                : $"Ca '{expiredCheckedIn.ShiftName}' đã hết giờ hiệu lực ({expiredEffectiveEnd:HH:mm}). Vui lòng gửi đơn OT để bán tiếp hoặc chốt ca bàn giao két.";
+
             return new CashierShiftEligibilityDto(
                 IsAllowed: false,
                 IsExempt: false,
                 Role: role,
                 EmployeeName: employee.FullName,
-                Reason: $"Ca '{expiredCheckedIn.ShiftName}' đã hết giờ hiệu lực ({expiredEffectiveEnd:HH:mm}). Vui lòng gửi đơn OT để bán tiếp hoặc chốt ca bàn giao két.",
+                Reason: expiredReason,
                 ActiveSchedule: ToShiftInfo(expiredCheckedIn),
                 CanOpenShift: false,
                 CanSell: false,
                 CanCloseShift: true,
-                ReasonCode: "SHIFT_EXPIRED_NEED_OT",
+                ReasonCode: expiredReasonCode,
                 EffectiveEndAtVn: expiredEffectiveEnd,
                 ApprovedOvertimeMinutes: Math.Max(0, expiredCheckedIn.OvertimeMinutes));
         }
@@ -535,7 +560,7 @@ public class EmployeeWorkShiftService : IEmployeeWorkShiftService
             throw new BusinessException("SHIFT_ALREADY_CLOSED", "Ca làm việc này đã được chốt trước đó.");
 
         var closingEligibility = await CheckEligibilityAsync(shift.BranchId, userId, role, cancellationToken);
-        EnsureCanCloseShift(shift, userId, role, closingEligibility);
+        EnsureCanCloseShift(shift, userId, role);
 
         if (shift.CashMovements.Any(m => !m.IsDeleted && m.Status == CashMovementStatus.PendingApproval))
         {
@@ -547,12 +572,18 @@ public class EmployeeWorkShiftService : IEmployeeWorkShiftService
         await HydrateLiveMetricsAsync(shift, cancellationToken);
 
         decimal discrepancy = request.ActualCashCounted - shift.ExpectedCash;
-        var trimmedNotes = request.Notes?.Trim();
-        if (Math.Abs(discrepancy) >= DiscrepancyReasonThreshold && string.IsNullOrWhiteSpace(trimmedNotes))
+        string? trimmedNotes = request.Notes?.Trim();
+        string? existingOpeningNotes = shift.Notes?.Trim();
+        bool isUnchangedOpeningNote = !string.IsNullOrWhiteSpace(trimmedNotes)
+            && !string.IsNullOrWhiteSpace(existingOpeningNotes)
+            && string.Equals(trimmedNotes, existingOpeningNotes, StringComparison.OrdinalIgnoreCase);
+
+        if (Math.Abs(discrepancy) >= DiscrepancyReasonThreshold
+            && (string.IsNullOrWhiteSpace(trimmedNotes) || isUnchangedOpeningNote))
         {
             throw new BusinessException(
                 "DISCREPANCY_REASON_REQUIRED",
-                "Chênh lệch tiền từ 1.000đ trở lên bắt buộc nhập ghi chú giải trình.");
+                "Chênh lệch tiền từ 1.000đ trở lên bắt buộc nhập ghi chú giải trình cuối ca.");
         }
 
         var closedAtVn = GetVietnamNow();
@@ -736,7 +767,7 @@ public class EmployeeWorkShiftService : IEmployeeWorkShiftService
 
     private async Task HydrateLiveMetricsAsync(ShiftZReport shift, CancellationToken cancellationToken)
     {
-        var (cashSales, bankRevenue, ordersCount) = await _shiftRepository.GetShiftSalesMetricsAsync(shift.Id, cancellationToken);
+        var salesMetrics = await _shiftRepository.GetShiftSalesMetricsAsync(shift.Id, cancellationToken);
         var recordedMovements = shift.CashMovements
             .Where(m => !m.IsDeleted && m.Status == CashMovementStatus.Recorded)
             .ToList();
@@ -749,19 +780,16 @@ public class EmployeeWorkShiftService : IEmployeeWorkShiftService
             .Where(m => m.MovementType == CashMovementType.OUT && m.Category != CashMovementCategory.RETURN_REFUND)
             .ToList();
 
-        shift.TotalCashSales = cashSales;
-        shift.TotalBankRevenue = bankRevenue;
-        shift.TotalOrdersCount = ordersCount;
+        shift.TotalCashSales = salesMetrics.CashSales;
+        shift.TotalBankRevenue = salesMetrics.BankRevenue;
+        shift.TotalOrdersCount = salesMetrics.OrdersCount;
 
-        if (recordedMovements.Count > 0)
-        {
-            shift.CashInCount = cashInMovements.Count;
-            shift.TotalCashIn = cashInMovements.Sum(m => m.Amount);
-            shift.CashOutCount = cashOutMovements.Count;
-            shift.TotalCashOut = cashOutMovements.Sum(m => m.Amount);
-            shift.ReturnOrdersCount = refundMovements.Count;
-            shift.TotalCashRefunds = refundMovements.Sum(m => m.Amount);
-        }
+        shift.CashInCount = cashInMovements.Count;
+        shift.TotalCashIn = cashInMovements.Sum(m => m.Amount);
+        shift.CashOutCount = cashOutMovements.Count;
+        shift.TotalCashOut = cashOutMovements.Sum(m => m.Amount);
+        shift.ReturnOrdersCount = refundMovements.Count;
+        shift.TotalCashRefunds = refundMovements.Sum(m => m.Amount);
 
         shift.ExpectedCash = shift.OpeningFloat
             + shift.TotalCashSales
@@ -773,8 +801,7 @@ public class EmployeeWorkShiftService : IEmployeeWorkShiftService
     private static void EnsureCanCloseShift(
         ShiftZReport shift,
         Guid userId,
-        string? role,
-        CashierShiftEligibilityDto eligibility)
+        string? role)
     {
         if (IsExemptRole(role)) return;
         if (shift.CashierUserId == userId) return;
@@ -847,9 +874,13 @@ public class EmployeeWorkShiftService : IEmployeeWorkShiftService
 
     private static bool IsExemptRole(string? role)
     {
-        if (string.IsNullOrWhiteSpace(role)) return false;
-        var upper = role.ToUpperInvariant();
-        return upper.Contains("OWNER") || upper.Contains("ADMIN") || upper.Contains("MANAGER");
+        if (string.IsNullOrWhiteSpace(role))
+        {
+            return false;
+        }
+
+        string upper = role.Trim().ToUpperInvariant();
+        return upper == "STORE_OWNER" || upper == "STOREOWNER";
     }
 
     private static CashierShiftEligibilityDto Denied(
@@ -882,9 +913,22 @@ public class EmployeeWorkShiftService : IEmployeeWorkShiftService
     {
         var workDate = DateTime.SpecifyKind(s.WorkDate.Date, DateTimeKind.Unspecified);
         var plannedStart = workDate.Add(s.PlannedStartTime);
-        var plannedEnd = s.PlannedEndTime <= s.PlannedStartTime
-            ? workDate.AddDays(1).Add(s.PlannedEndTime)
-            : workDate.Add(s.PlannedEndTime);
+        bool isAllDay = s.PlannedEndTime >= new TimeSpan(23, 59, 0);
+        bool isOvernight = !isAllDay && (s.IsCheckInNextDay || (s.PlannedEndTime <= s.PlannedStartTime && s.PlannedStartTime > TimeSpan.Zero));
+
+        DateTime plannedEnd;
+        if (isAllDay)
+        {
+            plannedEnd = workDate.AddDays(1);
+        }
+        else if (isOvernight)
+        {
+            plannedEnd = workDate.AddDays(1).Add(s.PlannedEndTime);
+        }
+        else
+        {
+            plannedEnd = workDate.Add(s.PlannedEndTime);
+        }
 
         int approvedOt = Math.Max(0, s.OvertimeMinutes);
         return new ScheduleWindowVn(
