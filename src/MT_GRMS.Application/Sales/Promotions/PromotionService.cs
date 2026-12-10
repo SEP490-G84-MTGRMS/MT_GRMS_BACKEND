@@ -475,8 +475,6 @@ public class PromotionService : IPromotionService
         public decimal? RequiredQty { get; set; }
         /// <summary>ID sản phẩm điều kiện mua (null = tính tổng mọi sản phẩm trong giỏ).</summary>
         public Guid? BuyProductId { get; set; }
-        /// <summary>Tên sản phẩm điều kiện mua (hiển thị tham chiếu).</summary>
-        public string? BuyProductName { get; set; }
         /// <summary>Tên đơn vị tính áp dụng của sản phẩm mua (nếu giới hạn ĐVT).</summary>
         public string? BuyUnit { get; set; }
         /// <summary>ID sản phẩm quà tặng.</summary>

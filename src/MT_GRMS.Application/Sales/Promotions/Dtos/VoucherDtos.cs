@@ -94,16 +94,6 @@ public record ValidateVoucherRequest
         this.HasOtherPromotions = HasOtherPromotions;
         this.BranchId = BranchId;
     }
-
-    public ValidateVoucherRequest(
-        string code,
-        decimal cartTotal,
-        Guid? customerId,
-        bool hasOtherPromotions = false,
-        string? branchId = null)
-        : this(code, cartTotal, customerId?.ToString(), hasOtherPromotions, branchId)
-    {
-    }
 }
 
 public record ValidateVoucherResponse(

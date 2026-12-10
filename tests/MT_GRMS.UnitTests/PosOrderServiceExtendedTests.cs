@@ -996,4 +996,111 @@ public class PosOrderServiceExtendedTests
                 CashFundSource: "SHIFT")));
         Assert.Equal("WALKIN_DEBT_NOT_ALLOWED", walkInEx.ErrorCode);
     }
+
+    [Fact]
+    public async Task CreateOrderAsync_ProductDiscountPlusOrderVoucher_AllocatesTwoStagesAccurately()
+    {
+        var prodAId = Guid.NewGuid();
+        var prodBId = Guid.NewGuid();
+        var promoId = Guid.NewGuid();
+
+        var prodA = new Product
+        {
+            Id = prodAId,
+            TenantId = "tenant-01",
+            BranchId = _branchId,
+            ProductCode = "SP-A",
+            Name = "Sản phẩm A",
+            BaseUnit = "Cái",
+            Units = { new ProductUnit { UnitName = "Cái", ConversionRate = 1m, Price = 100000m, IsBaseUnit = true } },
+            Status = ProductStatus.Active
+        };
+        var prodB = new Product
+        {
+            Id = prodBId,
+            TenantId = "tenant-01",
+            BranchId = _branchId,
+            ProductCode = "SP-B",
+            Name = "Sản phẩm B",
+            BaseUnit = "Cái",
+            Units = { new ProductUnit { UnitName = "Cái", ConversionRate = 1m, Price = 50000m, IsBaseUnit = true } },
+            Status = ProductStatus.Active
+        };
+
+        _orderRepoMock.Setup(r => r.GetProductsByIdsAsync(It.IsAny<IEnumerable<Guid>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new Dictionary<Guid, Product> { { prodAId, prodA }, { prodBId, prodB } });
+        _orderRepoMock.Setup(r => r.GetBranchStocksForProductFefoAsync(_branchId, prodAId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<BranchStock> { new() { Id = Guid.NewGuid(), BranchId = _branchId, ProductId = prodAId, BatchCode = "LOT-A", QuantityOnHand = 10m } });
+        _orderRepoMock.Setup(r => r.GetBranchStocksForProductFefoAsync(_branchId, prodBId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<BranchStock> { new() { Id = Guid.NewGuid(), BranchId = _branchId, ProductId = prodBId, BatchCode = "LOT-B", QuantityOnHand = 10m } });
+
+        var productPromo = new Promotion
+        {
+            Id = promoId,
+            TenantId = "tenant-01",
+            PromotionCode = "KM-SP-A",
+            PromotionName = "Giảm 10% SP A",
+            Type = "PRODUCT_DISCOUNT",
+            DiscountValue = 10m,
+            Conditions = new List<PromotionCondition>
+            {
+                new() { Id = Guid.NewGuid(), PromotionId = promoId, ProductId = prodAId, ProductRole = "DISCOUNT", MinQty = 1m, DiscountValue = 10m, Note = "PERCENT" }
+            }
+        };
+        _promotionRepoMock.Setup(r => r.GetByIdWithConditionsAsync(promoId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(productPromo);
+        _promotionRepoMock.Setup(r => r.RedeemVoucherCodeAtomicAsync(
+                It.IsAny<string>(), It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<Guid?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
+        _tenantContextMock.Setup(t => t.CurrentRole).Returns("STORE_OWNER");
+
+        var service = new OrderService(
+            _orderRepoMock.Object,
+            _uowMock.Object,
+            tenantContext: _tenantContextMock.Object,
+            promotionRepository: _promotionRepoMock.Object);
+
+        // Case 1: SP A 100k (KM riêng -10k) + SP B 50k + Voucher toàn đơn -14k => A = 81k, B = 45k, tổng = 126k
+        var comboOrder = await service.CreateOrderAsync(new OrderCreateRequest(
+            BranchId: _branchId,
+            CustomerId: null,
+            PaymentMethod: "CASH",
+            Items: new List<OrderItemCreateDto>
+            {
+                new(prodAId, 1m, 100000m),
+                new(prodBId, 1m, 50000m)
+            },
+            CashTendered: 126000m,
+            DiscountAmount: 24000m,
+            AppliedPromotionId: promoId,
+            PromotionDiscountAmount: 10000m,
+            VoucherCode: "VOUCHER14K",
+            VoucherDiscountAmount: 14000m));
+
+        Assert.Equal(126000m, comboOrder.FinalAmount);
+        var comboA = comboOrder.Items.Single(i => i.ProductId == prodAId);
+        var comboB = comboOrder.Items.Single(i => i.ProductId == prodBId);
+        Assert.Equal(81000m, comboA.ActualPrice);
+        Assert.Equal(45000m, comboB.ActualPrice);
+        Assert.Equal(comboOrder.FinalAmount, comboOrder.Items.Sum(i => i.TotalLineAmount));
+
+        // Case 2: Chỉ có KM riêng SP A (-5k) không có voucher => A = 95k, B giữ nguyên 50k
+        var productOnlyOrder = await service.CreateOrderAsync(new OrderCreateRequest(
+            BranchId: _branchId,
+            CustomerId: null,
+            PaymentMethod: "CASH",
+            Items: new List<OrderItemCreateDto>
+            {
+                new(prodAId, 1m, 100000m),
+                new(prodBId, 1m, 50000m)
+            },
+            CashTendered: 145000m,
+            DiscountAmount: 5000m,
+            AppliedPromotionId: promoId,
+            PromotionDiscountAmount: 5000m));
+
+        Assert.Equal(145000m, productOnlyOrder.FinalAmount);
+        Assert.Equal(95000m, productOnlyOrder.Items.Single(i => i.ProductId == prodAId).ActualPrice);
+        Assert.Equal(50000m, productOnlyOrder.Items.Single(i => i.ProductId == prodBId).ActualPrice);
+    }
 }

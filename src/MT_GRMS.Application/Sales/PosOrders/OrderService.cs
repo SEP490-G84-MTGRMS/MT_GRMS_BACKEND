@@ -1205,30 +1205,35 @@ public class OrderService : IOrderService
         decimal finalAmount = Math.Max(0, totalAmount - totalDiscount);
         string? giftStockWarning = giftWarnings.Count > 0 ? string.Join("; ", giftWarnings) : null;
 
-        // Phân bổ chiết khấu cấp hóa đơn (orderDiscount) vào từng dòng hàng bán (không áp dụng quà tặng)
-        // để chốt đúng ActualPrice phục vụ đổi/trả hàng và hạch toán COGS/doanh thu thuần theo chuẩn KiotViet/Sapo
-        decimal nonGiftSubtotal = orderDetails.Where(d => !d.IsGift).Sum(d => d.UnitPrice * d.Qty - d.DiscountAmount);
-        if (orderDiscount > 0 && nonGiftSubtotal > 0)
+        // Phân bổ giảm giá 2 tầng vào từng dòng hàng bán (không áp dụng quà tặng) để chốt ActualPrice & VatAmount:
+        // Tầng 1: Trừ trực tiếp CTKM theo sản phẩm (PRODUCT_DISCOUNT) vào đúng các dòng khớp điều kiện.
+        // Tầng 2: Phân bổ phần giảm giá cấp hóa đơn còn lại (Voucher, Đổi điểm, Chiết khấu hóa đơn) theo tỷ trọng giá trị sau Tầng 1.
+        var nonGiftItems = orderDetails.Where(d => !d.IsGift).ToList();
+        var baseCaps = nonGiftItems.Select(d => Math.Max(0m, (d.UnitPrice * d.Qty) - d.DiscountAmount)).ToArray();
+        if (orderDiscount > 0 && baseCaps.Sum() > 0)
         {
-            decimal remainingToAllocate = orderDiscount;
-            var nonGiftItems = orderDetails.Where(d => !d.IsGift).ToList();
+            var productPromoByLine = await ResolveProductPromoDiscountsAsync(
+                nonGiftItems,
+                baseCaps,
+                request.AppliedPromotionId,
+                Math.Max(0m, request.PromotionDiscountAmount ?? 0m),
+                orderDiscount,
+                cancellationToken);
+
+            decimal remainingOrderDiscount = Math.Max(0m, orderDiscount - productPromoByLine.Sum());
+            var lineBases = new decimal[nonGiftItems.Count];
+            for (int i = 0; i < nonGiftItems.Count; i++)
+            {
+                lineBases[i] = Math.Max(0m, baseCaps[i] - productPromoByLine[i]);
+            }
+
+            var orderAllocatedByLine = AllocateProportional(remainingOrderDiscount, lineBases, lineBases);
             for (int i = 0; i < nonGiftItems.Count; i++)
             {
                 var d = nonGiftItems[i];
-                decimal lineBase = (d.UnitPrice * d.Qty) - d.DiscountAmount;
-                decimal allocated;
-                if (i == nonGiftItems.Count - 1)
-                {
-                    allocated = Math.Min(remainingToAllocate, lineBase);
-                }
-                else
-                {
-                    allocated = Math.Min(remainingToAllocate, Math.Round(orderDiscount * (lineBase / nonGiftSubtotal), 2));
-                    remainingToAllocate -= allocated;
-                }
-
-                d.ActualPrice = d.Qty > 0 ? Math.Max(0, (lineBase - allocated) / d.Qty) : d.UnitPrice;
-                d.VatAmount = (d.ActualPrice * d.Qty) * d.AppliedVatRate;
+                decimal netLineTotal = Math.Max(0m, lineBases[i] - orderAllocatedByLine[i]);
+                d.ActualPrice = d.Qty > 0 ? netLineTotal / d.Qty : d.UnitPrice;
+                d.VatAmount = netLineTotal * d.AppliedVatRate;
             }
         }
 
@@ -1834,7 +1839,7 @@ public class OrderService : IOrderService
             throw new UnauthorizedAccessException("Chỉ Chủ cửa hàng (STORE_OWNER) mới có quyền hủy và hoàn cọc đơn đặt trước.");
 
         // 2. Hoàn trả tồn kho về đúng các lô BranchStocks đã xuất
-        await RestoreOrderDetailsStockAsync(order, throwIfMissingTrace: true, cancellationToken);
+        await RestoreOrderDetailsStockAsync(order, cancellationToken);
 
         // 3. Hoàn công nợ và điểm tích lũy đã quy đổi của khách hàng (nếu có)
         if (order.CustomerId.HasValue)
@@ -3094,18 +3099,14 @@ public class OrderService : IOrderService
     }
 
     /// <summary>Hoàn tồn kho các lô đã lưu trong OrderDetails.StockAllocationsJson về đúng dòng BranchStocks khi hủy đơn chờ thanh toán.</summary>
-    private async Task RestoreOrderDetailsStockAsync(Order order, bool throwIfMissingTrace, CancellationToken cancellationToken)
+    private async Task RestoreOrderDetailsStockAsync(Order order, CancellationToken cancellationToken)
     {
         foreach (var detail in order.Details)
         {
             var allocations = ResolveDetailAllocationsWithFallback(detail);
             if (allocations.Count == 0)
             {
-                if (throwIfMissingTrace)
-                {
-                    throw new BusinessException("ORDER_STOCK_TRACE_MISSING", "Hóa đơn cũ không có thông tin lô xuất; cần đối soát kho trước khi hủy.");
-                }
-                continue;
+                throw new BusinessException("ORDER_STOCK_TRACE_MISSING", "Hóa đơn cũ không có thông tin lô xuất; cần đối soát kho trước khi hủy.");
             }
 
             foreach (var allocation in allocations)
@@ -3113,11 +3114,7 @@ public class OrderService : IOrderService
                 var stock = await _orderRepository.GetBranchStockByIdAsync(order.BranchId, detail.ProductId, allocation.BranchStockId, cancellationToken);
                 if (stock == null)
                 {
-                    if (throwIfMissingTrace)
-                    {
-                        throw new BusinessException("ORDER_STOCK_TRACE_MISSING", "Lô xuất trên hóa đơn không còn tồn tại.");
-                    }
-                    continue;
+                    throw new BusinessException("ORDER_STOCK_TRACE_MISSING", "Lô xuất trên hóa đơn không còn tồn tại.");
                 }
 
                 var restoreQty = allocation.QuantityBase - allocation.ReturnedBase;
@@ -3352,7 +3349,6 @@ public class OrderService : IOrderService
         return allocations;
     }
 
-    /// <summary>Tính đơn giá hoàn hợp lệ của dòng hàng trả (khóa 0đ với quà tặng, không vượt ActualPrice hóa đơn gốc).</summary>
     /// <summary>Xác định đơn giá bán niêm yết chuẩn từ danh mục Product/ProductUnit (dùng chung cho tạo đơn POS và hàng đổi mới).</summary>
     private static decimal ResolveCatalogSellingPrice(OrderItemCreateDto item, Product prod)
     {
@@ -3495,5 +3491,98 @@ public class OrderService : IOrderService
             allocations.Add(new OrderStockAllocationDto(stock.Id, stock.BatchCode, deduct, CostPerBase: costPerBase));
         }
         return allocations;
+    }
+
+    /// <summary>Phân bổ tổng tiền giảm theo tỷ trọng weights (giới hạn mỗi dòng bởi caps), đảm bảo khớp phần dư ở dòng hợp lệ cuối.</summary>
+    private static decimal[] AllocateProportional(decimal total, decimal[] weights, decimal[] caps)
+    {
+        var result = new decimal[weights.Length];
+        if (total <= 0m) return result;
+
+        decimal weightSum = 0m;
+        int lastActiveIdx = -1;
+        for (int i = 0; i < weights.Length; i++)
+        {
+            if (weights[i] <= 0m || caps[i] <= 0m) continue;
+            weightSum += weights[i];
+            lastActiveIdx = i;
+        }
+        if (weightSum <= 0m) return result;
+
+        decimal remaining = total;
+        for (int i = 0; i < weights.Length; i++)
+        {
+            if (remaining <= 0m || weights[i] <= 0m || caps[i] <= 0m) continue;
+            decimal share = i == lastActiveIdx
+                ? Math.Min(remaining, caps[i])
+                : Math.Min(remaining, Math.Min(caps[i], Math.Round(total * (weights[i] / weightSum), 2)));
+            result[i] = share;
+            remaining -= share;
+        }
+        return result;
+    }
+
+    /// <summary>
+    /// Tính số tiền giảm giá cấp sản phẩm (PRODUCT_DISCOUNT) cho đúng các dòng hàng khớp điều kiện CTKM
+    /// trước khi phân bổ các khoản giảm giá cấp hóa đơn (Voucher, Đổi điểm, Chiết khấu đơn).
+    /// </summary>
+    private async Task<decimal[]> ResolveProductPromoDiscountsAsync(
+        IReadOnlyList<OrderDetail> nonGiftItems,
+        decimal[] baseCaps,
+        Guid? appliedPromotionId,
+        decimal requestedPromoDiscount,
+        decimal maxOrderDiscount,
+        CancellationToken cancellationToken)
+    {
+        var empty = new decimal[nonGiftItems.Count];
+        decimal targetBudget = Math.Min(requestedPromoDiscount, maxOrderDiscount);
+        if (nonGiftItems.Count == 0 || !appliedPromotionId.HasValue || targetBudget <= 0m || _promotionRepository == null)
+        {
+            return empty;
+        }
+
+        var promo = await _promotionRepository.GetByIdWithConditionsAsync(appliedPromotionId.Value, cancellationToken);
+        if (promo == null || !string.Equals(promo.Type, "PRODUCT_DISCOUNT", StringComparison.OrdinalIgnoreCase) || promo.Conditions.Count == 0)
+        {
+            return empty;
+        }
+
+        var rawByLine = new decimal[nonGiftItems.Count];
+        foreach (var cond in promo.Conditions.Where(c => c.ProductRole is "DISCOUNT" or "BUY"))
+        {
+            var matchedIndices = new List<int>();
+            decimal totalBoughtBaseQty = 0m;
+            for (int i = 0; i < nonGiftItems.Count; i++)
+            {
+                if (nonGiftItems[i].ProductId != cond.ProductId) continue;
+                matchedIndices.Add(i);
+                totalBoughtBaseQty += nonGiftItems[i].Qty * (nonGiftItems[i].ConversionRate > 0m ? nonGiftItems[i].ConversionRate : 1m);
+            }
+            if (matchedIndices.Count == 0 || totalBoughtBaseQty < cond.MinQty) continue;
+
+            decimal discountPerItem = cond.DiscountValue ?? promo.DiscountValue;
+            var condRaw = new decimal[matchedIndices.Count];
+            for (int m = 0; m < matchedIndices.Count; m++)
+            {
+                int idx = matchedIndices[m];
+                var d = nonGiftItems[idx];
+                decimal lineCap = Math.Max(0m, baseCaps[idx] - rawByLine[idx]);
+                decimal disc = (cond.Note == "PERCENT" || (cond.Note != "FIXED_AMOUNT" && discountPerItem <= 100m))
+                    ? Math.Round(d.UnitPrice * (discountPerItem / 100m) * d.Qty, 2)
+                    : discountPerItem * d.Qty * (d.ConversionRate > 0m ? d.ConversionRate : 1m);
+                condRaw[m] = Math.Min(Math.Max(0m, disc), lineCap);
+            }
+
+            decimal condSum = condRaw.Sum();
+            decimal condCap = promo.MaxDiscountAmount.HasValue ? Math.Min(condSum, promo.MaxDiscountAmount.Value) : condSum;
+            var condApplied = condCap < condSum ? AllocateProportional(condCap, condRaw, condRaw) : condRaw;
+            for (int m = 0; m < matchedIndices.Count; m++)
+            {
+                rawByLine[matchedIndices[m]] += condApplied[m];
+            }
+        }
+
+        // Khớp tổng targetBudget (đã gồm trần BudgetLimit/OrderDiscount) chỉ trong nhóm các dòng khớp KM
+        return AllocateProportional(targetBudget, rawByLine, baseCaps);
     }
 }
