@@ -484,7 +484,7 @@ public class HrBranchCoverageTests
         var empRepo = new Mock<IEmployeeRepository>();
         var uow = new FakeUnitOfWork();
         var tenant = new FakeTenantContext { CurrentRole = "STAFF" };
-        var service = new ScheduleApprovalService(approvalRepo.Object, schedRepo.Object, empRepo.Object, uow, tenant);
+        var service = new ScheduleApprovalService(approvalRepo.Object, schedRepo.Object, empRepo.Object, uow);
 
         var schedId = Guid.NewGuid();
         var empId = Guid.NewGuid();
@@ -519,7 +519,7 @@ public class HrBranchCoverageTests
         var empRepo = new Mock<IEmployeeRepository>();
         var uow = new FakeUnitOfWork();
         var tenant = new FakeTenantContext { CurrentRole = "STORE_OWNER" };
-        var service = new ScheduleApprovalService(approvalRepo.Object, schedRepo.Object, empRepo.Object, uow, tenant);
+        var service = new ScheduleApprovalService(approvalRepo.Object, schedRepo.Object, empRepo.Object, uow);
 
         var schedId = Guid.NewGuid();
         var empId = Guid.NewGuid();
@@ -573,7 +573,7 @@ public class HrBranchCoverageTests
         var payslipRepo = new Mock<IPayslipRepository>();
         var uow = new FakeUnitOfWork();
         var tenant = new FakeTenantContext();
-        var service = new ScheduleApprovalService(approvalRepo.Object, schedRepo.Object, empRepo.Object, uow, tenant, null, payslipRepo.Object);
+        var service = new ScheduleApprovalService(approvalRepo.Object, schedRepo.Object, empRepo.Object, uow, null, payslipRepo.Object);
 
         var schedId = Guid.NewGuid();
         var empId = Guid.NewGuid();
@@ -657,7 +657,7 @@ public class HrBranchCoverageTests
             DebtAmount = 100000m
         };
 
-        empRepo.Setup(r => r.GetActiveEmployeesAsync(It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
+        empRepo.Setup(r => r.GetEmployeesForPayrollAsync(It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new List<Employee> { emp });
         policyRepo.Setup(r => r.GetByIdAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new Branch { StandardDayHours = 8m });
@@ -679,7 +679,7 @@ public class HrBranchCoverageTests
             .ReturnsAsync(new List<EmployeeSchedule> { schedule });
         payslipRepo.Setup(r => r.GetByPeriodAndBranchAsync(It.IsAny<string>(), It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new List<Payslip>());
-        payslipRepo.Setup(r => r.GetCountByPeriodMonthAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+        payslipRepo.Setup(r => r.GetMaxSequenceByPeriodMonthAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(0);
 
         // 1. Generate payroll with Monthly filter -> should skip hourly employee

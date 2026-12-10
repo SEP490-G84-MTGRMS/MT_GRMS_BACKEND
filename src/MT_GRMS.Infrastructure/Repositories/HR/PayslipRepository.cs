@@ -114,11 +114,6 @@ public class PayslipRepository : IPayslipRepository
         await _context.Payslips.AddAsync(payslip, cancellationToken);
     }
 
-    public async Task AddRangeAsync(IEnumerable<Payslip> payslips, CancellationToken cancellationToken = default)
-    {
-        await _context.Payslips.AddRangeAsync(payslips, cancellationToken);
-    }
-
     public void Update(Payslip payslip)
     {
         _context.Payslips.Update(payslip);
@@ -127,13 +122,6 @@ public class PayslipRepository : IPayslipRepository
     public void Delete(Payslip payslip)
     {
         _context.Payslips.Remove(payslip);
-    }
-
-    public async Task<int> GetCountByPeriodMonthAsync(string periodMonth, CancellationToken cancellationToken = default)
-    {
-        return await _context.Payslips
-            .Where(p => p.TenantId == _tenantContext.CurrentTenantId && p.PeriodMonth == periodMonth)
-            .CountAsync(cancellationToken);
     }
 
     public async Task<int> GetMaxSequenceByPeriodMonthAsync(string periodMonth, CancellationToken cancellationToken = default)

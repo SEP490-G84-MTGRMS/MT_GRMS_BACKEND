@@ -23,9 +23,6 @@ namespace MT_GRMS.Application.HR.Payslips;
 
 public class PayslipService : IPayslipService
 {
-    private const string DefaultConversionRulesJson =
-        "[{\"id\":\"rule-1\",\"type\":\"range\",\"fromHours\":1,\"fromMinutes\":0,\"toHours\":4,\"toMinutes\":30,\"workUnits\":0.5,\"workUnitsLabel\":\"nửa công\"},{\"id\":\"rule-2\",\"type\":\"gte\",\"fromHours\":4,\"fromMinutes\":30,\"workUnits\":1,\"workUnitsLabel\":\"1 công\"}]";
-
     private static DateTime VnNow => VietnamTime.Now;
 
     private readonly IPayslipRepository _payslipRepository;
@@ -73,7 +70,7 @@ public class PayslipService : IPayslipService
             throw new BusinessException("Định dạng kỳ tháng PeriodMonth không hợp lệ. Vui lòng nhập yyyy-MM (VD: 2026-11).");
         }
 
-        IReadOnlyList<Employee> employees = await _employeeRepository.GetActiveEmployeesAsync(request.BranchId, cancellationToken);
+        IReadOnlyList<Employee> employees = await _employeeRepository.GetEmployeesForPayrollAsync(request.BranchId, cancellationToken);
         if (request.SalaryTypeFilter.HasValue)
         {
             employees = employees
@@ -105,8 +102,8 @@ public class PayslipService : IPayslipService
             request.PeriodMonth, request.BranchId, cancellationToken);
         Dictionary<Guid, Payslip> existingPayslipMap = existingPayslips.ToDictionary(p => p.EmployeeId);
 
-        bool hasAnyPaidPayslip = existingPayslips.Any(p => p.Status == PayslipStatus.Paid);
-        if (employeeIdsWithSchedules.Count == 0 && !hasAnyPaidPayslip)
+        bool hasAnyLockedPayslip = existingPayslips.Any(p => p.Status == PayslipStatus.Paid || p.Status == PayslipStatus.Partial);
+        if (employeeIdsWithSchedules.Count == 0 && !hasAnyLockedPayslip)
         {
             throw new BusinessException(
                 "NO_SCHEDULES_IN_PERIOD",
@@ -132,15 +129,22 @@ public class PayslipService : IPayslipService
 
             if (hasExistingPayslip && existingPayslip != null)
             {
-                if (existingPayslip.Status == PayslipStatus.Paid)
+                if (existingPayslip.Status == PayslipStatus.Paid || existingPayslip.Status == PayslipStatus.Partial)
                 {
                     resultList.Add(existingPayslip);
                     continue;
                 }
 
-                // Nếu nhân viên không có bất kỳ ca làm việc nào trong kỳ tháng này thì xóa bỏ phiếu lương chưa thanh toán bị dư (nếu có) và bỏ qua
+                // Nếu nhân viên không có bất kỳ ca làm việc nào trong kỳ tháng này:
+                // chỉ xóa phiếu lương dư khi chưa phát sinh tạm ứng Sổ quỹ (AdvanceDeduction == 0)
                 if (!hasScheduleInPeriod)
                 {
+                    if (existingPayslip.AdvanceDeduction > 0m)
+                    {
+                        resultList.Add(existingPayslip);
+                        continue;
+                    }
+
                     _payslipRepository.Delete(existingPayslip);
                     continue;
                 }
@@ -157,7 +161,6 @@ public class PayslipService : IPayslipService
             if (existingPayslip != null)
             {
                 cashbookAdvance = await GetPayslipAdvanceFromCashbookAsync(
-                    employee.BranchId,
                     existingPayslip.Id,
                     existingPayslip.PayslipCode,
                     cancellationToken);
@@ -344,8 +347,6 @@ public class PayslipService : IPayslipService
             throw new NotFoundException("Employee", payslip.EmployeeId);
         }
 
-        DateTime paidAtUtc = DateTime.UtcNow;
-
         string method;
         if (string.IsNullOrWhiteSpace(request.PaymentMethod))
         {
@@ -427,7 +428,6 @@ public class PayslipService : IPayslipService
         }
 
         string method = request.PaymentMethod.Trim().ToUpper();
-        DateTime paidAtUtc = DateTime.UtcNow;
         DateTime paidAtVn = VietnamTime.Now;
         string employeeName = payslip.Employee?.FullName ?? payslip.EmployeeId.ToString();
 
@@ -474,9 +474,14 @@ public class PayslipService : IPayslipService
             throw new NotFoundException("Payslip", id);
         }
 
-        if (payslip.Status == PayslipStatus.Paid)
+        if (payslip.Status == PayslipStatus.Paid || payslip.Status == PayslipStatus.Partial)
         {
-            throw new BusinessException("Không được phép xóa phiếu lương đã ở trạng thái Đã thanh toán (Paid).");
+            throw new BusinessException("Không được phép xóa phiếu lương đã ở trạng thái Đã thanh toán hoặc Thanh toán một phần.");
+        }
+
+        if (payslip.AdvanceDeduction > 0m)
+        {
+            throw new BusinessException("PAYSLIP_HAS_ADVANCE", "Không được phép xóa phiếu lương đã phát sinh tạm ứng trong Sổ quỹ.");
         }
 
         _payslipRepository.Delete(payslip);
@@ -507,21 +512,27 @@ public class PayslipService : IPayslipService
             standardDayHours = 8.00m;
         }
 
-        var assignedScheduleIds = new HashSet<Guid>();
+        var assignedWorkDates = new HashSet<DateTime>();
         foreach (EmployeeSchedule activeSchedule in activeSchedulesInMonth)
         {
-            if (activeSchedule.EmployeeId == employee.Id)
+            if (activeSchedule.EmployeeId == employee.Id
+                && activeSchedule.Status != ScheduleStatus.Cancelled
+                && !IsOvertimeShift(activeSchedule))
             {
-                assignedScheduleIds.Add(activeSchedule.Id);
+                assignedWorkDates.Add(activeSchedule.WorkDate.Date);
             }
         }
         foreach (EmployeeSchedule completedSchedule in employeeSchedules)
         {
-            assignedScheduleIds.Add(completedSchedule.Id);
+            if (completedSchedule.Status != ScheduleStatus.Cancelled
+                && !IsOvertimeShift(completedSchedule))
+            {
+                assignedWorkDates.Add(completedSchedule.WorkDate.Date);
+            }
         }
 
-        int assignedShiftCount = assignedScheduleIds.Count;
-        decimal standardDays = Math.Max((decimal)defaultCalendarStandardDays, (decimal)assignedShiftCount);
+        int assignedWorkDayCount = assignedWorkDates.Count;
+        decimal standardDays = Math.Max((decimal)defaultCalendarStandardDays, (decimal)assignedWorkDayCount);
 
         var workingSchedules = new List<EmployeeSchedule>();
         var paidLeaveSchedules = new List<EmployeeSchedule>();
@@ -549,10 +560,20 @@ public class PayslipService : IPayslipService
         }
 
         decimal totalWorkHours = workingSchedules.Sum(GetInShiftWorkHours);
-        int totalShifts = workingSchedules.Count;
+        int totalShifts = workingSchedules.Count(s => !IsOvertimeShift(s));
         decimal workedDays = CalculateWorkedDays(workingSchedules, totalWorkHours, standardDayHours, policy);
-        decimal paidLeaveDays = (decimal)paidLeaveSchedules.Count;
-        decimal unpaidLeaveDays = (decimal)unpaidLeaveSchedules.Count;
+        decimal paidLeaveDays;
+        decimal unpaidLeaveDays;
+        if (employee.SalaryType == SalaryType.Monthly)
+        {
+            paidLeaveDays = CalculateMonthlyPaidLeaveDays(workingSchedules, paidLeaveSchedules, standardDayHours, policy);
+            unpaidLeaveDays = CalculateMonthlyUnpaidLeaveDays(unpaidLeaveSchedules, standardDayHours, policy);
+        }
+        else
+        {
+            paidLeaveDays = (decimal)paidLeaveSchedules.Count;
+            unpaidLeaveDays = (decimal)unpaidLeaveSchedules.Count;
+        }
         int totalLateMinutes = workingSchedules.Sum(s => CalculateEffectiveLateMinutes(s, policy));
         int totalEarlyLeaveMinutes = workingSchedules.Sum(s => CalculateEffectiveEarlyLeaveMinutes(s, policy));
 
@@ -1118,7 +1139,6 @@ public class PayslipService : IPayslipService
     }
 
     private async Task<decimal> GetPayslipAdvanceFromCashbookAsync(
-        Guid branchId,
         Guid payslipId,
         string payslipCode,
         CancellationToken cancellationToken)
@@ -1268,51 +1288,6 @@ public class PayslipService : IPayslipService
         return true;
     }
 
-    private static void ResolvePaymentTimes(
-        DateTime? requestedPaidAt,
-        out DateTime paidAtVn,
-        out DateTime paidAtUtc)
-    {
-        if (!requestedPaidAt.HasValue)
-        {
-            paidAtUtc = DateTime.UtcNow;
-            paidAtVn = VietnamTime.Normalize(paidAtUtc);
-            return;
-        }
-
-        DateTime requested = requestedPaidAt.Value;
-        if (requested.Kind == DateTimeKind.Utc)
-        {
-            paidAtUtc = requested;
-        }
-        else if (requested.Kind == DateTimeKind.Local)
-        {
-            paidAtUtc = requested.ToUniversalTime();
-        }
-        else
-        {
-            paidAtUtc = DateTime.SpecifyKind(requested, DateTimeKind.Utc);
-        }
-
-        paidAtVn = VietnamTime.Normalize(paidAtUtc);
-    }
-
-    private static FinanceAccountType InferPaymentSourceType(string method)
-    {
-        string normalized = (method ?? string.Empty).Trim().ToUpperInvariant();
-        bool isBankTransfer = normalized.Contains("BANK")
-            || normalized.Contains("TRANSFER")
-            || normalized.Contains("VIETQR")
-            || normalized == "QR";
-
-        if (isBankTransfer)
-        {
-            return FinanceAccountType.Bank;
-        }
-
-        return FinanceAccountType.Safe;
-    }
-
     private static decimal ParseOtMultiplier(string? otRateStr, decimal fallbackMultiplier)
     {
         if (string.IsNullOrWhiteSpace(otRateStr))
@@ -1354,6 +1329,11 @@ public class PayslipService : IPayslipService
         return string.Equals(schedule.ApprovalType, "UNPAID_LEAVE", StringComparison.OrdinalIgnoreCase)
                || string.Equals(schedule.CheckInMethod, "MANUAL_UNPAID_LEAVE", StringComparison.OrdinalIgnoreCase)
                || (schedule.IsLeave && !schedule.IsPaidLeave);
+    }
+
+    private static bool IsOvertimeShift(EmployeeSchedule schedule)
+    {
+        return string.Equals(schedule.ApprovalType, "OVERTIME_SHIFT", StringComparison.OrdinalIgnoreCase);
     }
 
     private static decimal GetInShiftWorkHours(EmployeeSchedule schedule)
@@ -1461,6 +1441,89 @@ public class PayslipService : IPayslipService
         }
 
         return 0m;
+    }
+
+    private static decimal CalculateMonthlyPaidLeaveDays(
+        IReadOnlyList<EmployeeSchedule> workingSchedules,
+        IReadOnlyList<EmployeeSchedule> paidLeaveSchedules,
+        decimal standardDayHours,
+        Branch? policy)
+    {
+        if (paidLeaveSchedules.Count == 0)
+        {
+            return 0m;
+        }
+
+        bool shouldConvertHoursToDays = policy == null || policy.IsConvertHoursToDays;
+        if (shouldConvertHoursToDays)
+        {
+            Dictionary<DateTime, decimal> workedHoursByDate = workingSchedules
+                .GroupBy(s => s.WorkDate.Date)
+                .ToDictionary(g => g.Key, g => g.Sum(GetInShiftWorkHours));
+
+            IEnumerable<IGrouping<DateTime, EmployeeSchedule>> leaveByDate = paidLeaveSchedules
+                .GroupBy(s => s.WorkDate.Date);
+
+            decimal totalPaidLeaveUnits = 0m;
+            foreach (IGrouping<DateTime, EmployeeSchedule> dayGroup in leaveByDate)
+            {
+                decimal leaveHours = dayGroup.Sum(s => s.DurationHours > 0m ? s.DurationHours : standardDayHours);
+                decimal workedHours = workedHoursByDate.GetValueOrDefault(dayGroup.Key, 0m);
+
+                decimal workedUnits = WorkdayConversionHelper.CalculateWorkUnits(workedHours, policy);
+                decimal combinedPaidUnits = WorkdayConversionHelper.CalculateWorkUnits(workedHours + leaveHours, policy);
+                decimal additionalPaidLeaveUnits = combinedPaidUnits - workedUnits;
+                if (additionalPaidLeaveUnits > 0m)
+                {
+                    totalPaidLeaveUnits += additionalPaidLeaveUnits;
+                }
+            }
+
+            return Math.Round(totalPaidLeaveUnits, 2);
+        }
+
+        if (standardDayHours > 0m)
+        {
+            decimal totalLeaveHours = paidLeaveSchedules.Sum(s => s.DurationHours > 0m ? s.DurationHours : standardDayHours);
+            return Math.Round(totalLeaveHours / standardDayHours, 2);
+        }
+
+        return (decimal)paidLeaveSchedules.Count;
+    }
+
+    private static decimal CalculateMonthlyUnpaidLeaveDays(
+        IReadOnlyList<EmployeeSchedule> unpaidLeaveSchedules,
+        decimal standardDayHours,
+        Branch? policy)
+    {
+        if (unpaidLeaveSchedules.Count == 0)
+        {
+            return 0m;
+        }
+
+        bool shouldConvertHoursToDays = policy == null || policy.IsConvertHoursToDays;
+        if (shouldConvertHoursToDays)
+        {
+            decimal totalUnpaidLeaveUnits = 0m;
+            IEnumerable<IGrouping<DateTime, EmployeeSchedule>> leaveByDate = unpaidLeaveSchedules
+                .GroupBy(s => s.WorkDate.Date);
+
+            foreach (IGrouping<DateTime, EmployeeSchedule> dayGroup in leaveByDate)
+            {
+                decimal dayLeaveHours = dayGroup.Sum(s => s.DurationHours > 0m ? s.DurationHours : standardDayHours);
+                totalUnpaidLeaveUnits += WorkdayConversionHelper.CalculateWorkUnits(dayLeaveHours, policy);
+            }
+
+            return Math.Round(totalUnpaidLeaveUnits, 2);
+        }
+
+        if (standardDayHours > 0m)
+        {
+            decimal totalLeaveHours = unpaidLeaveSchedules.Sum(s => s.DurationHours > 0m ? s.DurationHours : standardDayHours);
+            return Math.Round(totalLeaveHours / standardDayHours, 2);
+        }
+
+        return (decimal)unpaidLeaveSchedules.Count;
     }
 
     private static PayslipResponse MapToResponse(Payslip payslip)

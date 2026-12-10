@@ -1687,6 +1687,9 @@ public class OrderService : IOrderService
                     customer?.Id,
                     recordedPromoDiscount > 0m || hasDeliveredGift,
                     recordedVoucherDiscount,
+                    branchId,
+                    branch.BranchCode,
+                    branch.Name,
                     cancellationToken);
 
                 voucherRedeemed = await _promotionRepository.RedeemVoucherCodeAtomicAsync(
@@ -3231,6 +3234,9 @@ public class OrderService : IOrderService
         Guid? customerId,
         bool hasOtherPromotions,
         decimal requestedVoucherDiscount,
+        Guid branchId,
+        string? branchCode,
+        string? branchName,
         CancellationToken cancellationToken)
     {
         if (_promotionRepository == null) return;
@@ -3253,6 +3259,9 @@ public class OrderService : IOrderService
                 throw new BusinessException("VOUCHER_NOT_STARTED", $"Voucher chỉ có hiệu lực từ ngày {promo.StartDate.AddHours(7):dd/MM/yyyy}.");
             if (promo.EndDate > DateTime.MinValue && promo.EndDate < startOfVnDayUtc)
                 throw new BusinessException("VOUCHER_EXPIRED", $"Voucher đã hết hạn từ ngày {promo.EndDate.AddHours(7):dd/MM/yyyy}.");
+
+            if (!MT_GRMS.Application.Promotions.PromotionService.IsBranchAllowedForPromotion(promo.TargetBranches, branchId.ToString(), branchCode, branchName))
+                throw new BusinessException("VOUCHER_BRANCH_NOT_ALLOWED", "Mã voucher này không áp dụng tại chi nhánh hiện tại.");
 
             if (voucherEntity.CustomerId.HasValue && (!customerId.HasValue || voucherEntity.CustomerId.Value != customerId.Value))
                 throw new BusinessException("VOUCHER_WRONG_CUSTOMER", "Voucher này được cấp riêng cho khách hàng khác.");

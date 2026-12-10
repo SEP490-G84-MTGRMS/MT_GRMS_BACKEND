@@ -43,5 +43,6 @@ public interface IShiftRepository
     Task<Guid?> GetOrCreateBranchTillIdAsync(Guid branchId, string defaultTillName = "Két quầy chính", CancellationToken cancellationToken = default) => Task.FromResult<Guid?>(null);
     Task<IReadOnlyList<FinanceAccount>> GetBranchTillsAsync(Guid branchId, CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<FinanceAccount>>(Array.Empty<FinanceAccount>());
     Task<Guid?> GetBranchSafeAccountIdAsync(Guid branchId, CancellationToken cancellationToken = default) => Task.FromResult<Guid?>(null);
+    Task<IReadOnlyList<ShiftZReport>> GetShiftsByScheduleIdAsync(Guid scheduleId, CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<ShiftZReport>>(Array.Empty<ShiftZReport>());
 }
 

@@ -127,10 +127,10 @@ public class ScheduleApprovalRequestsControllerTests
     public async Task GetAllRequests_ShouldReturnOk()
     {
         var pending = new PendingApprovalRequestsResponse(0, new List<ScheduleApprovalRequestDto>());
-        _mockService.Setup(s => s.GetAllRequestsAsync(null, null, null, It.IsAny<CancellationToken>()))
+        _mockService.Setup(s => s.GetAllRequestsAsync(null, null, null, null, It.IsAny<CancellationToken>()))
             .ReturnsAsync(pending);
 
-        var result = await _controller.GetAllRequests(null, null, null, CancellationToken.None);
+        var result = await _controller.GetAllRequests(null, null, null, null, CancellationToken.None);
         var okResult = Assert.IsType<OkObjectResult>(result);
         var apiRes = Assert.IsType<ApiResponse<PendingApprovalRequestsResponse>>(okResult.Value);
         Assert.True(apiRes.Success);

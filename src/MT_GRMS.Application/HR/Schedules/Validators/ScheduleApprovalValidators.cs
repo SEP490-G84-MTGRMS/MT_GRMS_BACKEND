@@ -8,17 +8,23 @@ public class CreateScheduleApprovalRequestValidator : AbstractValidator<CreateSc
 {
     public CreateScheduleApprovalRequestValidator()
     {
-        RuleFor(x => x.Reason)
-            .NotEmpty().WithMessage("Lý do yêu cầu không được để trống.")
-            .MinimumLength(5).WithMessage("Lý do yêu cầu tối thiểu 5 ký tự.")
-            .MaximumLength(500).WithMessage("Lý do yêu cầu tối đa 500 ký tự.");
-
         When(x => x.RequestType == ScheduleRequestType.Overtime, () =>
         {
+            RuleFor(x => x.Reason)
+                .NotEmpty().WithMessage("Lý do yêu cầu không được để trống.")
+                .MinimumLength(5).WithMessage("Lý do yêu cầu tối thiểu 5 ký tự.")
+                .MaximumLength(500).WithMessage("Lý do yêu cầu tối đa 500 ký tự.");
+
             RuleFor(x => x.RequestedOvertimeMinutes)
                 .NotNull().WithMessage("Số phút làm thêm giờ (OT) không được để trống.")
                 .GreaterThanOrEqualTo(15).WithMessage("Số phút OT tối thiểu là 15 phút.")
                 .LessThanOrEqualTo(480).WithMessage("Số phút OT tối đa là 480 phút (8 giờ).");
+        });
+
+        When(x => x.RequestType != ScheduleRequestType.Overtime && !string.IsNullOrEmpty(x.Reason), () =>
+        {
+            RuleFor(x => x.Reason)
+                .MaximumLength(500).WithMessage("Lý do yêu cầu tối đa 500 ký tự.");
         });
 
         When(x => x.RequestType == ScheduleRequestType.CheckInIncident, () =>

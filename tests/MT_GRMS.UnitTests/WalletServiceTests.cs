@@ -532,6 +532,32 @@ public class WalletServiceTests
     }
 
     [Fact]
+    public async Task ProcessSepayWebhook_MismatchedAccountNumber_RejectsWithoutCreditingWallet()
+    {
+        using var context = CreateInMemoryDbContext();
+        var tenant = new Tenant { Id = "tenant-001", Code = "MD-RETAIL-01", WalletBalance = 100000 };
+        context.Tenants.Add(tenant);
+        await context.SaveChangesAsync();
+
+        var service = new WalletService(context, CreateDefaultSettings());
+
+        var result = await service.ProcessSepayWebhookAsync(new SepayWebhookPayload
+        {
+            Id = 778899,
+            TransferType = "in",
+            TransferAmount = 500000,
+            Content = "WAL MDRETAIL01",
+            AccountNumber = "999988887777",
+            ReferenceCode = "FT_WRONG_ACC"
+        });
+
+        Assert.False(result.Success);
+        Assert.Contains("Số tài khoản", result.Message);
+        Assert.Equal(100000, (await context.Tenants.FindAsync("tenant-001"))!.WalletBalance);
+        Assert.Empty(await context.WalletTransactions.ToListAsync());
+    }
+
+    [Fact]
     public async Task DeductWallet_TenantNotFound_ThrowsKeyNotFoundException()
     {
         using var context = CreateInMemoryDbContext();

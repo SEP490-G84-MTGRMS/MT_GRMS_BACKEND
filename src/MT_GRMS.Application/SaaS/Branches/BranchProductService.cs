@@ -336,13 +336,22 @@ public class BranchProductService : IBranchProductService
 
         if (!string.IsNullOrWhiteSpace(command.Status))
         {
-            product.Status = string.Equals(command.Status, "Active", StringComparison.OrdinalIgnoreCase)
-                ? ProductStatus.Active
-                : ProductStatus.Inactive;
+            if (string.Equals(command.Status, "Active", StringComparison.OrdinalIgnoreCase))
+            {
+                product.Status = ProductStatus.Active;
+            }
+            else
+            {
+                product.Status = ProductStatus.Inactive;
+            }
         }
 
         product.UpdatedAt = DateTime.UtcNow;
-        var shelfLocation = string.IsNullOrWhiteSpace(command.ShelfLocation) ? null : command.ShelfLocation.Trim();
+        string? shelfLocation = null;
+        if (!string.IsNullOrWhiteSpace(command.ShelfLocation))
+        {
+            shelfLocation = command.ShelfLocation.Trim();
+        }
 
         var stocks = await _repository.GetBranchStocksByProductAsync(branchId, productId, cancellationToken);
         await _unitOfWork.SaveChangesAsync(cancellationToken);
@@ -497,14 +506,14 @@ public class BranchProductService : IBranchProductService
         Product product,
         List<BranchProductUnitPriceDto>? unitPrices)
     {
-        if (unitPrices is not { Count: > 0 })
+        if (unitPrices == null || unitPrices.Count == 0)
         {
             return;
         }
 
-        var unitById = (product.Units ?? [])
+        var activeUnits = (product.Units ?? new List<ProductUnit>())
             .Where(u => !u.IsDeleted)
-            .ToDictionary(u => u.Id, u => u);
+            .ToList();
 
         foreach (var row in unitPrices)
         {
@@ -515,15 +524,22 @@ public class BranchProductService : IBranchProductService
                     $"Giá bán theo đơn vị '{row.UnitName}' phải từ 0 đến 1.000.000.000 VNĐ.");
             }
 
-            if (!row.UnitId.HasValue || row.UnitId.Value == Guid.Empty)
+            ProductUnit? matchedUnit = null;
+            if (row.UnitId.HasValue && row.UnitId.Value != Guid.Empty)
             {
-                continue;
+                matchedUnit = activeUnits.FirstOrDefault(u => u.Id == row.UnitId.Value);
+            }
+            else if (!string.IsNullOrWhiteSpace(row.UnitName))
+            {
+                var targetName = row.UnitName.Trim();
+                matchedUnit = activeUnits.FirstOrDefault(u =>
+                    string.Equals(u.UnitName?.Trim(), targetName, StringComparison.OrdinalIgnoreCase));
             }
 
-            if (unitById.TryGetValue(row.UnitId.Value, out var unit))
+            if (matchedUnit != null)
             {
-                unit.Price = row.Price;
-                unit.UpdatedAt = DateTime.UtcNow;
+                matchedUnit.Price = row.Price;
+                matchedUnit.UpdatedAt = DateTime.UtcNow;
             }
         }
     }
@@ -533,10 +549,16 @@ public class BranchProductService : IBranchProductService
     /// </summary>
     private static decimal ResolveBranchRetailPrice(UpdateBranchProductCommand command, decimal masterSellingPrice)
     {
-        if (command.UnitPrices is { Count: > 0 })
+        if (command.UnitPrices != null && command.UnitPrices.Count > 0)
         {
-            var baseRow = command.UnitPrices.FirstOrDefault(u => u.IsBaseUnit)
-                ?? command.UnitPrices.OrderBy(u => u.ConversionRate <= 0 ? 1m : u.ConversionRate).First();
+            var baseRow = command.UnitPrices.FirstOrDefault(u => u.IsBaseUnit);
+            if (baseRow == null)
+            {
+                baseRow = command.UnitPrices
+                    .OrderBy(u => u.ConversionRate <= 0 ? 1m : u.ConversionRate)
+                    .First();
+            }
+
             if (baseRow.Price > 0)
             {
                 return baseRow.Price;
@@ -548,6 +570,11 @@ public class BranchProductService : IBranchProductService
             return command.RetailPrice;
         }
 
-        return masterSellingPrice > 0 ? masterSellingPrice : 0m;
+        if (masterSellingPrice > 0)
+        {
+            return masterSellingPrice;
+        }
+
+        return 0m;
     }
 }

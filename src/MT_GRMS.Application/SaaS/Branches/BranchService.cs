@@ -1,4 +1,3 @@
-using System.Data;
 using System.Text.RegularExpressions;
 using MT_GRMS.Application.Admin.Repositories;
 using MT_GRMS.Application.Branches.Dtos;
@@ -97,48 +96,49 @@ public class BranchService : IBranchService
     public async Task<BranchQuotaDto> GetBranchQuotaAsync(CancellationToken cancellationToken = default)
     {
         var tenantId = _tenantContext.CurrentTenantId;
-        var tenant = !string.IsNullOrWhiteSpace(tenantId) && tenantId != "DEFAULT"
-            ? await _tenantRepo.GetByIdAsync(tenantId, cancellationToken)
-            : (await _tenantRepo.GetPagedAsync(pageSize: 1, cancellationToken: cancellationToken)).Items.FirstOrDefault();
+        Tenant? tenant;
+        if (!string.IsNullOrWhiteSpace(tenantId) && tenantId != "DEFAULT")
+        {
+            tenant = await _tenantRepo.GetByIdAsync(tenantId, cancellationToken);
+        }
+        else
+        {
+            var pagedTenants = await _tenantRepo.GetPagedAsync(pageSize: 1, cancellationToken: cancellationToken);
+            tenant = pagedTenants.Items.FirstOrDefault();
+        }
 
         var usedBranches = await _branchRepo.CountTotalAsync(cancellationToken);
-        var maxBranches = 1;
         var planCode = tenant?.CurrentPlan ?? "NO_PLAN";
-        var planName = "Gói Thường (Cửa Hàng Độc Lập)";
+        var extraBranches = tenant?.ExtraBranches ?? 0;
+
+        int baseBranches = 1;
+        string planName = "Gói Thường (Cửa Hàng Độc Lập)";
 
         if (tenant != null && !string.IsNullOrWhiteSpace(tenant.CurrentPlan))
         {
             var plan = await _planRepo.GetByCodeAsync(tenant.CurrentPlan, cancellationToken);
             if (plan != null)
             {
-                maxBranches = plan.MaxBranches + tenant.ExtraBranches;
+                baseBranches = plan.MaxBranches;
                 planName = plan.PlanName;
             }
-            else
+            else if (tenant.CurrentPlan.Equals("PRO", StringComparison.OrdinalIgnoreCase))
             {
-                if (tenant.CurrentPlan.Equals("PRO", StringComparison.OrdinalIgnoreCase))
-                {
-                    maxBranches = 2 + tenant.ExtraBranches;
-                    planName = "Gói Pro (Chuỗi Cửa Hàng)";
-                }
-                else if (tenant.CurrentPlan.Equals("TRIAL", StringComparison.OrdinalIgnoreCase))
-                {
-                    maxBranches = 1 + tenant.ExtraBranches;
-                    planName = "Gói Dùng Thử (Trải Nghiệm)";
-                }
-                else
-                {
-                    maxBranches = 1 + tenant.ExtraBranches;
-                    planName = "Gói Thường (Cửa Hàng Độc Lập)";
-                }
+                baseBranches = 2;
+                planName = "Gói Pro (Chuỗi Cửa Hàng)";
+            }
+            else if (tenant.CurrentPlan.Equals("TRIAL", StringComparison.OrdinalIgnoreCase))
+            {
+                baseBranches = 1;
+                planName = "Gói Dùng Thử (Trải Nghiệm)";
             }
         }
-        else if (tenant != null)
-        {
-            maxBranches = 1 + tenant.ExtraBranches;
-        }
 
-        if (maxBranches <= 0) maxBranches = 1;
+        var maxBranches = baseBranches + extraBranches;
+        if (maxBranches <= 0)
+        {
+            maxBranches = 1;
+        }
 
         return new BranchQuotaDto(
             UsedBranches: usedBranches,
@@ -303,89 +303,6 @@ public class BranchService : IBranchService
             string.IsNullOrEmpty(phone) ? null : phone,
             string.IsNullOrEmpty(email) ? null : email,
             string.IsNullOrEmpty(managerName) ? null : managerName);
-    }
-
-    public Task<BranchDto> ToggleBranchStatusAsync(Guid id, UpdateBranchStatusRequest request, CancellationToken cancellationToken = default)
-        => _unitOfWork.ExecuteInTransactionAsync(
-            token => ChangeBranchStatusAsync(id, request, token), cancellationToken, IsolationLevel.Serializable);
-
-    private async Task<BranchDto> ChangeBranchStatusAsync(Guid id, UpdateBranchStatusRequest request, CancellationToken cancellationToken)
-    {
-        var branch = await _branchRepo.GetByIdAsync(id, cancellationToken);
-        if (branch == null || branch.IsDeleted)
-        {
-            throw new NotFoundException("Chi nhánh", id);
-        }
-
-        var isOnlyBranch = await IsOnlyBranchAsync(cancellationToken);
-        if (!request.IsActive && isOnlyBranch)
-        {
-            throw new BusinessException("CANNOT_DISABLE_ONLY_BRANCH", "Không thể ngừng hoạt động chi nhánh duy nhất của gian hàng.");
-        }
-
-        if (!request.IsActive && await _branchRepo.HasOpenTransfersAsync(id, cancellationToken))
-        {
-            throw new BusinessException(
-                "BRANCH_HAS_OPEN_TRANSFERS",
-                "Chi nhánh đang có phiếu điều chuyển kho chờ xuất hoặc đang vận chuyển. Vui lòng hoàn tất hoặc hủy phiếu trước khi tạm dừng chi nhánh.");
-        }
-
-        // Kiểm tra hạn mức nếu kích hoạt lại chi nhánh
-        if (request.IsActive && !branch.IsActive)
-        {
-            var quota = await GetBranchQuotaAsync(cancellationToken);
-            if (quota.UsedBranches > quota.MaxBranches)
-            {
-                throw new BusinessException("QUOTA_EXCEEDED",
-                    $"Không thể kích hoạt chi nhánh '{branch.Name}'. Chuỗi cửa hàng của bạn hiện có {quota.UsedBranches}/{quota.MaxBranches} chi nhánh (đã vượt quá hạn mức gói {quota.CurrentPlanName}). Vui lòng nâng cấp gói cước.");
-            }
-        }
-
-        branch.IsActive = request.IsActive;
-        branch.IsHeadquarter = isOnlyBranch || branch.IsHeadquarter;
-        branch.UpdatedAt = DateTime.UtcNow;
-
-        _branchRepo.Update(branch);
-        await _unitOfWork.SaveChangesAsync(cancellationToken);
-
-        return MapToDto(branch);
-    }
-
-    public Task DeleteBranchAsync(Guid id, CancellationToken cancellationToken = default)
-        => _unitOfWork.ExecuteInTransactionAsync(
-            token => RemoveBranchAsync(id, token), cancellationToken, IsolationLevel.Serializable);
-
-    private async Task RemoveBranchAsync(Guid id, CancellationToken cancellationToken)
-    {
-        var branch = await _branchRepo.GetByIdAsync(id, cancellationToken);
-        if (branch == null || branch.IsDeleted)
-        {
-            throw new NotFoundException("Chi nhánh", id);
-        }
-
-        if (branch.IsHeadquarter)
-        {
-            throw new BusinessException("CANNOT_DELETE_HEADQUARTER", "Không thể xóa chi nhánh chính (Trụ sở chính) của chuỗi cửa hàng. Vui lòng chỉ định chi nhánh khác làm trụ sở chính trước khi xóa.");
-        }
-
-        if (await IsOnlyBranchAsync(cancellationToken))
-        {
-            throw new BusinessException("CANNOT_DELETE_ONLY_BRANCH", "Không thể xóa chi nhánh duy nhất của gian hàng.");
-        }
-
-        if (await _branchRepo.HasOpenTransfersAsync(id, cancellationToken))
-        {
-            throw new BusinessException(
-                "BRANCH_HAS_OPEN_TRANSFERS",
-                "Chi nhánh đang có phiếu điều chuyển kho chờ xuất hoặc đang vận chuyển. Vui lòng hoàn tất hoặc hủy phiếu trước khi xóa chi nhánh.");
-        }
-
-        branch.IsDeleted = true;
-        branch.IsActive = false;
-        branch.UpdatedAt = DateTime.UtcNow;
-
-        _branchRepo.Update(branch);
-        await _unitOfWork.SaveChangesAsync(cancellationToken);
     }
 
     private async Task<bool> IsOnlyBranchAsync(CancellationToken cancellationToken)

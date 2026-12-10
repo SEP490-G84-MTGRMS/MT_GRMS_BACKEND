@@ -1,4 +1,5 @@
 using System.ComponentModel.DataAnnotations;
+using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -103,7 +104,12 @@ public class StoreActivityLogsController(
             })
             .ToListAsync(cancellationToken);
 
-        // Nạp danh sách chi nhánh và nhân sự thuộc cửa hàng để hiển thị tên mới nhất & bộ lọc
+        var currentUserId = !string.IsNullOrWhiteSpace(tenantContext.CurrentRawUserId)
+            ? tenantContext.CurrentRawUserId.Trim()
+            : (User.FindFirst(ClaimTypes.NameIdentifier)?.Value
+                ?? User.FindFirst("sub")?.Value)?.Trim();
+
+        // Nạp danh sách chi nhánh và toàn bộ người dùng (chủ cửa hàng + nhân viên) thuộc cửa hàng
         var storeBranches = await context.Branches.AsNoTracking()
             .Where(b => b.TenantId == tenantId && !b.IsDeleted)
             .OrderByDescending(b => b.IsHeadquarter).ThenBy(b => b.Name)
@@ -115,7 +121,33 @@ public class StoreActivityLogsController(
             .Where(tu => tu.TenantId == tenantId)
             .Select(tu => new { tu.UserId, tu.Role })
             .ToListAsync(cancellationToken);
-        var distinctMemberIds = storeMemberIds.Select(m => m.UserId).Distinct().ToList();
+
+        var roleByUserId = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var member in storeMemberIds)
+        {
+            if (!roleByUserId.ContainsKey(member.UserId))
+            {
+                roleByUserId[member.UserId] = member.Role;
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(currentUserId) && !roleByUserId.ContainsKey(currentUserId))
+        {
+            roleByUserId[currentUserId] = "STORE_OWNER";
+        }
+
+        // Gồm cả những người dùng đã có log trong cửa hàng (kể cả chủ cửa hàng hoặc nhân sự cũ)
+        var loggedActorIds = await baseQuery
+            .Where(x => x.ActorId != null && x.ActorId != "")
+            .Select(x => x.ActorId!)
+            .Distinct()
+            .ToListAsync(cancellationToken);
+
+        var distinctMemberIds = roleByUserId.Keys
+            .Concat(loggedActorIds)
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+
         var memberUsers = distinctMemberIds.Count == 0
             ? new List<StoreActorLookup>()
             : await context.Users.AsNoTracking()
@@ -124,10 +156,30 @@ public class StoreActivityLogsController(
                     u.Id,
                     !string.IsNullOrWhiteSpace(u.FullName) ? u.FullName.Trim() : u.UserName.Trim()))
                 .ToListAsync(cancellationToken);
-        var roleByUserId = storeMemberIds
-            .GroupBy(m => m.UserId)
-            .ToDictionary(g => g.Key, g => g.First().Role);
+
         var userNameMap = memberUsers.ToDictionary(u => u.Id, u => u.Name);
+
+        var orderedActors = memberUsers
+            .OrderByDescending(u => !string.IsNullOrWhiteSpace(currentUserId) && string.Equals(u.Id, currentUserId, StringComparison.Ordinal))
+            .ThenByDescending(u =>
+            {
+                var role = roleByUserId.GetValueOrDefault(u.Id);
+                return string.Equals(role, "STORE_OWNER", StringComparison.OrdinalIgnoreCase);
+            })
+            .ThenBy(u => u.Name)
+            .Select(u =>
+            {
+                var isMe = !string.IsNullOrWhiteSpace(currentUserId) && string.Equals(u.Id, currentUserId, StringComparison.Ordinal);
+                var role = roleByUserId.GetValueOrDefault(u.Id);
+                return new
+                {
+                    id = u.Id,
+                    name = u.Name,
+                    roleLabel = AuditLogDisplayHelper.GetRoleLabel(role),
+                    isCurrentUser = isMe
+                };
+            })
+            .ToList();
 
         var availableModules = await baseQuery.Select(x => x.Module).Distinct()
             .OrderBy(x => x).ToListAsync(cancellationToken);
@@ -179,14 +231,7 @@ public class StoreActivityLogsController(
                 filters = new
                 {
                     branches = storeBranches.Select(b => new { id = b.Id, name = b.Name }),
-                    actors = memberUsers
-                        .OrderBy(u => u.Name)
-                        .Select(u => new
-                        {
-                            id = u.Id,
-                            name = u.Name,
-                            roleLabel = AuditLogDisplayHelper.GetRoleLabel(roleByUserId.GetValueOrDefault(u.Id))
-                        }),
+                    actors = orderedActors,
                     modules = availableModules.Select(m => new
                     {
                         value = m,

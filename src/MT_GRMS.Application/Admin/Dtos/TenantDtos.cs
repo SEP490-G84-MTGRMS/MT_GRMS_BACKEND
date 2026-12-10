@@ -83,7 +83,8 @@ public record LockTenantRequest(
 
 public record ExtendGraceRequest(
     int AdditionalDays,
-    string Reason
+    string Reason,
+    string? PlanCode = null
 );
 
 public record PurchaseSubscriptionRequest(

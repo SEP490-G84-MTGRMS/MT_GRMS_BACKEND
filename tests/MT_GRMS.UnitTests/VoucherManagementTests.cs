@@ -319,6 +319,41 @@ public class VoucherManagementTests
     }
 
     [Fact]
+    public async Task CreateAndValidateVoucher_RespectsTargetBranches()
+    {
+        var branchA = Guid.NewGuid().ToString();
+        var branchB = Guid.NewGuid().ToString();
+
+        var created = await _service.CreateVoucherBatchAsync(new VoucherBatchCreateRequest(
+            BatchCode: "VCH-BRANCH-A",
+            Name: "Voucher riêng chi nhánh A",
+            DiscountType: "FIXED_AMOUNT",
+            DiscountValue: 15000m,
+            MinOrderValue: 50000m,
+            MaxDiscountAmount: null,
+            TotalQuantity: 1,
+            StartDate: DateTime.UtcNow.AddDays(-1),
+            EndDate: DateTime.UtcNow.AddDays(10),
+            Prefix: "BRA",
+            TargetBranches: branchA));
+
+        Assert.Equal(branchA, created.TargetBranches);
+        var generatedCode = _repo.VoucherCodes.Last(c => c.PromotionId == created.Id).Code;
+
+        // Chi nhánh A được áp dụng
+        var okResult = await _service.ValidateVoucherAsync(new ValidateVoucherRequest(
+            generatedCode, 100000m, CustomerId: null, HasOtherPromotions: false, BranchId: branchA));
+        Assert.True(okResult.IsValid);
+        Assert.Equal(15000m, okResult.DiscountAmount);
+
+        // Chi nhánh B bị chặn
+        var blockedResult = await _service.ValidateVoucherAsync(new ValidateVoucherRequest(
+            generatedCode, 100000m, CustomerId: null, HasOtherPromotions: false, BranchId: branchB));
+        Assert.False(blockedResult.IsValid);
+        Assert.Contains("không áp dụng tại chi nhánh hiện tại", blockedResult.Message);
+    }
+
+    [Fact]
     public async Task GenerateVoucherCodes_NonExistentBatch_ThrowsNotFoundException()
     {
         await Assert.ThrowsAsync<NotFoundException>(
