@@ -124,6 +124,35 @@ public class UserRepository : IUserRepository
 
         await _context.Branches.AddAsync(branch, cancellationToken);
 
+        // Khởi tạo sẵn 1 Két quầy (Till) + 1 Két sắt (Safe) cho chi nhánh đầu tiên (đồng bộ BranchService.CreateBranchAsync)
+        var nowUtc = DateTime.UtcNow;
+        await _context.FinanceAccounts.AddRangeAsync(
+            [
+                new MT_GRMS.Domain.Entities.Finance.FinanceAccount
+                {
+                    Id = MT_GRMS.Domain.Common.Uuid7.NewGuid(),
+                    TenantId = tenant.Id,
+                    BranchId = branch.Id,
+                    AccountType = MT_GRMS.Domain.Enums.FinanceAccountType.Till,
+                    AccountName = $"Két quầy - {branch.Name}",
+                    CurrentBalance = 0m,
+                    IsActive = true,
+                    CreatedAt = nowUtc
+                },
+                new MT_GRMS.Domain.Entities.Finance.FinanceAccount
+                {
+                    Id = MT_GRMS.Domain.Common.Uuid7.NewGuid(),
+                    TenantId = tenant.Id,
+                    BranchId = branch.Id,
+                    AccountType = MT_GRMS.Domain.Enums.FinanceAccountType.Safe,
+                    AccountName = $"Két sắt - {branch.Name}",
+                    CurrentBalance = 0m,
+                    IsActive = true,
+                    CreatedAt = nowUtc
+                }
+            ],
+            cancellationToken);
+
         if (auditLog != null)
         {
             await _context.AuditLogs.AddAsync(auditLog, cancellationToken);

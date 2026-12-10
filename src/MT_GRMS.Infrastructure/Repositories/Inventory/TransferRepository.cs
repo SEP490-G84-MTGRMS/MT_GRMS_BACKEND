@@ -311,9 +311,16 @@ public sealed class TransferRepository(AppDbContext context) : ITransferReposito
     private IQueryable<Transfer> ApplyDateAndSearchFilters(IQueryable<Transfer> query, TransferFilterParams filter)
     {
         var receiveDate = string.Equals(filter.DateField, "receive", StringComparison.OrdinalIgnoreCase);
+        var vnOffset = TimeSpan.FromHours(7);
         if (filter.FromDate.HasValue)
         {
-            var fromDate = filter.FromDate.Value;
+            var rawFrom = filter.FromDate.Value;
+            var fromDate = rawFrom.Kind switch
+            {
+                DateTimeKind.Utc => rawFrom,
+                DateTimeKind.Local => rawFrom.ToUniversalTime(),
+                _ => new DateTimeOffset(rawFrom, vnOffset).UtcDateTime
+            };
             query = receiveDate
                 ? query.Where(x => x.CompletedAt >= fromDate)
                 : query.Where(x => (x.DispatchedAt ?? x.CreatedAt) >= fromDate);
@@ -321,7 +328,22 @@ public sealed class TransferRepository(AppDbContext context) : ITransferReposito
 
         if (filter.ToDate.HasValue)
         {
-            var toExclusive = filter.ToDate.Value.Date.AddDays(1);
+            var rawTo = filter.ToDate.Value;
+            DateTime toExclusive;
+            if (rawTo.Kind == DateTimeKind.Unspecified)
+            {
+                toExclusive = rawTo.TimeOfDay == TimeSpan.Zero
+                    ? new DateTimeOffset(rawTo.Date.AddDays(1), vnOffset).UtcDateTime
+                    : new DateTimeOffset(rawTo, vnOffset).UtcDateTime.AddTicks(10);
+            }
+            else
+            {
+                var utcVal = rawTo.Kind == DateTimeKind.Utc ? rawTo : rawTo.ToUniversalTime();
+                var vnVal = utcVal + vnOffset;
+                toExclusive = (vnVal.TimeOfDay == TimeSpan.Zero || rawTo.TimeOfDay == TimeSpan.Zero)
+                    ? utcVal.AddDays(1)
+                    : utcVal.AddTicks(10);
+            }
             query = receiveDate
                 ? query.Where(x => x.CompletedAt < toExclusive)
                 : query.Where(x => (x.DispatchedAt ?? x.CreatedAt) < toExclusive);
@@ -347,6 +369,23 @@ public sealed class TransferRepository(AppDbContext context) : ITransferReposito
         }
 
         return query;
+    }
+
+    public async Task<Dictionary<Guid, string>?> GetBranchNamesByIdsAsync(
+        string tenantId,
+        IReadOnlyCollection<Guid> branchIds,
+        CancellationToken ct = default)
+    {
+        if (branchIds.Count == 0)
+        {
+            return new Dictionary<Guid, string>();
+        }
+
+        return await context.Branches
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .Where(b => b.TenantId == tenantId && branchIds.Contains(b.Id))
+            .ToDictionaryAsync(b => b.Id, b => b.Name, ct);
     }
 
     private static IQueryable<Transfer> ApplyReceiveStatusFilter(IQueryable<Transfer> query, string? receiveStatus)

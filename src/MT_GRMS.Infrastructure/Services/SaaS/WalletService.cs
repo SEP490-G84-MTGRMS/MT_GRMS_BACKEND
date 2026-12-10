@@ -6,6 +6,7 @@ using MT_GRMS.Application.Common;
 using MT_GRMS.Application.SaaS.Dtos;
 using MT_GRMS.Application.SaaS.Services;
 using MT_GRMS.Domain.Entities.SaaS;
+using MT_GRMS.Domain.Exceptions;
 using MT_GRMS.Infrastructure.Persistence;
 
 namespace MT_GRMS.Infrastructure.Services;
@@ -41,11 +42,21 @@ public class WalletService : IWalletService
         var transferContent = $"WAL {fixedCode}";
         var orderCode = $"FIXED-{DateTimeOffset.UtcNow.ToUnixTimeSeconds()}";
 
-        var defaults = new SePaySettings();
-        var bankCode = string.IsNullOrWhiteSpace(_sepaySettings.BankCode) ? defaults.BankCode : _sepaySettings.BankCode;
-        var bankName = string.IsNullOrWhiteSpace(_sepaySettings.BankName) ? defaults.BankName : _sepaySettings.BankName;
-        var accountNumber = string.IsNullOrWhiteSpace(_sepaySettings.AccountNumber) ? defaults.AccountNumber : _sepaySettings.AccountNumber;
-        var accountName = string.IsNullOrWhiteSpace(_sepaySettings.AccountName) ? defaults.AccountName : _sepaySettings.AccountName;
+        var bankCode = _sepaySettings.BankCode?.Trim() ?? string.Empty;
+        var accountNumber = _sepaySettings.AccountNumber?.Trim() ?? string.Empty;
+        var accountName = _sepaySettings.AccountName?.Trim() ?? string.Empty;
+        if (string.IsNullOrWhiteSpace(bankCode)
+            || string.IsNullOrWhiteSpace(accountNumber)
+            || string.IsNullOrWhiteSpace(accountName))
+        {
+            throw new BusinessException(
+                "SEPAY_CONFIG_MISSING",
+                "Hệ thống chưa cấu hình đầy đủ tài khoản ngân hàng nhận tiền nạp ví (SePay: BankCode, AccountNumber, AccountName). Vui lòng cấu hình trước khi tạo mã QR.");
+        }
+
+        var bankName = !string.IsNullOrWhiteSpace(_sepaySettings.BankName)
+            ? _sepaySettings.BankName.Trim()
+            : bankCode;
 
         var qrUrl = $"https://qr.sepay.vn/img?acc={accountNumber}&bank={bankCode}&amount={(long)request.Amount}&des={Uri.EscapeDataString(transferContent)}";
         var expiresAt = DateTime.UtcNow.AddYears(10);

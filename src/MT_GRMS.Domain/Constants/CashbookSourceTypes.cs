@@ -24,7 +24,12 @@ public static class CashbookSourceTypes
     public const string Debt = "DEBT";
     public const string DebtRepayment = "DEBT_REPAYMENT";
     public const string SupplierPayment = "SUPPLIER_PAYMENT";
+    public const string SupplierApPayment = "SUPPLIER_AP_PAYMENT";
     public const string ApPayment = "AP_PAYMENT";
+    public const string GoodsReceipt = "GOODS_RECEIPT";
+    public const string GoodsReceiptCancel = "GOODS_RECEIPT_CANCEL";
+    public const string GoodsReceiptReturn = "GOODS_RECEIPT_RETURN";
+    public const string PreorderCancelRefund = "PREORDER_CANCEL_REFUND";
 
     // --- Chi phí, lương & thuế ---
     public const string Expense = "EXPENSE";

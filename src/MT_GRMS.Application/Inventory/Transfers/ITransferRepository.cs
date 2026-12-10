@@ -71,6 +71,12 @@ public interface ITransferRepository
     /// <summary>Counts existing transfers (including soft-deleted) sharing a code prefix to generate sequential codes.</summary>
     Task<int> CountByCodePrefixAsync(string tenantId, string prefix, CancellationToken ct = default);
 
+    /// <summary>Loads branch names by IDs (including soft-deleted historical branches, scoped strictly by TenantId).</summary>
+    Task<Dictionary<Guid, string>?> GetBranchNamesByIdsAsync(
+        string tenantId,
+        IReadOnlyCollection<Guid> branchIds,
+        CancellationToken ct = default) => Task.FromResult<Dictionary<Guid, string>?>(null);
+
     /// <summary>Adds a newly cloned destination Product (and its ProductUnits) to the DbContext.</summary>
     Task AddProductAsync(Product product, CancellationToken ct = default);
 }

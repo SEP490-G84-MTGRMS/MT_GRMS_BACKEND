@@ -112,7 +112,10 @@ public partial class FinanceAccountService : IFinanceAccountService
         await _unitOfWork.SaveChangesAsync(ct);
 
         var usedIds = await _repo.GetUsedAccountIdsAsync([account], ct);
-        return FinanceAccountMapper.ToDto(account, await _repo.GetBranchNamesAsync(ct), usedIds.Contains(account.Id));
+        var activeSameTypeCount = account.AccountType == FinanceAccountType.Till && account.BranchId.HasValue
+            ? (await _repo.GetActiveByBranchAndTypeAsync(account.BranchId.Value, FinanceAccountType.Till, excludeId: null, ct)).Count
+            : 1;
+        return FinanceAccountMapper.ToDto(account, await _repo.GetBranchNamesAsync(ct), usedIds.Contains(account.Id), activeSameTypeCount);
     }
 
     /// <summary>Cập nhật thông tin tài khoản ngân hàng / két quỹ kèm kiểm tra quyền sửa danh tính và khóa chi nhánh.</summary>
@@ -148,7 +151,10 @@ public partial class FinanceAccountService : IFinanceAccountService
             account.AccountName = request.AccountName.Trim();
             account.UpdatedAt = DateTime.UtcNow;
             await _unitOfWork.SaveChangesAsync(ct);
-            return FinanceAccountMapper.ToDto(account, await _repo.GetBranchNamesAsync(ct), hasTransactions: true);
+            var activeSameTypeCount = account.AccountType == FinanceAccountType.Till && account.BranchId.HasValue
+                ? (await _repo.GetActiveByBranchAndTypeAsync(account.BranchId.Value, FinanceAccountType.Till, excludeId: null, ct)).Count
+                : 1;
+            return FinanceAccountMapper.ToDto(account, await _repo.GetBranchNamesAsync(ct), hasTransactions: true, activeSameTypeCount);
         }
 
         return await UpdateUnusedAccountAsync(account, request, ct);
@@ -238,7 +244,7 @@ public partial class FinanceAccountService : IFinanceAccountService
             throw new BusinessException("FINANCE_ACCOUNT_INVALID", "Chỉ tài khoản ngân hàng mới được đặt làm mặc định nhận VietQR.");
 
         if (!account.BranchId.HasValue)
-            throw new BusinessException("SHARED_BANK_NOT_VIETQR_DEFAULT", "Tài khoản dùng chung toàn cửa hàng chỉ dùng cho Sổ quỹ và Chuyển quỹ, không gắn nhận VietQR tại POS.");
+            throw new BusinessException("SHARED_BANK_NOT_VIETQR_DEFAULT", "Tài khoản dùng chung toàn cửa hàng đã hỗ trợ nhận VietQR tại POS của mọi chi nhánh, không cần đặt làm mặc định riêng cho một chi nhánh.");
 
         if (!account.IsActive)
             throw new BusinessException("BANK_ACCOUNT_INACTIVE", "Vui lòng kích hoạt tài khoản ngân hàng trước khi chọn làm mặc định nhận VietQR.");
@@ -493,6 +499,14 @@ public partial class FinanceAccountService : IFinanceAccountService
                 account.IsActive = isActive;
                 account.IsDefaultForVietQr = false;
                 account.UpdatedAt = DateTime.UtcNow;
+                if (!isActive)
+                {
+                    var linkedBranches = await _repo.GetBranchesLinkedToBankAsync(account.Id, ct);
+                    foreach (var linked in linkedBranches)
+                    {
+                        await PromoteFallbackBranchBankAsync(linked, account.Id, ct);
+                    }
+                }
             }
 
             await _unitOfWork.SaveChangesAsync(token);
@@ -583,10 +597,34 @@ public partial class FinanceAccountService : IFinanceAccountService
     {
         if (branch == null) return;
         var remaining = await _repo.GetActiveOrDefaultBanksByBranchAsync(branch.Id, excludeAccountId, ct);
-        var nextDefault = remaining.FirstOrDefault(x => x.IsActive && x.IsDefaultForVietQr)
-            ?? remaining.FirstOrDefault(x => x.IsActive);
+        foreach (var staleInactive in remaining.Where(x => !x.IsActive && x.IsDefaultForVietQr))
+        {
+            staleInactive.IsDefaultForVietQr = false;
+            staleInactive.UpdatedAt = DateTime.UtcNow;
+        }
+
+        static bool HasCompleteIdentity(FinanceAccount a) =>
+            !string.IsNullOrWhiteSpace(a.BankCode) &&
+            !string.IsNullOrWhiteSpace(a.AccountNumber) &&
+            !string.IsNullOrWhiteSpace(a.AccountHolderName);
+
+        var orderedActive = remaining
+            .Where(x => x.IsActive && HasCompleteIdentity(x))
+            .OrderByDescending(x => x.IsDefaultForVietQr)
+            .ThenBy(x => x.CreatedAt)
+            .ThenBy(x => x.Id)
+            .ToList();
+
+        var nextDefault = orderedActive.FirstOrDefault()
+            ?? remaining.Where(x => x.IsActive).OrderBy(x => x.CreatedAt).ThenBy(x => x.Id).FirstOrDefault();
+
         if (nextDefault != null)
         {
+            foreach (var other in remaining.Where(x => x.Id != nextDefault.Id && x.IsDefaultForVietQr))
+            {
+                other.IsDefaultForVietQr = false;
+                other.UpdatedAt = DateTime.UtcNow;
+            }
             nextDefault.IsDefaultForVietQr = true;
             nextDefault.UpdatedAt = DateTime.UtcNow;
             branch.CurrentBankFinanceAccountId = nextDefault.Id;
@@ -696,7 +734,7 @@ public partial class FinanceAccountService : IFinanceAccountService
         account.AccountNumber = null;
         account.AccountHolderName = null;
         account.IsDefaultForVietQr = false;
-        account.IsActive = true;
+        // Giữ nguyên trạng thái IsActive hiện có của Till/Safe (thay đổi trạng thái đi qua PATCH /status)
     }
 
     private static string NormalizeBankCode(string? bankCode)

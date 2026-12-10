@@ -193,11 +193,22 @@ public class HrAndPosRepositoriesIntegrationTests
                 Name = "Chi nhánh Shift",
                 CreatedAt = DateTime.UtcNow
             };
+            var till = new FinanceAccount
+            {
+                Id = Guid.NewGuid(),
+                TenantId = TenantId,
+                BranchId = branch.Id,
+                AccountName = "Két quầy 1",
+                AccountType = FinanceAccountType.Till,
+                IsActive = true,
+                CreatedAt = DateTime.UtcNow
+            };
             var shift = new ShiftZReport
             {
                 Id = Guid.NewGuid(),
                 TenantId = TenantId,
                 BranchId = branch.Id,
+                TillId = till.Id,
                 ShiftCode = "CA-01",
                 Status = ShiftState.Open,
                 OpenedAtUtc = DateTime.UtcNow,
@@ -205,6 +216,7 @@ public class HrAndPosRepositoriesIntegrationTests
                 CreatedAt = DateTime.UtcNow
             };
             await context.Branches.AddAsync(branch);
+            await context.FinanceAccounts.AddAsync(till);
             await repo.AddAsync(shift);
             await context.SaveChangesAsync();
 

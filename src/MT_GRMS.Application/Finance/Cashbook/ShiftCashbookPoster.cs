@@ -1,3 +1,5 @@
+using MT_GRMS.Application.Cashbook.Dtos;
+using MT_GRMS.Domain.Common;
 using MT_GRMS.Domain.Constants;
 using MT_GRMS.Domain.Entities.Finance;
 using MT_GRMS.Domain.Enums;
@@ -41,8 +43,11 @@ internal static class ShiftCashbookPoster
         var returnRefunds = recordedMovements
             .Where(m => m.MovementType == CashMovementType.OUT && m.Category == CashMovementCategory.RETURN_REFUND)
             .ToList();
+        // Chỉ trừ Két quầy các phiếu rút két giữa ca (CASH_DRAW) đã được Chủ xác nhận (đã cộng vế Safe)
         var cashDraws = recordedMovements
-            .Where(m => m.MovementType == CashMovementType.OUT && m.Category == CashMovementCategory.CASH_DRAW)
+            .Where(m => m.MovementType == CashMovementType.OUT &&
+                        m.Category == CashMovementCategory.CASH_DRAW &&
+                        (m.IsConfirmedByOwner || m.PostedAtUtc.HasValue))
             .ToList();
 
         var actualCashCounted = shift.ActualCashCounted ?? (shift.RetainedFloatAmount + shift.DroppedToSafeAmount);
@@ -53,6 +58,9 @@ internal static class ShiftCashbookPoster
             || actualCashCounted > 0m
             || recordedMovements.Count > 0
             || (shift.Discrepancy.HasValue && Math.Abs(shift.Discrepancy.Value) > 0.005m);
+
+        var handoverOperationId = shift.DroppedToSafeAmount > 0m ? Uuid7.NewGuid() : (Guid?)null;
+        var amountToCreditSafe = shift.DroppedToSafeAmount;
 
         if (hasTillActivity)
         {
@@ -69,7 +77,7 @@ internal static class ShiftCashbookPoster
 
             if (till != null && till.Id != Guid.Empty)
             {
-                await PostTillEntriesAsync(
+                amountToCreditSafe = await PostTillEntriesAsync(
                     cashbookService,
                     till,
                     shift,
@@ -79,29 +87,35 @@ internal static class ShiftCashbookPoster
                     cashDraws,
                     prePostedIn,
                     actualCashCounted,
+                    handoverOperationId,
                     cancellationToken);
             }
         }
 
-        if (shift.DroppedToSafeAmount > 0m)
+        // Chỉ cộng Két sắt đúng số tiền thực sự đã rút được từ Két quầy (tránh tạo tiền khống)
+        if (amountToCreditSafe > 0m)
         {
             var safe = existingSafe ?? await cashbookService.GetOrCreateSafeAsync(shift.BranchId, cancellationToken);
             if (safe != null && safe.Id != Guid.Empty)
             {
-                await cashbookService.ReceiveCashAsync(
+                await PostReceiveAsync(
+                    cashbookService,
                     safe.Id,
                     FinanceAccountType.Safe,
-                    shift.DroppedToSafeAmount,
+                    amountToCreditSafe,
                     CashbookSourceTypes.CashDrop,
                     shift.Id,
                     $"HANDOVER-{shift.Id:N}",
                     $"Nhận tiền bàn giao cuối ca '{shift.ShiftCode}'",
+                    shift.BranchId,
+                    shift.Id,
+                    handoverOperationId,
                     cancellationToken);
             }
         }
     }
 
-    private static async Task PostTillEntriesAsync(
+    private static async Task<decimal> PostTillEntriesAsync(
         ICashbookService cashbookService,
         FinanceAccount till,
         ShiftZReport shift,
@@ -111,6 +125,7 @@ internal static class ShiftCashbookPoster
         IReadOnlyList<ShiftCashMovement> cashDraws,
         decimal prePostedIn,
         decimal actualCashCounted,
+        Guid? handoverOperationId,
         CancellationToken cancellationToken)
     {
         var runningBalance = till.CurrentBalance;
@@ -119,15 +134,11 @@ internal static class ShiftCashbookPoster
         var openingDelta = (shift.OpeningFloat + prePostedIn) - runningBalance;
         if (openingDelta > 0.005m)
         {
-            await cashbookService.ReceiveCashAsync(
-                till.Id,
-                FinanceAccountType.Till,
-                openingDelta,
-                CashbookSourceTypes.ShiftOpeningFloat,
-                shift.Id,
-                $"OPEN-{shift.ShiftCode}",
+            await PostReceiveAsync(
+                cashbookService, till.Id, FinanceAccountType.Till, openingDelta,
+                CashbookSourceTypes.ShiftOpeningFloat, shift.Id, $"OPEN-{shift.ShiftCode}",
                 $"Tiền đầu ca '{shift.ShiftCode}' tại két quầy",
-                cancellationToken);
+                shift.BranchId, shift.Id, null, cancellationToken);
             runningBalance += openingDelta;
         }
         else if (openingDelta < -0.005m)
@@ -135,15 +146,11 @@ internal static class ShiftCashbookPoster
             var decrease = Math.Min(runningBalance, Math.Abs(openingDelta));
             if (decrease > 0.005m)
             {
-                await cashbookService.DisburseCashAsync(
-                    till.Id,
-                    FinanceAccountType.Till,
-                    decrease,
-                    CashbookSourceTypes.Adjustment,
-                    shift.Id,
-                    $"OPEN-ADJ-{shift.ShiftCode}",
+                await PostDisburseAsync(
+                    cashbookService, till.Id, FinanceAccountType.Till, decrease,
+                    CashbookSourceTypes.Adjustment, shift.Id, $"OPEN-ADJ-{shift.ShiftCode}",
                     BuildAdjustmentDescription($"Điều chỉnh chênh lệch tiền đầu ca '{shift.ShiftCode}'", shift),
-                    cancellationToken);
+                    shift.BranchId, shift.Id, null, cancellationToken);
                 runningBalance -= decrease;
             }
         }
@@ -151,30 +158,22 @@ internal static class ShiftCashbookPoster
         // 2. Doanh thu tiền mặt phát sinh trong ca
         if (shift.TotalCashSales > 0m)
         {
-            await cashbookService.ReceiveCashAsync(
-                till.Id,
-                FinanceAccountType.Till,
-                shift.TotalCashSales,
-                CashbookSourceTypes.PosSale,
-                shift.Id,
-                shift.ShiftCode,
+            await PostReceiveAsync(
+                cashbookService, till.Id, FinanceAccountType.Till, shift.TotalCashSales,
+                CashbookSourceTypes.PosSale, shift.Id, shift.ShiftCode,
                 $"Doanh thu tiền mặt ca '{shift.ShiftCode}'",
-                cancellationToken);
+                shift.BranchId, shift.Id, null, cancellationToken);
             runningBalance += shift.TotalCashSales;
         }
 
         // 3. Các phiếu thu / nạp thêm tiền lẻ vào két quầy trong ca
         foreach (var movement in cashDeposits)
         {
-            await cashbookService.ReceiveCashAsync(
-                till.Id,
-                FinanceAccountType.Till,
-                movement.Amount,
-                CashbookSourceTypes.ShiftCashIn,
-                movement.Id,
-                $"SHIFT-IN-{movement.Id:N}",
+            await PostReceiveAsync(
+                cashbookService, till.Id, FinanceAccountType.Till, movement.Amount,
+                CashbookSourceTypes.ShiftCashIn, movement.Id, $"SHIFT-IN-{movement.Id:N}",
                 $"Nạp tiền vào két ca '{shift.ShiftCode}': {movement.Reason}",
-                cancellationToken);
+                shift.BranchId, shift.Id, null, cancellationToken);
             runningBalance += movement.Amount;
         }
 
@@ -188,15 +187,11 @@ internal static class ShiftCashbookPoster
 
         if (tillDiff > 0.005m)
         {
-            await cashbookService.ReceiveCashAsync(
-                till.Id,
-                FinanceAccountType.Till,
-                tillDiff,
-                CashbookSourceTypes.Adjustment,
-                shift.Id,
-                $"ADJ-{shift.ShiftCode}",
+            await PostReceiveAsync(
+                cashbookService, till.Id, FinanceAccountType.Till, tillDiff,
+                CashbookSourceTypes.Adjustment, shift.Id, $"ADJ-{shift.ShiftCode}",
                 BuildAdjustmentDescription($"Chênh lệch thừa két cuối ca '{shift.ShiftCode}'", shift),
-                cancellationToken);
+                shift.BranchId, shift.Id, null, cancellationToken);
             runningBalance += tillDiff;
         }
 
@@ -204,15 +199,11 @@ internal static class ShiftCashbookPoster
         foreach (var movement in expenses)
         {
             if (runningBalance < movement.Amount) break;
-            await cashbookService.DisburseCashAsync(
-                till.Id,
-                FinanceAccountType.Till,
-                movement.Amount,
-                CashbookSourceTypes.ShiftExpense,
-                movement.Id,
-                $"SHIFT-EXP-{movement.Id:N}",
+            await PostDisburseAsync(
+                cashbookService, till.Id, FinanceAccountType.Till, movement.Amount,
+                CashbookSourceTypes.ShiftExpense, movement.Id, $"SHIFT-EXP-{movement.Id:N}",
                 $"Chi trong ca '{shift.ShiftCode}': {movement.Reason}",
-                cancellationToken);
+                shift.BranchId, shift.Id, null, cancellationToken);
             runningBalance -= movement.Amount;
         }
 
@@ -220,31 +211,23 @@ internal static class ShiftCashbookPoster
         foreach (var movement in returnRefunds)
         {
             if (runningBalance < movement.Amount) break;
-            await cashbookService.DisburseCashAsync(
-                till.Id,
-                FinanceAccountType.Till,
-                movement.Amount,
-                CashbookSourceTypes.ReturnRefund,
-                movement.Id,
-                $"SHIFT-REF-{movement.Id:N}",
+            await PostDisburseAsync(
+                cashbookService, till.Id, FinanceAccountType.Till, movement.Amount,
+                CashbookSourceTypes.ReturnRefund, movement.Id, $"SHIFT-REF-{movement.Id:N}",
                 $"Hoàn tiền đổi/trả ca '{shift.ShiftCode}': {movement.Reason}",
-                cancellationToken);
+                shift.BranchId, shift.Id, null, cancellationToken);
             runningBalance -= movement.Amount;
         }
 
-        // 6. Đối ứng chiều ra trên Két quầy cho các phiếu rút két giữa ca nộp chủ
+        // 6. Đối ứng chiều ra trên Két quầy cho các phiếu rút két giữa ca nộp chủ đã xác nhận
         foreach (var movement in cashDraws)
         {
             if (runningBalance < movement.Amount) break;
-            await cashbookService.DisburseCashAsync(
-                till.Id,
-                FinanceAccountType.Till,
-                movement.Amount,
-                CashbookSourceTypes.CashDrop,
-                movement.Id,
-                $"DROP-OUT-{movement.Id:N}",
+            await PostDisburseAsync(
+                cashbookService, till.Id, FinanceAccountType.Till, movement.Amount,
+                CashbookSourceTypes.CashDrop, movement.Id, $"DROP-OUT-{movement.Id:N}",
                 $"Rút két nộp chủ ca '{shift.ShiftCode}': {movement.Reason}",
-                cancellationToken);
+                shift.BranchId, shift.Id, null, cancellationToken);
             runningBalance -= movement.Amount;
         }
 
@@ -254,32 +237,89 @@ internal static class ShiftCashbookPoster
             var shortage = Math.Min(runningBalance, Math.Abs(tillDiff));
             if (shortage > 0.005m)
             {
-                await cashbookService.DisburseCashAsync(
-                    till.Id,
-                    FinanceAccountType.Till,
-                    shortage,
-                    CashbookSourceTypes.Adjustment,
-                    shift.Id,
-                    $"ADJ-{shift.ShiftCode}",
+                await PostDisburseAsync(
+                    cashbookService, till.Id, FinanceAccountType.Till, shortage,
+                    CashbookSourceTypes.Adjustment, shift.Id, $"ADJ-{shift.ShiftCode}",
                     BuildAdjustmentDescription($"Chênh lệch thiếu két cuối ca '{shift.ShiftCode}'", shift),
-                    cancellationToken);
+                    shift.BranchId, shift.Id, null, cancellationToken);
                 runningBalance -= shortage;
             }
         }
 
-        // 8. Chiều ra trên Két quầy cho tiền bàn giao cuối ca sang Két sắt
-        if (shift.DroppedToSafeAmount > 0m && runningBalance >= shift.DroppedToSafeAmount)
+        // 8. Chiều ra trên Két quầy cho tiền bàn giao cuối ca sang Két sắt (chỉ chi tối đa theo runningBalance khả dụng)
+        var actualDropped = Math.Min(runningBalance, shift.DroppedToSafeAmount);
+        if (actualDropped > 0m)
         {
-            await cashbookService.DisburseCashAsync(
-                till.Id,
-                FinanceAccountType.Till,
-                shift.DroppedToSafeAmount,
-                CashbookSourceTypes.CashDrop,
-                shift.Id,
-                $"HANDOVER-OUT-{shift.Id:N}",
+            await PostDisburseAsync(
+                cashbookService, till.Id, FinanceAccountType.Till, actualDropped,
+                CashbookSourceTypes.CashDrop, shift.Id, $"HANDOVER-OUT-{shift.Id:N}",
                 $"Bàn giao tiền cuối ca '{shift.ShiftCode}' sang Két sắt",
-                cancellationToken);
+                shift.BranchId, shift.Id, handoverOperationId, cancellationToken);
         }
+
+        return actualDropped > 0m ? actualDropped : 0m;
+    }
+
+    private static Task PostReceiveAsync(
+        ICashbookService cashbookService,
+        Guid accountId,
+        FinanceAccountType accountType,
+        decimal amount,
+        string sourceType,
+        Guid? sourceId,
+        string referenceCode,
+        string description,
+        Guid branchId,
+        Guid shiftId,
+        Guid? operationId,
+        CancellationToken ct)
+    {
+        if (cashbookService is CashbookService)
+        {
+            return cashbookService.ReceiveCashAsync(new SystemCashReceiptRequest(
+                AccountId: accountId,
+                Amount: amount,
+                SourceType: sourceType,
+                SourceId: sourceId,
+                ReferenceCode: referenceCode,
+                Description: description,
+                BranchId: branchId,
+                ShiftId: shiftId,
+                OperationId: operationId), ct);
+        }
+
+        return cashbookService.ReceiveCashAsync(accountId, accountType, amount, sourceType, sourceId, referenceCode, description, ct);
+    }
+
+    private static Task PostDisburseAsync(
+        ICashbookService cashbookService,
+        Guid accountId,
+        FinanceAccountType accountType,
+        decimal amount,
+        string sourceType,
+        Guid? sourceId,
+        string referenceCode,
+        string description,
+        Guid branchId,
+        Guid shiftId,
+        Guid? operationId,
+        CancellationToken ct)
+    {
+        if (cashbookService is CashbookService)
+        {
+            return cashbookService.DisburseCashAsync(new SystemCashDisbursementRequest(
+                AccountId: accountId,
+                Amount: amount,
+                SourceType: sourceType,
+                SourceId: sourceId,
+                ReferenceCode: referenceCode,
+                Description: description,
+                BranchId: branchId,
+                ShiftId: shiftId,
+                OperationId: operationId), ct);
+        }
+
+        return cashbookService.DisburseCashAsync(accountId, accountType, amount, sourceType, sourceId, referenceCode, description, ct);
     }
 
     /// <summary>Gắn kèm lý do/ghi chú giải trình của ca vào mô tả phiếu điều chỉnh chênh lệch trên Sổ quỹ (giới hạn độ dài an toàn).</summary>

@@ -18,14 +18,14 @@ public class FinanceControllerAuthorizationTests
     [Fact]
     public void PaymentEndpoints_RequireAuthentication_ExceptPublicQrConfig()
     {
-        Assert.NotNull(typeof(PaymentsController).GetCustomAttribute<AuthorizeAttribute>());
-        Assert.Null(typeof(PaymentsController).GetCustomAttribute<AllowAnonymousAttribute>());
+        Assert.NotNull(typeof(PosSalesController).GetCustomAttribute<AuthorizeAttribute>());
+        Assert.Null(typeof(PosSalesController).GetCustomAttribute<AllowAnonymousAttribute>());
 
-        var publicQr = typeof(PaymentsController).GetMethod(nameof(PaymentsController.GetPublicQrConfig));
+        var publicQr = typeof(PosSalesController).GetMethod(nameof(PosSalesController.GetPublicQrConfig));
         Assert.NotNull(publicQr);
         Assert.NotNull(publicQr!.GetCustomAttribute<AllowAnonymousAttribute>());
 
-        var checkOrder = typeof(PaymentsController).GetMethod(nameof(PaymentsController.CheckOrderStatus));
+        var checkOrder = typeof(PosSalesController).GetMethod(nameof(PosSalesController.CheckOrderPaymentStatus));
         Assert.NotNull(checkOrder);
         Assert.Null(checkOrder!.GetCustomAttribute<AllowAnonymousAttribute>());
     }
@@ -107,26 +107,5 @@ public class FinanceControllerAuthorizationTests
         var markSubmittedMethod = typeof(EInvoiceController).GetMethod(nameof(EInvoiceController.MarkSubmitted));
         Assert.NotNull(markSubmittedMethod);
         Assert.NotNull(markSubmittedMethod!.GetCustomAttribute<MT_GRMS.Api.Filters.RequireIdempotencyAttribute>());
-    }
-
-    private static string GetControllerSourcePath()
-    {
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-        while (directory != null && !File.Exists(Path.Combine(directory.FullName, "MT_GRMS.sln")))
-        {
-            directory = directory.Parent;
-        }
-
-        // Unit test execution may run from bin/Debug where the solution is not copied.
-        var candidates = new[]
-        {
-            Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "src", "MT_GRMS.Api", "Controllers", "Finance", "PaymentsController.cs"),
-            Path.Combine(Environment.CurrentDirectory, "src", "MT_GRMS.Api", "Controllers", "Finance", "PaymentsController.cs"),
-            Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "src", "MT_GRMS.Api", "Controllers", "PaymentsController.cs"),
-            Path.Combine(Environment.CurrentDirectory, "src", "MT_GRMS.Api", "Controllers", "PaymentsController.cs")
-        };
-
-        return candidates.Select(Path.GetFullPath).FirstOrDefault(File.Exists)
-            ?? throw new FileNotFoundException("Could not locate PaymentsController.cs for authorization guard test.");
     }
 }
