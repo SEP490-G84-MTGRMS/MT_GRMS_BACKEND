@@ -180,7 +180,7 @@ public class InventoryAndStockRepositoriesIntegrationTests
             // 6. GetDetailDtoByIdAsync
             var detailDto = await repo.GetDetailDtoByIdAsync(TenantId, st.Id);
             Assert.NotNull(detailDto);
-            Assert.Equal("Completed", detailDto!.Status);
+            Assert.Equal("COMPLETED", detailDto!.Status);
 
             // 7. GetBranchStocksForScopeAsync
             var scopeStocks = await repo.GetBranchStocksForScopeAsync(TenantId, branch.Id, "ALL", null, null);

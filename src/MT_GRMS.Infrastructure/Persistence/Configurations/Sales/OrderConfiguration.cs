@@ -21,7 +21,9 @@ public class OrderConfiguration : IEntityTypeConfiguration<Order>
         builder.Property(x => x.TotalAmount).HasColumnType("decimal(18,2)").HasDefaultValue(0.00m);
         builder.Property(x => x.DiscountAmount).HasColumnType("decimal(18,2)").HasDefaultValue(0.00m);
         builder.Property(x => x.FinalAmount).HasColumnType("decimal(18,2)").HasDefaultValue(0.00m);
-        builder.Property(x => x.ReturnedAmount).HasColumnType("decimal(18,2)").HasDefaultValue(0.00m);
+        // Không dùng HasDefaultValue cho ReturnedAmount vì cột trên PostgreSQL được tạo NOT NULL không có SQL DEFAULT (InitialCleanSchema);
+        // giữ ValueGeneratedNever để EF Core luôn gửi tường minh giá trị 0.00m khi INSERT.
+        builder.Property(x => x.ReturnedAmount).HasColumnType("decimal(18,2)").ValueGeneratedNever();
         builder.Property(x => x.ReturnedCogs).HasColumnType("decimal(18,2)").HasDefaultValue(0.00m);
         builder.Property(x => x.DepositAmount).HasColumnType("decimal(18,2)").HasDefaultValue(0.00m);
         builder.Property(x => x.PaymentMethod).HasMaxLength(50).HasDefaultValue("CASH");

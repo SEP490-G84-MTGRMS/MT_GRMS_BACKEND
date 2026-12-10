@@ -29,21 +29,22 @@ internal static class CogsCalculationHelper
     }
 
     /// <summary>
-    /// Xác định đơn giá vốn theo đơn vị bán, ưu tiên CostPriceAtSale và fallback sang giá nhập danh mục * ConversionRate.
+    /// Xác định đơn giá vốn theo đơn vị bán, ưu tiên CostPriceAtSale (lịch sử) và fallback sang giá nhập danh mục * ConversionRate.
+    /// Trả thêm cờ IsEstimatedFromCatalog để Dashboard cảnh báo rõ khi dữ liệu cũ phải ước tính theo giá danh mục hiện tại.
     /// </summary>
-    public static (decimal UnitCost, bool HasCost) ResolveEffectiveLineUnitCost(OrderDetail item, decimal catalogBaseCost)
+    public static (decimal UnitCost, bool HasCost, bool IsEstimatedFromCatalog) ResolveEffectiveLineUnitCost(OrderDetail item, decimal catalogBaseCost)
     {
         if (item.CostPriceAtSale > 0m)
         {
-            return (item.CostPriceAtSale, true);
+            return (item.CostPriceAtSale, true, false);
         }
 
         if (catalogBaseCost > 0m)
         {
-            return (catalogBaseCost * GetEffectiveConversionRate(item), true);
+            return (catalogBaseCost * GetEffectiveConversionRate(item), true, true);
         }
 
-        return (0m, false);
+        return (0m, false, false);
     }
 
     /// <summary>

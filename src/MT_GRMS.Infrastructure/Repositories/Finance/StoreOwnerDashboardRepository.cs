@@ -115,6 +115,7 @@ public sealed class StoreOwnerDashboardRepository : IStoreOwnerDashboardReposito
         decimal returnCogs = 0m;
         decimal orphanReturns = 0m;
         int itemsWithCost = 0;
+        int estimatedFromCatalogCount = 0;
         int totalItemsCount = 0;
 
         var legacyOriginHandledCodes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -130,12 +131,16 @@ public sealed class StoreOwnerDashboardRepository : IStoreOwnerDashboardReposito
             {
                 totalItemsCount++;
                 var catalogCost = productCostMap.GetValueOrDefault(item.ProductId, 0m);
-                var (itemCost, hasCost) = CogsCalculationHelper.ResolveEffectiveLineUnitCost(item, catalogCost);
+                var (itemCost, hasCost, isEstimatedFromCatalog) = CogsCalculationHelper.ResolveEffectiveLineUnitCost(item, catalogCost);
 
                 if (hasCost)
                 {
                     orderActualCogs += item.Qty * itemCost;
                     itemsWithCost++;
+                    if (isEstimatedFromCatalog)
+                    {
+                        estimatedFromCatalogCount++;
+                    }
                 }
 
                 // Legacy fallback: only read ReturnedBase on old origin orders that recorded ReturnedAmount > 0 directly.
@@ -222,7 +227,7 @@ public sealed class StoreOwnerDashboardRepository : IStoreOwnerDashboardReposito
                     foreach (var origItem in originOrder.Details)
                     {
                         var catalogCost = productCostMap.GetValueOrDefault(origItem.ProductId, 0m);
-                        var (itemCost, hasCost) = CogsCalculationHelper.ResolveEffectiveLineUnitCost(origItem, catalogCost);
+                        var (itemCost, hasCost, _) = CogsCalculationHelper.ResolveEffectiveLineUnitCost(origItem, catalogCost);
                         if (hasCost)
                         {
                             originActualCogs += origItem.Qty * itemCost;
@@ -288,10 +293,18 @@ public sealed class StoreOwnerDashboardRepository : IStoreOwnerDashboardReposito
 
         if (itemsWithCost < totalItemsCount)
         {
+            var missingNotice = estimatedFromCatalogCount > 0
+                ? $"Có {totalItemsCount - itemsWithCost}/{totalItemsCount} mặt hàng chưa khai báo giá gốc (tạm ghi nhận 0 đ giá vốn) và {estimatedFromCatalogCount}/{totalItemsCount} mặt hàng dữ liệu cũ đang ước tính theo giá vốn danh mục hiện tại."
+                : $"Có {totalItemsCount - itemsWithCost}/{totalItemsCount} mặt hàng chưa khai báo giá gốc (tạm ghi nhận 0 đ giá vốn).";
+            return new DashboardCogsSummary(finalCogs, "MIXED", missingNotice);
+        }
+
+        if (estimatedFromCatalogCount > 0)
+        {
             return new DashboardCogsSummary(
                 finalCogs,
-                "MIXED",
-                $"Có {totalItemsCount - itemsWithCost}/{totalItemsCount} mặt hàng chưa khai báo giá gốc (tạm ghi nhận 0 đ giá vốn).");
+                "ESTIMATED",
+                $"Có {estimatedFromCatalogCount}/{totalItemsCount} mặt hàng dữ liệu cũ chưa lưu giá vốn tại thời điểm bán (đang ước tính theo giá vốn danh mục hiện tại).");
         }
 
         return new DashboardCogsSummary(finalCogs, "ACTUAL", null);

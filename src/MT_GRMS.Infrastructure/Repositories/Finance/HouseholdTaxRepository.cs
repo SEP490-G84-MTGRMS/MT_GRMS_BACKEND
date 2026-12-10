@@ -270,6 +270,7 @@ public sealed class HouseholdTaxRepository : IHouseholdTaxRepository
                     o.DiscountAmount,
                     o.ReturnedAmount,
                     o.PaymentMethod,
+                    o.PaymentSplitsJson,
                     o.TaxExcludeReason,
                     o.Note
                 })
@@ -322,7 +323,7 @@ public sealed class HouseholdTaxRepository : IHouseholdTaxRepository
                     NetAmount: net,
                     VatTaxableAmount: vatTaxable,
                     VatNonTaxableAmount: vatNonTaxable,
-                    PaymentMethod: EInvoiceService.NormalizePaymentMethod(o.PaymentMethod),
+                    PaymentMethod: EInvoiceService.ResolvePaymentMethodForOrder(o.PaymentMethod, o.PaymentSplitsJson),
                     IsExcluded: !string.IsNullOrWhiteSpace(o.TaxExcludeReason),
                     ExcludeReason: o.TaxExcludeReason,
                     EInvoiceId: inv?.Id,

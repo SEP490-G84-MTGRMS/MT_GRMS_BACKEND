@@ -90,6 +90,16 @@ public sealed record SystemCashDisbursementRequest(
     Guid? OperationId = null
 );
 
+/// <summary>Thông tin tóm tắt bút toán Sổ quỹ đang hiệu lực (chưa xóa và chưa đảo sổ) gắn với chứng từ nghiệp vụ gốc.</summary>
+public sealed record SourceCashbookEntrySummary(
+    Guid EntryId,
+    Guid AccountId,
+    FinanceAccountType AccountType,
+    CashbookEntryType EntryType,
+    decimal Amount,
+    Guid? BranchId
+);
+
 /// <summary>
 /// Bộ tham số truy vấn danh sách bút toán Sổ quỹ (dùng chung cho Controller [FromQuery] và Service).
 /// </summary>

@@ -1,6 +1,7 @@
 using System.Linq.Expressions;
 using Microsoft.EntityFrameworkCore;
 using MT_GRMS.Application.Cashbook;
+using MT_GRMS.Application.Cashbook.Dtos;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Domain.Constants;
 using MT_GRMS.Domain.Entities.Finance;
@@ -328,5 +329,55 @@ public class CashbookRepository : GenericRepository<CashbookEntry>, ICashbookRep
         }
 
         return result;
+    }
+
+    /// <summary>
+    /// Lấy danh sách bút toán Sổ quỹ đang hiệu lực (chưa bị xóa và chưa bị đảo sổ) theo SourceType và SourceId.
+    /// Dùng để đối soát thanh toán thực tế của đơn POS và truy đúng tài khoản đã chi của phiếu nhập hàng.
+    /// </summary>
+    public async Task<IReadOnlyList<SourceCashbookEntrySummary>> GetActiveEntriesBySourceAsync(
+        string sourceType,
+        Guid sourceId,
+        CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(sourceType) || sourceId == Guid.Empty)
+            return Array.Empty<SourceCashbookEntrySummary>();
+
+        var entries = await _context.CashbookEntries
+            .AsNoTracking()
+            .Where(e => !e.IsDeleted &&
+                        e.SourceType == sourceType &&
+                        e.SourceId == sourceId &&
+                        e.SourceType != CashbookSourceTypes.Compensating &&
+                        e.SourceType != CashbookSourceTypes.ExpenseReversal)
+            .OrderBy(e => e.OccurredAtUtc)
+            .ThenBy(e => e.Id)
+            .ToListAsync(ct);
+
+        if (entries.Count == 0)
+            return Array.Empty<SourceCashbookEntrySummary>();
+
+        var voidedIds = await ResolveVoidedIdsForPageAsync(entries, ct);
+        var activeEntries = entries.Where(e => !voidedIds.Contains(e.Id)).ToList();
+        if (activeEntries.Count == 0)
+            return Array.Empty<SourceCashbookEntrySummary>();
+
+        var accountIds = activeEntries.Select(e => e.AccountId).Distinct().ToList();
+        var accountTypes = await _context.FinanceAccounts
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .Where(a => accountIds.Contains(a.Id))
+            .ToDictionaryAsync(a => a.Id, a => a.AccountType, ct);
+
+        return activeEntries
+            .Where(e => accountTypes.ContainsKey(e.AccountId))
+            .Select(e => new SourceCashbookEntrySummary(
+                EntryId: e.Id,
+                AccountId: e.AccountId,
+                AccountType: accountTypes[e.AccountId],
+                EntryType: e.EntryType,
+                Amount: e.Amount,
+                BranchId: e.BranchId))
+            .ToList();
     }
 }

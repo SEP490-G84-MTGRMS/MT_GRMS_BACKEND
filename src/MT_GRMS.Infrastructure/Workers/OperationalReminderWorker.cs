@@ -171,7 +171,7 @@ public sealed class OperationalReminderWorker(
         }
     }
 
-    internal static async Task<bool> IsGroup2TaxpayerAsync(
+    public static async Task<bool> IsGroup2TaxpayerAsync(
         AppDbContext db,
         string tenantId,
         int year,

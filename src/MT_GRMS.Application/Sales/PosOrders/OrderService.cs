@@ -2598,7 +2598,19 @@ public class OrderService : IOrderService
             expectedBank = order.FinalAmount;
         }
 
-        decimal alreadyPaidBank = Math.Min(expectedBank, Math.Max(0m, order.DepositAmount));
+        // Đối soát trực tiếp các bút toán POS_SALE đang hiệu lực trong Sổ quỹ, tách riêng Bank và Safe (không dựa vào Order.Note)
+        var activePosEntries = (_cashbookService != null
+            ? await _cashbookService.GetActiveEntriesBySourceAsync("POS_SALE", order.Id, cancellationToken)
+            : null) ?? Array.Empty<Cashbook.Dtos.SourceCashbookEntrySummary>();
+        var postedBankAmount = activePosEntries
+            .Where(e => e.EntryType == CashbookEntryType.Receipt && e.AccountType == FinanceAccountType.Bank)
+            .Sum(e => e.Amount);
+        var postedSafeAmount = activePosEntries
+            .Where(e => e.EntryType == CashbookEntryType.Receipt && e.AccountType == FinanceAccountType.Safe)
+            .Sum(e => e.Amount);
+
+        // Đối chiếu DepositAmount với tổng Bank thực tế đã ghi sổ để tránh trừ trùng cùng một khoản đặt trước hai lần
+        decimal alreadyPaidBank = Math.Min(expectedBank, Math.Max(0m, Math.Max(order.DepositAmount, postedBankAmount)));
         decimal remainingBankToSettle = Math.Max(0m, expectedBank - alreadyPaidBank);
 
         decimal finalCashAmount = existingCash;
@@ -2612,7 +2624,9 @@ public class OrderService : IOrderService
             finalBankAmount = alreadyPaidBank;
             finalCashAmount = existingCash + remainingBankToSettle;
             bankAmountToPostNow = 0m;
-            cashAmountToPostSafeNow = finalCashAmount;
+            cashAmountToPostSafeNow = !order.ShiftId.HasValue
+                ? Math.Max(0m, finalCashAmount - postedSafeAmount)
+                : 0m;
 
             var updatedSplits = new List<OrderPaymentSplitEntry>();
             if (finalCashAmount > 0m)
@@ -2651,21 +2665,19 @@ public class OrderService : IOrderService
         {
             // Xác nhận đã nhận đủ phần chuyển khoản qua ngân hàng
             bankAmountToPostNow = remainingBankToSettle;
-            cashAmountToPostSafeNow = existingCash;
+            cashAmountToPostSafeNow = !order.ShiftId.HasValue
+                ? Math.Max(0m, finalCashAmount - postedSafeAmount)
+                : 0m;
         }
 
-        var alreadyPostedBank = order.Note != null && order.Note.Contains("[ĐÃ VÀO NGÂN HÀNG]");
         var shouldCreditBankCashbook = wasPendingPayment
             && bankAmountToPostNow > 0m
-            && _cashbookService != null
-            && !alreadyPostedBank;
+            && _cashbookService != null;
 
-        var alreadyPostedSafe = order.Note != null && order.Note.Contains("[ĐÃ VÀO KÉT SẮT]");
         var shouldCreditSafeCashbook = wasPendingPayment
             && !order.ShiftId.HasValue
             && cashAmountToPostSafeNow > 0m
-            && _cashbookService != null
-            && !alreadyPostedSafe;
+            && _cashbookService != null;
 
         order.Status = "Completed";
         order.PaymentStatus = existingCredit > 0m ? "PARTIALLY_PAID" : "PAID";
@@ -2673,15 +2685,11 @@ public class OrderService : IOrderService
 
         if (shouldCreditBankCashbook)
         {
-            order.Note = string.IsNullOrWhiteSpace(order.Note)
-                ? "[ĐÃ VÀO NGÂN HÀNG]"
-                : $"{order.Note} [ĐÃ VÀO NGÂN HÀNG]";
+            order.Note = AppendOrderNoteTag(order.Note, "[ĐÃ VÀO NGÂN HÀNG]");
         }
         if (shouldCreditSafeCashbook)
         {
-            order.Note = string.IsNullOrWhiteSpace(order.Note)
-                ? "[ĐÃ VÀO KÉT SẮT]"
-                : $"{order.Note} [ĐÃ VÀO KÉT SẮT]";
+            order.Note = AppendOrderNoteTag(order.Note, "[ĐÃ VÀO KÉT SẮT]");
         }
         order.UpdatedAt = DateTime.UtcNow;
 
@@ -2736,13 +2744,14 @@ public class OrderService : IOrderService
             try
             {
                 await _cashbookService.ReceiveCashAsync(
-                    bankAccountId,
-                    FinanceAccountType.Bank,
-                    bankAmountToPostNow,
-                    "POS_SALE",
-                    order.Id,
-                    order.OrderCode,
-                    $"Thu chuyển khoản đơn '{order.OrderCode}' (Xác nhận thủ công)",
+                    new Cashbook.Dtos.SystemCashReceiptRequest(
+                        AccountId: bankAccountId,
+                        Amount: bankAmountToPostNow,
+                        SourceType: "POS_SALE",
+                        SourceId: order.Id,
+                        ReferenceCode: order.OrderCode,
+                        Description: $"Thu chuyển khoản đơn '{order.OrderCode}' (Xác nhận thủ công)",
+                        BranchId: order.BranchId),
                     cancellationToken
                 );
             }
@@ -2757,7 +2766,8 @@ public class OrderService : IOrderService
                         SourceId: order.Id,
                         ReferenceCode: order.OrderCode,
                         Description: $"Thu chuyển khoản đơn '{order.OrderCode}' (Xác nhận thủ công)",
-                        AllowInactiveAccount: true),
+                        AllowInactiveAccount: true,
+                        BranchId: order.BranchId),
                     cancellationToken);
             }
         }
@@ -2766,13 +2776,14 @@ public class OrderService : IOrderService
         {
             var safe = await _cashbookService.GetOrCreateSafeAsync(order.BranchId, cancellationToken);
             await _cashbookService.ReceiveCashAsync(
-                safe.Id,
-                FinanceAccountType.Safe,
-                cashAmountToPostSafeNow,
-                "POS_SALE",
-                order.Id,
-                order.OrderCode,
-                $"Thu tiền mặt đơn '{order.OrderCode}' (Chủ cửa hàng)",
+                new Cashbook.Dtos.SystemCashReceiptRequest(
+                    AccountId: safe.Id,
+                    Amount: cashAmountToPostSafeNow,
+                    SourceType: "POS_SALE",
+                    SourceId: order.Id,
+                    ReferenceCode: order.OrderCode,
+                    Description: $"Thu tiền mặt đơn '{order.OrderCode}' (Chủ cửa hàng)",
+                    BranchId: order.BranchId),
                 cancellationToken
             );
         }

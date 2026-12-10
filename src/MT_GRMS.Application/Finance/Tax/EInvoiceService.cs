@@ -155,9 +155,18 @@ public sealed class EInvoiceService : IEInvoiceService
         if (netAmount <= 0m)
             throw new BusinessException("INVALID_AMOUNT", "Đơn hàng có giá trị thuần bằng 0 nên không thể lập hóa đơn bán hàng gốc.");
 
-        var vatTaxable = order.Details.Count == 0 || order.Details.Any(d => !d.IsDeleted && d.AppliedVatRate > 0m);
+        var vatTaxable = order.Details.Count == 0 || order.Details.Any(d => !d.IsDeleted && !d.IsGift && d.AppliedVatRate > 0m);
         var invoiceDate = request.InvoiceDate ?? HouseholdTaxService.ConvertToVietnamDate(order.OrderDate);
         var defaultSymbol = ResolveSymbolForYear(tenant?.DefaultInvoiceSymbol, invoiceDate.Year);
+        var resolvedPaymentMethod = !string.IsNullOrWhiteSpace(request.PaymentMethod)
+            ? request.PaymentMethod.Trim().ToUpperInvariant()
+            : ResolvePaymentMethodForOrder(order.PaymentMethod, order.PaymentSplitsJson);
+        if (string.IsNullOrWhiteSpace(resolvedPaymentMethod))
+        {
+            throw new BusinessException(
+                "PAYMENT_METHOD_REQUIRED",
+                "Đơn thanh toán kết hợp thiếu chi tiết chia tiền. Vui lòng chọn rõ hình thức thanh toán (TM, CK, TM/CK hoặc KHAC) trước khi lập hóa đơn điện tử.");
+        }
 
         var invoice = new EInvoice
         {
@@ -170,9 +179,7 @@ public sealed class EInvoiceService : IEInvoiceService
             Nature = EInvoiceNature.Original,
             Amount = netAmount,
             VatTaxable = vatTaxable,
-            PaymentMethod = !string.IsNullOrWhiteSpace(request.PaymentMethod)
-                ? request.PaymentMethod.Trim().ToUpperInvariant()
-                : NormalizePaymentMethod(order.PaymentMethod),
+            PaymentMethod = resolvedPaymentMethod,
             BuyerType = request.BuyerType,
             BuyerName = request.BuyerType == EInvoiceBuyerType.Personal
                 ? TrimOrNull(request.BuyerName) ?? "Khách lẻ không lấy hóa đơn"
@@ -531,13 +538,14 @@ public sealed class EInvoiceService : IEInvoiceService
                 adjustPayloads.Add(new
                 {
                     reference_code = invoice.ReferenceCode,
-                    origin_invoice_code = originRef ?? string.Empty,
+                    original_invoice_reference_code = originRef ?? string.Empty,
                     template_code = "2",
                     invoice_series = invoice.InvoiceSymbol,
                     issued_date = $"{invoice.InvoiceDate.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture)} 00:00:00",
                     seller_store_xid = sellerStoreXid,
                     currency = "VND",
                     payment_method = invoice.PaymentMethod,
+                    is_draft = false,
                     adjustment_type = adjType,
                     adjustment_reason = invoice.AdjustmentReason ?? string.Empty,
                     buyer = buyerPayload,
@@ -708,6 +716,40 @@ public sealed class EInvoiceService : IEInvoiceService
         return errors;
     }
 
+    /// <summary>
+    /// Xác định mã hình thức thanh toán HĐĐT theo tiền thực thu từ PaymentSplitsJson và PaymentMethod:
+    /// - Nợ toàn bộ (DEBT/CREDIT/REDUCE_DEBT hoặc chỉ có split CREDIT) -> KHAC
+    /// - Tiền mặt (+ nợ nếu có) -> TM; Chuyển khoản (+ nợ nếu có) -> CK; Cả hai (+ nợ nếu có) -> TM/CK
+    /// - Đơn cũ ghi MIXED nhưng thiếu PaymentSplitsJson -> trả null để yêu cầu xác nhận tường minh thay vì tự điền TM.
+    /// </summary>
+    public static string? ResolvePaymentMethodForOrder(string? paymentMethod, string? paymentSplitsJson)
+    {
+        var splits = OrderPaymentSplitHelper.ParseSplits(paymentSplitsJson);
+        if (splits.Count > 0)
+        {
+            var hasCash = splits.Any(s => s.Method == "CASH" && s.Amount > 0m);
+            var hasBank = splits.Any(s => s.Method == "BANK" && s.Amount > 0m);
+            var hasCredit = splits.Any(s => s.Method == "CREDIT" && s.Amount > 0m);
+
+            if (hasCash && hasBank) return "TM/CK";
+            if (hasCash) return "TM";
+            if (hasBank) return "CK";
+            if (hasCredit) return "KHAC";
+        }
+
+        var value = (paymentMethod ?? string.Empty).Trim().ToUpperInvariant();
+        return value switch
+        {
+            "TM" or "CASH" or "TIENMAT" => "TM",
+            "CK" or "BANK" or "BANK_TRANSFER" or "TRANSFER" or "QR" or "VIETQR" or "SEPAY" => "CK",
+            "TM/CK" => "TM/CK",
+            "MIXED" => null,
+            "DEBT" or "CREDIT" or "REDUCE_DEBT" or "KHAC" or "OTHER" => "KHAC",
+            "" => null,
+            _ => "KHAC"
+        };
+    }
+
     public static string NormalizePaymentMethod(string? raw)
     {
         var value = (raw ?? string.Empty).Trim().ToUpperInvariant();
@@ -716,8 +758,8 @@ public sealed class EInvoiceService : IEInvoiceService
             "TM" or "CASH" or "TIENMAT" => "TM",
             "CK" or "BANK" or "BANK_TRANSFER" or "TRANSFER" or "QR" or "VIETQR" or "SEPAY" => "CK",
             "TM/CK" or "MIXED" => "TM/CK",
-            "KHAC" or "OTHER" => "KHAC",
-            _ => "TM"
+            "DEBT" or "CREDIT" or "REDUCE_DEBT" or "KHAC" or "OTHER" => "KHAC",
+            _ => "KHAC"
         };
     }
 
@@ -725,15 +767,16 @@ public sealed class EInvoiceService : IEInvoiceService
         EInvoice invoice,
         IReadOnlyList<OrderDetail>? details)
     {
-        if (invoice.Nature == EInvoiceNature.Original && details is { Count: > 0 })
+        var activeDetails = details?.Where(d => !d.IsDeleted).ToList();
+        if (invoice.Nature == EInvoiceNature.Original && activeDetails is { Count: > 0 })
         {
-            var items = new List<EInvoiceItemDto>(details.Count);
-            var largestNonGiftIdx = -1;
-            var largestNonGiftTotal = -1m;
+            var items = new List<EInvoiceItemDto>(activeDetails.Count);
+            var rawWeights = new List<decimal>(activeDetails.Count);
+            var nonGiftIndices = new List<int>(activeDetails.Count);
 
-            for (var idx = 0; idx < details.Count; idx++)
+            for (var idx = 0; idx < activeDetails.Count; idx++)
             {
-                var d = details[idx];
+                var d = activeDetails[idx];
                 if (d.IsGift)
                 {
                     items.Add(new EInvoiceItemDto(
@@ -746,20 +789,18 @@ public sealed class EInvoiceService : IEInvoiceService
                         DiscountAmount: 0m,
                         LineTotal: 0m,
                         LineType: 2));
+                    rawWeights.Add(0m);
                     continue;
                 }
 
-                var lineTotal = Math.Max(0m, Math.Round(d.ActualPrice * d.Qty, 0, MidpointRounding.AwayFromZero));
+                var rawLineTotal = Math.Max(0m, d.ActualPrice * d.Qty);
+                var lineTotal = Math.Round(rawLineTotal, 0, MidpointRounding.AwayFromZero);
                 var unitPrice = d.Qty > 0m
                     ? Math.Round(lineTotal / d.Qty, 2, MidpointRounding.AwayFromZero)
                     : 0m;
 
-                if (lineTotal > largestNonGiftTotal)
-                {
-                    largestNonGiftTotal = lineTotal;
-                    largestNonGiftIdx = items.Count;
-                }
-
+                nonGiftIndices.Add(items.Count);
+                rawWeights.Add(rawLineTotal);
                 items.Add(new EInvoiceItemDto(
                     LineNumber: d.LineNumber > 0 ? d.LineNumber : idx + 1,
                     ItemCode: d.Product?.ProductCode ?? $"SP-{idx + 1:D2}",
@@ -772,55 +813,75 @@ public sealed class EInvoiceService : IEInvoiceService
                     LineType: 1));
             }
 
-            var targetTotal = Math.Round(invoice.Amount, 0, MidpointRounding.AwayFromZero);
+            var targetTotal = Math.Round(Math.Max(0m, invoice.Amount), 0, MidpointRounding.AwayFromZero);
             var currentSum = items.Where(x => x.LineType == 1).Sum(x => x.LineTotal);
-            var diff = targetTotal - currentSum;
-            if (diff != 0m && largestNonGiftIdx >= 0)
+            if (currentSum != targetTotal)
             {
-                var target = items[largestNonGiftIdx];
-                var adjustedTotal = target.LineTotal + diff;
-                if (adjustedTotal >= 0m)
+                if (nonGiftIndices.Count > 0)
                 {
-                    var adjustedUnitPrice = target.Quantity > 0m
-                        ? Math.Round(adjustedTotal / target.Quantity, 2, MidpointRounding.AwayFromZero)
-                        : 0m;
-                    items[largestNonGiftIdx] = target with
+                    // Phân bổ theo phương pháp phần dư lớn nhất (Largest Remainder / Hamilton) trên các dòng LineType == 1:
+                    // bảo toàn chính xác sum(LineTotal) == targetTotal, mọi dòng >= 0, giữ nguyên dòng quà tặng (LineType == 2) bằng 0.
+                    var totalWeight = nonGiftIndices.Sum(i => rawWeights[i]);
+                    var useEqualWeights = totalWeight <= 0m;
+                    var denominator = useEqualWeights ? nonGiftIndices.Count : totalWeight;
+
+                    var allocations = new (int Index, decimal FloorValue, decimal Remainder, decimal Weight)[nonGiftIndices.Count];
+                    decimal floorSum = 0m;
+                    for (var k = 0; k < nonGiftIndices.Count; k++)
                     {
-                        LineTotal = adjustedTotal,
-                        UnitPrice = adjustedUnitPrice
-                    };
-                }
-                else if (currentSum > 0m && targetTotal >= 0m)
-                {
-                    // Khi tổng dòng vượt targetTotal nhiều hơn 1 dòng đơn lẻ (VD: phiếu đổi hàng DT... có ReturnedAmount),
-                    // phân bổ tỷ lệ trên mọi dòng LineType == 1 để đảm bảo sum(items) === targetTotal và không có dòng âm.
-                    decimal running = 0m;
-                    var nonGiftIndices = items
-                        .Select((it, idx) => (it, idx))
-                        .Where(x => x.it.LineType == 1)
-                        .Select(x => x.idx)
+                        var idx = nonGiftIndices[k];
+                        var weight = useEqualWeights ? 1m : rawWeights[idx];
+                        var exactShare = weight * targetTotal / denominator;
+                        var floored = Math.Floor(exactShare);
+                        floorSum += floored;
+                        allocations[k] = (idx, floored, exactShare - floored, weight);
+                    }
+
+                    var leftover = (long)(targetTotal - floorSum);
+                    var orderedByRemainder = allocations
+                        .OrderByDescending(a => a.Remainder)
+                        .ThenByDescending(a => a.Weight)
+                        .ThenBy(a => a.Index)
                         .ToList();
+
+                    var finalLineTotals = new Dictionary<int, decimal>(nonGiftIndices.Count);
+                    for (var k = 0; k < orderedByRemainder.Count; k++)
+                    {
+                        var bonus = k < leftover ? 1m : 0m;
+                        finalLineTotals[orderedByRemainder[k].Index] = orderedByRemainder[k].FloorValue + bonus;
+                    }
+
                     foreach (var idx in nonGiftIndices)
                     {
                         var it = items[idx];
-                        var scaledTotal = idx == largestNonGiftIdx
-                            ? 0m
-                            : Math.Round(it.LineTotal * targetTotal / currentSum, 0, MidpointRounding.AwayFromZero);
-                        if (idx != largestNonGiftIdx)
+                        var finalTotal = finalLineTotals[idx];
+                        var adjustedUnitPrice = it.Quantity > 0m
+                            ? Math.Round(finalTotal / it.Quantity, 2, MidpointRounding.AwayFromZero)
+                            : 0m;
+                        items[idx] = it with
                         {
-                            running += scaledTotal;
-                            var scaledUnit = it.Quantity > 0m
-                                ? Math.Round(scaledTotal / it.Quantity, 2, MidpointRounding.AwayFromZero)
-                                : 0m;
-                            items[idx] = it with { LineTotal = scaledTotal, UnitPrice = scaledUnit };
-                        }
+                            LineTotal = finalTotal,
+                            UnitPrice = adjustedUnitPrice
+                        };
                     }
-
-                    var lastTotal = Math.Max(0m, targetTotal - running);
-                    var lastUnit = target.Quantity > 0m
-                        ? Math.Round(lastTotal / target.Quantity, 2, MidpointRounding.AwayFromZero)
-                        : 0m;
-                    items[largestNonGiftIdx] = target with { LineTotal = lastTotal, UnitPrice = lastUnit };
+                }
+                else if (targetTotal > 0m)
+                {
+                    // Trường hợp đặc biệt toàn bộ chi tiết là quà tặng nhưng tổng chứng từ > 0: thêm 1 dòng tổng hợp để khớp đầu hóa đơn
+                    items.Insert(0, new EInvoiceItemDto(
+                        LineNumber: 1,
+                        ItemCode: "HH-01",
+                        ItemName: "Hàng hóa bán lẻ tổng hợp",
+                        UnitName: "Lần",
+                        Quantity: 1m,
+                        UnitPrice: targetTotal,
+                        DiscountAmount: 0m,
+                        LineTotal: targetTotal,
+                        LineType: 1));
+                    for (var i = 0; i < items.Count; i++)
+                    {
+                        items[i] = items[i] with { LineNumber = i + 1 };
+                    }
                 }
             }
 

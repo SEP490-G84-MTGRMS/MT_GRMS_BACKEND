@@ -8,16 +8,16 @@ public class SePaySettings
     /// <summary>API Key xác thực webhook SePay cấp hệ thống.</summary>
     public string ApiKey { get; set; } = string.Empty;
 
-    /// <summary>Mã ngân hàng nhận tiền mặc định của hệ thống.</summary>
-    public string BankCode { get; set; } = "MBBank";
+    /// <summary>Mã ngân hàng nhận tiền của hệ thống (bắt buộc cấu hình theo môi trường).</summary>
+    public string BankCode { get; set; } = string.Empty;
 
-    /// <summary>Tên ngân hàng hiển thị mặc định.</summary>
-    public string BankName { get; set; } = "MB Bank (Ngân hàng Quân Đội)";
+    /// <summary>Tên ngân hàng hiển thị của hệ thống.</summary>
+    public string BankName { get; set; } = string.Empty;
 
-    /// <summary>Số tài khoản ngân hàng nhận tiền nạp ví hệ thống.</summary>
-    public string AccountNumber { get; set; } = "190065228888";
+    /// <summary>Số tài khoản ngân hàng nhận tiền nạp ví hệ thống (bắt buộc cấu hình theo môi trường).</summary>
+    public string AccountNumber { get; set; } = string.Empty;
 
-    /// <summary>Tên chủ tài khoản nhận tiền nạp ví hệ thống.</summary>
-    public string AccountName { get; set; } = "CONG TY TNHH PHAN MEM MT-GRMS";
+    /// <summary>Tên chủ tài khoản nhận tiền nạp ví hệ thống (bắt buộc cấu hình theo môi trường).</summary>
+    public string AccountName { get; set; } = string.Empty;
 }
 

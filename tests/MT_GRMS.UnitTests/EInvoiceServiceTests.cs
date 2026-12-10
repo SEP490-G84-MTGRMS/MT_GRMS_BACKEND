@@ -293,4 +293,209 @@ public class EInvoiceServiceTests
             service.GetPageAsync(new EInvoiceQuery(SubmissionStatus: (EInvoiceSubmissionStatus)99)));
         Assert.Equal("INVALID_FILTER", ex.ErrorCode);
     }
+
+    [Fact]
+    public async Task BuildItemsAndExport_ReproHeader3VsLineSum4_MatchesHeaderExactlyWithNoNegativeLine()
+    {
+        var (db, service, branch, _) = CreateSut();
+        var product = await db.Products.FirstAsync();
+
+        // Ca tái hiện thực tế: 5 dòng cùng 10đ (tổng 50đ), tổng đầu hóa đơn = 3đ.
+        // Cách cũ làm tròn AwayFromZero từng dòng (0.6 -> 1) làm tổng dòng = 4 != 3.
+        var order = new Order
+        {
+            Id = Guid.NewGuid(),
+            TenantId = TenantId,
+            BranchId = branch.Id,
+            OrderCode = "HD-ROUND-3",
+            OrderDate = new DateTime(2026, 2, 15, 6, 0, 0, DateTimeKind.Utc),
+            TotalAmount = 50m,
+            DiscountAmount = 47m,
+            FinalAmount = 3m,
+            PaymentMethod = "CASH",
+            PaymentStatus = "PAID",
+            Status = "Completed",
+            Details = Enumerable.Range(1, 5).Select(i => new OrderDetail
+            {
+                Id = Guid.NewGuid(),
+                ProductId = product.Id,
+                LineNumber = i,
+                UnitName = "Cái",
+                Qty = 1m,
+                UnitPrice = 10m,
+                ActualPrice = 10m,
+                IsGift = false,
+                AppliedVatRate = 0.01m
+            }).ToList()
+        };
+        db.Orders.Add(order);
+        await db.SaveChangesAsync();
+
+        var created = await service.CreateFromOrderAsync(new CreateEInvoiceFromOrderRequest(
+            OrderId: order.Id,
+            BuyerType: EInvoiceBuyerType.Personal,
+            BuyerName: "Khách lẻ"));
+        var detail = await service.GetByIdAsync(created.Id);
+
+        Assert.Equal(3m, detail.Invoice.Amount);
+        Assert.Equal(3m, detail.Items.Sum(x => x.LineTotal));
+        Assert.All(detail.Items, it => Assert.True(it.LineTotal >= 0m));
+
+        var bundle = await service.ExportSePayJsonBundleAsync(new ExportEInvoicesRequest(InvoiceIds: [created.Id], SubmissionStatus: null));
+        var json = System.Text.Json.JsonSerializer.Serialize(bundle.CreatePayloads[0]);
+        using var doc = System.Text.Json.JsonDocument.Parse(json);
+        Assert.Equal(3L, doc.RootElement.GetProperty("total_amount").GetInt64());
+        var exportedLineSum = doc.RootElement.GetProperty("items").EnumerateArray().Sum(x => x.GetProperty("total_amount").GetInt64());
+        Assert.Equal(3L, exportedLineSum);
+    }
+
+    [Fact]
+    public async Task BuildItemsAndExport_MultiLineWithDiscountAndGift_KeepsGiftZeroAndMatchesHeader()
+    {
+        var (db, service, branch, _) = CreateSut();
+        var product = await db.Products.FirstAsync();
+
+        var order = new Order
+        {
+            Id = Guid.NewGuid(),
+            TenantId = TenantId,
+            BranchId = branch.Id,
+            OrderCode = "HD-DISC-GIFT",
+            OrderDate = new DateTime(2026, 2, 16, 6, 0, 0, DateTimeKind.Utc),
+            TotalAmount = 200_000m,
+            DiscountAmount = 33_333m,
+            FinalAmount = 166_667m,
+            PaymentMethod = "CASH",
+            PaymentStatus = "PAID",
+            Status = "Completed",
+            Details =
+            [
+                new OrderDetail { Id = Guid.NewGuid(), ProductId = product.Id, LineNumber = 1, UnitName = "Chai", Qty = 3m, UnitPrice = 33_333.33m, ActualPrice = 33_333.33m, IsGift = false, AppliedVatRate = 0.01m },
+                new OrderDetail { Id = Guid.NewGuid(), ProductId = product.Id, LineNumber = 2, UnitName = "Hộp", Qty = 2m, UnitPrice = 50_000m, ActualPrice = 50_000m, IsGift = false, AppliedVatRate = 0.01m },
+                new OrderDetail { Id = Guid.NewGuid(), ProductId = product.Id, LineNumber = 3, UnitName = "Gói", Qty = 1m, UnitPrice = 0m, ActualPrice = 0m, IsGift = true, AppliedVatRate = 0m }
+            ]
+        };
+        db.Orders.Add(order);
+        await db.SaveChangesAsync();
+
+        var created = await service.CreateFromOrderAsync(new CreateEInvoiceFromOrderRequest(
+            OrderId: order.Id,
+            BuyerType: EInvoiceBuyerType.Personal,
+            BuyerName: "Khách lẻ"));
+        var detail = await service.GetByIdAsync(created.Id);
+
+        var giftLine = Assert.Single(detail.Items, x => x.LineType == 2);
+        Assert.Equal(0m, giftLine.LineTotal);
+        Assert.Equal(0m, giftLine.UnitPrice);
+
+        var paidLines = detail.Items.Where(x => x.LineType == 1).ToList();
+        Assert.Equal(2, paidLines.Count);
+        Assert.All(paidLines, l => Assert.True(l.LineTotal >= 0m));
+        Assert.Equal(166_667m, paidLines.Sum(l => l.LineTotal));
+    }
+
+    [Fact]
+    public async Task PaymentMethodMapping_DebtPartialAndLegacyMixed_FollowsActualCollectedMoneyRule()
+    {
+        var (db, service, branch, _) = CreateSut();
+        var taxRepo = new HouseholdTaxRepository(db, new TestTenantContext());
+
+        var debtOrder = new Order
+        {
+            Id = Guid.NewGuid(), TenantId = TenantId, BranchId = branch.Id, OrderCode = "HD-DEBT-FULL",
+            OrderDate = new DateTime(2026, 2, 18, 6, 0, 0, DateTimeKind.Utc),
+            TotalAmount = 500_000m, FinalAmount = 500_000m, PaymentMethod = "DEBT", PaymentStatus = "DEBT", Status = "Completed"
+        };
+        var cashDebtOrder = new Order
+        {
+            Id = Guid.NewGuid(), TenantId = TenantId, BranchId = branch.Id, OrderCode = "HD-CASH-DEBT",
+            OrderDate = new DateTime(2026, 2, 18, 7, 0, 0, DateTimeKind.Utc),
+            TotalAmount = 500_000m, FinalAmount = 500_000m, PaymentMethod = "MIXED", PaymentStatus = "PARTIALLY_PAID", Status = "Completed",
+            PaymentSplitsJson = "[{\"Method\":\"CASH\",\"Amount\":200000},{\"Method\":\"CREDIT\",\"Amount\":300000}]"
+        };
+        var bankDebtOrder = new Order
+        {
+            Id = Guid.NewGuid(), TenantId = TenantId, BranchId = branch.Id, OrderCode = "HD-BANK-DEBT",
+            OrderDate = new DateTime(2026, 2, 18, 8, 0, 0, DateTimeKind.Utc),
+            TotalAmount = 500_000m, FinalAmount = 500_000m, PaymentMethod = "MIXED", PaymentStatus = "PARTIALLY_PAID", Status = "Completed",
+            PaymentSplitsJson = "[{\"Method\":\"BANK\",\"Amount\":200000},{\"Method\":\"CREDIT\",\"Amount\":300000}]"
+        };
+        var cashBankDebtOrder = new Order
+        {
+            Id = Guid.NewGuid(), TenantId = TenantId, BranchId = branch.Id, OrderCode = "HD-ALL-SPLIT",
+            OrderDate = new DateTime(2026, 2, 18, 9, 0, 0, DateTimeKind.Utc),
+            TotalAmount = 500_000m, FinalAmount = 500_000m, PaymentMethod = "MIXED", PaymentStatus = "PARTIALLY_PAID", Status = "Completed",
+            PaymentSplitsJson = "[{\"Method\":\"CASH\",\"Amount\":100000},{\"Method\":\"BANK\",\"Amount\":200000},{\"Method\":\"CREDIT\",\"Amount\":200000}]"
+        };
+        var legacyMixedNoSplit = new Order
+        {
+            Id = Guid.NewGuid(), TenantId = TenantId, BranchId = branch.Id, OrderCode = "HD-LEGACY-MIX",
+            OrderDate = new DateTime(2026, 2, 18, 10, 0, 0, DateTimeKind.Utc),
+            TotalAmount = 500_000m, FinalAmount = 500_000m, PaymentMethod = "MIXED", PaymentSplitsJson = null, PaymentStatus = "PAID", Status = "Completed"
+        };
+
+        db.Orders.AddRange(debtOrder, cashDebtOrder, bankDebtOrder, cashBankDebtOrder, legacyMixedNoSplit);
+        await db.SaveChangesAsync();
+
+        // 1. Kiểm tra danh sách Sổ doanh thu (dữ liệu cấp cho form lập HĐĐT)
+        var book = await taxRepo.GetRevenueBookPageAsync(new TaxRevenueBookQuery(2026, Quarter: 1, Page: 1, PageSize: 50));
+        Assert.Equal("KHAC", book.Items.Single(x => x.DocumentCode == "HD-DEBT-FULL").PaymentMethod);
+        Assert.Equal("TM", book.Items.Single(x => x.DocumentCode == "HD-CASH-DEBT").PaymentMethod);
+        Assert.Equal("CK", book.Items.Single(x => x.DocumentCode == "HD-BANK-DEBT").PaymentMethod);
+        Assert.Equal("TM/CK", book.Items.Single(x => x.DocumentCode == "HD-ALL-SPLIT").PaymentMethod);
+        Assert.Null(book.Items.Single(x => x.DocumentCode == "HD-LEGACY-MIX").PaymentMethod);
+
+        // 2. Kiểm tra tạo HĐĐT và xuất JSON cho từng loại đơn
+        var invDebt = await service.CreateFromOrderAsync(new CreateEInvoiceFromOrderRequest(debtOrder.Id, BuyerType: EInvoiceBuyerType.Personal, BuyerName: "Khách Nợ"));
+        var invCashDebt = await service.CreateFromOrderAsync(new CreateEInvoiceFromOrderRequest(cashDebtOrder.Id, BuyerType: EInvoiceBuyerType.Personal, BuyerName: "Khách TM+Nợ"));
+        var invBankDebt = await service.CreateFromOrderAsync(new CreateEInvoiceFromOrderRequest(bankDebtOrder.Id, BuyerType: EInvoiceBuyerType.Personal, BuyerName: "Khách CK+Nợ"));
+        var invAllSplit = await service.CreateFromOrderAsync(new CreateEInvoiceFromOrderRequest(cashBankDebtOrder.Id, BuyerType: EInvoiceBuyerType.Personal, BuyerName: "Khách TM/CK+Nợ"));
+
+        Assert.Equal("KHAC", invDebt.PaymentMethod);
+        Assert.Equal("TM", invCashDebt.PaymentMethod);
+        Assert.Equal("CK", invBankDebt.PaymentMethod);
+        Assert.Equal("TM/CK", invAllSplit.PaymentMethod);
+
+        var bundle = await service.ExportSePayJsonBundleAsync(new ExportEInvoicesRequest(InvoiceIds: [invDebt.Id], SubmissionStatus: null));
+        using var doc = System.Text.Json.JsonDocument.Parse(System.Text.Json.JsonSerializer.Serialize(bundle.CreatePayloads[0]));
+        Assert.Equal("KHAC", doc.RootElement.GetProperty("payment_method").GetString());
+
+        // 3. Đơn cũ MIXED thiếu chi tiết chia tiền: không tự điền TM khi lập mới
+        var missingEx = await Assert.ThrowsAsync<BusinessException>(() =>
+            service.CreateFromOrderAsync(new CreateEInvoiceFromOrderRequest(legacyMixedNoSplit.Id, BuyerType: EInvoiceBuyerType.Personal, BuyerName: "Khách cũ")));
+        Assert.Equal("PAYMENT_METHOD_REQUIRED", missingEx.ErrorCode);
+
+        var confirmedLegacy = await service.CreateFromOrderAsync(new CreateEInvoiceFromOrderRequest(
+            legacyMixedNoSplit.Id, PaymentMethod: "TM/CK", BuyerType: EInvoiceBuyerType.Personal, BuyerName: "Khách cũ"));
+        Assert.Equal("TM/CK", confirmedLegacy.PaymentMethod);
+    }
+
+    [Fact]
+    public async Task ExportSePayJsonBundle_AdjustmentPayload_UsesOriginalInvoiceReferenceCodeAndIsDraft()
+    {
+        var (_, service, _, order) = CreateSut();
+
+        var origin = await service.CreateFromOrderAsync(new CreateEInvoiceFromOrderRequest(
+            OrderId: order.Id, BuyerType: EInvoiceBuyerType.Personal, BuyerName: "Nguyễn Văn A"));
+        await service.MarkSubmittedAsync(new MarkEInvoicesSubmittedRequest([new MarkEInvoiceSubmittedItem(origin.Id, "00000101")]));
+
+        var adj = await service.CreateAdjustmentAsync(new CreateAdjustmentEInvoiceRequest(
+            OriginalInvoiceId: origin.Id,
+            AdjustmentType: EInvoiceAdjustmentType.Decrease,
+            Amount: 20_000m,
+            VatTaxable: true,
+            InvoiceDate: new DateOnly(2026, 2, 10),
+            AdjustmentReason: "Giảm giá hàng lỗi"));
+
+        var bundle = await service.ExportSePayJsonBundleAsync(new ExportEInvoicesRequest(InvoiceIds: [origin.Id, adj.Id], SubmissionStatus: null));
+        using var origDoc = System.Text.Json.JsonDocument.Parse(System.Text.Json.JsonSerializer.Serialize(bundle.CreatePayloads[0]));
+        using var adjDoc = System.Text.Json.JsonDocument.Parse(System.Text.Json.JsonSerializer.Serialize(bundle.AdjustPayloads[0]));
+
+        var origRef = origDoc.RootElement.GetProperty("reference_code").GetString();
+        Assert.Equal("HD-260201-001", origRef);
+        Assert.Equal(origRef, adjDoc.RootElement.GetProperty("original_invoice_reference_code").GetString());
+        Assert.False(adjDoc.RootElement.TryGetProperty("origin_invoice_code", out _));
+        Assert.False(adjDoc.RootElement.GetProperty("is_draft").GetBoolean());
+        Assert.Equal(-20_000L, adjDoc.RootElement.GetProperty("total_amount").GetInt64());
+    }
 }

@@ -1,4 +1,5 @@
 using System.Linq.Expressions;
+using MT_GRMS.Application.Cashbook.Dtos;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Domain.Entities.Finance;
 using MT_GRMS.Domain.Enums;
@@ -66,4 +67,11 @@ public interface ICashbookRepository : IRepository<CashbookEntry>
     /// </summary>
     Task<Dictionary<Guid, string>> GetUserNamesByIdsAsync(IEnumerable<Guid> userIds, CancellationToken ct = default) =>
         Task.FromResult(new Dictionary<Guid, string>());
+
+    /// <summary>Lấy các bút toán Sổ quỹ đang hiệu lực (chưa xóa, chưa đảo sổ) gắn với một chứng từ nghiệp vụ gốc.</summary>
+    Task<IReadOnlyList<SourceCashbookEntrySummary>> GetActiveEntriesBySourceAsync(
+        string sourceType,
+        Guid sourceId,
+        CancellationToken ct = default) =>
+        Task.FromResult<IReadOnlyList<SourceCashbookEntrySummary>>(Array.Empty<SourceCashbookEntrySummary>());
 }

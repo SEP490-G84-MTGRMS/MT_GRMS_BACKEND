@@ -104,7 +104,7 @@ public class CustomerDebtRepository : GenericRepository<Customer>, ICustomerDebt
             .Take(limit)
             .Select(x => new CustomerInvoiceSummaryResponse(
                 x.OrderCode,
-                x.OrderDate.ToString("yyyy-MM-dd"),
+                MT_GRMS.Application.Tax.HouseholdTaxService.ConvertToVietnamDate(x.OrderDate).ToString("yyyy-MM-dd"),
                 x.DebtAmount,
                 "Debt",
                 x.PaymentMethod,
@@ -190,8 +190,8 @@ public class CustomerDebtRepository : GenericRepository<Customer>, ICustomerDebt
                 : null;
             var accountType = accountTypes.GetValueOrDefault(e.AccountId, FinanceAccountType.Safe);
             return new CustomerPaymentSummaryResponse(
-                string.IsNullOrEmpty(e.ReferenceCode) ? e.EntryCode : e.ReferenceCode,
-                e.OccurredAtUtc.ToString("yyyy-MM-dd HH:mm"),
+                !string.IsNullOrWhiteSpace(e.EntryCode) ? e.EntryCode : e.ReferenceCode,
+                MT_GRMS.Application.Tax.HouseholdTaxService.ConvertToVietnamDateTime(e.OccurredAtUtc).ToString("yyyy-MM-dd HH:mm"),
                 e.Amount,
                 accountType.ToString(),
                 staffName,

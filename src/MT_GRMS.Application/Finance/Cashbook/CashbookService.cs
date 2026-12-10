@@ -615,4 +615,13 @@ public partial class CashbookService : ICashbookService
 
         RequireOwner();
     }
+
+    /// <summary>Lấy các bút toán Sổ quỹ đang hiệu lực (chưa bị xóa và chưa đảo sổ) gắn với một chứng từ gốc.</summary>
+    public Task<IReadOnlyList<SourceCashbookEntrySummary>> GetActiveEntriesBySourceAsync(
+        string sourceType,
+        Guid sourceId,
+        CancellationToken ct = default)
+    {
+        return _cashbookRepo.GetActiveEntriesBySourceAsync(sourceType, sourceId, ct);
+    }
 }

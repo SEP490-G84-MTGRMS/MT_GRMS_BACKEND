@@ -63,4 +63,11 @@ public interface ICashbookService
 
     Task<CashbookEntryResponse> VoidTransactionAsync(Guid entryId, VoidEntryRequest request, CancellationToken ct = default) =>
         throw new NotSupportedException();
+
+    /// <summary>Lấy danh sách bút toán Sổ quỹ đang hiệu lực (chưa đảo sổ) theo chứng từ nghiệp vụ gốc.</summary>
+    Task<IReadOnlyList<SourceCashbookEntrySummary>> GetActiveEntriesBySourceAsync(
+        string sourceType,
+        Guid sourceId,
+        CancellationToken ct = default) =>
+        Task.FromResult<IReadOnlyList<SourceCashbookEntrySummary>>(Array.Empty<SourceCashbookEntrySummary>());
 }
