@@ -898,4 +898,102 @@ public class PosOrderServiceExtendedTests
             It.IsAny<string>(), It.IsAny<Guid?>(), It.IsAny<string>(), It.IsAny<string>(),
             It.IsAny<CancellationToken>()), Times.Never);
     }
+
+    [Fact]
+    public async Task ProcessReturnExchangeAsync_RejectsReduceDebtOnCashOrder_WalkInDebtOffset_AndBankRefund()
+    {
+        _tenantContextMock.Setup(t => t.CurrentRole).Returns("STAFF");
+        var originalOrderId = Guid.NewGuid();
+        var detailId = Guid.NewGuid();
+        var batchId = Guid.NewGuid();
+        var customerId = Guid.NewGuid();
+
+        var originalOrder = new Order
+        {
+            Id = originalOrderId,
+            BranchId = _branchId,
+            TenantId = "tenant-01",
+            OrderCode = "HD261210001",
+            CustomerId = customerId,
+            Status = "Completed",
+            PaymentMethod = "CASH",
+            FinalAmount = 20000m,
+            Details = new List<OrderDetail>
+            {
+                new()
+                {
+                    Id = detailId,
+                    OrderId = originalOrderId,
+                    ProductId = _productId,
+                    ProductName = "Coca-Cola 320ml",
+                    BatchId = batchId,
+                    BatchCode = "LOT-COCA",
+                    Quantity = 2,
+                    UnitPrice = 10000m,
+                    ActualPrice = 10000m,
+                    UnitName = "Lon",
+                    ConversionRate = 1m
+                }
+            }
+        };
+
+        var customer = new Customer { Id = customerId, TenantId = "tenant-01", Name = "Khách có nợ cũ", TotalDebt = 500000m };
+        _orderRepoMock.Setup(r => r.GetOrderWithDetailsAsync(originalOrderId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(originalOrder);
+        _orderRepoMock.Setup(r => r.GetCustomerByIdAsync(customerId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(customer);
+        _orderRepoMock.Setup(r => r.GetBranchStockByIdAsync(_branchId, _productId, batchId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new BranchStock { Id = batchId, BranchId = _branchId, ProductId = _productId, BatchCode = "LOT-COCA", QuantityOnHand = 5m });
+
+        var shiftRepoMock = new Mock<IShiftRepository>();
+        shiftRepoMock.Setup(r => r.GetActiveShiftAsync(_branchId, null, It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ShiftZReport
+            {
+                Id = Guid.NewGuid(),
+                TenantId = "tenant-01",
+                BranchId = _branchId,
+                Status = ShiftState.Open,
+                OpeningFloat = 500000m,
+                ExpectedCash = 500000m
+            });
+
+        var service = new OrderService(
+            _orderRepoMock.Object,
+            _uowMock.Object,
+            tenantContext: _tenantContextMock.Object,
+            shiftRepository: shiftRepoMock.Object);
+
+        // 1. STAFF trả đơn 100% tiền mặt nhưng gửi REDUCE_DEBT -> bị chặn DEBT_OFFSET_NOT_ALLOWED, không trừ nợ cũ
+        var cashReduceDebtEx = await Assert.ThrowsAsync<BusinessException>(() => service.ProcessReturnExchangeAsync(
+            originalOrderId,
+            new ReturnExchangeRequest(
+                ReturnedItems: new List<ReturnItemDto> { new(_productId, 1, 10000m, OrderDetailId: detailId) },
+                NewItems: new List<OrderItemCreateDto>(),
+                SettlementMethod: "REDUCE_DEBT",
+                CashFundSource: "SHIFT")));
+        Assert.Equal("DEBT_OFFSET_NOT_ALLOWED", cashReduceDebtEx.ErrorCode);
+        Assert.Equal(500000m, customer.TotalDebt);
+
+        // 2. Hoàn tiền đổi/trả gửi settlementMethod = BANK/VIETQR -> bị chặn BANK_REFUND_NOT_SUPPORTED
+        var bankRefundEx = await Assert.ThrowsAsync<BusinessException>(() => service.ProcessReturnExchangeAsync(
+            originalOrderId,
+            new ReturnExchangeRequest(
+                ReturnedItems: new List<ReturnItemDto> { new(_productId, 1, 10000m, OrderDetailId: detailId) },
+                NewItems: new List<OrderItemCreateDto>(),
+                SettlementMethod: "BANK",
+                CashFundSource: "SHIFT")));
+        Assert.Equal("BANK_REFUND_NOT_SUPPORTED", bankRefundEx.ErrorCode);
+
+        // 3. Khách lẻ (KHACHLE) gửi REDUCE_DEBT -> bị chặn WALKIN_DEBT_NOT_ALLOWED
+        originalOrder.PaymentMethod = "CREDIT";
+        customer.CustomerCode = "KHACHLE";
+        var walkInEx = await Assert.ThrowsAsync<BusinessException>(() => service.ProcessReturnExchangeAsync(
+            originalOrderId,
+            new ReturnExchangeRequest(
+                ReturnedItems: new List<ReturnItemDto> { new(_productId, 1, 10000m, OrderDetailId: detailId) },
+                NewItems: new List<OrderItemCreateDto>(),
+                SettlementMethod: "REDUCE_DEBT",
+                CashFundSource: "SHIFT")));
+        Assert.Equal("WALKIN_DEBT_NOT_ALLOWED", walkInEx.ErrorCode);
+    }
 }

@@ -40,15 +40,15 @@ public class Order : ITenantEntity
     /// <summary>Thời điểm tạo đơn hàng (UTC).</summary>
     public DateTime OrderDate { get; set; } = DateTime.UtcNow;
 
-    /// <summary>Tổng tiền hàng trước khi áp giảm giá cấp đơn.</summary>
+    /// <summary>Tổng tiền hàng trước khi áp giảm giá cấp đơn (= tổng ActualPrice * Qty của các dòng bán).</summary>
     [Range(0, double.MaxValue)]
     public decimal TotalAmount { get; set; } = 0.00m;
 
-    /// <summary>Tổng tiền giảm giá cấp đơn (khuyến mãi + voucher + đổi điểm + giảm tay).</summary>
+    /// <summary>Tổng tiền giảm giá cấp đơn (= khuyến mãi tự động + voucher + quy đổi điểm + giảm tay).</summary>
     [Range(0, double.MaxValue)]
     public decimal DiscountAmount { get; set; } = 0.00m;
 
-    /// <summary>Số tiền thực phải thu sau giảm giá.</summary>
+    /// <summary>Số tiền thực phải thu sau giảm giá (= max(0, TotalAmount - DiscountAmount)).</summary>
     [Range(0, double.MaxValue)]
     public decimal FinalAmount { get; set; } = 0.00m;
 

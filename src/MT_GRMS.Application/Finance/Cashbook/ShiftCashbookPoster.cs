@@ -16,6 +16,11 @@ internal static class ShiftCashbookPoster
 {
     private const string DefaultTillName = "Két quầy chính";
 
+    /// <summary>
+    /// Kết chuyển toàn bộ dòng tiền mặt của 1 ca đã chốt vào Sổ quỹ (Két quầy Till -> Két sắt Safe).
+    /// Tách sẵn các khoản nạp két giữa ca đã ghi sổ trước (prePostedIn) để tránh cộng trùng số dư Till,
+    /// và chỉ ghi nhận tăng Két sắt đúng bằng số tiền thực tế đã rút được từ Két quầy (amountToCreditSafe).
+    /// </summary>
     public static async Task PostShiftToCashbookAsync(
         ICashbookService cashbookService,
         ShiftZReport shift,
@@ -115,6 +120,14 @@ internal static class ShiftCashbookPoster
         }
     }
 
+    /// <summary>
+    /// Ghi tuần tự 8 nhóm bút toán trên Két quầy (Till) để số dư cuối luôn khớp RetainedFloatAmount và không bị âm két giữa chừng:
+    /// 1) openingDelta = (OpeningFloat + prePostedIn) - runningBalance (thu bổ sung nếu dương, điều chỉnh giảm nếu âm)
+    /// 2) Doanh thu tiền mặt trong ca (TotalCashSales) & 3) Các phiếu nạp tiền lẻ chưa ghi sổ (cashDeposits)
+    /// 4) Chênh lệch thừa (tillDiff > 0) ghi trước để đủ số dư chi, với expectedBeforeHandover = runningBalance - (expenses + returnRefunds + cashDraws), tillDiff = actualCashCounted - expectedBeforeHandover
+    /// 5) Chi vặt (expenses), Hoàn tiền đổi/trả (returnRefunds), Rút két nộp chủ (cashDraws), Thiếu két (tillDiff &lt; 0)
+    /// 6) Bàn giao sang Két sắt: actualDropped = min(runningBalance, DroppedToSafeAmount).
+    /// </summary>
     private static async Task<decimal> PostTillEntriesAsync(
         ICashbookService cashbookService,
         FinanceAccount till,
@@ -260,6 +273,7 @@ internal static class ShiftCashbookPoster
         return actualDropped > 0m ? actualDropped : 0m;
     }
 
+    /// <summary>Ghi bút toán Thu (Receipt) vào Sổ quỹ, tự động gắn đầy đủ BranchId/ShiftId/OperationId khi dùng CashbookService chuẩn.</summary>
     private static Task PostReceiveAsync(
         ICashbookService cashbookService,
         Guid accountId,
@@ -291,6 +305,7 @@ internal static class ShiftCashbookPoster
         return cashbookService.ReceiveCashAsync(accountId, accountType, amount, sourceType, sourceId, referenceCode, description, ct);
     }
 
+    /// <summary>Ghi bút toán Chi (Payment) từ Sổ quỹ, tự động gắn đầy đủ BranchId/ShiftId/OperationId khi dùng CashbookService chuẩn.</summary>
     private static Task PostDisburseAsync(
         ICashbookService cashbookService,
         Guid accountId,
@@ -322,7 +337,7 @@ internal static class ShiftCashbookPoster
         return cashbookService.DisburseCashAsync(accountId, accountType, amount, sourceType, sourceId, referenceCode, description, ct);
     }
 
-    /// <summary>Gắn kèm lý do/ghi chú giải trình của ca vào mô tả phiếu điều chỉnh chênh lệch trên Sổ quỹ (giới hạn độ dài an toàn).</summary>
+    /// <summary>Gắn kèm lý do/ghi chú giải trình của ca vào mô tả phiếu điều chỉnh trên Sổ quỹ (ưu tiên giữ phần xác minh cuối của Chủ trong giới hạn 500 ký tự).</summary>
     private static string BuildAdjustmentDescription(string baseDescription, ShiftZReport shift)
     {
         var rawReason = !string.IsNullOrWhiteSpace(shift.Notes)
@@ -333,11 +348,35 @@ internal static class ShiftCashbookPoster
             return baseDescription;
         }
 
-        const int maxReasonLength = 200;
-        var compactReason = rawReason.Length > maxReasonLength
-            ? rawReason.Substring(0, maxReasonLength) + "..."
-            : rawReason;
-        return $"{baseDescription} — {compactReason}";
+        const int maxDescriptionLength = 480;
+        const string separator = " — ";
+        int maxReasonLength = Math.Max(120, maxDescriptionLength - baseDescription.Length - separator.Length);
+        if (rawReason.Length <= maxReasonLength)
+        {
+            return $"{baseDescription}{separator}{rawReason}";
+        }
+
+        // Các ghi chú mới nhất (đặc biệt xác minh & lý do điều chỉnh của Chủ) được nối ở cuối chuỗi -> ưu tiên giữ từ cuối lên.
+        const string segmentDelimiter = " | ";
+        var segments = rawReason.Split(segmentDelimiter, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var kept = new List<string>();
+        int currentLen = 3; // dự phòng tiền tố "..."
+        for (int i = segments.Length - 1; i >= 0; i--)
+        {
+            int addedLen = segments[i].Length + (kept.Count > 0 ? segmentDelimiter.Length : 0);
+            if (currentLen + addedLen > maxReasonLength)
+            {
+                break;
+            }
+            kept.Insert(0, segments[i]);
+            currentLen += addedLen;
+        }
+
+        string compactReason = kept.Count > 0
+            ? "..." + string.Join(segmentDelimiter, kept)
+            : "..." + rawReason[^(maxReasonLength - 3)..];
+
+        return $"{baseDescription}{separator}{compactReason}";
     }
 }
 

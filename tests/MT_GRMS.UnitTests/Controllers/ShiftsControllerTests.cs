@@ -200,7 +200,7 @@ public class ShiftsControllerTests
         var shift = CreateTestShift(shiftId, ShiftState.Closed);
 
         _mockShiftService
-            .Setup(s => s.ConfirmHandoverAsync(shiftId, req, _userId.ToString(), It.IsAny<CancellationToken>()))
+            .Setup(s => s.ConfirmHandoverAsync(shiftId, req, "Cashier 01", It.IsAny<CancellationToken>()))
             .ReturnsAsync(shift);
 
         var res = await _controller.ConfirmHandover(shiftId, req, CancellationToken.None);

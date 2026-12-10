@@ -81,6 +81,7 @@ public partial class FinanceAccountService : IFinanceAccountService
         return new EnsureBranchFundsResultDto(branch.Id, created.Count, dtos);
     }
 
+    /// <summary>Khởi tạo nhanh entity két quỹ mặc định (Két quầy Till hoặc Két sắt Safe) cho 1 chi nhánh.</summary>
     private static FinanceAccount BuildDefaultBranchFund(
         string tenantId,
         Guid branchId,
@@ -260,6 +261,7 @@ public partial class FinanceAccountService : IFinanceAccountService
         return "Đã đặt làm tài khoản mặc định nhận VietQR cho chi nhánh.";
     }
 
+    /// <summary>Tạo mới két tiền mặt (Till/Safe) cho chi nhánh; kiểm tra không trùng tên và chỉ cho phép tối đa 1 Két sắt mỗi chi nhánh.</summary>
     private async Task<FinanceAccountDto> CreateCashFundAsync(
         SaveFinanceAccountRequest request,
         FinanceAccountType accountType,
@@ -294,6 +296,7 @@ public partial class FinanceAccountService : IFinanceAccountService
         return FinanceAccountMapper.ToDto(account, await _repo.GetBranchNamesAsync(ct), hasTransactions: false, activeCount);
     }
 
+    /// <summary>Tạo mới tài khoản ngân hàng nhận VietQR (kiểm tra trùng ngân hàng + số tài khoản, hỗ trợ đặt làm TK mặc định chi nhánh).</summary>
     private async Task<FinanceAccountDto> CreateBankAccountAsync(
         SaveFinanceAccountRequest request,
         CancellationToken ct)
@@ -333,6 +336,7 @@ public partial class FinanceAccountService : IFinanceAccountService
         return FinanceAccountMapper.ToDto(account, await _repo.GetBranchNamesAsync(ct), hasTransactions: false);
     }
 
+    /// <summary>Cập nhật đầy đủ thông tin định danh tài khoản/két quỹ khi chưa phát sinh giao dịch Sổ quỹ nào.</summary>
     private async Task<FinanceAccountDto> UpdateUnusedAccountAsync(
         FinanceAccount account,
         SaveFinanceAccountRequest request,
@@ -394,6 +398,7 @@ public partial class FinanceAccountService : IFinanceAccountService
         }
     }
 
+    /// <summary>Bật/tắt trạng thái Két quầy/Két sắt (chặn ngưng Két sắt, chặn ngưng Két quầy cuối cùng, số dư phải về 0đ và không có ca đang mở).</summary>
     private async Task<string> SetCashFundStatusAsync(FinanceAccount account, bool isActive, CancellationToken ct)
     {
         if (!account.BranchId.HasValue)
@@ -477,6 +482,7 @@ public partial class FinanceAccountService : IFinanceAccountService
         return "Đã kích hoạt Két sắt làm két chính của chi nhánh.";
     }
 
+    /// <summary>Bật/tắt trạng thái tài khoản ngân hàng (chặn tạm ngưng khi còn số dư != 0đ hoặc khi là TK mặc định đang dùng của chi nhánh chưa đổi).</summary>
     private async Task<string> SetBankStatusAsync(FinanceAccount account, bool isActive, CancellationToken ct)
     {
         if (!isActive && account.CurrentBalance != 0m)
@@ -564,6 +570,7 @@ public partial class FinanceAccountService : IFinanceAccountService
         account.UpdatedAt = DateTime.UtcNow;
     }
 
+    /// <summary>Đồng bộ liên kết TK ngân hàng mặc định (Branches.CurrentBankFinanceAccountId) sau khi cập nhật/bật-tắt tài khoản.</summary>
     private async Task ApplyBankUpdateRelationsAsync(
         FinanceAccount account,
         bool isActive,
@@ -635,6 +642,7 @@ public partial class FinanceAccountService : IFinanceAccountService
         }
     }
 
+    /// <summary>Kiểm tra tài khoản ngân hàng đã có đủ mã ngân hàng, số tài khoản và tên chủ tài khoản trước khi kích hoạt.</summary>
     private static void EnsureCompleteBankIdentity(FinanceAccount account)
     {
         if (string.IsNullOrWhiteSpace(account.BankCode) ||
@@ -645,6 +653,7 @@ public partial class FinanceAccountService : IFinanceAccountService
         }
     }
 
+    /// <summary>Chặn tạm ngưng/sửa két quầy nếu chi nhánh hoặc két đó đang có ca bán hàng mở/đang chốt.</summary>
     private async Task EnsureNoBlockingShiftAsync(Guid branchId, Guid? tillId, CancellationToken ct)
     {
         var shiftStatus = await _repo.GetBranchShiftBlockStatusAsync(branchId, tillId, ct);
@@ -663,6 +672,7 @@ public partial class FinanceAccountService : IFinanceAccountService
         }
     }
 
+    /// <summary>Kiểm tra cặp (BankCode, AccountNumber) không bị trùng với tài khoản ngân hàng khác trong cùng Tenant.</summary>
     private async Task EnsureNoDuplicateBankAsync(
         string? bankCode,
         string? accountNumber,
@@ -689,6 +699,7 @@ public partial class FinanceAccountService : IFinanceAccountService
         throw new BusinessException("DUPLICATE_BANK_ACCOUNT", "Tài khoản ngân hàng này đã tồn tại trong cửa hàng.");
     }
 
+    /// <summary>Kiểm tra yêu cầu cập nhật có thay đổi các trường định danh cốt lõi (chi nhánh, ngân hàng, số TK, chủ TK) hay không.</summary>
     private static bool HasIdentityChanged(FinanceAccount account, SaveFinanceAccountRequest request)
     {
         if (account.BranchId != request.BranchId) return true;
@@ -710,6 +721,7 @@ public partial class FinanceAccountService : IFinanceAccountService
         return !sameCode || !sameNumber || !sameHolder;
     }
 
+    /// <summary>Ánh xạ dữ liệu đã chuẩn hóa từ SaveFinanceAccountRequest vào entity FinanceAccount.</summary>
     private static void ApplyRequestToEntity(
         FinanceAccount account,
         SaveFinanceAccountRequest request,
@@ -737,6 +749,7 @@ public partial class FinanceAccountService : IFinanceAccountService
         // Giữ nguyên trạng thái IsActive hiện có của Till/Safe (thay đổi trạng thái đi qua PATCH /status)
     }
 
+    /// <summary>Chuẩn hóa mã ngân hàng về chữ hoa không khoảng trắng (theo chuẩn BIN/code VietQR).</summary>
     private static string NormalizeBankCode(string? bankCode)
     {
         if (string.IsNullOrWhiteSpace(bankCode)) return string.Empty;
@@ -744,12 +757,14 @@ public partial class FinanceAccountService : IFinanceAccountService
         return upper == "CTG" ? "ICB" : upper;
     }
 
+    /// <summary>Loại bỏ toàn bộ khoảng trắng khỏi số tài khoản ngân hàng để lưu và so khớp trùng chính xác.</summary>
     private static string NormalizeBankAccountNumber(string? accountNumber)
     {
         if (string.IsNullOrWhiteSpace(accountNumber)) return string.Empty;
         return Regex.Replace(accountNumber, @"\s+", string.Empty).Trim();
     }
 
+    /// <summary>Yêu cầu vai trò Chủ cửa hàng (STORE_OWNER); ném UnauthorizedAccessException nếu tài khoản không đủ quyền.</summary>
     private void RequireOwner()
     {
         if (_tenantContext == null)

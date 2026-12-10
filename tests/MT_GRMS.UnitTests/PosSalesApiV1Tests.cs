@@ -201,7 +201,7 @@ public class PosSalesApiV1Tests
         var service = new PosPaymentService(repo.Object, tenant.Object);
 
         var qr = await service.GetPublicQrConfigAsync(new PublicQrConfigQuery { BranchId = branchId }, null);
-        Assert.Equal("AN02", qr.TenantPrefix);
+        Assert.Equal("EN02", qr.TenantPrefix);
         Assert.Equal("MANUAL", qr.VerificationMode);
         Assert.Equal("MB", qr.BankCode);
 

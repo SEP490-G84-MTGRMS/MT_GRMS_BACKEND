@@ -12,6 +12,9 @@ using MT_GRMS.Domain.Exceptions;
 
 namespace MT_GRMS.Application.Promotions;
 
+/// <summary>
+/// Dịch vụ quản lý Khuyến mãi, Đợt Voucher và Thẩm định giảm giá tự động cho giỏ hàng POS (theo nguyên tắc Best-Offer không cộng dồn).
+/// </summary>
 public class PromotionService : IPromotionService
 {
     private readonly IPromotionRepository _promotionRepository;
@@ -32,6 +35,7 @@ public class PromotionService : IPromotionService
     }
 
     #region 1. Promotions Management
+    /// <summary>Lấy danh sách chương trình khuyến mãi có phân trang và lọc theo loại/trạng thái/chi nhánh.</summary>
     public async Task<PagedResult<PromotionResponse>> GetPagedPromotionsAsync(PromotionFilterQuery query, CancellationToken cancellationToken = default)
     {
         var (items, totalCount) = await _promotionRepository.GetPagedListAsync(query, cancellationToken);
@@ -39,6 +43,7 @@ public class PromotionService : IPromotionService
         return new PagedResult<PromotionResponse> { Items = dtos, Page = query.PageIndex, PageSize = query.PageSize, TotalItems = totalCount };
     }
 
+    /// <summary>Lấy chi tiết một chương trình khuyến mãi kèm danh sách điều kiện sản phẩm.</summary>
     public async Task<PromotionResponse> GetPromotionByIdAsync(Guid id, CancellationToken cancellationToken = default)
     {
         var promo = await _promotionRepository.GetByIdWithConditionsAsync(id, cancellationToken);
@@ -48,6 +53,7 @@ public class PromotionService : IPromotionService
         return MapToResponse(promo);
     }
 
+    /// <summary>Tạo mới chương trình khuyến mãi (kiểm tra trùng mã theo Tenant, chuẩn hóa ngày hiệu lực sang UTC).</summary>
     public async Task<PromotionResponse> CreatePromotionAsync(PromotionCreateRequest request, CancellationToken cancellationToken = default)
     {
         await ValidateRequestAsync(new PromotionCreateRequestValidator(), request, cancellationToken);
@@ -87,6 +93,7 @@ public class PromotionService : IPromotionService
         return MapToResponse(promo);
     }
 
+    /// <summary>Cập nhật thông tin và thay thế toàn bộ danh sách điều kiện sản phẩm của chương trình khuyến mãi.</summary>
     public async Task<PromotionResponse> UpdatePromotionAsync(Guid id, PromotionUpdateRequest request, CancellationToken cancellationToken = default)
     {
         await ValidateRequestAsync(new PromotionUpdateRequestValidator(), request, cancellationToken);
@@ -150,6 +157,7 @@ public class PromotionService : IPromotionService
         return list;
     }
 
+    /// <summary>Bật/tắt trạng thái kích hoạt của chương trình khuyến mãi hoặc đợt voucher.</summary>
     public async Task<bool> TogglePromotionStatusAsync(Guid id, CancellationToken cancellationToken = default)
     {
         var promo = await _promotionRepository.GetByIdAsync(id, cancellationToken);
@@ -163,6 +171,7 @@ public class PromotionService : IPromotionService
         return promo.IsActive;
     }
 
+    /// <summary>Xóa mềm chương trình khuyến mãi/đợt voucher (chặn xóa khi chương trình đang chạy và chưa hết hạn/hết lượt).</summary>
     public async Task<bool> DeletePromotionAsync(Guid id, CancellationToken cancellationToken = default)
     {
         var promo = await _promotionRepository.GetByIdAsync(id, cancellationToken);
@@ -184,6 +193,12 @@ public class PromotionService : IPromotionService
     #endregion
 
     #region 2. POS Cart Evaluation (Auto Discount & Buy X Get Y)
+    /// <summary>
+    /// Thẩm định giỏ hàng POS và chọn ưu đãi tự động tối ưu theo nguyên tắc Best-Offer không cộng dồn:
+    /// - Kiểm tra hiệu lực theo ngày VN (UTC+7), phạm vi chi nhánh, giới hạn lượt dùng (UsageLimit) và ngân sách còn lại (BudgetLimit - TotalDiscountGiven).
+    /// - So sánh giá trị quy đổi (ComparisonValue) giữa 3 nhóm: Giảm hóa đơn (ORDER_DISCOUNT), Mua X tặng Y (BUY_X_GET_Y quy đổi theo đơn giá quà) và Giảm theo sản phẩm (PRODUCT_DISCOUNT) -> chọn duy nhất 1 chương trình có lợi nhất.
+    /// - Nếu có mã Voucher và thỏa allowWithPromotions: trừ thêm voucher trên phần còn lại, đảm bảo tổng giảm không vượt quá SubTotal (FinalAmount = max(0, SubTotal - TotalDiscountAmount)).
+    /// </summary>
     public async Task<EvaluateCartResponse> EvaluateCartAsync(EvaluateCartRequest request, CancellationToken cancellationToken = default)
     {
         var now = DateTime.UtcNow;
@@ -410,6 +425,7 @@ public class PromotionService : IPromotionService
     private static readonly Regex ConfigJsonRegex = new(@"\[CONFIG_JSON\]([\s\S]*?)\[/CONFIG_JSON\]", RegexOptions.Compiled);
     private static readonly JsonSerializerOptions TiersJsonOptions = new() { PropertyNameCaseInsensitive = true };
 
+    /// <summary>Đọc cờ cho phép gộp voucher với CTKM khác từ thẻ [CONFIG_JSON] trong mô tả (mặc định true).</summary>
     private static bool ParseAllowWithPromotions(string? description)
     {
         if (string.IsNullOrWhiteSpace(description) || !description.Contains("[CONFIG_JSON]", StringComparison.Ordinal))
@@ -435,6 +451,7 @@ public class PromotionService : IPromotionService
         return true;
     }
 
+    /// <summary>Loại bỏ các thẻ kỹ thuật [CONFIG_JSON] và [TIERS_JSON] để trả mô tả thuần cho người dùng.</summary>
     private static string? StripMetadataFromDescription(string? description)
     {
         if (string.IsNullOrWhiteSpace(description)) return null;
@@ -443,22 +460,36 @@ public class PromotionService : IPromotionService
         return string.IsNullOrWhiteSpace(clean) ? null : clean;
     }
 
+    /// <summary>Cấu trúc JSON mô tả 1 bậc thang ưu đãi lưu trong thẻ [TIERS_JSON] của trường Description.</summary>
     private sealed class PromotionTierMetadata
     {
+        /// <summary>Giá trị hóa đơn tối thiểu để đạt bậc giảm hóa đơn.</summary>
         public decimal? MinOrderValue { get; set; }
+        /// <summary>Kiểu giảm giá bậc thang (PERCENT hoặc FIXED_AMOUNT).</summary>
         public string? DiscountType { get; set; }
+        /// <summary>Giá trị giảm (% hoặc số tiền VNĐ) của bậc.</summary>
         public decimal DiscountValue { get; set; }
+        /// <summary>Trần giảm tối đa (VNĐ) khi bậc áp dụng theo phần trăm.</summary>
         public decimal? MaxDiscount { get; set; }
+        /// <summary>Số lượng mua tối thiểu (theo ĐVT gốc) cho bậc Mua X tặng Y.</summary>
         public decimal? RequiredQty { get; set; }
+        /// <summary>ID sản phẩm điều kiện mua (null = tính tổng mọi sản phẩm trong giỏ).</summary>
         public Guid? BuyProductId { get; set; }
+        /// <summary>Tên sản phẩm điều kiện mua (hiển thị tham chiếu).</summary>
         public string? BuyProductName { get; set; }
+        /// <summary>Tên đơn vị tính áp dụng của sản phẩm mua (nếu giới hạn ĐVT).</summary>
         public string? BuyUnit { get; set; }
+        /// <summary>ID sản phẩm quà tặng.</summary>
         public Guid? GiftProductId { get; set; }
+        /// <summary>Tên sản phẩm quà tặng hiển thị trên POS/hóa đơn.</summary>
         public string? GiftProductName { get; set; }
+        /// <summary>Đơn vị tính của quà tặng.</summary>
         public string? GiftUnit { get; set; }
+        /// <summary>Số lượng quà tặng cho mỗi suất đạt điều kiện.</summary>
         public decimal? GiftQty { get; set; }
     }
 
+    /// <summary>Giải mã danh sách bậc thang ưu đãi từ thẻ [TIERS_JSON] trong mô tả chương trình.</summary>
     private static List<PromotionTierMetadata> ParseTiersFromDescription(string? description)
     {
         if (string.IsNullOrWhiteSpace(description) || !description.Contains("[TIERS_JSON]", StringComparison.Ordinal))
@@ -479,6 +510,7 @@ public class PromotionService : IPromotionService
         }
     }
 
+    /// <summary>Tra cứu đơn giá bán của sản phẩm quà tặng (theo thứ tự: ĐVT khớp trên Product -> giá ĐVT cơ bản -> bảng giá DB -> đơn giá trong giỏ) để quy đổi so sánh Best-Offer và trừ ngân sách.</summary>
     private static decimal ResolveGiftUnitPrice(
         Guid giftProductId,
         Product? navProduct,
@@ -513,11 +545,16 @@ public class PromotionService : IPromotionService
         return 0m;
     }
 
+    /// <summary>Quy đổi số lượng 1 dòng giỏ hàng về ĐVT cơ bản: BaseQty = Quantity * ConversionRate (tối thiểu hệ số 1).</summary>
     private static decimal GetCartItemBaseQty(CartItemDto item)
     {
         return item.Quantity * (item.ConversionRate > 0m ? item.ConversionRate : 1.00m);
     }
 
+    /// <summary>
+    /// Tính quà tặng và giá trị quy đổi cho CTKM Mua X tặng Y (hỗ trợ cả bậc thang [TIERS_JSON] và bảng PromotionConditions).
+    /// Công thức: số suất quà = floor(tổng BaseQty mua / MinQty) * GiftQty; giá trị quy đổi = số lượng quà * đơn giá bán (bị chặn bởi remainingBudget nếu có).
+    /// </summary>
     private static (List<CartGiftItemDto> Gifts, decimal TotalGiftValue) EvaluateBuyXGetYPromotion(
         Promotion promo,
         List<CartItemDto> cartItems,
@@ -683,6 +720,11 @@ public class PromotionService : IPromotionService
         return (gifts, totalGiftValue);
     }
 
+    /// <summary>
+    /// Tính số tiền giảm giá cấp hóa đơn cho CTKM ORDER_DISCOUNT / PERCENT / FIXED_AMOUNT.
+    /// Nếu có bậc thang [TIERS_JSON]: chọn bậc có MinOrderValue cao nhất thỏa MinOrderValue &lt;= subTotal;
+    /// Công thức giảm %: min(round(subTotal * DiscountValue / 100, 2), MaxDiscountAmount); giảm cố định: DiscountValue.
+    /// </summary>
     private static decimal EvaluateOrderDiscountPromotion(Promotion promo, decimal subTotal)
     {
         var tiers = ParseTiersFromDescription(promo.Description);
@@ -733,6 +775,7 @@ public class PromotionService : IPromotionService
     #endregion
 
     #region 3. Voucher Batches & Coupon Codes
+    /// <summary>Lấy danh sách các đợt phát hành voucher có phân trang và lọc theo từ khóa/trạng thái.</summary>
     public async Task<PagedResult<VoucherBatchResponse>> GetPagedVoucherBatchesAsync(int pageIndex, int pageSize, string? searchTerm = null, string? status = null, CancellationToken cancellationToken = default)
     {
         var (batches, totalCount) = await _promotionRepository.GetPagedVoucherBatchesAsync(pageIndex, pageSize, searchTerm, status, cancellationToken);
@@ -740,6 +783,7 @@ public class PromotionService : IPromotionService
         return new PagedResult<VoucherBatchResponse> { Items = dtos, Page = pageIndex, PageSize = pageSize, TotalItems = totalCount };
     }
 
+    /// <summary>Lấy chi tiết một đợt phát hành voucher theo ID.</summary>
     public async Task<VoucherBatchResponse> GetVoucherBatchByIdAsync(Guid id, CancellationToken cancellationToken = default)
     {
         var batch = await _promotionRepository.GetByIdAsync(id, cancellationToken);
@@ -749,6 +793,7 @@ public class PromotionService : IPromotionService
         return MapToVoucherBatchResponse(batch);
     }
 
+    /// <summary>Tạo mới đợt phát hành voucher (lưu cấu hình discountType/allowWithPromotions và tự động sinh sẵn TotalQuantity mã UNUSED).</summary>
     public async Task<VoucherBatchResponse> CreateVoucherBatchAsync(VoucherBatchCreateRequest request, CancellationToken cancellationToken = default)
     {
         await ValidateRequestAsync(new VoucherBatchCreateRequestValidator(), request, cancellationToken);
@@ -796,6 +841,7 @@ public class PromotionService : IPromotionService
         return MapToVoucherBatchResponse(batch);
     }
 
+    /// <summary>Cập nhật thông tin đợt phát hành voucher (tên, mức giảm, hạn dùng, phạm vi chi nhánh và quy tắc gộp KM).</summary>
     public async Task<VoucherBatchResponse> UpdateVoucherBatchAsync(Guid id, VoucherBatchUpdateRequest request, CancellationToken cancellationToken = default)
     {
         await ValidateRequestAsync(new VoucherBatchUpdateRequestValidator(), request, cancellationToken);
@@ -825,6 +871,7 @@ public class PromotionService : IPromotionService
         return MapToVoucherBatchResponse(batch);
     }
 
+    /// <summary>Sinh bổ sung hàng loạt mã voucher ngẫu nhiên không trùng (Prefix-XXXXXX) và đồng bộ tăng UsageLimit nếu vượt tổng cũ.</summary>
     public async Task<int> GenerateVoucherCodesAsync(Guid batchId, GenerateVoucherCodesRequest request, CancellationToken cancellationToken = default)
     {
         await ValidateRequestAsync(new GenerateVoucherCodesRequestValidator(), request, cancellationToken);
@@ -905,6 +952,7 @@ public class PromotionService : IPromotionService
         return newCodes.Count;
     }
 
+    /// <summary>Lấy danh sách mã voucher trong một đợt phát hành theo phân trang và trạng thái.</summary>
     public async Task<PagedResult<VoucherCodeDto>> GetVoucherCodesAsync(Guid batchId, int pageIndex, int pageSize, string? status = null, CancellationToken cancellationToken = default)
     {
         var (codes, totalCount) = await _promotionRepository.GetPagedVoucherCodesAsync(batchId, pageIndex, pageSize, status, cancellationToken);
@@ -1021,6 +1069,7 @@ public class PromotionService : IPromotionService
         );
     }
 
+    /// <summary>Tiêu hao mã voucher nguyên tử trong DB (chống dùng trùng khi đua lệnh) và gửi cảnh báo Chủ cửa hàng nếu còn &lt;= 5 lượt.</summary>
     public async Task<RedeemVoucherResponse> RedeemVoucherAsync(RedeemVoucherRequest request, CancellationToken cancellationToken = default)
     {
         await ValidateRequestAsync(new RedeemVoucherRequestValidator(), request, cancellationToken);
@@ -1079,6 +1128,7 @@ public class PromotionService : IPromotionService
     #endregion
 
     #region Helpers & Mappers
+    /// <summary>Chuẩn hóa mốc thời gian đầu vào sang UTC (giờ Unspecified từ client VN được trừ 7 giờ sang UTC).</summary>
     private static DateTime NormalizeToUtc(DateTime dt)
     {
         if (dt.Kind == DateTimeKind.Utc) return dt;
@@ -1087,6 +1137,7 @@ public class PromotionService : IPromotionService
         return DateTime.SpecifyKind(dt.AddHours(-7), DateTimeKind.Utc);
     }
 
+    /// <summary>Đảm bảo DateTime có Kind = Utc trước khi lưu xuống PostgreSQL (timestamptz).</summary>
     private static DateTime ToUtcKind(DateTime dt)
     {
         if (dt.Kind == DateTimeKind.Utc) return dt;
@@ -1094,6 +1145,7 @@ public class PromotionService : IPromotionService
         return DateTime.SpecifyKind(dt, DateTimeKind.Utc);
     }
 
+    /// <summary>Gắn Kind = Utc cho toàn bộ cột thời gian của Promotion trước khi gọi Update.</summary>
     private static void NormalizeTimestampsForSave(Promotion promo)
     {
         promo.StartDate = ToUtcKind(promo.StartDate);
@@ -1104,6 +1156,7 @@ public class PromotionService : IPromotionService
         }
     }
 
+    /// <summary>Ghép mô tả thuần với thẻ cấu hình [CONFIG_JSON] chứa allowWithPromotions và discountType.</summary>
     private static string? BuildVoucherDescription(string? rawDescription, string discountType, bool? allowWithPromotions)
     {
         string? cleanDesc = StripMetadataFromDescription(rawDescription);
@@ -1114,6 +1167,7 @@ public class PromotionService : IPromotionService
             : $"{cleanDesc}\n{configJson}";
     }
 
+    /// <summary>Xác định kiểu giảm giá (PERCENT hoặc FIXED_AMOUNT) của đợt voucher từ thẻ [CONFIG_JSON] (fallback theo DiscountValue).</summary>
     private static string ResolveVoucherDiscountType(Promotion p)
     {
         if (!string.IsNullOrWhiteSpace(p.Description))
@@ -1142,6 +1196,7 @@ public class PromotionService : IPromotionService
         return p.DiscountValue <= 100 && p.MaxDiscountAmount.HasValue ? "PERCENT" : "FIXED_AMOUNT";
     }
 
+    /// <summary>Ánh xạ entity Promotion sang DTO PromotionResponse.</summary>
     private static PromotionResponse MapToResponse(Promotion p)
     {
         return new PromotionResponse(
@@ -1174,6 +1229,7 @@ public class PromotionService : IPromotionService
         );
     }
 
+    /// <summary>Ánh xạ entity Promotion (loại VOUCHER) sang DTO VoucherBatchResponse kèm tính trạng thái ACTIVE/PAUSED/EXPIRED/DEPLETED.</summary>
     private static VoucherBatchResponse MapToVoucherBatchResponse(Promotion p)
     {
         var now = DateTime.UtcNow;
@@ -1240,6 +1296,7 @@ public class PromotionService : IPromotionService
         return false;
     }
 
+    /// <summary>Chạy FluentValidation cho request và ném BusinessException (VALIDATION_ERROR) với lỗi đầu tiên nếu không hợp lệ.</summary>
     private static async Task ValidateRequestAsync<TRequest>(
         IValidator<TRequest> validator,
         TRequest request,
@@ -1252,6 +1309,7 @@ public class PromotionService : IPromotionService
         }
     }
 
+    /// <summary>Sinh chuỗi mã ngẫu nhiên an toàn mật mã (loại bỏ ký tự dễ nhầm O/0/I/1) cho hậu tố mã voucher.</summary>
     private static string GenerateRandomAlphanumeric(int length)
     {
         const string chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";

@@ -248,6 +248,7 @@ public class OrderService : IOrderService
             cancellationToken);
     }
 
+    /// <summary>Lõi transaction thêm nhanh sản phẩm tại quầy POS: tạo Product + ProductUnit cơ bản + BranchStock tồn đầu + GoodsReceipt nhập nhanh (nếu có tồn đầu).</summary>
     private async Task<PosProductDto> ExecuteQuickCreatePosProductCoreAsync(
         QuickCreatePosProductRequest request,
         CancellationToken cancellationToken)
@@ -416,6 +417,7 @@ public class OrderService : IOrderService
             cancellationToken);
     }
 
+    /// <summary>Lõi transaction nhập kho nhanh tại quầy POS cho sản phẩm đã có: cộng lô tồn BranchStock và lập phiếu nhập GoodsReceipt.</summary>
     private async Task<PosProductDto> ExecuteQuickStockInPosProductCoreAsync(
         Guid productId,
         QuickStockInPosProductRequest request,
@@ -815,6 +817,12 @@ public class OrderService : IOrderService
             cancellationToken);
     }
 
+    /// <summary>
+    /// Lõi transaction tạo hóa đơn bán lẻ POS:
+    /// - Tính tổng hàng (TotalAmount = tổng ActualPrice * Qty), phân bổ giảm giá cấp đơn (KM tự động + voucher + đổi điểm + giảm tay) -> FinalAmount = max(0, TotalAmount - DiscountAmount).
+    /// - Khóa và trừ tồn kho theo FEFO (lô hạn gần nhất trước, quy đổi Qty * ConversionRate về ĐVT gốc), chốt giá vốn CostPriceAtSale tại thời điểm bán.
+    /// - Tiêu hao voucher nguyên tử, trừ/tích điểm thành viên (earnedPoints = floor(FinalAmount / EarningRateAmount) * EarningPoints), ghi Sổ quỹ/Công nợ và cập nhật doanh số ca.
+    /// </summary>
     private async Task<OrderResponse> ExecuteCreateOrderCoreAsync(OrderCreateRequest request, CancellationToken cancellationToken)
     {
         if (_validator != null)
@@ -1785,6 +1793,7 @@ public class OrderService : IOrderService
             cancellationToken);
     }
 
+    /// <summary>Lõi transaction hủy đơn hàng (chủ yếu đơn chờ VietQR PendingPayment): hoàn tồn kho đúng các lô đã giữ, hoàn voucher UNUSED, hoàn điểm thưởng và chuyển trạng thái Cancelled.</summary>
     private async Task<OrderResponse> ExecuteCancelOrderCoreAsync(Guid orderId, CancelOrderRequest request, CancellationToken cancellationToken)
     {
         var order = await _orderRepository.GetOrderWithDetailsForUpdateAsync(orderId, cancellationToken)
@@ -1890,6 +1899,12 @@ public class OrderService : IOrderService
             System.Data.IsolationLevel.Serializable);
     }
 
+    /// <summary>
+    /// Lõi transaction xử lý Đổi/Trả hàng (sinh phiếu DT...):
+    /// - Tính tổng giá trị hàng trả (theo đơn giá hoàn sau giảm giá cấp đơn, quà tặng = 0đ) và tổng hàng đổi mới -> netAmount = newItemsTotal - returnedTotal.
+    /// - Nếu netAmount &lt; 0: chỉ hỗ trợ Tiền mặt hoặc Trừ công nợ; khi trừ nợ: plannedDebtOffset = min(Customer.TotalDebt, nợ của đơn gốc, |netAmount|), phần dư mới hoàn tiền mặt (plannedCashRefund = |netAmount| - plannedDebtOffset).
+    /// - Hoàn tồn bán (hàng tốt) hoặc tạo phiếu kiểm kê nháp CUSTOMER_RETURN (hàng lỗi), ghi nhận giá vốn hàng trả (ReturnedCogs) để hạch toán lợi nhuận chuẩn ngày phát sinh, hoàn/tính lại điểm thưởng và cập nhật két/sổ quỹ.
+    /// </summary>
     private async Task<OrderResponse> ProcessReturnExchangeCoreAsync(Guid orderId, ReturnExchangeRequest request, CancellationToken cancellationToken)
     {
         EnsureNotSystemAdmin();
@@ -2055,6 +2070,9 @@ public class OrderService : IOrderService
             throw new BusinessException("OPEN_SHIFT_REQUIRED", "Bạn chưa có ca mở để thu hoặc hoàn tiền tại két quầy.");
 
         bool isBankSettlement = settlementMethodUpper is "BANK" or "VIETQR" or "TRANSFER";
+        if (netAmount < 0 && isBankSettlement)
+            throw new BusinessException("BANK_REFUND_NOT_SUPPORTED", "Hoàn tiền đổi/trả chỉ hỗ trợ Tiền mặt hoặc Trừ công nợ.");
+
         Guid? selectedBankAccountId = null;
         if (netAmount > 0m && isBankSettlement && request.FinanceAccountId.HasValue)
         {
@@ -2068,11 +2086,19 @@ public class OrderService : IOrderService
                 throw new BusinessException("INVALID_FINANCE_ACCOUNT", "Tài khoản ngân hàng đã chọn không tồn tại, đã tạm ngưng hoặc không thuộc phạm vi chi nhánh này.");
         }
         bool isDebtOffsetSettlement = netAmount < 0 && settlementMethodUpper is "REDUCE_DEBT" or "DEBT";
+        decimal originalOrderDebt = isDebtOffsetSettlement ? OrderPaymentSplitHelper.GetDebtAmount(originalOrder) : 0m;
+        if (isDebtOffsetSettlement)
+        {
+            if (IsWalkInCustomer(customer))
+                throw new BusinessException("WALKIN_DEBT_NOT_ALLOWED", "Không thể trừ công nợ cho khách lẻ (KHACHLE).");
+            if (originalOrderDebt <= 0m)
+                throw new BusinessException("DEBT_OFFSET_NOT_ALLOWED", "Chỉ được trừ công nợ khi đơn hàng gốc có phát sinh ghi nợ.");
+        }
         decimal plannedDebtOffset = isDebtOffsetSettlement
-            ? Math.Min(Math.Max(0m, customer!.TotalDebt), Math.Abs(netAmount))
+            ? Math.Min(Math.Min(Math.Max(0m, customer!.TotalDebt), originalOrderDebt), Math.Abs(netAmount))
             : 0m;
-        // Đơn có ghi nợ (CREDIT/MIXED): ưu tiên cấn trừ vào công nợ hiện có trước, phần dư mới hoàn tiền mặt
-        decimal plannedCashRefund = netAmount < 0 && !isBankSettlement
+        // Đơn có ghi nợ (CREDIT/MIXED): ưu tiên cấn trừ vào công nợ của đơn gốc trước, phần dư mới hoàn tiền mặt
+        decimal plannedCashRefund = netAmount < 0
             ? Math.Abs(netAmount) - plannedDebtOffset
             : 0m;
 
@@ -2178,14 +2204,7 @@ public class OrderService : IOrderService
             if (cashRefundAmount > 0m)
             {
                 changeAmount = cashRefundAmount;
-                if (isBankSettlement && _cashbookService != null)
-                {
-                    var bankAccount = await _cashbookService.GetOrCreateBankAccountAsync(originalOrder.BranchId, ct: cancellationToken);
-                    await _cashbookService.DisburseCashAsync(
-                        bankAccount.Id, FinanceAccountType.Bank, cashRefundAmount, "RETURN_REFUND",
-                        originalOrder.Id, originalOrder.OrderCode, $"Hoàn tiền chuyển khoản đổi/trả đơn '{originalOrder.OrderCode}'", cancellationToken);
-                }
-                else if (cashFundSource == "SAFE" && _cashbookService != null)
+                if (cashFundSource == "SAFE" && _cashbookService != null)
                 {
                     var safe = await _cashbookService.GetOrCreateSafeAsync(originalOrder.BranchId, cancellationToken);
                     await _cashbookService.DisburseCashAsync(
@@ -2439,6 +2458,7 @@ public class OrderService : IOrderService
         await _stocktakeRepository.AddAsync(stocktake, cancellationToken);
     }
 
+    /// <summary>Chặn hủy hoặc đổi/trả hóa đơn nếu đơn đã phát hành hóa đơn điện tử đang hiệu lực (tránh lệch dữ liệu thuế).</summary>
     private async Task ValidateOrderHasNoActiveEInvoiceAsync(
         Guid orderId,
         string actionDescription,
@@ -2552,6 +2572,7 @@ public class OrderService : IOrderService
             cancellationToken);
     }
 
+    /// <summary>Lõi transaction xác nhận đã nhận tiền chuyển khoản VietQR cho đơn PendingPayment: chuyển trạng thái Completed/PAID, ghi nhận tiền thừa (OverpaidAmount) nếu có và cộng Sổ quỹ tài khoản ngân hàng.</summary>
     private async Task<OrderResponse> ExecuteConfirmOrderPaymentCoreAsync(
         Guid orderId,
         ConfirmOrderPaymentRequest? request,
@@ -3360,6 +3381,7 @@ public class OrderService : IOrderService
         return basePrice * conv;
     }
 
+    /// <summary>Tính đơn giá hoàn tối đa cho 1 dòng hàng trả: quà tặng luôn trả 0đ; hàng bán bị chặn trần bởi ActualPrice (không hoàn vượt đơn giá thực bán của hóa đơn gốc).</summary>
     private static decimal ComputeRefundableUnitPrice(OrderDetail origDetail, decimal requestedUnitPrice)
     {
         if (origDetail.IsGift) return 0m;
