@@ -13,6 +13,9 @@ using MT_GRMS.Domain.Constants;
 
 namespace MT_GRMS.Api.Controllers;
 
+/// <summary>
+/// Controller quản lý ca làm việc POS (mở/chốt/duyệt bàn giao ca, thu chi két, hạn mức duyệt chi và điều kiện trực ca).
+/// </summary>
 [ApiController]
 [Authorize]
 [Route("api/pos/shifts")]
@@ -162,9 +165,9 @@ public class ShiftsController : BaseApiController
             return Unauthorized();
         }
 
-        var receiverId = _tenantContext.CurrentUserId.ToString();
+        var receiverDisplayName = ResolveOwnerDisplayName();
 
-        var result = await _shiftService.ConfirmHandoverAsync(id, request, receiverId, cancellationToken);
+        var result = await _shiftService.ConfirmHandoverAsync(id, request, receiverDisplayName, cancellationToken);
         await TryAuditAsync(new AuditLogEntry(
             Module: AuditModules.Shift,
             ActionType: "SHIFT_HANDOVER_CONFIRMED",
@@ -216,9 +219,7 @@ public class ShiftsController : BaseApiController
         [FromBody] ApproveCashMovementRequest? request,
         CancellationToken cancellationToken)
     {
-        var approverName = !string.IsNullOrWhiteSpace(User.Identity?.Name)
-            ? User.Identity.Name
-            : "Chủ cửa hàng";
+        var approverName = ResolveOwnerDisplayName();
 
         var result = await _shiftService.ApproveCashMovementAsync(id, approverName, cancellationToken);
         await TryAuditAsync(new AuditLogEntry(
@@ -242,9 +243,7 @@ public class ShiftsController : BaseApiController
         [FromBody] RejectCashMovementRequest request,
         CancellationToken cancellationToken)
     {
-        var approverName = !string.IsNullOrWhiteSpace(User.Identity?.Name)
-            ? User.Identity.Name
-            : "Chủ cửa hàng";
+        var approverName = ResolveOwnerDisplayName();
 
         var result = await _shiftService.RejectCashMovementAsync(id, approverName, request.Reason, cancellationToken);
         return Ok(ApiResponse<ShiftCashMovementDto>.Ok(result, "Đã từ chối phiếu chi."));
@@ -273,9 +272,7 @@ public class ShiftsController : BaseApiController
         [FromRoute] Guid id,
         CancellationToken cancellationToken)
     {
-        var approverName = !string.IsNullOrWhiteSpace(User.Identity?.Name)
-            ? User.Identity.Name
-            : "Chủ cửa hàng";
+        var approverName = ResolveOwnerDisplayName();
 
         var result = await _shiftService.ConfirmCashDropAsync(id, approverName, cancellationToken);
         return Ok(ApiResponse<ShiftCashMovementDto>.Ok(result, "Đã xác nhận nhận tiền rút két."));
@@ -376,6 +373,20 @@ public class ShiftsController : BaseApiController
             cancellationToken);
 
         return Ok(ApiResponse<CashierShiftEligibilityDto>.Ok(result));
+    }
+
+    /// <summary>Lấy tên hiển thị dễ đọc của người duyệt (ưu tiên fullName, tránh lưu raw GUID).</summary>
+    private string ResolveOwnerDisplayName()
+    {
+        var fullName = User.FindFirst("fullName")?.Value?.Trim();
+        if (!string.IsNullOrWhiteSpace(fullName))
+        {
+            return fullName;
+        }
+
+        return !string.IsNullOrWhiteSpace(User.Identity?.Name)
+            ? User.Identity.Name.Trim()
+            : "Chủ cửa hàng";
     }
 
     /// <summary>Kiểm tra người gọi API có vai trò Chủ cửa hàng hoặc Quản trị hệ thống hay không.</summary>

@@ -7,6 +7,9 @@ using MT_GRMS.Domain.Constants;
 
 namespace MT_GRMS.Api.Controllers;
 
+/// <summary>
+/// Controller quản lý chương trình khuyến mãi (giảm giá hóa đơn, giảm giá sản phẩm, mua X tặng Y) và thẩm định giỏ hàng POS.
+/// </summary>
 [ApiController]
 [Route("api/promotions")]
 [Authorize]

@@ -7,6 +7,9 @@ using MT_GRMS.Domain.Constants;
 
 namespace MT_GRMS.Api.Controllers;
 
+/// <summary>
+/// Controller quản lý đợt phát hành voucher, sinh mã hàng loạt, kiểm tra hiệu lực và tiêu hao voucher tại quầy POS.
+/// </summary>
 [ApiController]
 [Route("api/vouchers")]
 [Authorize]

@@ -453,6 +453,7 @@ public class DeepBranchCoverageSuite2Tests
             BranchId = branchId,
             CustomerId = customerId,
             Status = "Completed",
+            PaymentMethod = "CREDIT",
             OrderDate = DateTime.UtcNow.AddDays(-1),
             TotalAmount = 150000m,
             FinalAmount = 150000m,

@@ -50,10 +50,11 @@ public class PromotionCondition : ITenantEntity
     /// <summary>Cờ xóa mềm.</summary>
     public bool IsDeleted { get; set; } = false;
 
-    // Navigations
+    /// <summary>Navigation tới chương trình khuyến mãi chứa điều kiện.</summary>
     [ForeignKey(nameof(PromotionId))]
     public Promotion? Promotion { get; set; }
 
+    /// <summary>Navigation tới sản phẩm mua/tặng/giảm giá gắn với điều kiện.</summary>
     [ForeignKey(nameof(ProductId))]
     public Product? Product { get; set; }
 }
