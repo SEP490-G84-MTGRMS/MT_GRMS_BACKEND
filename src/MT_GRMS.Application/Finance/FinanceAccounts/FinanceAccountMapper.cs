@@ -11,6 +11,7 @@ namespace MT_GRMS.Application.Finance.FinanceAccounts;
 [Mapper(RequiredMappingStrategy = RequiredMappingStrategy.Target)]
 internal static partial class FinanceAccountMapper
 {
+    /// <summary>Chuyển FinanceAccount sang FinanceAccountDto kèm cờ quyền thao tác (CanDelete, CanEditIdentity, CanToggleStatus).</summary>
     public static FinanceAccountDto ToDto(
         FinanceAccount account,
         IReadOnlyDictionary<Guid, string> branchNames,
@@ -42,6 +43,7 @@ internal static partial class FinanceAccountMapper
             blockedReason);
     }
 
+    /// <summary>Xác định tài khoản/két có được phép bật/tắt trạng thái hay không kèm lý do chặn (Két sắt, Két quầy cuối, hoặc số dư != 0đ).</summary>
     private static (bool CanToggle, string? Reason) ResolveToggleCapability(
         FinanceAccount account,
         int activeSameTypeCountInBranch)
@@ -74,12 +76,14 @@ internal static partial class FinanceAccountMapper
         return (true, null);
     }
 
+    /// <summary>Tra cứu tên chi nhánh hiển thị theo BranchId (null = "Toàn cửa hàng").</summary>
     private static string ResolveBranchName(Guid? branchId, IReadOnlyDictionary<Guid, string> branchNames)
     {
         if (!branchId.HasValue) return "Toàn cửa hàng";
         return branchNames.TryGetValue(branchId.Value, out var name) ? name : "Toàn cửa hàng";
     }
 
+    /// <summary>Hàm sinh tự động bởi Riok.Mapperly để gán toàn bộ trường DTO từ entity và các cờ đã tính.</summary>
     [MapProperty(nameof(FinanceAccount.AccountType), nameof(FinanceAccountDto.AccountType), Use = nameof(FormatAccountType))]
     private static partial FinanceAccountDto MapCore(
         FinanceAccount account,
@@ -93,6 +97,7 @@ internal static partial class FinanceAccountMapper
         bool canToggleStatus,
         string? toggleStatusBlockedReason);
 
+    /// <summary>Định dạng enum FinanceAccountType sang chuỗi tên chuẩn ("Till", "Safe", "Bank").</summary>
     private static string FormatAccountType(FinanceAccountType value) => value.ToString();
 }
 
@@ -102,6 +107,7 @@ internal static partial class FinanceAccountMapper
 /// </summary>
 internal static class FinanceAccountFormatters
 {
+    /// <summary>Che số tài khoản ngân hàng dạng "**** 1234" (chỉ giữ 4 ký tự cuối để bảo mật khi hiển thị).</summary>
     public static string? MaskAccountNumber(string? value)
     {
         if (string.IsNullOrWhiteSpace(value)) return null;

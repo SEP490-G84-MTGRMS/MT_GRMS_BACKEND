@@ -216,4 +216,52 @@ public class PaymentsControllerTests
                 new PublicQrConfigQuery { TenantId = TenantId, BranchId = branchBId, FinanceAccountId = branchABankId },
                 CancellationToken.None));
     }
+
+    [Fact]
+    public async Task GetPublicQrConfig_RequiresAuth_IgnoresSpoofedTenant_AndReflectsBankIsActive()
+    {
+        var method = typeof(PosSalesController).GetMethod(nameof(PosSalesController.GetPublicQrConfig));
+        Assert.NotNull(method);
+        Assert.Empty(method!.GetCustomAttributes(typeof(Microsoft.AspNetCore.Authorization.AllowAnonymousAttribute), inherit: true));
+
+        await using var db = CreateDbContext();
+        var branchId = Guid.NewGuid();
+        var bankId = Guid.NewGuid();
+        db.Tenants.Add(new Tenant { Id = TenantId, Name = "Cửa hàng A", Code = "CHA1", Subdomain = "cha1", Status = "ACTIVE" });
+        db.Branches.Add(new Branch { Id = branchId, TenantId = TenantId, BranchCode = "CN1", Name = "CN1", CurrentBankFinanceAccountId = bankId });
+        db.FinanceAccounts.Add(new FinanceAccount
+        {
+            Id = bankId,
+            TenantId = TenantId,
+            BranchId = branchId,
+            AccountType = FinanceAccountType.Bank,
+            AccountName = "TK tạm ngưng",
+            BankCode = "VCB",
+            BankName = "Vietcombank",
+            AccountNumber = "9999999999",
+            AccountHolderName = "OWNER A",
+            IsActive = false
+        });
+        db.Orders.Add(new Order
+        {
+            Id = Guid.NewGuid(),
+            TenantId = TenantId,
+            BranchId = branchId,
+            OrderCode = "HD20261210999",
+            Status = "PendingPayment",
+            PaymentStatus = "PENDING_PAYMENT",
+            FinanceAccountId = bankId,
+            FinalAmount = 50_000m
+        });
+        await db.SaveChangesAsync();
+
+        var controller = CreateController(db);
+        // Cố gửi query TenantId của cửa hàng khác -> vẫn phải khóa theo CurrentTenantId của phiên đăng nhập
+        var resp = await controller.GetPublicQrConfig(
+            new PublicQrConfigQuery { TenantId = "other-tenant-spoof", BranchId = branchId, OrderCode = "HD20261210999" },
+            CancellationToken.None);
+        var data = Assert.IsType<ApiResponse<PublicQrConfigResponse>>(Assert.IsType<OkObjectResult>(resp.Result).Value).Data!;
+        Assert.Equal(TenantId, data.TenantId);
+        Assert.False(data.IsActive);
+    }
 }

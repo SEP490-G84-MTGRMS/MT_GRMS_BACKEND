@@ -317,6 +317,23 @@ public class ShiftService : IShiftService
 
         if (request.Status == HandoverStatus.CONFIRMED)
         {
+            // Bắt buộc duyệt bàn giao ca liền trước trên cùng két quầy trước khi duyệt ca sau để giữ đúng thứ tự số dư Sổ quỹ.
+            if (shift.PrevShiftId.HasValue && shift.PrevShiftId.Value != Guid.Empty)
+            {
+                var prevShift = shift.PrevShift ?? await _shiftRepository.GetByIdAsync(shift.PrevShiftId.Value, cancellationToken);
+                bool sameTill = prevShift != null
+                    && (prevShift.TillId == Guid.Empty || shift.TillId == Guid.Empty || prevShift.TillId == shift.TillId);
+                if (sameTill
+                    && !prevShift!.IsDeleted
+                    && prevShift.HandoverStatus != HandoverStatus.CONFIRMED
+                    && prevShift.CashbookPostingStatus != CashbookPostingStatus.Posted)
+                {
+                    throw new BusinessException(
+                        "PREVIOUS_SHIFT_NOT_POSTED",
+                        $"Vui lòng duyệt bàn giao ca trước '{prevShift.ShiftCode}' trên cùng két quầy trước khi xác nhận ca '{shift.ShiftCode}' để đảm bảo đúng số dư két.");
+                }
+            }
+
             ApplyOwnerVerifiedCashAmounts(shift, request, receiverUserId);
 
             if (shift.DroppedToSafeAmount > 0m && !shift.DestinationFundId.HasValue)
@@ -436,7 +453,10 @@ public class ShiftService : IShiftService
         shift.DroppedToSafeAmount = newDropped;
         shift.UpdatedAt = VietnamTime.Now;
 
-        string actorLabel = string.IsNullOrWhiteSpace(receiverUserId) ? "STORE_OWNER" : receiverUserId.Trim();
+        string trimmedReceiver = receiverUserId?.Trim() ?? string.Empty;
+        string actorLabel = string.IsNullOrWhiteSpace(trimmedReceiver) || Guid.TryParse(trimmedReceiver, out _)
+            ? "Chủ cửa hàng"
+            : trimmedReceiver;
         string auditEntry =
             $"[CHỦ XÁC MINH LẠI SỐ TIỀN ({actorLabel})]: " +
             $"Thực đếm {oldActual:N0}đ → {newActual:N0}đ, " +
@@ -452,6 +472,7 @@ public class ShiftService : IShiftService
         || request.VerifiedRetainedFloatAmount.HasValue
         || request.VerifiedDroppedToSafeAmount.HasValue;
 
+    /// <summary>Tính chênh lệch tiền đầu ca so với tiền để lại két của ca liền trước: OpeningDiscrepancy = OpeningFloat - PrevShift.RetainedFloatAmount.</summary>
     private static decimal CalculateOpeningDiscrepancy(ShiftZReport shift)
     {
         decimal expectedOpening = shift.PrevShift?.RetainedFloatAmount ?? shift.OpeningFloat;
@@ -497,6 +518,7 @@ public class ShiftService : IShiftService
             token => ApproveCashMovementCoreAsync(movementId, approverName, token),
             cancellationToken, System.Data.IsolationLevel.Serializable);
 
+    /// <summary>Lõi transaction duyệt phiếu chi vượt hạn mức: đổi trạng thái Recorded, cộng TotalCashOut và trừ ExpectedCash của ca.</summary>
     private async Task<ShiftCashMovementDto> ApproveCashMovementCoreAsync(
         Guid movementId, string approverName, CancellationToken cancellationToken)
     {
@@ -622,6 +644,7 @@ public class ShiftService : IShiftService
             token => ConfirmCashDropCoreAsync(movementId, ownerName, token),
             cancellationToken, System.Data.IsolationLevel.Serializable);
 
+    /// <summary>Lõi transaction xác nhận Chủ đã nhận tiền rút két giữa ca (CASH_DRAW) và ghi bút toán Thu vào Két sắt chi nhánh.</summary>
     private async Task<ShiftCashMovementDto> ConfirmCashDropCoreAsync(
         Guid movementId, string ownerName, CancellationToken cancellationToken)
     {
@@ -657,6 +680,7 @@ public class ShiftService : IShiftService
         return MapToMovementDto(movement);
     }
 
+    /// <summary>Lấy danh sách tổng hợp phiếu chi chờ duyệt và phiếu rút két chưa xác nhận (toàn Tenant hoặc lọc theo branchId).</summary>
     public async Task<PendingMovementsSummaryResponse> GetPendingMovementsSummaryAsync(
         Guid? branchId,
         CancellationToken cancellationToken = default)
@@ -670,6 +694,7 @@ public class ShiftService : IShiftService
         return new PendingMovementsSummaryResponse(pendingApprovals, unconfirmedDrops, dtos);
     }
 
+    /// <summary>Lấy cấu hình hạn mức chi mỗi phiếu và trần tổng chi trong ca của cửa hàng.</summary>
     public async Task<CashMovementSettingsDto> GetCashMovementSettingsAsync(CancellationToken cancellationToken = default)
     {
         var config = await _shiftRepository.GetPaymentConfigAsync(_tenantContext.CurrentTenantId, cancellationToken);
@@ -679,6 +704,7 @@ public class ShiftService : IShiftService
         );
     }
 
+    /// <summary>Cập nhật hạn mức tự duyệt mỗi phiếu chi và trần tổng chi trong ca (chỉ Chủ cửa hàng/Admin).</summary>
     public async Task<CashMovementSettingsDto> UpdateCashMovementSettingsAsync(
         UpdateCashMovementSettingsRequest request,
         CancellationToken cancellationToken = default)
@@ -707,12 +733,14 @@ public class ShiftService : IShiftService
         return new CashMovementSettingsDto(config.CashOutApprovalThreshold, config.CashOutShiftTotalLimit);
     }
 
+    /// <summary>Chủ cửa hàng đóng ca cưỡng bức từ xa (khi nhân viên đã nghỉ mà chưa chốt ca) trong transaction Serializable.</summary>
     public Task<ShiftDetailResponse> ForceCloseShiftAsync(
         Guid shiftId, Guid ownerUserId, ForceCloseShiftRequest request, CancellationToken cancellationToken = default)
         => _unitOfWork.ExecuteInTransactionAsync(
             token => ForceCloseShiftCoreAsync(shiftId, ownerUserId, request, token),
             cancellationToken, System.Data.IsolationLevel.Serializable);
 
+    /// <summary>Lõi transaction đóng ca cưỡng bức: tính ExpectedCash cuối ca, ghi Discrepancy = ActualCashCounted - ExpectedCash, xác nhận bàn giao ngay và kết chuyển Sổ quỹ.</summary>
     private async Task<ShiftDetailResponse> ForceCloseShiftCoreAsync(
         Guid shiftId, Guid ownerUserId, ForceCloseShiftRequest request, CancellationToken cancellationToken)
     {
@@ -791,6 +819,7 @@ public class ShiftService : IShiftService
         return MapToDetailResponse(shift);
     }
 
+    /// <summary>Đẩy thông báo cảnh báo chênh lệch két cuối ca vào hàng đợi Outbox khi |Discrepancy| >= ngưỡng quy định.</summary>
     private Task QueueShiftDiscrepancyAsync(ShiftZReport shift, CancellationToken ct)
     {
         if (_notificationOutbox == null || shift.Discrepancy is not decimal discrepancy || Math.Abs(discrepancy) < DiscrepancyReasonThreshold)
@@ -799,6 +828,7 @@ public class ShiftService : IShiftService
         return _notificationOutbox.EnqueueShiftDiscrepancyAsync(shift, discrepancy, ct);
     }
 
+    /// <summary>Ghi nhận bổ sung nhân viên tham gia bán hàng vào danh sách ParticipantsJson của ca đang mở.</summary>
     public async Task RecordParticipantAsync(
         Guid shiftId,
         Guid userId,
@@ -829,11 +859,13 @@ public class ShiftService : IShiftService
         await _unitOfWork.SaveChangesAsync(cancellationToken);
     }
 
+    /// <summary>Quy đổi mã chi nhánh (BranchCode) hoặc chuỗi GUID sang BranchId hợp lệ.</summary>
     public Task<Guid?> ResolveBranchIdAsync(string? branchIdOrCode, CancellationToken cancellationToken = default)
     {
         return _shiftRepository.ResolveBranchIdAsync(branchIdOrCode, cancellationToken);
     }
 
+    /// <summary>Kiểm tra quyền thao tác trên ca đang mở (Chủ/Admin hoặc đúng thu ngân sở hữu ca thuộc cùng Tenant).</summary>
     private void EnsureActorCanOperateShift(ShiftZReport shift, Guid actorUserId)
     {
         if (actorUserId == Guid.Empty ||
@@ -859,12 +891,14 @@ public class ShiftService : IShiftService
             "Ca làm việc này không thuộc tài khoản của bạn. Chỉ người mở ca hoặc Chủ cửa hàng mới được phép thao tác.");
     }
 
+    /// <summary>Kiểm tra ngữ cảnh hiện tại có phải vai trò Chủ cửa hàng hoặc Admin hay không.</summary>
     private bool IsOwnerOrAdmin() =>
         _tenantContext.CurrentRole.Equals("STORE_OWNER", StringComparison.OrdinalIgnoreCase) ||
         _tenantContext.CurrentRole.Equals("StoreOwner", StringComparison.OrdinalIgnoreCase) ||
         _tenantContext.CurrentRole.Equals("ADMIN", StringComparison.OrdinalIgnoreCase) ||
         _tenantContext.CurrentRole.Equals("Admin", StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>Yêu cầu quyền Chủ cửa hàng/Admin, ném UnauthorizedAccessException nếu không đủ quyền.</summary>
     private void EnsureOwnerOrAdmin()
     {
         if (!IsOwnerOrAdmin())
@@ -873,6 +907,7 @@ public class ShiftService : IShiftService
         }
     }
 
+    /// <summary>Nối thêm một đoạn ghi chú mới vào shift.Notes (phân tách bằng " | ", bỏ qua nếu đã tồn tại).</summary>
     private static void AppendUniqueNote(ShiftZReport shift, string? rawNote)
     {
         if (string.IsNullOrWhiteSpace(rawNote)) return;
@@ -892,12 +927,15 @@ public class ShiftService : IShiftService
         shift.Notes = combined.Length <= 1000 ? combined : combined.Substring(0, 1000);
     }
 
+    /// <summary>Chuẩn hóa mốc thời gian sang DateTimeKind.Utc trước khi lưu hoặc trả DTO.</summary>
     private static DateTime ToUtcKind(DateTime dt) =>
         dt.Kind == DateTimeKind.Utc ? dt : dt.Kind == DateTimeKind.Local ? dt.ToUniversalTime() : DateTime.SpecifyKind(dt, DateTimeKind.Utc);
 
+    /// <summary>Chuẩn hóa mốc thời gian nullable sang DateTimeKind.Utc.</summary>
     private static DateTime? ToUtcKind(DateTime? dt) =>
         dt.HasValue ? ToUtcKind(dt.Value) : null;
 
+    /// <summary>Ánh xạ entity ShiftCashMovement sang DTO ShiftCashMovementDto.</summary>
     private static ShiftCashMovementDto MapToMovementDto(ShiftCashMovement movement)
     {
         return new ShiftCashMovementDto(
@@ -918,6 +956,7 @@ public class ShiftService : IShiftService
         );
     }
 
+    /// <summary>Ánh xạ entity ShiftZReport sang ShiftDetailResponse kèm danh sách phiếu thu/chi và chênh lệch đầu ca.</summary>
     private static ShiftDetailResponse MapToDetailResponse(ShiftZReport shift)
     {
         var movements = shift.CashMovements
@@ -1101,7 +1140,7 @@ public class ShiftService : IShiftService
                         CanSell: true,
                         CanCloseShift: true,
                         ReasonCode: null,
-                        EffectiveEndAtVn: window.EffectiveEnd,
+                        EffectiveEndAtVn: ToUtcFromVietnam(window.EffectiveEnd),
                         ApprovedOvertimeMinutes: window.ApprovedOvertimeMinutes
                     );
                 }
@@ -1168,7 +1207,7 @@ public class ShiftService : IShiftService
                 CanSell: false,
                 CanCloseShift: true,
                 ReasonCode: expiredReasonCode,
-                EffectiveEndAtVn: expiredWindow.EffectiveEnd,
+                EffectiveEndAtVn: ToUtcFromVietnam(expiredWindow.EffectiveEnd),
                 ApprovedOvertimeMinutes: expiredWindow.ApprovedOvertimeMinutes
             );
         }
@@ -1189,7 +1228,7 @@ public class ShiftService : IShiftService
                 CanSell: false,
                 CanCloseShift: false,
                 ReasonCode: "NOT_CHECKED_IN",
-                EffectiveEndAtVn: pendingWindow.EffectiveEnd,
+                EffectiveEndAtVn: ToUtcFromVietnam(pendingWindow.EffectiveEnd),
                 ApprovedOvertimeMinutes: pendingWindow.ApprovedOvertimeMinutes
             );
         }
@@ -1281,7 +1320,7 @@ public class ShiftService : IShiftService
     /// </summary>
     private static ScheduleWindowVn GetScheduleWindowVn(Domain.Entities.HR.EmployeeSchedule s)
     {
-        var workDate = s.WorkDate.Date;
+        var workDate = DateTime.SpecifyKind(s.WorkDate.Date, DateTimeKind.Unspecified);
         var plannedStart = workDate.Add(s.PlannedStartTime);
         bool isAllDay = s.PlannedEndTime >= new TimeSpan(23, 59, 0);
         bool isOvernight = !isAllDay && (s.IsCheckInNextDay || (s.PlannedEndTime <= s.PlannedStartTime && s.PlannedStartTime > TimeSpan.Zero));
@@ -1305,6 +1344,10 @@ public class ShiftService : IShiftService
         var effectiveEnd = plannedEnd.AddMinutes(approvedOt + ShiftEndGraceMinutes);
         return new ScheduleWindowVn(plannedStart, plannedEnd, openWindowStart, effectiveEnd, approvedOt);
     }
+
+    /// <summary>Quy đổi mốc giờ Việt Nam (UTC+7, Unspecified) sang UTC tường minh khi serialize DTO ra API.</summary>
+    private static DateTime ToUtcFromVietnam(DateTime vnLocal) =>
+        DateTime.SpecifyKind(vnLocal.AddHours(-7), DateTimeKind.Utc);
 
     /// <summary>Chuyển entity lịch làm việc HR sang DTO rút gọn trả cho POS.</summary>
     private static CashierShiftInfo ToCashierShiftInfo(Domain.Entities.HR.EmployeeSchedule s) =>
@@ -1395,6 +1438,7 @@ public class ShiftService : IShiftService
         };
     }
 
+    /// <summary>Giải mã danh sách nhân viên tham gia ca từ cột JSON ParticipantsJson.</summary>
     private static IReadOnlyList<ShiftParticipantDto> ReadParticipants(ShiftZReport shift)
     {
         if (string.IsNullOrWhiteSpace(shift.ParticipantsJson)) return Array.Empty<ShiftParticipantDto>();

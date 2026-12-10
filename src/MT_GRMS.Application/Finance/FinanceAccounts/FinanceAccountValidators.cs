@@ -62,6 +62,7 @@ public sealed class SaveFinanceAccountRequestValidator : AbstractValidator<SaveF
         });
     }
 
+    /// <summary>Kiểm tra chuỗi loại quỹ có thuộc tập hợp lệ (Till, Safe, Bank) hay không.</summary>
     private static bool IsSupportedAccountType(string? raw)
     {
         if (string.IsNullOrWhiteSpace(raw)) return false;
@@ -69,11 +70,13 @@ public sealed class SaveFinanceAccountRequestValidator : AbstractValidator<SaveF
         return parsed is FinanceAccountType.Till or FinanceAccountType.Safe or FinanceAccountType.Bank;
     }
 
+    /// <summary>So khớp không phân biệt hoa/thường chuỗi loại quỹ với FinanceAccountType mục tiêu.</summary>
     private static bool IsAccountType(string? raw, FinanceAccountType target) =>
         !string.IsNullOrWhiteSpace(raw) &&
         Enum.TryParse<FinanceAccountType>(raw.Trim(), true, out var parsed) &&
         parsed == target;
 
+    /// <summary>Kiểm tra định dạng số tài khoản ngân hàng (chỉ gồm chữ số/ký tự hợp lệ sau khi bỏ khoảng trắng).</summary>
     private static bool IsValidAccountNumber(string? raw)
     {
         if (string.IsNullOrWhiteSpace(raw)) return false;

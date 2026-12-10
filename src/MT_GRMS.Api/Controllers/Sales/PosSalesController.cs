@@ -186,9 +186,8 @@ public class PosSalesController : BaseApiController
         return Ok(ApiResponse<OrderResponse>.Ok(response, "Đã hủy đơn hàng thành công."));
     }
 
-    /// <summary>Lấy thông tin tài khoản ngân hàng công khai để tạo mã VietQR tại quầy POS.</summary>
+    /// <summary>Lấy thông tin tài khoản ngân hàng để tạo mã VietQR tại quầy POS (yêu cầu đăng nhập).</summary>
     [HttpGet("payments/qr-config")]
-    [AllowAnonymous]
     public async Task<ActionResult<ApiResponse<PublicQrConfigResponse>>> GetPublicQrConfig(
         [FromQuery] PublicQrConfigQuery query,
         CancellationToken cancellationToken)

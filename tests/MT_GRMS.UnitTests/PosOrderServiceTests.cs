@@ -657,14 +657,13 @@ public class PosOrderServiceTests
     public async Task REQ_POS_RET_01_ProcessReturnExchange_ReduceDebt_Succeeds()
     {
         _tenantContext.SetRole("STORE_OWNER");
-        // Arrange: Khách nợ 200.000đ. Đơn gốc mua 4 gói Hảo Hảo (20.000đ)
+        // Arrange: Khách nợ 180.000đ, mua thêm đơn ghi nợ 4 gói Hảo Hảo (20.000đ) -> tổng nợ 200.000đ
         var customer = _orderRepo.Customers.First(c => c.Id == _customerId);
-        customer.TotalDebt = 200000m;
+        customer.TotalDebt = 180000m;
 
         var originalOrder = await _orderService.CreateOrderAsync(new OrderCreateRequest(
-            _branchId, _customerId, "CASH",
-            new List<OrderItemCreateDto> { new OrderItemCreateDto(_prodHaoHaoId, 4m, 5000m) },
-            CashTendered: 20000m
+            _branchId, _customerId, "CREDIT",
+            new List<OrderItemCreateDto> { new OrderItemCreateDto(_prodHaoHaoId, 4m, 5000m) }
         ));
 
         // Trả 2 gói Hảo Hảo (10.000đ), không lấy hàng mới -> Chênh lệch = -10.000đ
