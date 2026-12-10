@@ -23,6 +23,13 @@ public sealed class StoreOwnerDashboardRepository : IStoreOwnerDashboardReposito
         CashbookSourceTypes.ShiftExpense
     ];
 
+    private static readonly string[] SubscriptionExpenseTypes =
+    [
+        "PURCHASE_PLAN",
+        "UPGRADE_PLAN",
+        "PURCHASE_ADDON"
+    ];
+
     private readonly AppDbContext _context;
 
     public StoreOwnerDashboardRepository(AppDbContext context)
@@ -393,6 +400,23 @@ public sealed class StoreOwnerDashboardRepository : IStoreOwnerDashboardReposito
             .ToList();
 
         return new DashboardCashbookFlows(offPosSales, breakdown, otherIncome);
+    }
+
+    public async Task<decimal> GetSubscriptionExpenseAsync(
+        string tenantId,
+        DateTime fromUtc,
+        DateTime toUtc,
+        CancellationToken ct = default)
+    {
+        return await _context.WalletTransactions
+            .AsNoTracking()
+            .Where(t => t.TenantId == tenantId &&
+                        !t.IsDeleted &&
+                        t.Status == "SUCCESS" &&
+                        SubscriptionExpenseTypes.Contains(t.Type) &&
+                        (t.CompletedAt ?? t.CreatedAt) >= fromUtc &&
+                        (t.CompletedAt ?? t.CreatedAt) < toUtc)
+            .SumAsync(t => (decimal?)t.Amount, ct) ?? 0m;
     }
 
     public async Task<decimal> GetShrinkageLossAsync(

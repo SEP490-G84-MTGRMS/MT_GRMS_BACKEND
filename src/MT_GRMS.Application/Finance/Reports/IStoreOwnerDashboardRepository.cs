@@ -67,6 +67,12 @@ public interface IStoreOwnerDashboardRepository
         DateTime toUtc,
         CancellationToken ct = default);
 
+    Task<decimal> GetSubscriptionExpenseAsync(
+        string tenantId,
+        DateTime fromUtc,
+        DateTime toUtc,
+        CancellationToken ct = default);
+
     Task<DashboardFundBalances> GetLiveFundBalancesAsync(
         Guid? branchId,
         IReadOnlySet<Guid> activeBranchIds,

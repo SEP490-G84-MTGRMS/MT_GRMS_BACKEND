@@ -66,6 +66,9 @@ public sealed class StoreOwnerDashboardService : IStoreOwnerDashboardService
         var cashbookFlows = await _repo.GetCashbookPnlFlowsAsync(branchId, activeBranchIds, fromUtc, toUtc, ct);
         var cogsSummary = await _repo.GetCogsSummaryAsync(branchId, activeBranchIds, fromUtc, toUtc, ct);
         var shrinkageLoss = await _repo.GetShrinkageLossAsync(branchId, activeBranchIds, fromUtc, toUtc, ct);
+        var subscriptionExpense = (!branchId.HasValue || branches.Count <= 1)
+            ? await _repo.GetSubscriptionExpenseAsync(tenantId, fromUtc, toUtc, ct)
+            : 0m;
         var prevNetRevenue = await _repo.GetNetRevenueAsync(branchId, prevFromUtc, prevToUtc, ct);
         var fundBalances = await _repo.GetLiveFundBalancesAsync(branchId, activeBranchIds, ct);
 
@@ -93,6 +96,13 @@ public sealed class StoreOwnerDashboardService : IStoreOwnerDashboardService
         if (shrinkageLoss > 0m)
         {
             expenseBreakdown.Add(new DashboardExpenseLineDto("Hao hụt kiểm kho & điều chuyển", shrinkageLoss));
+        }
+        if (subscriptionExpense > 0m)
+        {
+            expenseBreakdown.Add(new DashboardExpenseLineDto("Dịch vụ gói hệ thống", subscriptionExpense));
+        }
+        if (shrinkageLoss > 0m || subscriptionExpense > 0m)
+        {
             expenseBreakdown = expenseBreakdown.OrderByDescending(x => x.Amount).ToList();
         }
         var operatingExpenses = expenseBreakdown.Sum(x => x.Amount);
