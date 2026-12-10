@@ -813,7 +813,7 @@ public class ShiftService : IShiftService
             shift.CashbookPostingStatus = CashbookPostingStatus.NotPosted;
         }
 
-        await SyncShiftParticipantsOnCloseAsync(shift, ownerUserId, "Chủ cửa hàng", cancellationToken);
+        SyncShiftParticipantsOnClose(shift, ownerUserId, "Chủ cửa hàng");
         await QueueShiftDiscrepancyAsync(shift, cancellationToken);
         await _unitOfWork.SaveChangesAsync(cancellationToken);
         return MapToDetailResponse(shift);
@@ -1307,8 +1307,6 @@ public class ShiftService : IShiftService
     /// Khung giờ làm việc quy đổi sang DateTime tuyệt đối theo giờ Việt Nam (UTC+7), hỗ trợ cả ca xuyên đêm và OT.
     /// </summary>
     private readonly record struct ScheduleWindowVn(
-        DateTime PlannedStart,
-        DateTime PlannedEnd,
         DateTime OpenWindowStart,
         DateTime EffectiveEnd,
         int ApprovedOvertimeMinutes);
@@ -1342,7 +1340,7 @@ public class ShiftService : IShiftService
         int approvedOt = Math.Max(0, s.OvertimeMinutes);
         var openWindowStart = plannedStart.AddMinutes(-ShiftEarlyOpenMinutes);
         var effectiveEnd = plannedEnd.AddMinutes(approvedOt + ShiftEndGraceMinutes);
-        return new ScheduleWindowVn(plannedStart, plannedEnd, openWindowStart, effectiveEnd, approvedOt);
+        return new ScheduleWindowVn(openWindowStart, effectiveEnd, approvedOt);
     }
 
     /// <summary>Quy đổi mốc giờ Việt Nam (UTC+7, Unspecified) sang UTC tường minh khi serialize DTO ra API.</summary>
@@ -1374,11 +1372,10 @@ public class ShiftService : IShiftService
     /// <summary>
     /// Đồng bộ người chốt ca vào ParticipantsJson (chỉ giữ người mở ca + người chốt ca, không gộp nhân viên khác trong chi nhánh).
     /// </summary>
-    private Task SyncShiftParticipantsOnCloseAsync(
+    private static void SyncShiftParticipantsOnClose(
         ShiftZReport shift,
         Guid closingUserId,
-        string? closingUserName,
-        CancellationToken cancellationToken)
+        string? closingUserName)
     {
         var participants = ReadParticipants(shift).ToList();
         var closedAtVn = shift.ClosedAtUtc.HasValue ? VietnamTime.Normalize(shift.ClosedAtUtc.Value) : VietnamTime.Now;
@@ -1389,7 +1386,6 @@ public class ShiftService : IShiftService
         }
 
         shift.ParticipantsJson = JsonSerializer.Serialize(participants);
-        return Task.CompletedTask;
     }
 
     /// <summary>
