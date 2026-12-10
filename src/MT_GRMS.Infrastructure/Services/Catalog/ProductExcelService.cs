@@ -153,7 +153,7 @@ public class ProductExcelService : IProductExcelService
 
         List<Guid> productIds = products.Select(p => p.Id).ToList();
         Dictionary<Guid, List<ProductUnit>> unitsByProductId = await LoadProductUnitsByProductIdAsync(tenantId, productIds, cancellationToken);
-        Dictionary<Guid, List<BranchStock>> stocksByProductId = await LoadBranchStocksByProductIdAsync(tenantId, productIds, cancellationToken);
+        Dictionary<Guid, List<BranchStock>> stocksByProductId = await LoadBranchStocksByProductIdAsync(tenantId, filter?.BranchId, productIds, cancellationToken);
 
         using XLWorkbook workbook = CreateWorkbook("Danh mục hàng hóa", "MT-GRMS Product Catalog Export");
         IXLWorksheet productSheet = WriteProductTableHeaders(workbook);
@@ -171,8 +171,27 @@ public class ProductExcelService : IProductExcelService
             List<ProductUnit> productUnits = unitsByProductId.GetValueOrDefault(product.Id) ?? new List<ProductUnit>();
             List<BranchStock> productStocks = stocksByProductId.GetValueOrDefault(product.Id) ?? new List<BranchStock>();
 
-            WriteExportBaseProductRow(productSheet, currentRow, product, categoryName, productStocks, canViewCost);
-            currentRow++;
+            List<BranchStock> positiveLots = product.HasBatches
+                ? productStocks
+                    .Where(s => s.QuantityOnHand > 0m)
+                    .OrderBy(s => s.ExpiryDate ?? DateTime.MaxValue)
+                    .ThenBy(s => s.BatchCode, StringComparer.OrdinalIgnoreCase)
+                    .ToList()
+                : new List<BranchStock>();
+
+            if (positiveLots.Count >= 2)
+            {
+                foreach (BranchStock lot in positiveLots)
+                {
+                    WriteExportBaseProductRow(productSheet, currentRow, product, categoryName, new List<BranchStock> { lot }, canViewCost);
+                    currentRow++;
+                }
+            }
+            else
+            {
+                WriteExportBaseProductRow(productSheet, currentRow, product, categoryName, productStocks, canViewCost);
+                currentRow++;
+            }
 
             List<ProductUnit> conversionUnits = productUnits.Where(u => !u.IsBaseUnit).ToList();
             foreach (ProductUnit unit in conversionUnits)
@@ -591,7 +610,13 @@ public class ProductExcelService : IProductExcelService
             }
         }
 
-        int nextCategoryNumber = ResolveNextCategoryNumber(categories);
+        List<string> allCategoryCodes = await _db.Categories
+            .AsNoTracking()
+            .Where(c => c.TenantId == tenantId && c.CategoryCode.StartsWith("DM"))
+            .Select(c => c.CategoryCode)
+            .ToListAsync(ct);
+
+        int nextCategoryNumber = ResolveNextCategoryNumber(allCategoryCodes);
         return new ImportLookupContext(
             categoryByKey,
             existingByCode,
@@ -974,6 +999,15 @@ public class ProductExcelService : IProductExcelService
         else if (!rowHasBatches)
         {
             errors.Add($"Sản phẩm '{stagedParent.Code}' đang quản lý theo lô-HSD, dòng bổ sung lô phải bật Quản lý lô-HSD (1).");
+        }
+
+        if (!string.IsNullOrWhiteSpace(rawRow.Barcode))
+        {
+            string rowBarcode = rawRow.Barcode.Trim();
+            if (!string.Equals(rowBarcode, stagedParent.Barcode ?? string.Empty, StringComparison.OrdinalIgnoreCase))
+            {
+                errors.Add($"Dòng bổ sung lô cho '{stagedParent.Code}' không được thay đổi Mã vạch so với sản phẩm gốc.");
+            }
         }
 
         decimal stockQty = 0m;
@@ -1446,6 +1480,14 @@ public class ProductExcelService : IProductExcelService
 
         Dictionary<Guid, decimal> initialQtyByNewProduct = new Dictionary<Guid, decimal>();
         Dictionary<Guid, decimal> initialCostValueByNewProduct = new Dictionary<Guid, decimal>();
+        HashSet<string> reservedCodes = new HashSet<string>(batch.ExistingByCode.Keys, StringComparer.OrdinalIgnoreCase);
+        foreach (ParsedInitialImportOp pendingOp in batch.ProductOperations)
+        {
+            if (!string.IsNullOrWhiteSpace(pendingOp.RequestedCode))
+            {
+                reservedCodes.Add(pendingOp.RequestedCode.Trim().ToUpperInvariant());
+            }
+        }
 
         foreach (ParsedInitialImportOp op in batch.ProductOperations)
         {
@@ -1496,8 +1538,9 @@ public class ProductExcelService : IProductExcelService
             if (op.ExistingProduct == null)
             {
                 string finalCode = string.IsNullOrWhiteSpace(op.RequestedCode)
-                    ? GenerateUniqueCode(ref nextCodeNumber, batch.ExistingByCode)
+                    ? GenerateUniqueCode(ref nextCodeNumber, reservedCodes)
                     : op.RequestedCode.Trim().ToUpperInvariant();
+                reservedCodes.Add(finalCode);
                 savedProduct = await CreateProductWithBaseUnitAsync(
                     tenantId, branchId, finalCode, op, batch.ExistingByCode, actorId, nowUtc, ct);
                 if (op.HasInitialStockInput && op.InitialStock > 0m && op.CostPrice.HasValue)
@@ -1802,13 +1845,20 @@ public class ProductExcelService : IProductExcelService
 
     private async Task<Dictionary<Guid, List<BranchStock>>> LoadBranchStocksByProductIdAsync(
         string tenantId,
+        Guid? branchId,
         List<Guid> productIds,
         CancellationToken ct)
     {
-        List<BranchStock> stocks = await _db.BranchStocks
+        IQueryable<BranchStock> query = _db.BranchStocks
             .AsNoTracking()
-            .Where(s => s.TenantId == tenantId && !s.IsDeleted && productIds.Contains(s.ProductId))
-            .ToListAsync(ct);
+            .Where(s => s.TenantId == tenantId && !s.IsDeleted && productIds.Contains(s.ProductId));
+
+        if (branchId.HasValue && branchId.Value != Guid.Empty)
+        {
+            query = query.Where(s => s.BranchId == branchId.Value);
+        }
+
+        List<BranchStock> stocks = await query.ToListAsync(ct);
 
         return stocks.GroupBy(s => s.ProductId).ToDictionary(g => g.Key, g => g.ToList());
     }
@@ -1832,15 +1882,16 @@ public class ProductExcelService : IProductExcelService
         return maxNum + 1;
     }
 
-    private static string GenerateUniqueCode(ref int nextNumber, Dictionary<string, Product> existingByCode)
+    private static string GenerateUniqueCode(ref int nextNumber, HashSet<string> reservedCodes)
     {
         string code = $"SP{nextNumber:D6}";
-        while (existingByCode.ContainsKey(code))
+        while (reservedCodes.Contains(code))
         {
             nextNumber++;
             code = $"SP{nextNumber:D6}";
         }
         nextNumber++;
+        reservedCodes.Add(code);
         return code;
     }
 
@@ -1931,13 +1982,13 @@ public class ProductExcelService : IProductExcelService
         return map;
     }
 
-    private static int ResolveNextCategoryNumber(List<Category> categories)
+    private static int ResolveNextCategoryNumber(IEnumerable<string> categoryCodes)
     {
         int maxNum = 0;
-        foreach (Category category in categories)
+        foreach (string categoryCode in categoryCodes)
         {
-            if (category.CategoryCode.StartsWith("DM", StringComparison.OrdinalIgnoreCase)
-                && int.TryParse(category.CategoryCode.AsSpan(2), out int parsed)
+            if (categoryCode.StartsWith("DM", StringComparison.OrdinalIgnoreCase)
+                && int.TryParse(categoryCode.AsSpan(2), out int parsed)
                 && parsed > maxNum)
             {
                 maxNum = parsed;
