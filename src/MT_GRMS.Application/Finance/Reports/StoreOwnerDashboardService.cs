@@ -147,7 +147,7 @@ public sealed class StoreOwnerDashboardService : IStoreOwnerDashboardService
             new DashboardInventorySummaryDto(
                 stock.KpiSummary.LowStockCount,
                 stock.KpiSummary.OutOfStockCount,
-                Math.Max(stock.KpiSummary.ExpiryWarningCount, expiryCount)));
+                expiryCount));
     }
 
     private static string? BuildPnlWarningNotice(string? cogsNotice, decimal offPosSales)

@@ -41,7 +41,10 @@ public class FinanceAccountConfiguration : IEntityTypeConfiguration<FinanceAccou
 
         builder.HasIndex(a => new { a.TenantId, a.BranchId });
         builder.HasIndex(a => new { a.TenantId, a.AccountType });
-        builder.HasIndex(a => new { a.TenantId, a.BankCode, a.AccountNumber });
+        builder.HasIndex(a => new { a.TenantId, a.BankCode, a.AccountNumber })
+            .HasDatabaseName("UX_FinanceAccounts_Tenant_Bank_AccountNumber")
+            .IsUnique()
+            .HasFilter("\"AccountType\" = 3 AND \"BankCode\" IS NOT NULL AND \"AccountNumber\" IS NOT NULL AND NOT \"IsDeleted\"");
         // Chỉ khóa 1:1 đối với Két sắt (Safe = 2) trên mỗi chi nhánh; Két quầy (Till = 1) cho phép 1..N két hoạt động song song
         builder.HasIndex(a => new { a.TenantId, a.BranchId, a.AccountType })
             .HasDatabaseName("IX_FinanceAccounts_OneActiveCashFundPerBranch")

@@ -72,9 +72,9 @@ public class EmployeeQueryAndFilteringTests
     {
         public List<EmployeeEntity> Employees { get; } = new();
 
-        public Task<IReadOnlyList<EmployeeEntity>> GetActiveEmployeesAsync(Guid? branchId, CancellationToken cancellationToken = default)
+        public Task<IReadOnlyList<EmployeeEntity>> GetEmployeesForPayrollAsync(Guid? branchId, CancellationToken cancellationToken = default)
         {
-            var query = Employees.Where(e => !e.IsDeleted && e.Status == EmployeeStatus.Active);
+            var query = Employees.Where(e => !e.IsDeleted);
             if (branchId.HasValue && branchId.Value != Guid.Empty)
             {
                 query = query.Where(e => e.BranchId == branchId.Value);
@@ -84,15 +84,6 @@ public class EmployeeQueryAndFilteringTests
 
         public Task<EmployeeEntity?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default) =>
             Task.FromResult(Employees.FirstOrDefault(e => e.Id == id && !e.IsDeleted));
-
-        public Task<EmployeeEntity?> GetByCodeAsync(string code, CancellationToken cancellationToken = default) =>
-            Task.FromResult(Employees.FirstOrDefault(e => string.Equals(e.EmployeeCode, code, StringComparison.OrdinalIgnoreCase) && !e.IsDeleted));
-
-        public Task<EmployeeEntity?> GetByCitizenIdAsync(string citizenId, CancellationToken cancellationToken = default) =>
-            Task.FromResult(Employees.FirstOrDefault(e => e.CitizenId == citizenId && !e.IsDeleted));
-
-        public Task<EmployeeEntity?> GetByPhoneAsync(string phone, CancellationToken cancellationToken = default) =>
-            Task.FromResult(Employees.FirstOrDefault(e => e.Phone == phone && !e.IsDeleted));
 
         public Task<EmployeeEntity?> GetByUserIdAsync(string userId, CancellationToken cancellationToken = default) =>
             Task.FromResult(Employees.FirstOrDefault(e => e.UserId == userId && !e.IsDeleted));
@@ -150,6 +141,9 @@ public class EmployeeQueryAndFilteringTests
         public Task<bool> ExistsAsync(Expression<Func<EmployeeEntity, bool>> predicate, CancellationToken cancellationToken = default) =>
             Task.FromResult(Employees.Where(e => !e.IsDeleted).Any(predicate.Compile()));
 
+        public Task<IReadOnlyList<EmployeeEntity>> GetDeletedDuplicatesAsync(string tenantId, string citizenId, string phone, string? employeeCode = null, Guid? excludeId = null, CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<EmployeeEntity>>(Array.Empty<EmployeeEntity>());
+
         public Task AddAsync(EmployeeEntity employee, CancellationToken cancellationToken = default)
         {
             Employees.Add(employee);
@@ -157,7 +151,6 @@ public class EmployeeQueryAndFilteringTests
         }
 
         public void Update(EmployeeEntity employee) { }
-        public void Delete(EmployeeEntity employee) => Employees.Remove(employee);
         public Task<bool> HasWorkOrPayrollHistoryAsync(Guid employeeId, CancellationToken cancellationToken = default) =>
             Task.FromResult(false);
     }

@@ -1,3 +1,4 @@
+using MT_GRMS.Application.SaaS.Services;
 using MT_GRMS.Infrastructure.Repositories;
 using MT_GRMS.Infrastructure.Services;
 using System;
@@ -425,7 +426,7 @@ public class DeepBranchCoverageSuite3Tests
 
         var tenantServiceMock = new Mock<ITenantService>();
         var planServiceMock = new Mock<ISubscriptionPlanService>();
-        var controller = new TenantStoreController(tenantServiceMock.Object, planServiceMock.Object, dbContext, new TenantSubscriptionService(dbContext));
+        var controller = new TenantStoreController(tenantServiceMock.Object, planServiceMock.Object, dbContext, new TenantSubscriptionService(new TenantSubscriptionRepository(dbContext)));
 
         // 1. Unauthenticated or missing tenant -> 403 Forbidden
         controller.ControllerContext = new ControllerContext

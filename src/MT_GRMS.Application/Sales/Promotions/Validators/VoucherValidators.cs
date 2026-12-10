@@ -60,6 +60,10 @@ public class VoucherBatchCreateRequestValidator : AbstractValidator<VoucherBatch
         RuleFor(x => x.StartDate)
             .Must(value => value.Date >= DateTime.UtcNow.Date.AddDays(-1))
             .WithMessage("Ngày bắt đầu không được là ngày trong quá khứ");
+
+        RuleFor(x => x.TargetBranches)
+            .MaximumLength(500).WithMessage("Danh sách chi nhánh áp dụng không quá 500 ký tự")
+            .When(x => !string.IsNullOrWhiteSpace(x.TargetBranches));
     }
 }
 
@@ -102,6 +106,10 @@ public class VoucherBatchUpdateRequestValidator : AbstractValidator<VoucherBatch
 
         RuleFor(x => x.EndDate)
             .GreaterThan(x => x.StartDate).WithMessage("Thời gian kết thúc phải sau thời gian bắt đầu");
+
+        RuleFor(x => x.TargetBranches)
+            .MaximumLength(500).WithMessage("Danh sách chi nhánh áp dụng không quá 500 ký tự")
+            .When(x => !string.IsNullOrWhiteSpace(x.TargetBranches));
     }
 }
 

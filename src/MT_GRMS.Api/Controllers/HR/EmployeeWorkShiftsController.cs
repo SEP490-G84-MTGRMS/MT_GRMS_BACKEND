@@ -9,11 +9,12 @@ using MT_GRMS.Application.Common;
 using MT_GRMS.Application.HR.WorkShifts;
 using MT_GRMS.Application.HR.WorkShifts.Dtos;
 using MT_GRMS.Application.PosShifts.Dtos;
+using MT_GRMS.Domain.Constants;
 
 namespace MT_GRMS.Api.Controllers.HR;
 
 [ApiController]
-[Authorize]
+[Authorize(Roles = SystemRoles.HrAllStaffAndOwner)]
 [Route("api/hr/work-shifts")]
 public class EmployeeWorkShiftsController : BaseApiController
 {

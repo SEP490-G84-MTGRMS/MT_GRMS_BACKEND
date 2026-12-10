@@ -34,7 +34,6 @@ public class AuthService : IAuthService
     private readonly IEmailService? _emailService;
     private readonly IRegistrationOtpStore _otpStore;
     private readonly IEmployeeRepository? _employeeRepository;
-    private readonly Admin.Services.IPlatformSettingService? _platformSettingService;
 
     public AuthService(
         IUserRepository userRepository,
@@ -42,8 +41,7 @@ public class AuthService : IAuthService
         IPasswordHasher? passwordHasher = null,
         IEmailService? emailService = null,
         IRegistrationOtpStore? registrationOtpStore = null,
-        IEmployeeRepository? employeeRepository = null,
-        Admin.Services.IPlatformSettingService? platformSettingService = null)
+        IEmployeeRepository? employeeRepository = null)
     {
         _userRepository = userRepository;
         _configuration = configuration;
@@ -51,7 +49,6 @@ public class AuthService : IAuthService
         _emailService = emailService;
         _otpStore = registrationOtpStore ?? new FallbackInMemoryOtpStore();
         _employeeRepository = employeeRepository;
-        _platformSettingService = platformSettingService;
     }
 
     // =========================================================================
@@ -341,7 +338,7 @@ public class AuthService : IAuthService
         DateTime? trialExpiresAt = null;
         if (request.StartTrial)
         {
-            var trialDays = await ResolveTrialDaysAsync(cancellationToken);
+            const int trialDays = 3;
             trialStartedAt = DateTime.UtcNow;
             trialExpiresAt = trialStartedAt.Value.AddDays(trialDays);
         }
@@ -1249,27 +1246,6 @@ public class AuthService : IAuthService
 
             var remaining = MaxOtpFailedAttempts - nextFailures;
             throw new ArgumentException($"OTP_INVALID: Mã xác thực Email OTP không chính xác (còn {remaining} lần thử).");
-        }
-    }
-
-    /// <summary>
-    /// Lấy số ngày dùng thử (1–30 ngày) từ cấu hình nền tảng PlatformSetting (mặc định 3 ngày).
-    /// </summary>
-    private async Task<int> ResolveTrialDaysAsync(CancellationToken cancellationToken)
-    {
-        if (_platformSettingService == null)
-        {
-            return 3;
-        }
-
-        try
-        {
-            var settings = await _platformSettingService.GetSettingsAsync(cancellationToken);
-            return Math.Clamp(settings.TrialDays, 1, 30);
-        }
-        catch
-        {
-            return 3;
         }
     }
 

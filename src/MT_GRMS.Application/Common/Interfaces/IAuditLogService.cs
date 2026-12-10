@@ -1,6 +1,7 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
+using MT_GRMS.Application.AuditLogs;
 
 namespace MT_GRMS.Application.Common.Interfaces;
 
@@ -41,7 +42,9 @@ public sealed record AuditLogEntry(
     string? TenantIdOverride = null,
     string? ActorIdOverride = null,
     string? ActorNameOverride = null,
-    string? ActorRoleOverride = null);
+    string? ActorRoleOverride = null,
+    string? IpAddressOverride = null,
+    string? UserAgentOverride = null);
 
 public interface IAuditLogService
 {
@@ -49,4 +52,18 @@ public interface IAuditLogService
     /// Ghi nhật ký kiểm toán / lịch sử thao tác theo cơ chế an toàn (best-effort, không làm gián đoạn nghiệp vụ chính).
     /// </summary>
     Task TryLogAsync(AuditLogEntry entry, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Truy vấn nhật ký kiểm toán toàn hệ thống cho quản trị viên nền tảng.
+    /// </summary>
+    Task<AdminAuditLogListDto> GetAdminAuditLogsAsync(
+        AdminAuditLogQuery query,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Truy vấn nhật ký hoạt động cô lập theo Tenant hiện tại cho chủ cửa hàng.
+    /// </summary>
+    Task<StoreActivityLogListDto> GetStoreActivityLogsAsync(
+        StoreActivityLogQuery query,
+        CancellationToken cancellationToken = default);
 }

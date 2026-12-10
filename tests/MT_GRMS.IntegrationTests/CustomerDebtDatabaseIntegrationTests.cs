@@ -272,4 +272,60 @@ public class CustomerDebtDatabaseIntegrationTests
             Assert.Null(customerForTenant2);
         }
     }
+
+    [Fact]
+    public async Task CustomerDebtRepository_FormatsVietnamTime_AndUsesCashbookEntryCodeAsReceiptId()
+    {
+        using var context = CreateDbContext();
+        var repo = new CustomerDebtRepository(context);
+        var customerId = Guid.NewGuid();
+        var accountId = Guid.NewGuid();
+        // 2026-12-09 17:30:00 UTC == 2026-12-10 00:30 giờ Việt Nam (UTC+7)
+        var utcAtMidnightVn = new DateTime(2026, 12, 9, 17, 30, 0, DateTimeKind.Utc);
+
+        context.FinanceAccounts.Add(new FinanceAccount
+        {
+            Id = accountId,
+            TenantId = "tenant-test-01",
+            AccountName = "Két sắt",
+            AccountType = FinanceAccountType.Safe,
+            IsActive = true
+        });
+        context.Orders.Add(new Order
+        {
+            TenantId = "tenant-test-01",
+            CustomerId = customerId,
+            OrderCode = "HD-VN-MIDNIGHT",
+            PaymentMethod = "DEBT",
+            PaymentStatus = "DEBT",
+            Status = "Completed",
+            FinalAmount = 300_000m,
+            OrderDate = utcAtMidnightVn
+        });
+        context.CashbookEntries.Add(new CashbookEntry
+        {
+            Id = Guid.NewGuid(),
+            TenantId = "tenant-test-01",
+            SourceType = "DEBT_REPAYMENT",
+            SourceId = customerId,
+            EntryCode = "PT-20261210-001",
+            ReferenceCode = "REC-019b1234-uuid-fake",
+            Amount = 150_000m,
+            AccountId = accountId,
+            EntryType = CashbookEntryType.Receipt,
+            OccurredAtUtc = utcAtMidnightVn,
+            Description = "Thu nợ lúc 00:30 ngày 10/12"
+        });
+        await context.SaveChangesAsync();
+
+        var invoices = await repo.GetRecentDebtInvoicesAsync("tenant-test-01", customerId);
+        var payments = await repo.GetRecentDebtPaymentsAsync("tenant-test-01", customerId);
+
+        var inv = Assert.Single(invoices);
+        Assert.Equal("2026-12-10", inv.Date);
+
+        var pay = Assert.Single(payments);
+        Assert.Equal("PT-20261210-001", pay.Id);
+        Assert.Equal("2026-12-10 00:30", pay.Date);
+    }
 }

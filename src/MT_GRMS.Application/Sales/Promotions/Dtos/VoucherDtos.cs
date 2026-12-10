@@ -14,7 +14,8 @@ public record VoucherBatchCreateRequest(
     DateTime EndDate,
     string Prefix,
     string? Description = null,
-    bool? AllowWithPromotions = true
+    bool? AllowWithPromotions = true,
+    string TargetBranches = "ALL"
 );
 
 public record VoucherBatchUpdateRequest(
@@ -26,7 +27,8 @@ public record VoucherBatchUpdateRequest(
     DateTime StartDate,
     DateTime EndDate,
     string? Description = null,
-    bool? AllowWithPromotions = true
+    bool? AllowWithPromotions = true,
+    string TargetBranches = "ALL"
 );
 
 public record VoucherBatchResponse(
@@ -45,7 +47,8 @@ public record VoucherBatchResponse(
     string Prefix,
     string? Description,
     DateTime CreatedAt,
-    bool AllowWithPromotions = true
+    bool AllowWithPromotions = true,
+    string TargetBranches = "ALL"
 );
 
 public record GenerateVoucherCodesRequest(
@@ -73,6 +76,7 @@ public record ValidateVoucherRequest
     public decimal CartTotal { get; init; }
     public string? CustomerId { get; init; }
     public bool HasOtherPromotions { get; init; }
+    public string? BranchId { get; init; }
 
     public ValidateVoucherRequest() { }
 
@@ -81,20 +85,23 @@ public record ValidateVoucherRequest
         string Code,
         decimal CartTotal,
         string? CustomerId = null,
-        bool HasOtherPromotions = false)
+        bool HasOtherPromotions = false,
+        string? BranchId = null)
     {
         this.Code = Code;
         this.CartTotal = CartTotal;
         this.CustomerId = CustomerId;
         this.HasOtherPromotions = HasOtherPromotions;
+        this.BranchId = BranchId;
     }
 
     public ValidateVoucherRequest(
         string code,
         decimal cartTotal,
         Guid? customerId,
-        bool hasOtherPromotions = false)
-        : this(code, cartTotal, customerId?.ToString(), hasOtherPromotions)
+        bool hasOtherPromotions = false,
+        string? branchId = null)
+        : this(code, cartTotal, customerId?.ToString(), hasOtherPromotions, branchId)
     {
     }
 }

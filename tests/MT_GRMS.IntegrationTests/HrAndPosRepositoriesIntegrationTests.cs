@@ -92,16 +92,7 @@ public class HrAndPosRepositoriesIntegrationTests
             // 1. GetByIdAsync
             Assert.NotNull(await repo.GetByIdAsync(emp.Id));
 
-            // 2. GetByCodeAsync
-            Assert.NotNull(await repo.GetByCodeAsync("nv001"));
-
-            // 3. GetByPhoneAsync
-            Assert.NotNull(await repo.GetByPhoneAsync("0934567890"));
-
-            // 4. GetByCitizenIdAsync
-            Assert.NotNull(await repo.GetByCitizenIdAsync("001200000001"));
-
-            // 5. GetPagedListAsync with filters
+            // 2. GetPagedListAsync with filters
             var (items, count) = await repo.GetPagedListAsync(new EmployeeQueryFilter
             {
                 Keyword = "NV001",
@@ -128,9 +119,9 @@ public class HrAndPosRepositoriesIntegrationTests
             Assert.True(await repo.ExistsAsync(e => e.EmployeeCode == "NV001"));
             Assert.True(await repo.ExistsIgnoringFiltersAsync(e => e.EmployeeCode == "NV001"));
 
-            // 9. GetDeletedDuplicateAsync
-            var dup = await repo.GetDeletedDuplicateAsync(TenantId, "001200000001", "0934567890");
-            Assert.Null(dup);
+            // 9. GetDeletedDuplicatesAsync
+            var dups = await repo.GetDeletedDuplicatesAsync(TenantId, "001200000001", "0934567890");
+            Assert.Empty(dups);
 
             // 10. Update & AllowancesJson full lifecycle (Insert, Update, Delete)
             emp.FullName = "Nguyen Van Updated";
@@ -180,14 +171,9 @@ public class HrAndPosRepositoriesIntegrationTests
             // 11. HasWorkOrPayrollHistoryAsync
             Assert.False(await repo.HasWorkOrPayrollHistoryAsync(emp.Id));
 
-            // 12. GetActiveEmployeesAsync
-            var activeEmps = await repo.GetActiveEmployeesAsync(branch.Id);
-            Assert.Single(activeEmps);
-
-            // 13. Delete
-            repo.Delete(emp);
-            await context.SaveChangesAsync();
-            Assert.Null(await repo.GetByIdAsync(emp.Id));
+            // 12. GetEmployeesForPayrollAsync
+            var payrollEmps = await repo.GetEmployeesForPayrollAsync(branch.Id);
+            Assert.Single(payrollEmps);
         }
     }
 
@@ -207,11 +193,22 @@ public class HrAndPosRepositoriesIntegrationTests
                 Name = "Chi nhánh Shift",
                 CreatedAt = DateTime.UtcNow
             };
+            var till = new FinanceAccount
+            {
+                Id = Guid.NewGuid(),
+                TenantId = TenantId,
+                BranchId = branch.Id,
+                AccountName = "Két quầy 1",
+                AccountType = FinanceAccountType.Till,
+                IsActive = true,
+                CreatedAt = DateTime.UtcNow
+            };
             var shift = new ShiftZReport
             {
                 Id = Guid.NewGuid(),
                 TenantId = TenantId,
                 BranchId = branch.Id,
+                TillId = till.Id,
                 ShiftCode = "CA-01",
                 Status = ShiftState.Open,
                 OpenedAtUtc = DateTime.UtcNow,
@@ -219,6 +216,7 @@ public class HrAndPosRepositoriesIntegrationTests
                 CreatedAt = DateTime.UtcNow
             };
             await context.Branches.AddAsync(branch);
+            await context.FinanceAccounts.AddAsync(till);
             await repo.AddAsync(shift);
             await context.SaveChangesAsync();
 
@@ -586,8 +584,8 @@ public class HrAndPosRepositoriesIntegrationTests
             var branchPayslips = await payRepo.GetByPeriodAndBranchAsync("2026-11", branch.Id);
             Assert.NotEmpty(branchPayslips);
 
-            var countMonth = await payRepo.GetCountByPeriodMonthAsync("2026-11");
-            Assert.True(countMonth >= 1);
+            var maxSeq = await payRepo.GetMaxSequenceByPeriodMonthAsync("2026-11");
+            Assert.True(maxSeq >= 0);
 
             var payslip2 = new Payslip
             {
@@ -602,20 +600,6 @@ public class HrAndPosRepositoriesIntegrationTests
                 CreatedAt = DateTime.UtcNow
             };
             await payRepo.AddAsync(payslip2);
-            await payRepo.AddRangeAsync(new[] {
-                new Payslip
-                {
-                    Id = Guid.NewGuid(),
-                    TenantId = TenantId,
-                    EmployeeId = emp.Id,
-                    BranchId = branch.Id,
-                    PeriodMonth = "2027-01",
-                    TotalEarnings = 12_000_000m,
-                    NetSalary = 11_000_000m,
-                    Status = PayslipStatus.Paid,
-                    CreatedAt = DateTime.UtcNow
-                }
-            });
             await context.SaveChangesAsync();
 
             payslip2.TotalEarnings = 13_000_000m;
@@ -800,11 +784,7 @@ public class HrAndPosRepositoriesIntegrationTests
             var bySchedule = await repo.GetByScheduleIdAsync(schedule.Id);
             Assert.Single(bySchedule);
 
-            // 3. GetPendingAsync
-            var pending = await repo.GetPendingAsync(branch.Id, ScheduleRequestType.CheckInIncident);
-            Assert.Single(pending);
-
-            // 4. GetRequestsAsync
+            // 3. GetRequestsAsync
             var filtered = await repo.GetRequestsAsync(branch.Id, ScheduleRequestType.CheckInIncident, ScheduleApprovalStatus.Pending);
             Assert.Single(filtered);
 

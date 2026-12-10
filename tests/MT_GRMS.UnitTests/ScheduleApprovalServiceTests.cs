@@ -7,6 +7,7 @@ using MT_GRMS.Application.HR.Schedules;
 using MT_GRMS.Application.HR.Schedules.Dtos;
 using MT_GRMS.Domain.Entities.HR;
 using MT_GRMS.Domain.Enums;
+using MT_GRMS.Domain.Exceptions;
 using Xunit;
 
 namespace MT_GRMS.UnitTests;
@@ -154,12 +155,12 @@ public class ScheduleApprovalServiceTests
                 .ToList());
         }
 
-        public Task<IReadOnlyList<ScheduleApprovalRequest>> GetPendingAsync(Guid? branchId, ScheduleRequestType? requestType, CancellationToken cancellationToken = default)
-        {
-            return GetRequestsAsync(branchId, requestType, ScheduleApprovalStatus.Pending, cancellationToken);
-        }
-
-        public Task<IReadOnlyList<ScheduleApprovalRequest>> GetRequestsAsync(Guid? branchId, ScheduleRequestType? requestType, ScheduleApprovalStatus? status, CancellationToken cancellationToken = default)
+        public Task<IReadOnlyList<ScheduleApprovalRequest>> GetRequestsAsync(
+            Guid? branchId,
+            ScheduleRequestType? requestType,
+            ScheduleApprovalStatus? status,
+            DateTime? workDate = null,
+            CancellationToken cancellationToken = default)
         {
             var query = Requests.Where(r => !r.IsDeleted);
             if (status.HasValue)
@@ -168,6 +169,11 @@ public class ScheduleApprovalServiceTests
                 query = query.Where(r => r.BranchId == branchId.Value);
             if (requestType.HasValue)
                 query = query.Where(r => r.RequestType == requestType.Value);
+            if (workDate.HasValue)
+            {
+                DateTime targetDate = workDate.Value.Date;
+                query = query.Where(r => r.Schedule != null && r.Schedule.WorkDate.Date == targetDate);
+            }
             return Task.FromResult((IReadOnlyList<ScheduleApprovalRequest>)query.ToList());
         }
 
@@ -217,8 +223,7 @@ public class ScheduleApprovalServiceTests
             _requestRepo,
             _scheduleRepo,
             _employeeRepoMock.Object,
-            _uow,
-            _tenantContext
+            _uow
         );
     }
 
@@ -247,7 +252,8 @@ public class ScheduleApprovalServiceTests
             PlannedStartTime = new TimeSpan(8, 0, 0),
             PlannedEndTime = new TimeSpan(16, 0, 0),
             DurationHours = 8m,
-            Status = ScheduleStatus.Published
+            CheckInTime = DateTime.UtcNow.Date.AddDays(2).AddHours(8),
+            Status = ScheduleStatus.InProgress
         };
         _scheduleRepo.Schedules.Add(schedule);
 
@@ -431,7 +437,8 @@ public class ScheduleApprovalServiceTests
             WorkDate = DateTime.UtcNow.Date.AddDays(1),
             PlannedStartTime = new TimeSpan(8, 0, 0),
             PlannedEndTime = new TimeSpan(17, 0, 0),
-            Status = ScheduleStatus.Published
+            CheckInTime = DateTime.UtcNow.Date.AddDays(1).AddHours(8),
+            Status = ScheduleStatus.InProgress
         };
         _scheduleRepo.Schedules.Add(schedule);
 
@@ -482,7 +489,8 @@ public class ScheduleApprovalServiceTests
             WorkDate = DateTime.UtcNow.Date.AddDays(1),
             PlannedStartTime = new TimeSpan(8, 0, 0),
             PlannedEndTime = new TimeSpan(17, 0, 0),
-            Status = ScheduleStatus.Published
+            CheckInTime = DateTime.UtcNow.Date.AddDays(1).AddHours(8),
+            Status = ScheduleStatus.InProgress
         };
         _scheduleRepo.Schedules.Add(schedule);
 
@@ -590,7 +598,8 @@ public class ScheduleApprovalServiceTests
 
         // Assert
         Assert.True(deleted);
-        Assert.True(request.IsDeleted);
+        Assert.Equal(ScheduleApprovalStatus.Cancelled, request.Status);
+        Assert.False(request.IsDeleted);
         Assert.Null(schedule.CheckInTime);
         Assert.Null(schedule.CheckInMethod);
         Assert.Equal(0, schedule.LateMinutes);
@@ -642,6 +651,7 @@ public class ScheduleApprovalServiceTests
             PlannedStartTime = new TimeSpan(8, 0, 0),
             PlannedEndTime = new TimeSpan(16, 0, 0),
             DurationHours = 8.0m,
+            CheckInTime = DateTime.UtcNow.Date.AddHours(8),
             Status = ScheduleStatus.Completed
         };
         _scheduleRepo.Schedules.Add(schedule);
@@ -707,10 +717,11 @@ public class ScheduleApprovalServiceTests
         // Act
         var result = await service.ReviewRequestAsync(request.Id, Guid.NewGuid().ToString(), reviewDto);
 
-        // Assert
+        // Assert: Đơn OT nhân viên chỉ tính 90 phút kéo dài SAU giờ kết thúc ca (16:00 -> 17:30);
+        // 30 phút đến sớm trước ca (07:30 -> 08:00) không tự tính OT (OT trước ca dùng OVERTIME_SHIFT)
         Assert.True(result);
-        Assert.Equal(120, request.ApprovedOvertimeMinutes);
-        Assert.Equal(120, schedule.OvertimeMinutes);
+        Assert.Equal(90, request.ApprovedOvertimeMinutes);
+        Assert.Equal(90, schedule.OvertimeMinutes);
     }
 
     [Fact]
@@ -728,7 +739,8 @@ public class ScheduleApprovalServiceTests
             BranchId = _tenantContext.CurrentBranchId ?? Guid.NewGuid(),
             WorkDate = DateTime.UtcNow.Date.AddDays(1),
             DurationHours = 8m,
-            Status = ScheduleStatus.Published
+            CheckInTime = DateTime.UtcNow.Date.AddDays(1).AddHours(8),
+            Status = ScheduleStatus.InProgress
         };
         _scheduleRepo.Schedules.Add(schedule);
 
@@ -795,7 +807,8 @@ public class ScheduleApprovalServiceTests
         };
         _requestRepo.Requests.Add(reqToDelete);
         Assert.True(await service.DeleteRequestAsync(reqToDelete.Id, emp.UserId, true));
-        Assert.True(reqToDelete.IsDeleted);
+        Assert.Equal(ScheduleApprovalStatus.Cancelled, reqToDelete.Status);
+        Assert.False(reqToDelete.IsDeleted);
     }
 
     [Fact]
@@ -895,7 +908,6 @@ public class ScheduleApprovalServiceTests
             _scheduleRepo,
             _employeeRepoMock.Object,
             _uow,
-            _tenantContext,
             shiftRepository: shiftRepoMock.Object);
 
         var dto = new CreateScheduleApprovalRequestDto(
@@ -1310,7 +1322,7 @@ public class ScheduleApprovalServiceTests
         _requestRepo.Requests.Add(req);
 
         var ex = await Assert.ThrowsAsync<UnauthorizedAccessException>(() => service.DeleteRequestAsync(req.Id, emp2.UserId, false));
-        Assert.Contains("Bạn chỉ được phép xóa phiếu yêu cầu của chính mình", ex.Message);
+        Assert.Contains("Bạn chỉ được phép hủy phiếu yêu cầu của chính mình", ex.Message);
     }
 
     [Fact]
@@ -1390,5 +1402,337 @@ public class ScheduleApprovalServiceTests
             await verifyDb.SaveChangesAsync();
             Assert.Equal(originalWorkDateUtc, loadedReq.Schedule.WorkDate);
         }
+    }
+
+    [Fact]
+    public async Task DeleteRequestAsync_PendingCheckInWithLinkedPosShift_ThrowsLockedByShiftHistory()
+    {
+        var userGuid = Guid.NewGuid();
+        var branchId = _tenantContext.CurrentBranchId ?? Guid.NewGuid();
+        var emp = new Employee
+        {
+            Id = Guid.NewGuid(),
+            UserId = userGuid.ToString(),
+            FullName = "NV Mo Ca",
+            TenantId = _tenantContext.CurrentTenantId
+        };
+        _employees.Add(emp);
+
+        var schedule = new EmployeeSchedule
+        {
+            Id = Guid.NewGuid(),
+            TenantId = _tenantContext.CurrentTenantId,
+            EmployeeId = emp.Id,
+            Employee = emp,
+            BranchId = branchId,
+            WorkDate = DateTime.UtcNow.Date,
+            PlannedStartTime = new TimeSpan(8, 0, 0),
+            PlannedEndTime = new TimeSpan(16, 0, 0),
+            CheckInTime = DateTime.UtcNow.Date.AddHours(8),
+            CheckInMethod = "INCIDENT_PENDING",
+            Status = ScheduleStatus.InProgress
+        };
+        _scheduleRepo.Schedules.Add(schedule);
+
+        var request = new ScheduleApprovalRequest
+        {
+            Id = Guid.NewGuid(),
+            TenantId = _tenantContext.CurrentTenantId,
+            ScheduleId = schedule.Id,
+            Schedule = schedule,
+            EmployeeId = emp.Id,
+            Employee = emp,
+            RequestType = ScheduleRequestType.CheckInIncident,
+            Status = ScheduleApprovalStatus.Pending,
+            Reason = "Quen cham cong"
+        };
+        _requestRepo.Requests.Add(request);
+
+        var shiftRepoMock = new Moq.Mock<MT_GRMS.Application.PosShifts.IShiftRepository>();
+        shiftRepoMock
+            .Setup(r => r.GetShiftsByScheduleIdAsync(schedule.Id, Moq.It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[]
+            {
+                new MT_GRMS.Domain.Entities.Finance.ShiftZReport
+                {
+                    Id = Guid.NewGuid(),
+                    ShiftCode = "CA-20261209-01",
+                    BranchId = branchId,
+                    CashierUserId = userGuid,
+                    OpenedScheduleId = schedule.Id,
+                    Status = ShiftState.Closed
+                }
+            });
+
+        var service = new ScheduleApprovalService(
+            _requestRepo,
+            _scheduleRepo,
+            _employeeRepoMock.Object,
+            new FakeUnitOfWork(),
+            shiftRepository: shiftRepoMock.Object);
+
+        var ex = await Assert.ThrowsAsync<BusinessException>(() =>
+            service.DeleteRequestAsync(request.Id, emp.UserId, isOwnerOrAdmin: false));
+        Assert.Equal("CHECKIN_REQUEST_LOCKED_BY_SHIFT_HISTORY", ex.ErrorCode);
+        Assert.Equal(ScheduleApprovalStatus.Pending, request.Status);
+        Assert.NotNull(schedule.CheckInTime);
+    }
+
+    [Fact]
+    public async Task CreateRequestAsync_OvertimeOverlapsNextSchedule_ThrowsBusinessException()
+    {
+        var service = CreateService();
+        var userId = Guid.NewGuid().ToString();
+        var branchId = _tenantContext.CurrentBranchId ?? Guid.NewGuid();
+        var emp = new Employee { Id = Guid.NewGuid(), UserId = userId, FullName = "NV OT", TenantId = _tenantContext.CurrentTenantId };
+        _employees.Add(emp);
+
+        var workDate = DateTime.UtcNow.Date;
+        var morningShift = new EmployeeSchedule
+        {
+            Id = Guid.NewGuid(),
+            TenantId = _tenantContext.CurrentTenantId,
+            EmployeeId = emp.Id,
+            BranchId = branchId,
+            ShiftName = "Ca Sáng",
+            WorkDate = workDate,
+            PlannedStartTime = new TimeSpan(8, 0, 0),
+            PlannedEndTime = new TimeSpan(12, 0, 0),
+            DurationHours = 4m,
+            CheckInTime = workDate.AddHours(8),
+            Status = ScheduleStatus.InProgress
+        };
+        var afternoonShift = new EmployeeSchedule
+        {
+            Id = Guid.NewGuid(),
+            TenantId = _tenantContext.CurrentTenantId,
+            EmployeeId = emp.Id,
+            BranchId = branchId,
+            ShiftName = "Ca Chiều",
+            WorkDate = workDate,
+            PlannedStartTime = new TimeSpan(13, 0, 0),
+            PlannedEndTime = new TimeSpan(17, 0, 0),
+            DurationHours = 4m,
+            Status = ScheduleStatus.Published
+        };
+        _scheduleRepo.Schedules.Add(morningShift);
+        _scheduleRepo.Schedules.Add(afternoonShift);
+
+        var dto = new CreateScheduleApprovalRequestDto(
+            RequestType: ScheduleRequestType.Overtime,
+            Reason: "Tăng ca trưa",
+            RequestedOvertimeMinutes: 90);
+
+        var ex = await Assert.ThrowsAsync<BusinessException>(() =>
+            service.CreateRequestAsync(morningShift.Id, userId, dto));
+        Assert.Equal("OVERTIME_OVERLAPS_NEXT_SCHEDULE", ex.ErrorCode);
+    }
+
+    [Fact]
+    public async Task CreateRequestAsync_OvertimeOnOvertimeShift_ThrowsBusinessException()
+    {
+        var service = CreateService();
+        var userId = Guid.NewGuid().ToString();
+        var emp = new Employee { Id = Guid.NewGuid(), UserId = userId, FullName = "NV OT Shift", TenantId = _tenantContext.CurrentTenantId };
+        _employees.Add(emp);
+
+        var workDate = DateTime.UtcNow.Date;
+        var otShift = new EmployeeSchedule
+        {
+            Id = Guid.NewGuid(),
+            TenantId = _tenantContext.CurrentTenantId,
+            EmployeeId = emp.Id,
+            BranchId = _tenantContext.CurrentBranchId ?? Guid.NewGuid(),
+            WorkDate = workDate,
+            PlannedStartTime = new TimeSpan(18, 0, 0),
+            PlannedEndTime = new TimeSpan(21, 0, 0),
+            DurationHours = 3m,
+            CheckInTime = workDate.AddHours(18),
+            ApprovalType = "OVERTIME_SHIFT",
+            Status = ScheduleStatus.InProgress
+        };
+        _scheduleRepo.Schedules.Add(otShift);
+
+        var dto = new CreateScheduleApprovalRequestDto(
+            RequestType: ScheduleRequestType.Overtime,
+            Reason: "Xin thêm OT",
+            RequestedOvertimeMinutes: 60);
+
+        var ex = await Assert.ThrowsAsync<BusinessException>(() =>
+            service.CreateRequestAsync(otShift.Id, userId, dto));
+        Assert.Equal("OVERTIME_NOT_ALLOWED_ON_OVERTIME_SHIFT", ex.ErrorCode);
+    }
+
+    [Fact]
+    public async Task ReviewRequestAsync_OvertimeAfterOnTimeCheckOut_ClampsApprovedMinutesToZero()
+    {
+        var service = CreateService();
+        var emp = new Employee { Id = Guid.NewGuid(), FullName = "NV OnTime Out", TenantId = _tenantContext.CurrentTenantId, UserId = "user_ontime_ot" };
+        _employees.Add(emp);
+
+        var workDate = new DateTime(2026, 12, 9);
+        var schedule = new EmployeeSchedule
+        {
+            Id = Guid.NewGuid(),
+            TenantId = _tenantContext.CurrentTenantId,
+            EmployeeId = emp.Id,
+            BranchId = _tenantContext.CurrentBranchId ?? Guid.NewGuid(),
+            WorkDate = workDate,
+            PlannedStartTime = new TimeSpan(8, 0, 0),
+            PlannedEndTime = new TimeSpan(16, 0, 0),
+            DurationHours = 8m,
+            CheckInTime = workDate.AddHours(8),
+            CheckOutTime = workDate.AddHours(16), // Về đúng giờ => extraOutsideMinutes = 0
+            Status = ScheduleStatus.Completed
+        };
+        _scheduleRepo.Schedules.Add(schedule);
+
+        var req = new ScheduleApprovalRequest
+        {
+            Id = Guid.NewGuid(),
+            TenantId = _tenantContext.CurrentTenantId,
+            ScheduleId = schedule.Id,
+            Schedule = schedule,
+            EmployeeId = emp.Id,
+            RequestType = ScheduleRequestType.Overtime,
+            RequestedOvertimeMinutes = 120,
+            Status = ScheduleApprovalStatus.Pending,
+            Reason = "Xin tang ca nhung thuc te ve dung gio"
+        };
+        _requestRepo.Requests.Add(req);
+
+        var ex = await Assert.ThrowsAsync<BusinessException>(() =>
+            service.ReviewRequestAsync(
+                req.Id,
+                "owner_1",
+                new ReviewScheduleApprovalRequestDto(IsApproved: true, ReviewNote: "Duyet", ApprovedOvertimeMinutes: 120)));
+
+        Assert.Equal("NO_OVERTIME_OUTSIDE_SHIFT", ex.ErrorCode);
+        Assert.Equal(0, schedule.OvertimeMinutes);
+    }
+
+    [Fact]
+    public async Task ReviewRequestAsync_OvertimeBeforeCheckOut_ApprovesRequestedMinutesForLivePosExtension()
+    {
+        var service = CreateService();
+        var emp = new Employee { Id = Guid.NewGuid(), FullName = "NV Live OT", TenantId = _tenantContext.CurrentTenantId, UserId = "user_live_ot" };
+        _employees.Add(emp);
+
+        var workDate = new DateTime(2026, 12, 9);
+        var schedule = new EmployeeSchedule
+        {
+            Id = Guid.NewGuid(),
+            TenantId = _tenantContext.CurrentTenantId,
+            EmployeeId = emp.Id,
+            BranchId = _tenantContext.CurrentBranchId ?? Guid.NewGuid(),
+            WorkDate = workDate,
+            PlannedStartTime = new TimeSpan(8, 0, 0),
+            PlannedEndTime = new TimeSpan(16, 0, 0),
+            DurationHours = 8m,
+            CheckInTime = workDate.AddHours(8),
+            CheckOutTime = null, // Chưa check-out => cần giữ nguyên số phút duyệt để mở rộng khung ca POS
+            Status = ScheduleStatus.InProgress
+        };
+        _scheduleRepo.Schedules.Add(schedule);
+
+        var req = new ScheduleApprovalRequest
+        {
+            Id = Guid.NewGuid(),
+            TenantId = _tenantContext.CurrentTenantId,
+            ScheduleId = schedule.Id,
+            Schedule = schedule,
+            EmployeeId = emp.Id,
+            RequestType = ScheduleRequestType.Overtime,
+            RequestedOvertimeMinutes = 90,
+            Status = ScheduleApprovalStatus.Pending,
+            Reason = "Xin tang ca them 90p"
+        };
+        _requestRepo.Requests.Add(req);
+
+        bool reviewed = await service.ReviewRequestAsync(
+            req.Id,
+            "owner_1",
+            new ReviewScheduleApprovalRequestDto(IsApproved: true, ReviewNote: "Duyet", ApprovedOvertimeMinutes: 90));
+
+        Assert.True(reviewed);
+        Assert.Equal(90, req.ApprovedOvertimeMinutes);
+        Assert.Equal(90, schedule.OvertimeMinutes);
+    }
+
+    [Fact]
+    public async Task ReviewRequestAsync_RejectCheckInIncidentWithClosedPosShift_ThrowsLockedByShiftHistory()
+    {
+        var userGuid = Guid.NewGuid();
+        var branchId = _tenantContext.CurrentBranchId ?? Guid.NewGuid();
+        var emp = new Employee
+        {
+            Id = Guid.NewGuid(),
+            UserId = userGuid.ToString(),
+            FullName = "NV Da Chot Ca",
+            TenantId = _tenantContext.CurrentTenantId
+        };
+        _employees.Add(emp);
+
+        var schedule = new EmployeeSchedule
+        {
+            Id = Guid.NewGuid(),
+            TenantId = _tenantContext.CurrentTenantId,
+            EmployeeId = emp.Id,
+            Employee = emp,
+            BranchId = branchId,
+            WorkDate = DateTime.UtcNow.Date,
+            PlannedStartTime = new TimeSpan(8, 0, 0),
+            PlannedEndTime = new TimeSpan(16, 0, 0),
+            CheckInTime = DateTime.UtcNow.Date.AddHours(8),
+            CheckInMethod = "INCIDENT_PENDING",
+            Status = ScheduleStatus.InProgress
+        };
+        _scheduleRepo.Schedules.Add(schedule);
+
+        var request = new ScheduleApprovalRequest
+        {
+            Id = Guid.NewGuid(),
+            TenantId = _tenantContext.CurrentTenantId,
+            ScheduleId = schedule.Id,
+            Schedule = schedule,
+            EmployeeId = emp.Id,
+            Employee = emp,
+            RequestType = ScheduleRequestType.CheckInIncident,
+            Status = ScheduleApprovalStatus.Pending,
+            Reason = "Quen cham cong"
+        };
+        _requestRepo.Requests.Add(request);
+
+        var shiftRepoMock = new Moq.Mock<MT_GRMS.Application.PosShifts.IShiftRepository>();
+        shiftRepoMock
+            .Setup(r => r.GetShiftsByScheduleIdAsync(schedule.Id, Moq.It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[]
+            {
+                new MT_GRMS.Domain.Entities.Finance.ShiftZReport
+                {
+                    Id = Guid.NewGuid(),
+                    ShiftCode = "CA-20261209-09",
+                    BranchId = branchId,
+                    CashierUserId = userGuid,
+                    OpenedScheduleId = schedule.Id,
+                    Status = ShiftState.Closed
+                }
+            });
+
+        var service = new ScheduleApprovalService(
+            _requestRepo,
+            _scheduleRepo,
+            _employeeRepoMock.Object,
+            new FakeUnitOfWork(),
+            shiftRepository: shiftRepoMock.Object);
+
+        var ex = await Assert.ThrowsAsync<BusinessException>(() =>
+            service.ReviewRequestAsync(
+                request.Id,
+                "owner_1",
+                new ReviewScheduleApprovalRequestDto(IsApproved: false, ReviewNote: "Tu choi")));
+
+        Assert.Equal("CHECKIN_REQUEST_LOCKED_BY_SHIFT_HISTORY", ex.ErrorCode);
+        Assert.NotNull(schedule.CheckInTime);
     }
 }

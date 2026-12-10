@@ -1,4 +1,5 @@
-using MT_GRMS.Infrastructure.Services;
+using MT_GRMS.Application.SaaS.Services;
+using MT_GRMS.Infrastructure.Repositories;
 using System.Security.Claims;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -69,7 +70,7 @@ public class TenantStoreControllerTests
             UpdatedAt: null
         ));
 
-        _controller = new TenantStoreController(_tenantService, _planService, _dbContext, new TenantSubscriptionService(_dbContext));
+        _controller = new TenantStoreController(_tenantService, _planService, _dbContext, new TenantSubscriptionService(new TenantSubscriptionRepository(_dbContext)));
 
         var user = new ClaimsPrincipal(new ClaimsIdentity(new[]
         {

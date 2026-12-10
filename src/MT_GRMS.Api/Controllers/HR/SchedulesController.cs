@@ -151,7 +151,7 @@ public class SchedulesController : BaseApiController
     /// <summary>
     /// Lấy thông tin chuỗi ca lặp lại hàng tuần của nhân viên
     /// </summary>
-    [Authorize(Roles = SystemRoles.StoreOwner + "," + SystemRoles.Employee)]
+    [Authorize(Roles = SystemRoles.HrAllStaffAndOwner)]
     [HttpGet("recurring-series")]
     public Task<IActionResult> GetRecurringSeries(
         [FromQuery] Guid employeeId,
@@ -237,22 +237,6 @@ public class SchedulesController : BaseApiController
             PublishSchedulesResponse result = await _scheduleService.PublishAsync(request, cancellationToken);
             return Ok(ApiResponse<PublishSchedulesResponse>.Ok(result));
         }, defaultBusinessErrorCode: "BAD_REQUEST");
-    }
-
-    /// <summary>
-    /// Đổi ca làm việc giữa 2 nhân viên cùng chi nhánh (đổi chéo hoặc chuyển ca làm thay)
-    /// </summary>
-    [Authorize(Roles = SystemRoles.StoreOwner)]
-    [HttpPost("swap")]
-    public Task<IActionResult> Swap(
-        [FromBody] SwapScheduleRequest request,
-        CancellationToken cancellationToken)
-    {
-        return ExecuteAsync(async () =>
-        {
-            SwapScheduleResponse result = await _scheduleService.SwapScheduleAsync(request, cancellationToken);
-            return Ok(ApiResponse<SwapScheduleResponse>.Ok(result, result.Message));
-        }, defaultBusinessErrorCode: "SHIFT_SWAP_CONFLICT");
     }
 
     /// <summary>

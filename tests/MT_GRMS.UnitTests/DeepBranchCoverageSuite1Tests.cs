@@ -249,7 +249,7 @@ public class DeepBranchCoverageSuite1Tests
         var tenant = new FakeTenantContext { CurrentRole = "EMPLOYEE", CurrentUserId = Guid.NewGuid() };
         var uow = new FakeUnitOfWork();
 
-        var service = new ScheduleApprovalService(approvalRepo.Object, schedRepo.Object, empRepo.Object, uow, tenant);
+        var service = new ScheduleApprovalService(approvalRepo.Object, schedRepo.Object, empRepo.Object, uow);
 
         var schedId = Guid.NewGuid();
         var ownerEmpId = Guid.NewGuid();
@@ -282,7 +282,7 @@ public class DeepBranchCoverageSuite1Tests
         var tenant = new FakeTenantContext { CurrentRole = "STORE_OWNER" };
         var uow = new FakeUnitOfWork();
 
-        var service = new ScheduleApprovalService(approvalRepo.Object, schedRepo.Object, empRepo.Object, uow, tenant);
+        var service = new ScheduleApprovalService(approvalRepo.Object, schedRepo.Object, empRepo.Object, uow);
 
         var requestId = Guid.NewGuid();
         var schedule = new EmployeeSchedule
@@ -332,7 +332,7 @@ public class DeepBranchCoverageSuite1Tests
         var tenant = new FakeTenantContext { CurrentRole = "STORE_OWNER" };
         var uow = new FakeUnitOfWork();
 
-        var service = new ScheduleApprovalService(approvalRepo.Object, schedRepo.Object, empRepo.Object, uow, tenant);
+        var service = new ScheduleApprovalService(approvalRepo.Object, schedRepo.Object, empRepo.Object, uow);
 
         var requestId = Guid.NewGuid();
         var schedule = new EmployeeSchedule
@@ -497,7 +497,7 @@ public class DeepBranchCoverageSuite1Tests
             BaseRate = 9000000m
         };
 
-        empRepo.Setup(r => r.GetActiveEmployeesAsync(It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
+        empRepo.Setup(r => r.GetEmployeesForPayrollAsync(It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new List<Employee> { emp1, emp2 });
 
         // Emp2 has active schedule in month, so employeeIdsWithSchedules is not empty!

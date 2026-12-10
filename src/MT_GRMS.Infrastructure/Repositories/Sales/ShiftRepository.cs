@@ -288,6 +288,15 @@ public class ShiftRepository : GenericRepository<ShiftZReport>, IShiftRepository
             .ToListAsync(cancellationToken);
     }
 
+    public async Task<IReadOnlyList<ShiftZReport>> GetShiftsByScheduleIdAsync(Guid scheduleId, CancellationToken cancellationToken = default)
+    {
+        return await _context.ShiftZReports
+            .AsNoTracking()
+            .Where(s => !s.IsDeleted && (s.OpenedScheduleId == scheduleId || s.ClosedScheduleId == scheduleId))
+            .OrderByDescending(s => s.OpenedAtUtc)
+            .ToListAsync(cancellationToken);
+    }
+
     /// <summary>[Mở ca] Lấy hoặc tự khởi tạo ID két quầy (Till) của chi nhánh để gán khóa ngoại ShiftZReport.TillId.</summary>
     public async Task<Guid?> GetOrCreateBranchTillIdAsync(Guid branchId, string defaultTillName = "Két quầy chính", CancellationToken cancellationToken = default)
     {

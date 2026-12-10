@@ -1,41 +1,16 @@
-using System.Data;
 using System.Text.Json;
-using Microsoft.EntityFrameworkCore;
 using MT_GRMS.Application.Admin.Dtos;
 using MT_GRMS.Application.Common;
-using MT_GRMS.Domain.Constants;
+using MT_GRMS.Application.SaaS.Repositories;
 using MT_GRMS.Domain.Entities.SaaS;
-using MT_GRMS.Infrastructure.Persistence;
-using Npgsql;
 
-namespace MT_GRMS.Infrastructure.Services;
+namespace MT_GRMS.Application.SaaS.Services;
 
-public sealed class TenantSubscriptionService(AppDbContext context)
+public sealed class TenantSubscriptionService(ITenantSubscriptionRepository repository) : ITenantSubscriptionService
 {
     private const decimal StaffAddonMonthlyPrice = 30000m;
-    private readonly AppDbContext _context = context;
 
     public readonly record struct Actor(string? TenantId, string? UserId);
-
-    private async Task<Tenant?> FindTenantAsync(Actor actor, CancellationToken cancellationToken, bool requireOwner = false)
-    {
-        var (tenantId, userId) = actor;
-        if (string.IsNullOrWhiteSpace(tenantId) || string.IsNullOrWhiteSpace(userId) || tenantId == "DEFAULT")
-            return null;
-
-        var hasMembership = await _context.TenantUsers.AnyAsync(x =>
-            x.TenantId == tenantId && x.UserId == userId && x.IsActive &&
-            (!requireOwner || x.Role == SystemRoles.StoreOwner || x.Role == "StoreOwner"), cancellationToken);
-
-        if (!hasMembership)
-        {
-            return null;
-        }
-
-        return await _context.Tenants
-            .Include(t => t.SubscriptionPlan)
-            .FirstOrDefaultAsync(t => t.Id == tenantId, cancellationToken);
-    }
 
     public readonly record struct OperationResult(int StatusCode, object? Body);
 
@@ -44,6 +19,15 @@ public sealed class TenantSubscriptionService(AppDbContext context)
     private static OperationResult Forbid() => new(403, null);
     private static OperationResult NotFound<T>(ApiResponse<T> body) => new(404, body);
     private static OperationResult Conflict<T>(ApiResponse<T> body) => new(409, body);
+
+    private Task<Tenant?> FindTenantAsync(Actor actor, CancellationToken cancellationToken, bool requireOwner = false)
+    {
+        var (tenantId, userId) = actor;
+        if (string.IsNullOrWhiteSpace(tenantId) || string.IsNullOrWhiteSpace(userId) || tenantId == "DEFAULT")
+            return Task.FromResult<Tenant?>(null);
+
+        return repository.FindTenantForActorAsync(tenantId, userId, requireOwner, cancellationToken);
+    }
 
     public async Task<OperationResult> GetStaffAddonQuoteAsync(Actor actor, CancellationToken cancellationToken)
     {
@@ -63,22 +47,18 @@ public sealed class TenantSubscriptionService(AppDbContext context)
         return Ok(ApiResponse<StaffAddonQuote>.Ok(quote));
     }
 
-    public async Task<OperationResult> PurchaseStaffAddonAsync(Actor actor, StaffAddonPurchaseRequest request, CancellationToken cancellationToken)
+    public Task<OperationResult> PurchaseStaffAddonAsync(Actor actor, StaffAddonPurchaseRequest request, CancellationToken cancellationToken)
     {
         if (request.RequestId == Guid.Empty || request.Total <= 0 || request.ExpiresAt == default)
-            return BadRequest(ApiResponse<object>.Fail("INVALID_STAFF_ADDON_PURCHASE", "Yêu cầu mua tiện ích không hợp lệ."));
+            return Task.FromResult(BadRequest(ApiResponse<object>.Fail("INVALID_STAFF_ADDON_PURCHASE", "Yêu cầu mua tiện ích không hợp lệ.")));
 
-        try
+        return repository.ExecuteSerializableAsync(async ct =>
         {
-            await using var transaction = _context.Database.IsRelational()
-                ? await _context.Database.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken)
-                : null;
-            var tenant = await FindTenantAsync(actor, cancellationToken, requireOwner: true);
+            var tenant = await FindTenantAsync(actor, ct, requireOwner: true);
             if (tenant == null) return Forbid();
 
             var code = $"STAFF-{request.RequestId:N}";
-            var alreadyPurchased = await _context.WalletTransactions.AsNoTracking().AnyAsync(
-                x => x.TenantId == tenant.Id && x.TransactionCode == code && x.Status == "SUCCESS", cancellationToken);
+            var alreadyPurchased = await repository.HasSuccessfulTransactionAsync(tenant.Id, code, ct);
             if (alreadyPurchased)
                 return Ok(ApiResponse<StaffAddonPurchaseResponse>.Ok(new(tenant.WalletBalance)));
 
@@ -94,7 +74,7 @@ public sealed class TenantSubscriptionService(AppDbContext context)
             var balanceBefore = tenant.WalletBalance;
             tenant.WalletBalance -= quote.Total;
             tenant.HasStaffManagementAddon = true;
-            _context.WalletTransactions.Add(new WalletTransaction
+            repository.AddWalletTransaction(new WalletTransaction
             {
                 TenantId = tenant.Id,
                 TransactionCode = code,
@@ -109,23 +89,9 @@ public sealed class TenantSubscriptionService(AppDbContext context)
                 Metadata = JsonSerializer.Serialize(new PaidPeriod("STAFF", now, quote.ExpiresAt, quote.Total))
             });
 
-            await _context.SaveChangesAsync(cancellationToken);
-            if (transaction != null) await transaction.CommitAsync(cancellationToken);
+            await repository.SaveChangesAsync(ct);
             return Ok(ApiResponse<StaffAddonPurchaseResponse>.Ok(new(tenant.WalletBalance)));
-        }
-        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.SerializationFailure)
-        {
-            return StaffAddonPurchaseConflict();
-        }
-        catch (DbUpdateConcurrencyException)
-        {
-            return StaffAddonPurchaseConflict();
-        }
-        catch (DbUpdateException ex) when (ex.InnerException is PostgresException
-            { SqlState: PostgresErrorCodes.SerializationFailure or PostgresErrorCodes.UniqueViolation })
-        {
-            return StaffAddonPurchaseConflict();
-        }
+        }, StaffAddonPurchaseConflict, cancellationToken);
     }
 
     private static StaffAddonQuote CreateStaffAddonQuote(DateTime expiry, DateTime now)
@@ -143,36 +109,26 @@ public sealed class TenantSubscriptionService(AppDbContext context)
         "STAFF_ADDON_PURCHASE_CONFLICT", "Ví hoặc gói dịch vụ vừa thay đổi. Vui lòng thử xác nhận lại.", 409));
 
     public Task<OperationResult> QuoteProUpgradeAsync(Actor actor, PurchaseSubscriptionRequest request, CancellationToken cancellationToken)
-        => ProcessSubscriptionAsync(actor, request with { PlanCode = "PRO" }, true, cancellationToken);
+        => ProcessSubscriptionCoreAsync(actor, request with { PlanCode = "PRO" }, preview: true, cancellationToken);
 
-    public async Task<OperationResult> PurchaseSubscriptionAsync(
-        Actor actor, PurchaseSubscriptionRequest request,
+    public Task<OperationResult> PurchaseSubscriptionAsync(
+        Actor actor,
+        PurchaseSubscriptionRequest request,
         CancellationToken cancellationToken)
-    {
-        try
-        {
-            return await ProcessSubscriptionAsync(actor, request, false, cancellationToken);
-        }
-        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.SerializationFailure)
-        {
-            return UpgradeQuoteChanged();
-        }
-        catch (DbUpdateException ex) when (ex.InnerException is PostgresException
-            { SqlState: PostgresErrorCodes.SerializationFailure or PostgresErrorCodes.UniqueViolation })
-        {
-            return UpgradeQuoteChanged();
-        }
-    }
+        => repository.ExecuteSerializableAsync(
+            ct => ProcessSubscriptionCoreAsync(actor, request, preview: false, ct),
+            UpgradeQuoteChanged,
+            cancellationToken);
 
     private static OperationResult UpgradeQuoteChanged() => Conflict(ApiResponse<object>.Fail(
         "SUBSCRIPTION_QUOTE_CHANGED", "Báo giá đã thay đổi. Vui lòng xem lại trước khi thanh toán.", 409));
 
-    private async Task<OperationResult> ProcessSubscriptionAsync(
-        Actor actor, PurchaseSubscriptionRequest request, bool preview, CancellationToken cancellationToken)
+    private async Task<OperationResult> ProcessSubscriptionCoreAsync(
+        Actor actor,
+        PurchaseSubscriptionRequest request,
+        bool preview,
+        CancellationToken cancellationToken)
     {
-        await using var transaction = !preview && _context.Database.IsRelational()
-            ? await _context.Database.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken) : null;
-
         var tenant = await FindTenantAsync(actor, cancellationToken);
         if (tenant == null)
         {
@@ -183,9 +139,7 @@ public sealed class TenantSubscriptionService(AppDbContext context)
         var idempotencyCode = !preview && request.RequestId.HasValue ? $"SUB-{request.RequestId.Value:N}" : null;
         if (idempotencyCode != null)
         {
-            var completed = await _context.WalletTransactions.AsNoTracking().SingleOrDefaultAsync(
-                tx => tx.TenantId == tenant.Id && tx.TransactionCode == idempotencyCode && tx.Status == "SUCCESS",
-                cancellationToken);
+            var completed = await repository.GetSuccessfulTransactionAsync(tenant.Id, idempotencyCode, cancellationToken);
             if (completed != null && tenant.SubscriptionExpiresAt.HasValue)
             {
                 var period = ReadPaidPeriod(completed);
@@ -208,7 +162,7 @@ public sealed class TenantSubscriptionService(AppDbContext context)
             }
         }
 
-        // 2. Kiểm tra dữ liệu đầu vào bằng if / else đơn giản
+        // 2. Kiểm tra dữ liệu đầu vào
         var targetCode = (request.PlanCode ?? "").Trim().ToUpperInvariant();
         var currentPlanCode = (tenant.CurrentPlan ?? "").Trim().ToUpperInvariant();
 
@@ -248,9 +202,7 @@ public sealed class TenantSubscriptionService(AppDbContext context)
         }
 
         // 3. Lấy thông tin gói dịch vụ
-        var plan = await _context.SubscriptionPlans.FirstOrDefaultAsync(
-            p => (p.PlanCode == targetCode || p.Id == request.PlanCode) && !p.IsDeleted,
-            cancellationToken);
+        var plan = await repository.FindPlanAsync(targetCode, request.PlanCode, cancellationToken);
 
         if (plan != null && !plan.IsActive)
         {
@@ -269,7 +221,7 @@ public sealed class TenantSubscriptionService(AppDbContext context)
             plan = CreateDefaultPlan(targetCode);
             if (!preview)
             {
-                _context.SubscriptionPlans.Add(plan);
+                repository.AddPlan(plan);
             }
         }
 
@@ -288,17 +240,8 @@ public sealed class TenantSubscriptionService(AppDbContext context)
             && tenant.SubscriptionStatus == "ACTIVE"
             && tenant.SubscriptionExpiresAt > now;
 
-        var branchAddonPerMonth = 0m;
-        if (plan.PlanCode == "PRO")
-        {
-            branchAddonPerMonth = request.ExtraBranches * 80000m;
-        }
-
-        var staffAddonPerMonth = 0m;
-        if (plan.PlanCode == "STANDARD" && request.HasStaffManagementAddon)
-        {
-            staffAddonPerMonth = StaffAddonMonthlyPrice;
-        }
+        var branchAddonPerMonth = plan.PlanCode == "PRO" ? request.ExtraBranches * 80000m : 0m;
+        var staffAddonPerMonth = plan.PlanCode == "STANDARD" && request.HasStaffManagementAddon ? StaffAddonMonthlyPrice : 0m;
 
         var subtotal = (plan.PriceMonthly + branchAddonPerMonth + staffAddonPerMonth) * months;
         var grandTotal = subtotal + Math.Round(subtotal * 0.1m, 0);
@@ -351,7 +294,7 @@ public sealed class TenantSubscriptionService(AppDbContext context)
             responseMessage = $"Gia hạn thành công {plan.PlanName} thêm {totalMonthsAdded} tháng.";
         }
 
-        _context.WalletTransactions.Add(new WalletTransaction
+        repository.AddWalletTransaction(new WalletTransaction
         {
             TenantId = tenant.Id,
             TransactionCode = idempotencyCode ?? $"SUB-{now:yyyyMMdd}-{Guid.NewGuid():N}",
@@ -391,11 +334,7 @@ public sealed class TenantSubscriptionService(AppDbContext context)
             tenant.ExtraBranches += request.ExtraBranches;
         }
 
-        await _context.SaveChangesAsync(cancellationToken);
-        if (transaction != null)
-        {
-            await transaction.CommitAsync(cancellationToken);
-        }
+        await repository.SaveChangesAsync(cancellationToken);
 
         var daysRemaining = (int)Math.Max(0, Math.Ceiling((newExpiresAt - DateTime.UtcNow).TotalDays));
         var response = new PurchaseSubscriptionResponse(
@@ -470,11 +409,7 @@ public sealed class TenantSubscriptionService(AppDbContext context)
         var list = new List<SubscriptionOrderHistoryDto>();
 
         // 1. Lấy các giao dịch mua gói / nâng cấp / tiện ích từ WalletTransactions
-        var paidOrders = await _context.WalletTransactions
-            .Where(w => w.TenantId == tenant.Id && (w.Type == "PURCHASE_PLAN" || w.Type == "UPGRADE_PLAN" || w.Type == "PURCHASE_ADDON"))
-            .OrderByDescending(w => w.CreatedAt)
-            .ThenByDescending(w => w.TransactionCode)
-            .ToListAsync(cancellationToken);
+        var paidOrders = await repository.GetSubscriptionTransactionsAsync(tenant.Id, cancellationToken);
 
         var latestUpgradeAt = paidOrders
             .FirstOrDefault(w => w.Type == "UPGRADE_PLAN" && w.Status == "SUCCESS")
@@ -507,15 +442,7 @@ public sealed class TenantSubscriptionService(AppDbContext context)
                 statusText = "Hết hạn";
             }
 
-            string paymentLabel;
-            if (order.PaymentMethod == "WALLET")
-            {
-                paymentLabel = "Ví MT-GRMS";
-            }
-            else
-            {
-                paymentLabel = order.PaymentMethod;
-            }
+            var paymentLabel = order.PaymentMethod == "WALLET" ? "Ví MT-GRMS" : order.PaymentMethod;
 
             list.Add(new SubscriptionOrderHistoryDto(
                 Code: order.TransactionCode,

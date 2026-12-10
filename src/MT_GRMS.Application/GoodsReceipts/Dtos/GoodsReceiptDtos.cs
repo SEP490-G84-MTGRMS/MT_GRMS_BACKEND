@@ -106,6 +106,11 @@ public class CancelGoodsReceiptRequest
     /// false = NCC chưa hoàn tiền ngay (chỉ đảo công nợ để ghi nhận NCC nợ ngược cửa hàng, không tự tăng tiền trong Sổ quỹ).
     /// </summary>
     public bool RefundToCashbook { get; set; } = true;
+
+    /// <summary>
+    /// Tùy chọn chỉ định rõ tài khoản quỹ nhận tiền hoàn cho phiếu nhập dữ liệu cũ thiếu bút toán chi GOODS_RECEIPT gốc.
+    /// </summary>
+    public Guid? RefundCashbookAccountId { get; set; }
 }
 
 /// <summary>Bộ lọc truy vấn danh sách phiếu nhập có phân trang.</summary>

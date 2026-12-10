@@ -261,8 +261,8 @@ public class DeepBranchCoverageSuite4Tests
                 return checkCount == 1; // first check collides, second check succeeds
             });
 
-        empRepoMock.Setup(e => e.GetDeletedDuplicateAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync((Employee?)null);
+        empRepoMock.Setup(e => e.GetDeletedDuplicatesAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Array.Empty<Employee>());
 
         var createReq = new CreateEmployeeRequest(
             FullName: "Le Van Collision",

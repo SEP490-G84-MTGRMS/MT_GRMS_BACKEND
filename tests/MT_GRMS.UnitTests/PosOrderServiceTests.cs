@@ -2739,28 +2739,160 @@ public class PosOrderServiceTests
         Assert.Equal("Completed", confirmed.Status);
         Assert.Contains("[ĐÃ VÀO NGÂN HÀNG]", pendingBankOrder.Note);
 
-        // Chỉ cộng phần còn thiếu (150k - 50k = 100k) vào đúng tài khoản Bank gắn trên đơn
+        // Chỉ cộng phần còn thiếu (150k - 50k = 100k) vào đúng tài khoản Bank gắn trên đơn kèm BranchId chứng từ
         mockCashbook.Verify(c => c.ReceiveCashAsync(
-            bankAccountId,
-            FinanceAccountType.Bank,
-            100_000m,
-            "POS_SALE",
-            pendingBankOrder.Id,
-            "HD_MANUAL_QR_01",
-            It.IsAny<string>(),
+            It.Is<MT_GRMS.Application.Cashbook.Dtos.SystemCashReceiptRequest>(r =>
+                r.AccountId == bankAccountId &&
+                r.Amount == 100_000m &&
+                r.SourceType == "POS_SALE" &&
+                r.SourceId == pendingBankOrder.Id &&
+                r.ReferenceCode == "HD_MANUAL_QR_01" &&
+                r.BranchId == _branchId),
             It.IsAny<CancellationToken>()), Times.Once);
 
         // Gọi lại lần 2 (idempotent) không được cộng trùng sổ quỹ
         await service.ConfirmOrderPaymentAsync(pendingBankOrder.Id);
         mockCashbook.Verify(c => c.ReceiveCashAsync(
-            It.IsAny<Guid>(),
-            FinanceAccountType.Bank,
-            It.IsAny<decimal>(),
-            It.IsAny<string>(),
-            It.IsAny<Guid?>(),
-            It.IsAny<string>(),
-            It.IsAny<string>(),
+            It.IsAny<MT_GRMS.Application.Cashbook.Dtos.SystemCashReceiptRequest>(),
             It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task ConfirmOrderPaymentAsync_NoteContainsTag_StillPostsBankAndSafeFromCashbookEntries()
+    {
+        var mockCashbook = new Mock<ICashbookService>();
+        var bankAccountId = Guid.NewGuid();
+        var safeAccount = new FinanceAccount { Id = Guid.NewGuid(), BranchId = _branchId, AccountType = FinanceAccountType.Safe };
+        mockCashbook.Setup(c => c.GetActiveEntriesBySourceAsync("POS_SALE", It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Array.Empty<MT_GRMS.Application.Cashbook.Dtos.SourceCashbookEntrySummary>());
+        mockCashbook.Setup(c => c.GetOrCreateSafeAsync(_branchId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(safeAccount);
+
+        var service = new OrderService(_orderRepo, _uow, cashbookService: mockCashbook.Object, tenantContext: _tenantContext);
+        var order = new Order
+        {
+            Id = Guid.NewGuid(),
+            TenantId = "tenant-01",
+            BranchId = _branchId,
+            FinanceAccountId = bankAccountId,
+            ShiftId = null,
+            OrderCode = "HD_NOTE_SPOOF_01",
+            PaymentMethod = "MIXED",
+            PaymentSplitsJson = "[{\"Method\":\"CASH\",\"Amount\":50000},{\"Method\":\"BANK\",\"Amount\":100000}]",
+            Status = "PendingPayment",
+            PaymentStatus = "PENDING_PAYMENT",
+            FinalAmount = 150_000m,
+            DepositAmount = 0m,
+            Note = "Khách ghi [ĐÃ VÀO NGÂN HÀNG] [ĐÃ VÀO KÉT SẮT]"
+        };
+        _orderRepo.Orders.Add(order);
+
+        var confirmed = await service.ConfirmOrderPaymentAsync(order.Id);
+        Assert.Equal("Completed", confirmed.Status);
+
+        mockCashbook.Verify(c => c.ReceiveCashAsync(
+            It.Is<MT_GRMS.Application.Cashbook.Dtos.SystemCashReceiptRequest>(r =>
+                r.AccountId == bankAccountId && r.Amount == 100_000m && r.BranchId == _branchId),
+            It.IsAny<CancellationToken>()), Times.Once);
+        mockCashbook.Verify(c => c.ReceiveCashAsync(
+            It.Is<MT_GRMS.Application.Cashbook.Dtos.SystemCashReceiptRequest>(r =>
+                r.AccountId == safeAccount.Id && r.Amount == 50_000m && r.BranchId == _branchId),
+            It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task ConfirmOrderPaymentAsync_MixedPartialBankAlreadyPosted_PostsRemainingBankAndSafeWithoutDoubleDeduct()
+    {
+        var mockCashbook = new Mock<ICashbookService>();
+        var bankAccountId = Guid.NewGuid();
+        var safeAccount = new FinanceAccount { Id = Guid.NewGuid(), BranchId = _branchId, AccountType = FinanceAccountType.Safe };
+        var orderId = Guid.NewGuid();
+
+        mockCashbook.Setup(c => c.GetActiveEntriesBySourceAsync("POS_SALE", orderId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[]
+            {
+                new MT_GRMS.Application.Cashbook.Dtos.SourceCashbookEntrySummary(
+                    Guid.NewGuid(), bankAccountId, FinanceAccountType.Bank, CashbookEntryType.Receipt, 40_000m, _branchId)
+            });
+        mockCashbook.Setup(c => c.GetOrCreateSafeAsync(_branchId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(safeAccount);
+
+        var service = new OrderService(_orderRepo, _uow, cashbookService: mockCashbook.Object, tenantContext: _tenantContext);
+        var order = new Order
+        {
+            Id = orderId,
+            TenantId = "tenant-01",
+            BranchId = _branchId,
+            FinanceAccountId = bankAccountId,
+            ShiftId = null,
+            OrderCode = "HD_MIXED_PARTIAL_01",
+            PaymentMethod = "MIXED",
+            PaymentSplitsJson = "[{\"Method\":\"CASH\",\"Amount\":50000},{\"Method\":\"BANK\",\"Amount\":100000}]",
+            Status = "PendingPayment",
+            PaymentStatus = "PENDING_PAYMENT",
+            FinalAmount = 150_000m,
+            DepositAmount = 40_000m
+        };
+        _orderRepo.Orders.Add(order);
+
+        await service.ConfirmOrderPaymentAsync(order.Id);
+
+        // Bank chỉ thu nốt 60k (không trừ 40k hai lần), Safe thu đủ 50k
+        mockCashbook.Verify(c => c.ReceiveCashAsync(
+            It.Is<MT_GRMS.Application.Cashbook.Dtos.SystemCashReceiptRequest>(r =>
+                r.AccountId == bankAccountId && r.Amount == 60_000m && r.BranchId == _branchId),
+            It.IsAny<CancellationToken>()), Times.Once);
+        mockCashbook.Verify(c => c.ReceiveCashAsync(
+            It.Is<MT_GRMS.Application.Cashbook.Dtos.SystemCashReceiptRequest>(r =>
+                r.AccountId == safeAccount.Id && r.Amount == 50_000m && r.BranchId == _branchId),
+            It.IsAny<CancellationToken>()), Times.Once);
+
+        // Xác nhận lại lần 2 không ghi thêm bút toán nào
+        await service.ConfirmOrderPaymentAsync(order.Id);
+        mockCashbook.Verify(c => c.ReceiveCashAsync(
+            It.IsAny<MT_GRMS.Application.Cashbook.Dtos.SystemCashReceiptRequest>(),
+            It.IsAny<CancellationToken>()), Times.Exactly(2));
+    }
+
+    [Fact]
+    public async Task ConfirmOrderPaymentAsync_MixedOrderWithShift_NeverCreditsSafe()
+    {
+        var mockCashbook = new Mock<ICashbookService>();
+        var bankAccountId = Guid.NewGuid();
+        var orderId = Guid.NewGuid();
+
+        mockCashbook.Setup(c => c.GetActiveEntriesBySourceAsync("POS_SALE", orderId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[]
+            {
+                new MT_GRMS.Application.Cashbook.Dtos.SourceCashbookEntrySummary(
+                    Guid.NewGuid(), bankAccountId, FinanceAccountType.Bank, CashbookEntryType.Receipt, 40_000m, _branchId)
+            });
+
+        var service = new OrderService(_orderRepo, _uow, cashbookService: mockCashbook.Object, tenantContext: _tenantContext);
+        var order = new Order
+        {
+            Id = orderId,
+            TenantId = "tenant-01",
+            BranchId = _branchId,
+            FinanceAccountId = bankAccountId,
+            ShiftId = Guid.NewGuid(),
+            OrderCode = "HD_MIXED_SHIFT_01",
+            PaymentMethod = "MIXED",
+            PaymentSplitsJson = "[{\"Method\":\"CASH\",\"Amount\":50000},{\"Method\":\"BANK\",\"Amount\":100000}]",
+            Status = "PendingPayment",
+            PaymentStatus = "PENDING_PAYMENT",
+            FinalAmount = 150_000m,
+            DepositAmount = 40_000m
+        };
+        _orderRepo.Orders.Add(order);
+
+        await service.ConfirmOrderPaymentAsync(order.Id);
+
+        mockCashbook.Verify(c => c.ReceiveCashAsync(
+            It.Is<MT_GRMS.Application.Cashbook.Dtos.SystemCashReceiptRequest>(r =>
+                r.AccountId == bankAccountId && r.Amount == 60_000m && r.BranchId == _branchId),
+            It.IsAny<CancellationToken>()), Times.Once);
+        mockCashbook.Verify(c => c.GetOrCreateSafeAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
 

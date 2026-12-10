@@ -10,7 +10,7 @@ using MT_GRMS.Domain.Constants;
 using MT_GRMS.Domain.Entities.SaaS;
 using MT_GRMS.Infrastructure.Persistence;
 using MT_GRMS.Api.Filters;
-using MT_GRMS.Infrastructure.Services;
+using MT_GRMS.Application.SaaS.Services;
 
 namespace MT_GRMS.Api.Controllers;
 
@@ -23,13 +23,13 @@ public class TenantStoreController : BaseApiController
     private readonly ITenantService _tenantService;
     private readonly ISubscriptionPlanService _planService;
     private readonly AppDbContext _context;
-    private readonly TenantSubscriptionService _subscriptions;
+    private readonly ITenantSubscriptionService _subscriptions;
 
     public TenantStoreController(
         ITenantService tenantService,
         ISubscriptionPlanService planService,
         AppDbContext context,
-        TenantSubscriptionService subscriptions)
+        ITenantSubscriptionService subscriptions)
     {
         _tenantService = tenantService;
         _planService = planService;

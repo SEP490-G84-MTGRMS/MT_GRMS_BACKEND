@@ -58,12 +58,17 @@ public static class DependencyInjection
         services.AddScoped<HR.Payslips.IPayslipService, HR.Payslips.PayslipService>();
         services.AddScoped<Notifications.INotificationService, Notifications.NotificationService>();
         services.AddScoped<Notifications.NotificationOutbox>();
+        services.AddScoped<Common.Interfaces.IAuditLogService, AuditLogs.AuditLogService>();
 
-        // 3. Đăng ký các Service cho Master Admin Portal
+        // 3. Đăng ký các Service cho Master Admin Portal & SaaS
         services.AddScoped<ISubscriptionPlanService, SubscriptionPlanService>();
         services.AddScoped<ITenantService, TenantService>();
         services.AddScoped<TenantProvisioningService>();
         services.AddScoped<IAdminDashboardService, AdminDashboardService>();
+        services.AddScoped<SaaS.Services.IWalletService, SaaS.Services.WalletService>();
+        services.AddScoped<SaaS.Services.ITenantSubscriptionService, SaaS.Services.TenantSubscriptionService>();
+        services.AddScoped<SaaS.Services.TenantSubscriptionService>();
+        services.AddScoped<SaaS.Services.ITrialOnboardingBackfillService, SaaS.Services.TrialOnboardingBackfillService>();
 
         return services;
     }

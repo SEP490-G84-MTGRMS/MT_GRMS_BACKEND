@@ -8,14 +8,16 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
+using MT_GRMS.Api.Common;
 using MT_GRMS.Api.Controllers;
-using MT_GRMS.Api.Services;
+using MT_GRMS.Application.AuditLogs;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Application.Common.Interfaces;
 using MT_GRMS.Domain.Entities.Identity;
 using MT_GRMS.Domain.Entities.SaaS;
 using MT_GRMS.Domain.Entities.System;
 using MT_GRMS.Infrastructure.Persistence;
+using MT_GRMS.Infrastructure.Repositories;
 using Xunit;
 
 namespace MT_GRMS.UnitTests;
@@ -61,7 +63,9 @@ public class AuditLogServiceAndStoreActivityControllerTests
         httpContext.Request.Headers.UserAgent = "UnitTestAgent/1.0";
         var accessor = new HttpContextAccessor { HttpContext = httpContext };
 
-        var service = new AuditLogService(db, tenantCtx, accessor, NullLogger<AuditLogService>.Instance);
+        var repository = new AuditLogRepository(db, NullLogger<AuditLogRepository>.Instance);
+        var requestContext = new HttpAuditLogRequestContext(accessor);
+        var service = new AuditLogService(repository, tenantCtx, requestContext);
         await service.TryLogAsync(new AuditLogEntry(
             Module: AuditModules.Order,
             ActionType: "ORDER_CREATED",
@@ -174,7 +178,8 @@ public class AuditLogServiceAndStoreActivityControllerTests
         staffUser.FullName = "Trần Thị Đổi Tên";
         await db.SaveChangesAsync();
 
-        var controller = new StoreActivityLogsController(db, tenantCtx)
+        var auditService = new AuditLogService(new AuditLogRepository(db, NullLogger<AuditLogRepository>.Instance), tenantCtx);
+        var controller = new StoreActivityLogsController(auditService, tenantCtx)
         {
             ControllerContext = new ControllerContext
             {
@@ -276,7 +281,8 @@ public class AuditLogServiceAndStoreActivityControllerTests
             });
         await db.SaveChangesAsync();
 
-        var controller = new StoreActivityLogsController(db, tenantCtx)
+        var auditService = new AuditLogService(new AuditLogRepository(db, NullLogger<AuditLogRepository>.Instance), tenantCtx);
+        var controller = new StoreActivityLogsController(auditService, tenantCtx)
         {
             ControllerContext = new ControllerContext
             {
@@ -312,5 +318,76 @@ public class AuditLogServiceAndStoreActivityControllerTests
         var ownerItems = ownerDoc.RootElement.GetProperty("data").GetProperty("items");
         Assert.Equal(1, ownerItems.GetArrayLength());
         Assert.Equal("TENANT_UPDATED", ownerItems[0].GetProperty("actionType").GetString());
+    }
+
+    [Fact]
+    public async Task AdminAuditLogsController_QueriesViaServiceAndRepository_FiltersScopeAndRedactsSecrets()
+    {
+        var tenantId = "tenant-admin-audit";
+        var branchId = Guid.NewGuid();
+        var adminId = "usr-admin-01";
+
+        var tenantCtx = new TenantContext();
+        tenantCtx.SetContext(string.Empty, TenantContext.ResolveDeterministicGuid(adminId), null);
+        tenantCtx.SetRawUserId(adminId);
+        tenantCtx.SetRole("ADMIN");
+
+        await using var db = CreateDb($"admin-audit-{Guid.NewGuid():N}", tenantCtx);
+        db.Tenants.Add(new Tenant { Id = tenantId, Name = "Tạp hóa Admin Test", Subdomain = "admin-audit" });
+        db.Branches.Add(new Branch { Id = branchId, TenantId = tenantId, BranchCode = "CN-ADM", Name = "Chi nhánh Trung tâm" });
+        db.Users.Add(new User
+        {
+            Id = adminId,
+            UserName = "superadmin",
+            FullName = "Quản trị viên Hệ thống",
+            Email = "admin@test.vn",
+            NormalizedEmail = "ADMIN@TEST.VN",
+            PasswordHash = "hash"
+        });
+        db.AuditLogs.AddRange(
+            new AuditLog
+            {
+                TenantId = tenantId,
+                BranchId = branchId,
+                ActorId = adminId,
+                ActorRole = "ADMIN",
+                Module = AuditModules.Tenant,
+                Scope = AuditScopes.Platform,
+                ActionType = "TENANT_LOCKED",
+                TargetEntity = "Tenant",
+                TargetId = tenantId,
+                Description = "Khóa gian hàng vi phạm",
+                NewValuesJson = "{\"status\":\"Locked\",\"apiToken\":\"secret-123\"}"
+            },
+            new AuditLog
+            {
+                TenantId = tenantId,
+                BranchId = branchId,
+                ActorId = adminId,
+                ActorRole = "STORE_OWNER",
+                Module = AuditModules.Order,
+                Scope = AuditScopes.Tenant,
+                ActionType = "ORDER_CREATED",
+                TargetEntity = "Order",
+                TargetId = "HD-900",
+                Description = "Tạo đơn HD-900"
+            });
+        await db.SaveChangesAsync();
+
+        var auditService = new AuditLogService(new AuditLogRepository(db, NullLogger<AuditLogRepository>.Instance), tenantCtx);
+        var controller = new AdminAuditLogsController(auditService);
+
+        var result = Assert.IsType<OkObjectResult>(await controller.Get(null, null, null, AuditScopes.Platform, "all", 1, 20));
+        using var doc = JsonDocument.Parse(JsonSerializer.Serialize(result.Value));
+        var data = doc.RootElement.GetProperty("data");
+        var items = data.GetProperty("items");
+
+        Assert.Equal(1, items.GetArrayLength());
+        Assert.Equal("TENANT_LOCKED", items[0].GetProperty("actionType").GetString());
+        Assert.Equal("Quản trị viên Hệ thống", items[0].GetProperty("actorName").GetString());
+        Assert.Equal("Chi nhánh Trung tâm", items[0].GetProperty("branchName").GetString());
+        Assert.Equal("[Đã ẩn]", items[0].GetProperty("details").GetProperty("newValue").GetProperty("apiToken").GetString());
+        Assert.Equal(2, data.GetProperty("actionTypes").GetArrayLength());
+        Assert.Equal(2, data.GetProperty("modules").GetArrayLength());
     }
 }

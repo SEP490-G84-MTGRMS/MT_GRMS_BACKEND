@@ -8,6 +8,7 @@ using FluentValidation;
 using MT_GRMS.Application.Auth;
 using MT_GRMS.Application.Branches;
 using MT_GRMS.Application.Cashbook;
+using MT_GRMS.Application.Cashbook.Dtos;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Application.GoodsReceipts.Dtos;
 using MT_GRMS.Application.GoodsReceipts.Validators;
@@ -287,7 +288,7 @@ public class GoodsReceiptService : IGoodsReceiptService
             var reason = request.Reason.Trim();
 
             if (IsStatus(receipt, StatusCompleted))
-                await ReverseCompletedReceiptAsync(receipt, reason, request.RefundToCashbook, nowUtc, token);
+                await ReverseCompletedReceiptAsync(receipt, reason, request.RefundToCashbook, request.RefundCashbookAccountId, nowUtc, token);
 
             receipt.Status = StatusCancelled;
             receipt.CancelledByUserId = _tenantContext.CurrentRawUserId ?? _tenantContext.CurrentUserId.ToString();
@@ -435,8 +436,15 @@ public class GoodsReceiptService : IGoodsReceiptService
                 var account = await _cashbookService.ResolveDisbursementAccountAsync(
                     receipt.BranchId, receipt.PaymentMethod!, cashbookAccountId, ct);
                 await _cashbookService.DisburseCashAsync(
-                    account.Id, account.AccountType, receipt.PaidAmount,
-                    "GOODS_RECEIPT", receipt.Id, receipt.Code, $"Thanh toán phiếu nhập {receipt.Code}", ct);
+                    new SystemCashDisbursementRequest(
+                        AccountId: account.Id,
+                        Amount: receipt.PaidAmount,
+                        SourceType: "GOODS_RECEIPT",
+                        SourceId: receipt.Id,
+                        ReferenceCode: receipt.Code,
+                        Description: $"Thanh toán phiếu nhập {receipt.Code}",
+                        BranchId: receipt.BranchId),
+                    ct);
             }
         }
 
@@ -448,6 +456,7 @@ public class GoodsReceiptService : IGoodsReceiptService
         GoodsReceipt receipt,
         string reason,
         bool refundToCashbook,
+        Guid? refundCashbookAccountId,
         DateTime nowUtc,
         CancellationToken ct)
     {
@@ -546,10 +555,42 @@ public class GoodsReceiptService : IGoodsReceiptService
 
             if (_cashbookService != null && !string.IsNullOrWhiteSpace(receipt.PaymentMethod))
             {
-                var account = await _cashbookService.ResolveDisbursementAccountAsync(receipt.BranchId, receipt.PaymentMethod, null, ct);
+                var originalEntries = (await _cashbookService.GetActiveEntriesBySourceAsync("GOODS_RECEIPT", receipt.Id, ct))
+                    ?? Array.Empty<SourceCashbookEntrySummary>();
+                var originalPayment = originalEntries.LastOrDefault(e => e.EntryType == CashbookEntryType.Payment);
+
+                Guid refundAccountId;
+                bool allowInactiveOriginal;
+                if (originalPayment != null)
+                {
+                    refundAccountId = originalPayment.AccountId;
+                    allowInactiveOriginal = true;
+                }
+                else if (refundCashbookAccountId.HasValue && refundCashbookAccountId.Value != Guid.Empty)
+                {
+                    var confirmedAccount = await _cashbookService.ResolveDisbursementAccountAsync(
+                        receipt.BranchId, receipt.PaymentMethod, refundCashbookAccountId, ct);
+                    refundAccountId = confirmedAccount.Id;
+                    allowInactiveOriginal = false;
+                }
+                else
+                {
+                    throw new BusinessException(
+                        "GRN_ORIGINAL_PAYMENT_ACCOUNT_NOT_FOUND",
+                        $"Không tìm thấy bút toán chi gốc của phiếu nhập {receipt.Code} trong Sổ quỹ. Vui lòng xác nhận tài khoản nhận tiền hoàn hoặc hủy không hoàn quỹ (ghi nhận công nợ NCC).");
+                }
+
                 await _cashbookService.ReceiveCashAsync(
-                    account.Id, account.AccountType, receipt.PaidAmount,
-                    "GOODS_RECEIPT_CANCEL", receipt.Id, receipt.Code, $"Hoàn quỹ do hủy phiếu nhập {receipt.Code}", ct);
+                    new SystemCashReceiptRequest(
+                        AccountId: refundAccountId,
+                        Amount: receipt.PaidAmount,
+                        SourceType: "GOODS_RECEIPT_CANCEL",
+                        SourceId: receipt.Id,
+                        ReferenceCode: receipt.Code,
+                        Description: $"Hoàn quỹ do hủy phiếu nhập {receipt.Code}",
+                        AllowInactiveAccount: allowInactiveOriginal,
+                        BranchId: receipt.BranchId),
+                    ct);
             }
         }
 

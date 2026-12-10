@@ -1,10 +1,10 @@
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Options;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Application.SaaS.Dtos;
+using MT_GRMS.Application.SaaS.Services;
 using MT_GRMS.Domain.Entities.SaaS;
 using MT_GRMS.Infrastructure.Persistence;
-using MT_GRMS.Infrastructure.Services;
+using MT_GRMS.Infrastructure.Repositories;
 using Npgsql;
 
 namespace MT_GRMS.IntegrationTests;
@@ -76,7 +76,7 @@ public class WalletPostgresIntegrationTests
             await WalletTopupSchemaMigration.ApplyAsync(database);
             database.ChangeTracker.Clear();
 
-            var wallet = new WalletService(database, Options.Create(new SePaySettings()));
+            var wallet = new WalletService(new WalletRepository(database), new SePaySettings());
             Assert.Equal("COMPLETED", (await wallet.GetTopupOrderStatusAsync(TenantId, "000001"))!.Status);
             Assert.Equal("PENDING", (await wallet.GetTopupOrderStatusAsync(TenantId, "000002"))!.Status);
             Assert.Equal("EXPIRED", (await wallet.GetTopupOrderStatusAsync(TenantId, "000003"))!.Status);
@@ -94,7 +94,7 @@ public class WalletPostgresIntegrationTests
             var results = await Task.WhenAll(Enumerable.Range(0, 4).Select(async _ =>
             {
                 await using var writer = new AppDbContext(options, new TenantContext());
-                return await new WalletService(writer, Options.Create(new SePaySettings()))
+                return await new WalletService(new WalletRepository(writer), new SePaySettings())
                     .ProcessSepayWebhookAsync(transfer);
             }));
             Assert.All(results, result => Assert.True(result.Success, result.Message));

@@ -1029,4 +1029,77 @@ public class PnLAndTaxCogsAccuracyTests
         Assert.Equal(0m, cogs.Cogs);
         Assert.Equal(0m, trend.Sum(p => p.Revenue));
     }
+
+    [Fact]
+    public async Task DashboardCogs_PreservesHistoricalCostPriceAtSale_AndMarksLegacyCatalogFallbackAsEstimatedWithWarning()
+    {
+        var tenant = new OwnerTenantContext();
+        await using var db = CreateDb(tenant);
+        var branchId = Guid.NewGuid();
+        var prodId = Guid.NewGuid();
+        var fromUtc = new DateTime(2026, 10, 1, 0, 0, 0, DateTimeKind.Utc);
+        var toUtc = new DateTime(2026, 10, 31, 23, 59, 59, DateTimeKind.Utc);
+        db.Branches.Add(new Branch { Id = branchId, TenantId = tenant.CurrentTenantId, BranchCode = "CN1", Name = "CN1", IsActive = true });
+
+        // Sản phẩm ban đầu nhập giá 80k, sau đổi sang lô mới giá vốn 120k
+        var product = new Product
+        {
+            Id = prodId,
+            TenantId = tenant.CurrentTenantId,
+            BranchId = branchId,
+            ProductCode = "SP-HIST-COGS",
+            Name = "Sữa lịch sử",
+            BaseUnit = "Hộp",
+            CostPrice = 120_000m,
+            CreatedAt = fromUtc
+        };
+        db.Products.Add(product);
+
+        // 1. Đơn có snapshot CostPriceAtSale = 80k -> phải giữ nguyên 80k (ACTUAL, không đổi theo giá mới 120k)
+        db.Orders.Add(new Order
+        {
+            Id = Guid.NewGuid(),
+            TenantId = tenant.CurrentTenantId,
+            BranchId = branchId,
+            OrderCode = "HD-SNAP-01",
+            Status = "Completed",
+            PaymentStatus = "PAID",
+            TotalAmount = 150_000m,
+            FinalAmount = 150_000m,
+            OrderDate = fromUtc.AddDays(1),
+            CreatedAt = fromUtc.AddDays(1),
+            Details = [new OrderDetail { Id = Guid.NewGuid(), ProductId = prodId, Qty = 1m, UnitPrice = 150_000m, ActualPrice = 150_000m, CostPriceAtSale = 80_000m }]
+        });
+        await db.SaveChangesAsync();
+
+        var repo = new StoreOwnerDashboardRepository(db);
+        var activeSet = new HashSet<Guid> { branchId };
+        var snapshotCogs = await repo.GetCogsSummaryAsync(branchId, activeSet, fromUtc, toUtc);
+        Assert.Equal(80_000m, snapshotCogs.Cogs);
+        Assert.Equal("ACTUAL", snapshotCogs.CogsSource);
+        Assert.Null(snapshotCogs.CogsWarningNotice);
+
+        // 2. Thêm đơn dữ liệu cũ thiếu CostPriceAtSale (= 0) -> ước tính từ Product.CostPrice và trả ESTIMATED + cảnh báo rõ
+        db.Orders.Add(new Order
+        {
+            Id = Guid.NewGuid(),
+            TenantId = tenant.CurrentTenantId,
+            BranchId = branchId,
+            OrderCode = "HD-LEGACY-02",
+            Status = "Completed",
+            PaymentStatus = "PAID",
+            TotalAmount = 150_000m,
+            FinalAmount = 150_000m,
+            OrderDate = fromUtc.AddDays(2),
+            CreatedAt = fromUtc.AddDays(2),
+            Details = [new OrderDetail { Id = Guid.NewGuid(), ProductId = prodId, Qty = 1m, UnitPrice = 150_000m, ActualPrice = 150_000m, CostPriceAtSale = 0m }]
+        });
+        await db.SaveChangesAsync();
+
+        var mixedCogs = await repo.GetCogsSummaryAsync(branchId, activeSet, fromUtc, toUtc);
+        Assert.Equal(200_000m, mixedCogs.Cogs);
+        Assert.Equal("ESTIMATED", mixedCogs.CogsSource);
+        Assert.False(string.IsNullOrWhiteSpace(mixedCogs.CogsWarningNotice));
+        Assert.Contains("ước tính", mixedCogs.CogsWarningNotice!, StringComparison.OrdinalIgnoreCase);
+    }
 }

@@ -53,6 +53,7 @@ public class ExceptionHandlingMiddleware
         ["UX_EInvoices_Tenant_Symbol_Number"] = "Số hóa đơn và ký hiệu hóa đơn này đã tồn tại trong cửa hàng.",
         ["UX_TaxPeriodFilings_Tenant_Year_Quarter"] = "Trạng thái nộp tờ khai cho kỳ tính thuế này đã được ghi nhận trước đó.",
         ["IX_FinanceAccounts_OneActiveCashFundPerBranch"] = "Chi nhánh đã có Két sắt đang hoạt động. Mỗi chi nhánh chỉ duy trì đúng 01 Két sắt.",
+        ["UX_FinanceAccounts_Tenant_Bank_AccountNumber"] = "Số tài khoản ngân hàng này đã tồn tại trong cửa hàng.",
         ["UX_BranchStocks_UniqueLot"] = "Lô tồn kho này đã được cập nhật đồng thời bởi giao dịch khác. Vui lòng thử lại.",
         ["UX_Transfers_Tenant_Code"] = "Mã phiếu điều chuyển bị trùng lặp. Vui lòng thử lại.",
         ["UX_TransferDetails_Transfer_SourceStock"] = "Mỗi lô tồn kho chỉ được xuất hiện một lần trong cùng phiếu điều chuyển.",

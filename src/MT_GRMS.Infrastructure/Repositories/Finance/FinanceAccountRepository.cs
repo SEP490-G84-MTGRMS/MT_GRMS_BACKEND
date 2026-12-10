@@ -59,6 +59,9 @@ public class FinanceAccountRepository : IFinanceAccountRepository
                 x.AccountType == FinanceAccountType.Bank &&
                 (x.IsActive || x.IsDefaultForVietQr) &&
                 !x.IsDeleted)
+            .OrderByDescending(x => x.IsDefaultForVietQr)
+            .ThenBy(x => x.CreatedAt)
+            .ThenBy(x => x.Id)
             .ToListAsync(ct);
 
     public async Task<(Guid Id, Guid? BranchId)?> FindDuplicateBankAsync(
@@ -98,9 +101,6 @@ public class FinanceAccountRepository : IFinanceAccountRepository
 
     public Task<List<Branch>> GetBranchesLinkedToBankAsync(Guid bankAccountId, CancellationToken ct = default) =>
         _db.Branches.Where(b => b.CurrentBankFinanceAccountId == bankAccountId).ToListAsync(ct);
-
-    public Task<Tenant?> GetTenantByIdAsync(string tenantId, CancellationToken ct = default) =>
-        _db.Tenants.FirstOrDefaultAsync(x => x.Id == tenantId && !x.IsDeleted, ct);
 
     public async Task<BranchShiftBlockStatus> GetBranchShiftBlockStatusAsync(
         Guid branchId,
@@ -173,7 +173,8 @@ public class FinanceAccountRepository : IFinanceAccountRepository
             .ToList();
         foreach (var till in accounts.Where(x => x.AccountType == FinanceAccountType.Till))
         {
-            if (openShifts.Any(s => s.TillId == till.Id || (till.BranchId.HasValue && s.BranchId == till.BranchId.Value)))
+            // Scope chặt theo đúng TillId (bảo vệ độc lập mô hình 1..N Két quầy song song trong cùng chi nhánh)
+            if (openShifts.Any(s => s.TillId == till.Id))
                 used.Add(till.Id);
         }
 

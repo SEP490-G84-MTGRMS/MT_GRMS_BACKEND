@@ -31,12 +31,12 @@ public class ScheduleApprovalRequestRepository : GenericRepository<ScheduleAppro
             .ToListAsync(cancellationToken);
     }
 
-    public async Task<IReadOnlyList<ScheduleApprovalRequest>> GetPendingAsync(Guid? branchId, ScheduleRequestType? requestType, CancellationToken cancellationToken = default)
-    {
-        return await GetRequestsAsync(branchId, requestType, ScheduleApprovalStatus.Pending, cancellationToken);
-    }
-
-    public async Task<IReadOnlyList<ScheduleApprovalRequest>> GetRequestsAsync(Guid? branchId, ScheduleRequestType? requestType, ScheduleApprovalStatus? status, CancellationToken cancellationToken = default)
+    public async Task<IReadOnlyList<ScheduleApprovalRequest>> GetRequestsAsync(
+        Guid? branchId,
+        ScheduleRequestType? requestType,
+        ScheduleApprovalStatus? status,
+        DateTime? workDate = null,
+        CancellationToken cancellationToken = default)
     {
         var query = _dbSet
             .Include(r => r.Schedule)
@@ -59,6 +59,12 @@ public class ScheduleApprovalRequestRepository : GenericRepository<ScheduleAppro
             query = query.Where(r => r.RequestType == requestType.Value);
         }
 
+        if (workDate.HasValue)
+        {
+            DateTime targetDate = workDate.Value.Date;
+            query = query.Where(r => r.Schedule != null && r.Schedule.WorkDate.Date == targetDate);
+        }
+
         return await query
             .OrderByDescending(r => r.CreatedAt)
             .ToListAsync(cancellationToken);
@@ -67,6 +73,23 @@ public class ScheduleApprovalRequestRepository : GenericRepository<ScheduleAppro
     public async Task<bool> HasPendingRequestOfTypeAsync(Guid scheduleId, ScheduleRequestType requestType, CancellationToken cancellationToken = default)
     {
         return await _dbSet.AnyAsync(r => r.ScheduleId == scheduleId && r.RequestType == requestType && r.Status == ScheduleApprovalStatus.Pending, cancellationToken);
+    }
+
+    public async Task<IReadOnlyList<ScheduleApprovalRequest>> GetPendingOvertimeRequestsForEmployeeDateAsync(
+        Guid employeeId,
+        DateTime workDate,
+        CancellationToken cancellationToken = default)
+    {
+        DateTime targetDate = workDate.Date;
+        return await _dbSet
+            .Include(r => r.Schedule)
+            .Where(r => !r.IsDeleted
+                && r.EmployeeId == employeeId
+                && r.RequestType == ScheduleRequestType.Overtime
+                && r.Status == ScheduleApprovalStatus.Pending
+                && r.Schedule != null
+                && r.Schedule.WorkDate.Date == targetDate)
+            .ToListAsync(cancellationToken);
     }
 }
 

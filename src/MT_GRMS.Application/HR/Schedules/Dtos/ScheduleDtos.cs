@@ -191,16 +191,3 @@ public record ScheduleResponse(
     string? AdjustmentsJson = null
 );
 
-public record SwapScheduleRequest(
-    Guid SourceScheduleId,
-    Guid TargetEmployeeId,
-    Guid? TargetScheduleId = null
-);
-
-public record SwapScheduleResponse(
-    ShiftSwapType SwapType,
-    ScheduleResponse SourceSchedule,
-    ScheduleResponse? TargetSchedule,
-    string Message
-);
-

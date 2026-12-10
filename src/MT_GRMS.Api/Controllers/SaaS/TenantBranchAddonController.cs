@@ -45,12 +45,7 @@ public class TenantBranchAddonController(AppDbContext context) : BaseApiControll
         }
 
         var expiry = tenant.SubscriptionExpiresAt.Value;
-        var platformSetting = await context.PlatformSettings.AsNoTracking().FirstOrDefaultAsync(cancellationToken);
         var pricePerBranchMonth = DefaultPricePerBranchMonth;
-        if (platformSetting != null)
-        {
-            pricePerBranchMonth = platformSetting.BranchAddonPriceMonthly;
-        }
 
         var remainingDays = (decimal)(expiry - DateTime.UtcNow).TotalDays;
         var subtotal = Math.Round(extraBranches * pricePerBranchMonth * remainingDays / 30m, 0, MidpointRounding.AwayFromZero);

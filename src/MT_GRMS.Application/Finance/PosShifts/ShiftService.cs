@@ -6,6 +6,7 @@ using System.Threading.Tasks;
 using System.Text.Json;
 using MT_GRMS.Application.Cashbook;
 using MT_GRMS.Application.Common;
+using MT_GRMS.Application.HR.Schedules;
 using MT_GRMS.Application.Notifications;
 using MT_GRMS.Application.PosShifts.Dtos;
 using MT_GRMS.Domain.Common;
@@ -29,6 +30,7 @@ public class ShiftService : IShiftService
     private readonly ICashbookService? _cashbookService;
     private readonly INotificationService? _notificationService;
     private readonly NotificationOutbox? _notificationOutbox;
+    private readonly IScheduleApprovalRequestRepository? _approvalRequestRepository;
 
     public ShiftService(
         IShiftRepository shiftRepository,
@@ -36,7 +38,8 @@ public class ShiftService : IShiftService
         ITenantContext tenantContext,
         ICashbookService? cashbookService = null,
         INotificationService? notificationService = null,
-        NotificationOutbox? notificationOutbox = null)
+        NotificationOutbox? notificationOutbox = null,
+        IScheduleApprovalRequestRepository? approvalRequestRepository = null)
     {
         _shiftRepository = shiftRepository;
         _unitOfWork = unitOfWork;
@@ -44,6 +47,7 @@ public class ShiftService : IShiftService
         _cashbookService = cashbookService;
         _notificationService = notificationService;
         _notificationOutbox = notificationOutbox;
+        _approvalRequestRepository = approvalRequestRepository;
     }
 
     /// <summary>Lấy thông tin ca đang mở hiện tại của chi nhánh (kèm doanh số thời gian thực).</summary>
@@ -1129,19 +1133,41 @@ public class ShiftService : IShiftService
         if (expiredCheckedIn != null)
         {
             var expiredWindow = GetScheduleWindowVn(expiredCheckedIn);
+            bool hasPendingOtRequest = false;
+            if (_approvalRequestRepository != null)
+            {
+                hasPendingOtRequest = await _approvalRequestRepository.HasPendingRequestOfTypeAsync(
+                    expiredCheckedIn.Id,
+                    ScheduleRequestType.Overtime,
+                    cancellationToken);
+            }
+
+            string expiredReasonCode;
+            string expiredReason;
+            if (hasPendingOtRequest)
+            {
+                expiredReasonCode = "SHIFT_EXPIRED_OT_PENDING";
+                expiredReason = $"Ca '{expiredCheckedIn.ShiftName}' đã hết giờ hiệu lực ({expiredWindow.EffectiveEnd:HH:mm}). Đơn tăng ca (OT) của bạn đang chờ Chủ cửa hàng phê duyệt — vui lòng đợi duyệt để bán tiếp hoặc chốt ca bàn giao két.";
+            }
+            else
+            {
+                expiredReasonCode = "SHIFT_EXPIRED_NEED_OT";
+                expiredReason = "Ca làm việc đã kết thúc (ngoài khung lịch làm việc hợp lệ). Vui lòng đóng ca bàn giao hoặc chờ duyệt OT để tiếp tục bán.";
+            }
+
             return new CashierShiftEligibilityDto(
                 IsAllowed: false,
                 IsExempt: false,
                 Role: roleUpper,
                 EmployeeName: employee.FullName,
-                Reason: "Ca làm việc đã kết thúc (ngoài khung lịch làm việc hợp lệ). Vui lòng đóng ca bàn giao hoặc chờ duyệt OT để tiếp tục bán.",
+                Reason: expiredReason,
                 ActiveSchedule: ToCashierShiftInfo(expiredCheckedIn),
                 IsFullTime: employee.SalaryType == SalaryType.Monthly,
                 SalaryType: employee.SalaryType.ToString(),
                 CanOpenShift: false,
                 CanSell: false,
                 CanCloseShift: true,
-                ReasonCode: "SHIFT_EXPIRED_NEED_OT",
+                ReasonCode: expiredReasonCode,
                 EffectiveEndAtVn: expiredWindow.EffectiveEnd,
                 ApprovedOvertimeMinutes: expiredWindow.ApprovedOvertimeMinutes
             );

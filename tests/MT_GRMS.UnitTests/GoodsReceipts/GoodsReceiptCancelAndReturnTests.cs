@@ -617,8 +617,12 @@ public class GoodsReceiptCancelAndReturnTests
 
         var cashAccount = new FinanceAccount { Id = Guid.NewGuid(), BranchId = BranchId, AccountType = FinanceAccountType.Safe };
         var cashbook = new Mock<ICashbookService>();
-        cashbook.Setup(x => x.ResolveDisbursementAccountAsync(BranchId, "CASH", null, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(cashAccount);
+        cashbook.Setup(x => x.GetActiveEntriesBySourceAsync("GOODS_RECEIPT", receipt.Id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[]
+            {
+                new MT_GRMS.Application.Cashbook.Dtos.SourceCashbookEntrySummary(
+                    Guid.NewGuid(), cashAccount.Id, FinanceAccountType.Safe, CashbookEntryType.Payment, 60_000m, BranchId)
+            });
 
         var service = new GoodsReceiptService(
             receiptRepo.Object,
@@ -642,9 +646,119 @@ public class GoodsReceiptCancelAndReturnTests
         Assert.Equal(0m, savedDebts[1].BalanceAfter); // 50k - 110k + 60k = 0
 
         cashbook.Verify(x => x.ReceiveCashAsync(
-            cashAccount.Id, FinanceAccountType.Safe, 60_000m,
-            "GOODS_RECEIPT_CANCEL", receipt.Id, receipt.Code, It.IsAny<string>(), It.IsAny<CancellationToken>()),
+            It.Is<MT_GRMS.Application.Cashbook.Dtos.SystemCashReceiptRequest>(r =>
+                r.AccountId == cashAccount.Id &&
+                r.Amount == 60_000m &&
+                r.SourceType == "GOODS_RECEIPT_CANCEL" &&
+                r.SourceId == receipt.Id &&
+                r.ReferenceCode == receipt.Code &&
+                r.BranchId == BranchId),
+            It.IsAny<CancellationToken>()),
             Times.Once);
+    }
+
+    [Fact]
+    public async Task CancelReceipt_PaidViaSharedBank_RefundsExactOriginalAccountWithReceiptBranchId()
+    {
+        var (receipt, _, stock, product) = BuildCompletedReceiptFixture(
+            receivedQty: 5m,
+            purchaseUnitCost: 10_000m,
+            stockQtyOnHand: 5m,
+            productCostPrice: 10_000m,
+            paidAmount: 50_000m,
+            paymentMethod: "BANK_TRANSFER");
+
+        var sharedBankId = Guid.NewGuid();
+        var receiptRepo = new Mock<IGoodsReceiptRepository>();
+        receiptRepo.Setup(x => x.GetByIdWithDetailsAsync(receipt.Id, It.IsAny<CancellationToken>())).ReturnsAsync(receipt);
+        receiptRepo.Setup(x => x.GetBranchStocksByIdsAsync(It.IsAny<IReadOnlyCollection<Guid>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<BranchStock> { stock });
+        receiptRepo.Setup(x => x.GetStockIdsReferencedByOtherCompletedReceiptsAsync(receipt.Id, It.IsAny<IReadOnlyCollection<Guid>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new HashSet<Guid>());
+        receiptRepo.Setup(x => x.GetProductsWithUnitsAsync(It.IsAny<IReadOnlyCollection<Guid>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new Dictionary<Guid, Product> { [ProductId] = product });
+        receiptRepo.Setup(x => x.GetStockQuantityByProductAsync(BranchId, It.IsAny<IReadOnlyCollection<Guid>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new Dictionary<Guid, decimal> { [ProductId] = 5m });
+        receiptRepo.Setup(x => x.GetSupplierCurrentDebtAsync(SupplierId, BranchId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(0m);
+
+        var cashbook = new Mock<ICashbookService>();
+        cashbook.Setup(x => x.GetActiveEntriesBySourceAsync("GOODS_RECEIPT", receipt.Id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[]
+            {
+                new MT_GRMS.Application.Cashbook.Dtos.SourceCashbookEntrySummary(
+                    Guid.NewGuid(), sharedBankId, FinanceAccountType.Bank, CashbookEntryType.Payment, 50_000m, BranchId)
+            });
+
+        var service = new GoodsReceiptService(
+            receiptRepo.Object,
+            new Mock<IBranchRepository>().Object,
+            new Mock<ISupplierRepository>().Object,
+            CreateUnitOfWorkMock().Object,
+            CreateTenantContextMock().Object,
+            cashbook.Object);
+
+        await service.CancelAsync(receipt.Id, new CancelGoodsReceiptRequest
+        {
+            Reason = "NCC hoàn tiền qua TK dùng chung",
+            RefundToCashbook = true
+        });
+
+        cashbook.Verify(x => x.ReceiveCashAsync(
+            It.Is<MT_GRMS.Application.Cashbook.Dtos.SystemCashReceiptRequest>(r =>
+                r.AccountId == sharedBankId &&
+                r.Amount == 50_000m &&
+                r.SourceType == "GOODS_RECEIPT_CANCEL" &&
+                r.SourceId == receipt.Id &&
+                r.BranchId == BranchId),
+            It.IsAny<CancellationToken>()),
+            Times.Once);
+    }
+
+    [Fact]
+    public async Task CancelReceipt_MissingOriginalPaymentEntryWithoutExplicitAccount_ThrowsBusinessException()
+    {
+        var (receipt, _, stock, product) = BuildCompletedReceiptFixture(
+            receivedQty: 5m,
+            purchaseUnitCost: 10_000m,
+            stockQtyOnHand: 5m,
+            productCostPrice: 10_000m,
+            paidAmount: 50_000m,
+            paymentMethod: "BANK_TRANSFER");
+
+        var receiptRepo = new Mock<IGoodsReceiptRepository>();
+        receiptRepo.Setup(x => x.GetByIdWithDetailsAsync(receipt.Id, It.IsAny<CancellationToken>())).ReturnsAsync(receipt);
+        receiptRepo.Setup(x => x.GetBranchStocksByIdsAsync(It.IsAny<IReadOnlyCollection<Guid>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<BranchStock> { stock });
+        receiptRepo.Setup(x => x.GetStockIdsReferencedByOtherCompletedReceiptsAsync(receipt.Id, It.IsAny<IReadOnlyCollection<Guid>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new HashSet<Guid>());
+        receiptRepo.Setup(x => x.GetProductsWithUnitsAsync(It.IsAny<IReadOnlyCollection<Guid>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new Dictionary<Guid, Product> { [ProductId] = product });
+        receiptRepo.Setup(x => x.GetStockQuantityByProductAsync(BranchId, It.IsAny<IReadOnlyCollection<Guid>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new Dictionary<Guid, decimal> { [ProductId] = 5m });
+        receiptRepo.Setup(x => x.GetSupplierCurrentDebtAsync(SupplierId, BranchId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(0m);
+
+        var cashbook = new Mock<ICashbookService>();
+        cashbook.Setup(x => x.GetActiveEntriesBySourceAsync("GOODS_RECEIPT", receipt.Id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Array.Empty<MT_GRMS.Application.Cashbook.Dtos.SourceCashbookEntrySummary>());
+
+        var service = new GoodsReceiptService(
+            receiptRepo.Object,
+            new Mock<IBranchRepository>().Object,
+            new Mock<ISupplierRepository>().Object,
+            CreateUnitOfWorkMock().Object,
+            CreateTenantContextMock().Object,
+            cashbook.Object);
+
+        var ex = await Assert.ThrowsAsync<BusinessException>(() => service.CancelAsync(receipt.Id, new CancelGoodsReceiptRequest
+        {
+            Reason = "Hủy phiếu cũ thiếu bút toán chi gốc",
+            RefundToCashbook = true
+        }));
+
+        Assert.Equal("GRN_ORIGINAL_PAYMENT_ACCOUNT_NOT_FOUND", ex.ErrorCode);
+        cashbook.Verify(x => x.ResolveDisbursementAccountAsync(It.IsAny<Guid>(), It.IsAny<string>(), null, It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]

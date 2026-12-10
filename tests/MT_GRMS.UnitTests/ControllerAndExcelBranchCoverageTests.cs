@@ -30,7 +30,9 @@ using MT_GRMS.Domain.Entities.SaaS;
 using MT_GRMS.Domain.Entities.Sales;
 using MT_GRMS.Domain.Enums;
 using MT_GRMS.Domain.Exceptions;
+using MT_GRMS.Application.SaaS.Services;
 using MT_GRMS.Infrastructure.Persistence;
+using MT_GRMS.Infrastructure.Repositories;
 using MT_GRMS.Infrastructure.Services;
 using MT_GRMS.UnitTests.Controllers;
 
@@ -291,7 +293,7 @@ public class ControllerAndExcelBranchCoverageTests
         mockPlanService.Setup(p => p.GetPlansAsync(It.IsAny<PlanFilterRequest>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new List<PlanSummaryResponse>());
 
-        var controller = new TenantStoreController(mockTenantService.Object, mockPlanService.Object, dbContext, new TenantSubscriptionService(dbContext));
+        var controller = new TenantStoreController(mockTenantService.Object, mockPlanService.Object, dbContext, new TenantSubscriptionService(new TenantSubscriptionRepository(dbContext)));
 
         var result = await controller.GetPricingPlans(CancellationToken.None);
         var okResult = Assert.IsType<OkObjectResult>(result);
@@ -318,7 +320,7 @@ public class ControllerAndExcelBranchCoverageTests
 
         var mockTenantService = new Mock<ITenantService>();
         var mockPlanService = new Mock<ISubscriptionPlanService>();
-        var controller = new TenantStoreController(mockTenantService.Object, mockPlanService.Object, dbContext, new TenantSubscriptionService(dbContext));
+        var controller = new TenantStoreController(mockTenantService.Object, mockPlanService.Object, dbContext, new TenantSubscriptionService(new TenantSubscriptionRepository(dbContext)));
 
         // Helper to set ControllerContext with claims
         void SetUser(string? tId, string? uId)
