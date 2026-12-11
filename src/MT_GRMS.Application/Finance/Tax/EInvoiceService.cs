@@ -558,6 +558,32 @@ public sealed class EInvoiceService : IEInvoiceService
         return new SePayExportBundleDto(DateTime.UtcNow, invoices.Count, createPayloads, adjustPayloads);
     }
 
+    public async Task<IReadOnlyList<EInvoiceDetailDto>> GetValidatedDetailsForExportAsync(
+        ExportEInvoicesRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        RequireOwner();
+        var (invoices, dtos) = await LoadAndValidateForExportAsync(request, cancellationToken);
+
+        var originalOrderIds = invoices
+            .Where(i => i.Nature == EInvoiceNature.Original && i.OrderId.HasValue)
+            .Select(i => i.OrderId!.Value)
+            .Distinct()
+            .ToList();
+        var orderDetailsMap = await _repository.GetOrderDetailsByOrderIdsMapAsync(originalOrderIds, cancellationToken);
+        var dtoById = dtos.ToDictionary(d => d.Id);
+
+        var result = new List<EInvoiceDetailDto>(invoices.Count);
+        foreach (var invoice in invoices)
+        {
+            orderDetailsMap.TryGetValue(invoice.OrderId ?? Guid.Empty, out var details);
+            var items = BuildInvoiceItemsFromDetails(invoice, details);
+            result.Add(new EInvoiceDetailDto(dtoById[invoice.Id], items));
+        }
+
+        return result;
+    }
+
     private async Task<(IReadOnlyList<EInvoice> Invoices, IReadOnlyList<EInvoiceDto> Dtos)> LoadAndValidateForExportAsync(
         ExportEInvoicesRequest request,
         CancellationToken cancellationToken)
