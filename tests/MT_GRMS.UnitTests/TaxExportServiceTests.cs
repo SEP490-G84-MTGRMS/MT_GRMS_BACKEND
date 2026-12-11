@@ -106,4 +106,96 @@ public class TaxExportServiceTests
         Assert.Equal(1_400_000_000m, wsYearDec.Cell(9, 2).GetValue<decimal>());
         Assert.True(wsYearDec.Cell(11, 1).IsEmpty());
     }
+
+    [Fact]
+    public async Task ExportEInvoicesExcelAsync_WritesOriginalAndAdjustmentSheets_WithSignedDecreaseAmounts()
+    {
+        var taxSvcMock = new Mock<IHouseholdTaxService>();
+        var eInvSvcMock = new Mock<IEInvoiceService>();
+        taxSvcMock.Setup(s => s.GetTaxProfileAsync(It.IsAny<CancellationToken>())).ReturnsAsync(CreateProfile());
+
+        var branchId = Guid.NewGuid();
+        var origDto = new EInvoiceDto(
+            Id: Guid.NewGuid(),
+            BranchId: branchId,
+            BranchName: "CN1",
+            OrderId: Guid.NewGuid(),
+            OrderCode: "HD-001",
+            OriginalInvoiceId: null,
+            OriginalReferenceCode: null,
+            ReferenceCode: "HD-001",
+            InvoiceSymbol: "2C26MMT",
+            InvoiceNumber: "00000012",
+            InvoiceDate: new DateOnly(2026, 5, 10),
+            Nature: EInvoiceNature.Original,
+            AdjustmentType: null,
+            Amount: 64_000m,
+            VatTaxable: true,
+            PaymentMethod: "TM",
+            BuyerType: EInvoiceBuyerType.Personal,
+            BuyerName: "Nguyễn Văn A",
+            BuyerLegalName: null,
+            BuyerTaxCode: null,
+            BuyerNationalId: "079123456789",
+            BuyerAddress: "Q1, TP.HCM",
+            BuyerEmail: "a@example.com",
+            BuyerPhone: "0909123456",
+            BuyerCode: null,
+            AdjustmentReason: null,
+            SubmissionStatus: EInvoiceSubmissionStatus.Submitted,
+            SubmittedAtUtc: DateTime.UtcNow,
+            CreatedAt: DateTime.UtcNow,
+            IsValidForSePay: true,
+            ValidationErrors: []);
+
+        var adjDecDto = origDto with
+        {
+            Id = Guid.NewGuid(),
+            OriginalInvoiceId = origDto.Id,
+            OriginalReferenceCode = "HD-001",
+            ReferenceCode = "HD-001-DC1",
+            InvoiceNumber = null,
+            Nature = EInvoiceNature.Adjusted,
+            AdjustmentType = EInvoiceAdjustmentType.Decrease,
+            Amount = 10_000m,
+            AdjustmentReason = "Giảm giá hàng lỗi",
+            SubmissionStatus = EInvoiceSubmissionStatus.Unsubmitted
+        };
+
+        eInvSvcMock.Setup(s => s.GetValidatedDetailsForExportAsync(It.IsAny<ExportEInvoicesRequest>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(
+            [
+                new EInvoiceDetailDto(origDto,
+                [
+                    new EInvoiceItemDto(1, "SP-01", "Sữa tươi", "Hộp", 2m, 32_000m, 0m, 64_000m, 1),
+                    new EInvoiceItemDto(2, "SP-KM", "Ống hút tặng", "Cái", 1m, 0m, 0m, 0m, 2)
+                ]),
+                new EInvoiceDetailDto(adjDecDto,
+                [
+                    new EInvoiceItemDto(1, "DC-01", "Giảm giá hàng lỗi", "Lần", 1m, 10_000m, 0m, 10_000m, 1)
+                ])
+            ]);
+
+        var exporter = new TaxExportService(taxSvcMock.Object, eInvSvcMock.Object);
+        var bytes = await exporter.ExportEInvoicesExcelAsync(new ExportEInvoicesRequest(Year: 2026));
+
+        using var ms = new MemoryStream(bytes);
+        using var wb = new XLWorkbook(ms);
+
+        var wsOrig = wb.Worksheet("HoaDon_Goc");
+        Assert.Equal("HD-001", wsOrig.Cell(6, 1).GetString());
+        Assert.Equal("2C26MMT", wsOrig.Cell(6, 3).GetString());
+        Assert.Equal("079123456789", wsOrig.Cell(6, 12).GetString());
+        Assert.Equal("Sữa tươi", wsOrig.Cell(6, 19).GetString());
+        Assert.Equal(64_000m, wsOrig.Cell(6, 23).GetValue<decimal>());
+        Assert.Equal("2 - Khuyến mãi", wsOrig.Cell(7, 17).GetString());
+        Assert.Equal(0m, wsOrig.Cell(7, 23).GetValue<decimal>());
+
+        var wsAdj = wb.Worksheet("HoaDon_DieuChinh");
+        Assert.Equal("HD-001-DC1", wsAdj.Cell(6, 1).GetString());
+        Assert.Equal("HD-001", wsAdj.Cell(6, 2).GetString());
+        Assert.Equal("Điều chỉnh giảm", wsAdj.Cell(6, 3).GetString());
+        Assert.Equal(-10_000m, wsAdj.Cell(6, 26).GetValue<decimal>());
+        Assert.Equal(-10_000m, wsAdj.Cell(6, 27).GetValue<decimal>());
+    }
 }
