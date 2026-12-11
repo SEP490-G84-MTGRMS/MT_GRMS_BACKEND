@@ -45,4 +45,17 @@ public class HouseholdTaxControllerTests
         var api = Assert.IsType<ApiResponse<SePayExportBundleDto>>(ok.Value);
         Assert.Equal(1, api.Data!.TotalInvoices);
     }
+
+    [Fact]
+    public async Task EInvoiceExportExcel_ReturnsXlsxFileResult()
+    {
+        var controller = new EInvoiceController(_eInvServiceMock.Object, _exportServiceMock.Object);
+        _exportServiceMock.Setup(s => s.ExportEInvoicesExcelAsync(It.IsAny<ExportEInvoicesRequest>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([0x50, 0x4B, 0x03, 0x04]);
+
+        var result = await controller.ExportExcel(new ExportEInvoicesRequest(Year: 2026, Quarter: 2), CancellationToken.None);
+        var file = Assert.IsType<FileContentResult>(result);
+        Assert.Equal("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", file.ContentType);
+        Assert.Equal("BangKe_HoaDonDienTu_2026_Q2.xlsx", file.FileDownloadName);
+    }
 }

@@ -13,10 +13,17 @@ namespace MT_GRMS.Infrastructure.Services;
 public sealed class TaxExportService : ITaxExportService
 {
     private readonly IHouseholdTaxService _taxService;
+    private readonly IEInvoiceService? _eInvoiceService;
 
     public TaxExportService(IHouseholdTaxService taxService)
+        : this(taxService, null)
+    {
+    }
+
+    public TaxExportService(IHouseholdTaxService taxService, IEInvoiceService? eInvoiceService)
     {
         _taxService = taxService;
+        _eInvoiceService = eInvoiceService;
     }
 
     public async Task<byte[]> ExportTaxReportExcelAsync(
@@ -152,5 +159,183 @@ public sealed class TaxExportService : ITaxExportService
         EInvoiceSubmissionStatus.Submitted => "Đã nộp",
         EInvoiceSubmissionStatus.Unsubmitted => "Chưa nộp",
         _ => "Chưa lập hóa đơn"
+    };
+
+    public async Task<byte[]> ExportEInvoicesExcelAsync(
+        ExportEInvoicesRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        if (_eInvoiceService is null)
+            throw new InvalidOperationException("Dịch vụ Hóa đơn điện tử chưa được khởi tạo.");
+
+        var profile = await _taxService.GetTaxProfileAsync(cancellationToken);
+        var details = await _eInvoiceService.GetValidatedDetailsForExportAsync(request, cancellationToken);
+
+        using var wb = new XLWorkbook();
+        BuildOriginalEInvoicesSheet(wb, profile, details.Where(d => d.Invoice.Nature == EInvoiceNature.Original).ToList());
+        BuildAdjustedEInvoicesSheet(wb, profile, details.Where(d => d.Invoice.Nature == EInvoiceNature.Adjusted).ToList());
+
+        using var ms = new MemoryStream();
+        wb.SaveAs(ms);
+        return ms.ToArray();
+    }
+
+    private static void BuildOriginalEInvoicesSheet(
+        XLWorkbook wb,
+        TaxProfileResponse profile,
+        IReadOnlyList<EInvoiceDetailDto> originals)
+    {
+        var ws = wb.Worksheets.Add("HoaDon_Goc");
+        WriteEInvoiceSheetTitle(ws, "BẢNG KÊ HÓA ĐƠN ĐIỆN TỬ BÁN HÀNG (MẪU 2 — NĐ 70/2025)", profile);
+
+        string[] headers =
+        [
+            "Mã tham chiếu", "Mẫu số", "Ký hiệu", "Số hóa đơn", "Ngày lập", "Chi nhánh", "HT thanh toán",
+            "Loại người mua", "Tên người mua", "Tên đơn vị", "MST người mua", "CCCD (12 số)", "Địa chỉ", "Email", "SĐT",
+            "STT dòng", "Tính chất dòng", "Mã hàng", "Tên hàng hóa / dịch vụ", "ĐVT", "Số lượng", "Đơn giá",
+            "Thành tiền dòng", "Tổng tiền HĐ", "Trạng thái"
+        ];
+        WriteSheetHeaders(ws, row: 5, headers);
+
+        var rowIdx = 6;
+        foreach (var entry in originals)
+        {
+            var inv = entry.Invoice;
+            var totalRounded = Math.Round(inv.Amount, 0, MidpointRounding.AwayFromZero);
+            foreach (var it in entry.Items)
+            {
+                var lineRounded = Math.Round(it.LineTotal, 0, MidpointRounding.AwayFromZero);
+                ws.Cell(rowIdx, 1).Value = inv.ReferenceCode;
+                ws.Cell(rowIdx, 2).Value = "2";
+                ws.Cell(rowIdx, 3).Value = inv.InvoiceSymbol;
+                ws.Cell(rowIdx, 4).Value = inv.InvoiceNumber ?? string.Empty;
+                ws.Cell(rowIdx, 5).Value = inv.InvoiceDate.ToString("dd/MM/yyyy");
+                ws.Cell(rowIdx, 6).Value = inv.BranchName ?? string.Empty;
+                ws.Cell(rowIdx, 7).Value = inv.PaymentMethod;
+                ws.Cell(rowIdx, 8).Value = MapBuyerTypeLabel(inv.BuyerType);
+                ws.Cell(rowIdx, 9).Value = inv.BuyerName ?? string.Empty;
+                ws.Cell(rowIdx, 10).Value = inv.BuyerLegalName ?? string.Empty;
+                ws.Cell(rowIdx, 11).Value = inv.BuyerTaxCode ?? string.Empty;
+                ws.Cell(rowIdx, 12).Value = inv.BuyerNationalId ?? string.Empty;
+                ws.Cell(rowIdx, 13).Value = inv.BuyerAddress ?? string.Empty;
+                ws.Cell(rowIdx, 14).Value = inv.BuyerEmail ?? string.Empty;
+                ws.Cell(rowIdx, 15).Value = inv.BuyerPhone ?? string.Empty;
+                ws.Cell(rowIdx, 16).Value = it.LineNumber;
+                ws.Cell(rowIdx, 17).Value = MapLineTypeLabel(it.LineType);
+                ws.Cell(rowIdx, 18).Value = it.ItemCode;
+                ws.Cell(rowIdx, 19).Value = it.ItemName;
+                ws.Cell(rowIdx, 20).Value = it.UnitName;
+                ws.Cell(rowIdx, 21).Value = it.Quantity;
+                ws.Cell(rowIdx, 22).Value = it.UnitPrice;
+                ws.Cell(rowIdx, 23).Value = lineRounded;
+                ws.Cell(rowIdx, 24).Value = totalRounded;
+                ws.Cell(rowIdx, 25).Value = MapEInvoiceStatusLabel(inv.SubmissionStatus);
+                ws.Range(rowIdx, 22, rowIdx, 24).Style.NumberFormat.Format = "#,##0";
+                rowIdx++;
+            }
+        }
+        ws.Columns().AdjustToContents();
+    }
+
+    private static void BuildAdjustedEInvoicesSheet(
+        XLWorkbook wb,
+        TaxProfileResponse profile,
+        IReadOnlyList<EInvoiceDetailDto> adjustments)
+    {
+        var ws = wb.Worksheets.Add("HoaDon_DieuChinh");
+        WriteEInvoiceSheetTitle(ws, "BẢNG KÊ HÓA ĐƠN ĐIỆN TỬ ĐIỀU CHỈNH (MẪU 2 — NĐ 70/2025)", profile);
+
+        string[] headers =
+        [
+            "Mã tham chiếu", "Mã HĐ gốc", "Loại điều chỉnh", "Lý do điều chỉnh", "Mẫu số", "Ký hiệu", "Số hóa đơn",
+            "Ngày lập", "Chi nhánh", "HT thanh toán", "Loại người mua", "Tên người mua", "Tên đơn vị",
+            "MST người mua", "CCCD (12 số)", "Địa chỉ", "Email", "SĐT",
+            "STT dòng", "Tính chất dòng", "Mã hàng", "Tên hàng hóa / nội dung", "ĐVT", "Số lượng", "Đơn giá",
+            "Thành tiền dòng", "Tổng tiền điều chỉnh", "Trạng thái"
+        ];
+        WriteSheetHeaders(ws, row: 5, headers);
+
+        var rowIdx = 6;
+        foreach (var entry in adjustments)
+        {
+            var inv = entry.Invoice;
+            var sign = inv.AdjustmentType == EInvoiceAdjustmentType.Decrease ? -1m : 1m;
+            var totalSigned = Math.Round(inv.Amount * sign, 0, MidpointRounding.AwayFromZero);
+            foreach (var it in entry.Items)
+            {
+                var lineSigned = Math.Round(it.LineTotal * sign, 0, MidpointRounding.AwayFromZero);
+                ws.Cell(rowIdx, 1).Value = inv.ReferenceCode;
+                ws.Cell(rowIdx, 2).Value = inv.OriginalReferenceCode ?? string.Empty;
+                ws.Cell(rowIdx, 3).Value = MapAdjustmentTypeLabel(inv.AdjustmentType);
+                ws.Cell(rowIdx, 4).Value = inv.AdjustmentReason ?? string.Empty;
+                ws.Cell(rowIdx, 5).Value = "2";
+                ws.Cell(rowIdx, 6).Value = inv.InvoiceSymbol;
+                ws.Cell(rowIdx, 7).Value = inv.InvoiceNumber ?? string.Empty;
+                ws.Cell(rowIdx, 8).Value = inv.InvoiceDate.ToString("dd/MM/yyyy");
+                ws.Cell(rowIdx, 9).Value = inv.BranchName ?? string.Empty;
+                ws.Cell(rowIdx, 10).Value = inv.PaymentMethod;
+                ws.Cell(rowIdx, 11).Value = MapBuyerTypeLabel(inv.BuyerType);
+                ws.Cell(rowIdx, 12).Value = inv.BuyerName ?? string.Empty;
+                ws.Cell(rowIdx, 13).Value = inv.BuyerLegalName ?? string.Empty;
+                ws.Cell(rowIdx, 14).Value = inv.BuyerTaxCode ?? string.Empty;
+                ws.Cell(rowIdx, 15).Value = inv.BuyerNationalId ?? string.Empty;
+                ws.Cell(rowIdx, 16).Value = inv.BuyerAddress ?? string.Empty;
+                ws.Cell(rowIdx, 17).Value = inv.BuyerEmail ?? string.Empty;
+                ws.Cell(rowIdx, 18).Value = inv.BuyerPhone ?? string.Empty;
+                ws.Cell(rowIdx, 19).Value = it.LineNumber;
+                ws.Cell(rowIdx, 20).Value = MapLineTypeLabel(it.LineType);
+                ws.Cell(rowIdx, 21).Value = it.ItemCode;
+                ws.Cell(rowIdx, 22).Value = it.ItemName;
+                ws.Cell(rowIdx, 23).Value = it.UnitName;
+                ws.Cell(rowIdx, 24).Value = it.Quantity;
+                ws.Cell(rowIdx, 25).Value = it.UnitPrice * sign;
+                ws.Cell(rowIdx, 26).Value = lineSigned;
+                ws.Cell(rowIdx, 27).Value = totalSigned;
+                ws.Cell(rowIdx, 28).Value = MapEInvoiceStatusLabel(inv.SubmissionStatus);
+                ws.Range(rowIdx, 25, rowIdx, 27).Style.NumberFormat.Format = "#,##0";
+                rowIdx++;
+            }
+        }
+        ws.Columns().AdjustToContents();
+    }
+
+    private static void WriteEInvoiceSheetTitle(IXLWorksheet ws, string title, TaxProfileResponse profile)
+    {
+        ws.Cell(1, 1).Value = title;
+        ws.Cell(1, 1).Style.Font.Bold = true;
+        ws.Cell(1, 1).Style.Font.FontSize = 13;
+        ws.Cell(2, 1).Value = $"Hộ kinh doanh: {profile.TaxpayerName} | MST: {profile.TaxCode} | Ký hiệu mặc định: {profile.DefaultInvoiceSymbol}";
+        ws.Cell(3, 1).Value = $"Địa chỉ: {profile.BusinessLocation} | Cơ quan thuế: {profile.TaxAuthorityName}";
+    }
+
+    private static void WriteSheetHeaders(IXLWorksheet ws, int row, IReadOnlyList<string> headers)
+    {
+        for (var i = 0; i < headers.Count; i++)
+        {
+            var cell = ws.Cell(row, i + 1);
+            cell.Value = headers[i];
+            cell.Style.Font.Bold = true;
+            cell.Style.Fill.BackgroundColor = XLColor.FromArgb(235, 241, 250);
+        }
+    }
+
+    private static string MapBuyerTypeLabel(EInvoiceBuyerType buyerType) =>
+        buyerType == EInvoiceBuyerType.Company ? "Tổ chức" : "Cá nhân";
+
+    private static string MapAdjustmentTypeLabel(EInvoiceAdjustmentType? adjType) => adjType switch
+    {
+        EInvoiceAdjustmentType.Increase => "Điều chỉnh tăng",
+        EInvoiceAdjustmentType.Decrease => "Điều chỉnh giảm",
+        EInvoiceAdjustmentType.Info => "Điều chỉnh thông tin",
+        _ => string.Empty
+    };
+
+    private static string MapLineTypeLabel(int lineType) => lineType switch
+    {
+        1 => "1 - Hàng hóa",
+        2 => "2 - Khuyến mãi",
+        3 => "3 - Chiết khấu",
+        4 => "4 - Ghi chú",
+        _ => lineType.ToString()
     };
 }

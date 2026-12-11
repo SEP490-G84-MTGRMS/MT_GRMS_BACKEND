@@ -16,10 +16,17 @@ namespace MT_GRMS.Api.Controllers;
 public sealed class EInvoiceController : BaseApiController
 {
     private readonly IEInvoiceService _eInvoiceService;
+    private readonly ITaxExportService? _exportService;
 
     public EInvoiceController(IEInvoiceService eInvoiceService)
+        : this(eInvoiceService, null)
+    {
+    }
+
+    public EInvoiceController(IEInvoiceService eInvoiceService, ITaxExportService? exportService)
     {
         _eInvoiceService = eInvoiceService;
+        _exportService = exportService;
     }
 
     [HttpGet]
@@ -88,6 +95,23 @@ public sealed class EInvoiceController : BaseApiController
     {
         var result = await _eInvoiceService.ExportSePayJsonBundleAsync(request, ct);
         return Ok(ApiResponse<SePayExportBundleDto>.Ok(result, "Xuất gói dữ liệu chuẩn SePay Sandbox thành công."));
+    }
+
+    [HttpPost("export-excel")]
+    public async Task<IActionResult> ExportExcel(
+        [FromBody] ExportEInvoicesRequest request,
+        CancellationToken ct)
+    {
+        if (_exportService is null)
+            return StatusCode(500, ApiResponse<object>.Fail("EXPORT_UNAVAILABLE", "Dịch vụ xuất tệp Excel chưa sẵn sàng."));
+
+        var bytes = await _exportService.ExportEInvoicesExcelAsync(request, ct);
+        var yearPart = request.Year ?? HouseholdTaxService.ConvertToVietnamDate(DateTime.UtcNow).Year;
+        var quarterPart = request.Quarter.HasValue ? $"_Q{request.Quarter.Value}" : string.Empty;
+        return File(
+            bytes,
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            $"BangKe_HoaDonDienTu_{yearPart}{quarterPart}.xlsx");
     }
 
     [HttpDelete("{id:guid}")]
