@@ -16,14 +16,9 @@ namespace MT_GRMS.Api.Controllers;
 public sealed class EInvoiceController : BaseApiController
 {
     private readonly IEInvoiceService _eInvoiceService;
-    private readonly ITaxExportService? _exportService;
+    private readonly ITaxExportService _exportService;
 
-    public EInvoiceController(IEInvoiceService eInvoiceService)
-        : this(eInvoiceService, null)
-    {
-    }
-
-    public EInvoiceController(IEInvoiceService eInvoiceService, ITaxExportService? exportService)
+    public EInvoiceController(IEInvoiceService eInvoiceService, ITaxExportService exportService)
     {
         _eInvoiceService = eInvoiceService;
         _exportService = exportService;
@@ -102,9 +97,6 @@ public sealed class EInvoiceController : BaseApiController
         [FromBody] ExportEInvoicesRequest request,
         CancellationToken ct)
     {
-        if (_exportService is null)
-            return StatusCode(500, ApiResponse<object>.Fail("EXPORT_UNAVAILABLE", "Dịch vụ xuất tệp Excel chưa sẵn sàng."));
-
         var bytes = await _exportService.ExportEInvoicesExcelAsync(request, ct);
         var yearPart = request.Year ?? HouseholdTaxService.ConvertToVietnamDate(DateTime.UtcNow).Year;
         var quarterPart = request.Quarter.HasValue ? $"_Q{request.Quarter.Value}" : string.Empty;

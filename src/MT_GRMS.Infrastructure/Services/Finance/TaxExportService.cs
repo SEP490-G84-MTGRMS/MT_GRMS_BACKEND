@@ -15,12 +15,7 @@ public sealed class TaxExportService : ITaxExportService
     private readonly IHouseholdTaxService _taxService;
     private readonly IEInvoiceService? _eInvoiceService;
 
-    public TaxExportService(IHouseholdTaxService taxService)
-        : this(taxService, null)
-    {
-    }
-
-    public TaxExportService(IHouseholdTaxService taxService, IEInvoiceService? eInvoiceService)
+    public TaxExportService(IHouseholdTaxService taxService, IEInvoiceService? eInvoiceService = null)
     {
         _taxService = taxService;
         _eInvoiceService = eInvoiceService;

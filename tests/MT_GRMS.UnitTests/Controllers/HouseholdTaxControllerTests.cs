@@ -1,10 +1,12 @@
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.DependencyInjection;
 using Moq;
 using MT_GRMS.Api.Controllers;
 using MT_GRMS.Application.Common;
 using MT_GRMS.Application.Tax;
 using MT_GRMS.Application.Tax.Dtos;
 using MT_GRMS.Domain.Enums;
+using MT_GRMS.Infrastructure.Services;
 
 namespace MT_GRMS.UnitTests.Controllers;
 
@@ -35,7 +37,7 @@ public class HouseholdTaxControllerTests
     [Fact]
     public async Task EInvoiceExportSePayJson_ReturnsOkWithBundle()
     {
-        var controller = new EInvoiceController(_eInvServiceMock.Object);
+        var controller = new EInvoiceController(_eInvServiceMock.Object, _exportServiceMock.Object);
         var bundle = new SePayExportBundleDto(DateTime.UtcNow, 1, [new { reference_code = "HD-001" }], []);
         _eInvServiceMock.Setup(s => s.ExportSePayJsonBundleAsync(It.IsAny<ExportEInvoicesRequest>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(bundle);
@@ -57,5 +59,19 @@ public class HouseholdTaxControllerTests
         var file = Assert.IsType<FileContentResult>(result);
         Assert.Equal("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", file.ContentType);
         Assert.Equal("BangKe_HoaDonDienTu_2026_Q2.xlsx", file.FileDownloadName);
+    }
+
+    [Fact]
+    public void DiContainer_ResolvesEInvoiceControllerAndTaxExportService_WithoutConstructorAmbiguity()
+    {
+        var services = new ServiceCollection();
+        services.AddScoped(_ => _taxServiceMock.Object);
+        services.AddScoped(_ => _eInvServiceMock.Object);
+        services.AddScoped<ITaxExportService, TaxExportService>();
+
+        using var provider = services.BuildServiceProvider();
+        using var scope = provider.CreateScope();
+        var controller = ActivatorUtilities.CreateInstance<EInvoiceController>(scope.ServiceProvider);
+        Assert.NotNull(controller);
     }
 }
