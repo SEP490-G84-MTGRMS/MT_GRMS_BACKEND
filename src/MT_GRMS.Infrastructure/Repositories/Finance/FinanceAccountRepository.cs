@@ -139,7 +139,7 @@ public class FinanceAccountRepository : IFinanceAccountRepository
             used.Add(account.Id);
 
         var ids = accounts.Select(a => a.Id).ToList();
-        await CollectShiftUsedAccountIdsAsync(accounts, ids, used, ct);
+        await CollectShiftUsedAccountIdsAsync(ids, used, ct);
 
         var cashbookIds = await _db.CashbookEntries.AsNoTracking()
             .Where(e => ids.Contains(e.AccountId))
@@ -155,28 +155,16 @@ public class FinanceAccountRepository : IFinanceAccountRepository
     }
 
     private async Task CollectShiftUsedAccountIdsAsync(
-        IReadOnlyList<FinanceAccount> accounts,
         IReadOnlyList<Guid> ids,
         HashSet<Guid> used,
         CancellationToken ct)
     {
         var shiftRecords = await _db.ShiftZReports.AsNoTracking()
             .Where(s =>
-                (!s.IsDeleted && (s.Status == ShiftState.Open || s.Status == ShiftState.Closing)) ||
                 ids.Contains(s.TillId) ||
                 (s.DestinationFundId.HasValue && ids.Contains(s.DestinationFundId.Value)))
-            .Select(s => new { s.IsDeleted, s.Status, s.BranchId, s.TillId, s.DestinationFundId })
+            .Select(s => new { s.TillId, s.DestinationFundId })
             .ToListAsync(ct);
-
-        var openShifts = shiftRecords
-            .Where(s => !s.IsDeleted && s.Status is ShiftState.Open or ShiftState.Closing)
-            .ToList();
-        foreach (var till in accounts.Where(x => x.AccountType == FinanceAccountType.Till))
-        {
-            // Scope chặt theo đúng TillId (bảo vệ độc lập mô hình 1..N Két quầy song song trong cùng chi nhánh)
-            if (openShifts.Any(s => s.TillId == till.Id))
-                used.Add(till.Id);
-        }
 
         foreach (var s in shiftRecords)
         {
