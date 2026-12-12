@@ -510,4 +510,89 @@ public class StocktakeServiceFullTests
             })));
         Assert.Equal("INVALID_STOCKTAKE_REASON", ex.ErrorCode);
     }
+
+    [Fact]
+    public async Task GetPagedAsync_And_GetByIdAsync_ForStaffRole_ShouldRedactCostFields()
+    {
+        var branchId = Guid.NewGuid();
+        var stocktakeId = Guid.NewGuid();
+        _mockTenant.SetupGet(t => t.CurrentRole).Returns("STAFF");
+        _mockTenant.SetupGet(t => t.CurrentBranchId).Returns(branchId);
+
+        var listItem = new StocktakeListItemDto(
+            Id: stocktakeId,
+            Code: "KK-STAFF-01",
+            BranchId: branchId,
+            BranchCode: "BR-01",
+            BranchName: "Main Branch",
+            Scope: "LOT",
+            ReasonType: "PERIODIC",
+            Status: "COMPLETED",
+            CreatedByName: "Nhân viên",
+            StartedAt: DateTime.UtcNow,
+            CompletedAt: DateTime.UtcNow,
+            TotalLines: 1,
+            DiscrepancyLines: 1,
+            Note: null,
+            TotalSystemQty: 10m,
+            TotalActualQty: 8m,
+            TotalVarianceQty: -2m,
+            TotalVarianceValue: -40000m);
+
+        _mockRepo.Setup(r => r.GetPagedAsync(TenantId, It.IsAny<StocktakeFilterQuery>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new PagedResult<StocktakeListItemDto>
+            {
+                Items = new List<StocktakeListItemDto> { listItem },
+                Page = 1,
+                PageSize = 20,
+                TotalItems = 1
+            });
+
+        var detail = new StocktakeDetailDto(
+            Id: stocktakeId,
+            Code: "KK-STAFF-01",
+            BranchId: branchId,
+            BranchCode: "BR-01",
+            BranchName: "Main Branch",
+            Scope: "LOT",
+            ReasonType: "PERIODIC",
+            Status: "COMPLETED",
+            CreatedByName: "Nhân viên",
+            StartedAt: DateTime.UtcNow,
+            CompletedAt: DateTime.UtcNow,
+            Note: null,
+            Lines: new List<StocktakeLineDto>
+            {
+                new(
+                    Id: Guid.NewGuid(),
+                    ProductId: Guid.NewGuid(),
+                    Sku: "SP-01",
+                    ProductName: "Sữa đặc",
+                    CategoryName: "Sữa",
+                    Unit: "Hộp",
+                    HasBatches: true,
+                    BranchStockId: Guid.NewGuid(),
+                    BatchCode: "20270306",
+                    ExpiryDate: new DateTime(2027, 3, 6),
+                    UnitCost: 20000m,
+                    SystemQty: 10m,
+                    CurrentOnHandQty: 8m,
+                    ActualQty: 8m,
+                    VarianceQty: -2m,
+                    Note: null)
+            });
+
+        _mockRepo.Setup(r => r.GetDetailDtoByIdAsync(TenantId, stocktakeId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(detail);
+
+        var pagedResult = await _service.GetPagedAsync(new StocktakeFilterQuery { BranchId = branchId });
+        Assert.Single(pagedResult.Items);
+        Assert.Equal(0m, pagedResult.Items[0].TotalVarianceValue);
+        Assert.Equal(-2m, pagedResult.Items[0].TotalVarianceQty);
+
+        var detailResult = await _service.GetByIdAsync(stocktakeId);
+        Assert.Single(detailResult.Lines);
+        Assert.Equal(0m, detailResult.Lines[0].UnitCost);
+        Assert.Equal(-2m, detailResult.Lines[0].VarianceQty);
+    }
 }

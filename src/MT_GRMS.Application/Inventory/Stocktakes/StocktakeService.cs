@@ -41,7 +41,19 @@ public class StocktakeService : IStocktakeService
         var effectiveBranchId = BranchScopeGuard.ResolveEffectiveBranchId(_tenantContext, query.BranchId);
         var effectiveQuery = query with { BranchId = effectiveBranchId };
 
-        return await _repository.GetPagedAsync(tenantId, effectiveQuery, cancellationToken);
+        var result = await _repository.GetPagedAsync(tenantId, effectiveQuery, cancellationToken);
+        if (!BranchScopeGuard.IsBranchScopedEmployee(_tenantContext) || result.Items == null)
+        {
+            return result;
+        }
+
+        return new PagedResult<StocktakeListItemDto>
+        {
+            Items = result.Items.Select(item => item with { TotalVarianceValue = 0m }).ToList(),
+            Page = result.Page,
+            PageSize = result.PageSize,
+            TotalItems = result.TotalItems
+        };
     }
 
     public async Task<StocktakeDetailDto> GetByIdAsync(
@@ -54,7 +66,16 @@ public class StocktakeService : IStocktakeService
             throw new NotFoundException($"Không tìm thấy phiếu kiểm kê với ID {id}.");
 
         EnsureEmployeeCanAccessBranch(detail.BranchId);
-        return detail;
+
+        if (!BranchScopeGuard.IsBranchScopedEmployee(_tenantContext))
+        {
+            return detail;
+        }
+
+        return detail with
+        {
+            Lines = detail.Lines.Select(line => line with { UnitCost = 0m }).ToList()
+        };
     }
 
     private static StocktakeReasonType ParseManualReasonType(string? rawReasonType)

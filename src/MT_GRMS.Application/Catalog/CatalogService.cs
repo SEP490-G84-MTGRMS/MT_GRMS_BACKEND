@@ -866,10 +866,31 @@ public class CatalogService : ICatalogService
             product.Barcode = null;
         }
 
+        var nextBaseUnit = string.IsNullOrWhiteSpace(request.BaseUnit) ? product.BaseUnit : request.BaseUnit.Trim();
+        var isChangingBatchMode = product.HasBatches != request.HasBatches;
+        var isChangingBaseUnit = !string.Equals(product.BaseUnit, nextBaseUnit, StringComparison.OrdinalIgnoreCase);
+        if (isChangingBatchMode || isChangingBaseUnit)
+        {
+            var onHandStock = await _productRepository.GetTotalOnHandStockAsync(product.Id, cancellationToken);
+            if (onHandStock > 0m)
+            {
+                if (isChangingBatchMode)
+                {
+                    throw new BusinessException(
+                        "PRODUCT_HAS_STOCK_BATCH_MODE_LOCKED",
+                        "Không thể chuyển đổi chế độ quản lý theo lô/HSD khi sản phẩm đang còn tồn kho.");
+                }
+
+                throw new BusinessException(
+                    "PRODUCT_HAS_STOCK_BASE_UNIT_LOCKED",
+                    "Không thể thay đổi đơn vị cơ bản khi sản phẩm đang còn tồn kho.");
+            }
+        }
+
         product.Name = trimmedName;
         product.CategoryId = request.CategoryId;
         product.Category = category;
-        product.BaseUnit = string.IsNullOrWhiteSpace(request.BaseUnit) ? product.BaseUnit : request.BaseUnit.Trim();
+        product.BaseUnit = nextBaseUnit;
         var nextMinStock = request.MinStock ?? product.MinStock;
         var nextMaxStock = request.MaxStock ?? product.MaxStock;
         if (nextMinStock < 0 || nextMaxStock < nextMinStock)

@@ -42,6 +42,38 @@ public class InventoryTests
         Assert.Equal(2, result.TotalCount);
         Assert.Equal(2, result.KpiSummary.TotalSkus);
         Assert.Equal(1, result.KpiSummary.LowStockCount);
+        Assert.Equal(1620000, result.KpiSummary.TotalValue);
+        Assert.Equal(30000, result.Items[0].AvgCost);
+        Assert.Equal(1500000, result.Items[0].TotalValue);
+    }
+
+    [Fact]
+    public async Task GetPagedStockSummaryAsync_ForStaffRole_ShouldRedactCostAndTotalValue()
+    {
+        // Arrange
+        var branchId = Guid.NewGuid();
+        _tenantContext.CurrentRole = "STAFF";
+        _tenantContext.CurrentBranchId = branchId;
+
+        var query = new InventoryFilterQuery
+        {
+            BranchId = branchId,
+            Status = "ALL",
+            PageIndex = 1,
+            PageSize = 10
+        };
+
+        // Act
+        var result = await _service.GetPagedStockSummaryAsync(query);
+
+        // Assert
+        Assert.NotNull(result);
+        Assert.Equal(0m, result.KpiSummary.TotalValue);
+        Assert.All(result.Items, item =>
+        {
+            Assert.Equal(0m, item.AvgCost);
+            Assert.Equal(0m, item.TotalValue);
+        });
     }
 
     [Fact]

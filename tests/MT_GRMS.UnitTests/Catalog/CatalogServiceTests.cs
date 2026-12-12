@@ -142,6 +142,13 @@ public class CatalogServiceTests
             entity.IsDeleted = true;
         }
 
+        public Dictionary<Guid, decimal> OnHandStockByProductId { get; } = new();
+
+        public Task<decimal> GetTotalOnHandStockAsync(Guid productId, CancellationToken cancellationToken = default)
+        {
+            return Task.FromResult(OnHandStockByProductId.TryGetValue(productId, out var qty) ? qty : 0m);
+        }
+
         public Task<bool> HasOrdersAsync(Guid productId, CancellationToken cancellationToken = default)
         {
             return Task.FromResult(OrderedProductIds.Contains(productId));
@@ -844,6 +851,64 @@ public class CatalogServiceTests
         )));
 
         Assert.Equal("COMPONENT_PRODUCT_NOT_RAW_MATERIAL", ex.ErrorCode);
+    }
+
+    [Fact]
+    public async Task UpdateProductAsync_WhenOnHandStockPositive_ChangingHasBatches_ThrowsBusinessException()
+    {
+        var (service, prodRepo, _, _, _, _, catId) = CreateSut();
+        var product = new Product
+        {
+            Id = Guid.NewGuid(),
+            TenantId = "tenant-test",
+            Name = "Sữa tươi Vinamilk",
+            ProductCode = "SP100",
+            CategoryId = catId,
+            BaseUnit = "Hộp",
+            HasBatches = true,
+            Status = ProductStatus.Active
+        };
+        await prodRepo.AddAsync(product);
+        prodRepo.OnHandStockByProductId[product.Id] = 15m;
+
+        var ex = await Assert.ThrowsAsync<BusinessException>(() => service.UpdateProductAsync(product.Id, new ProductUpdateRequest(
+            Name: product.Name,
+            CategoryId: catId,
+            SellingPrice: 12000m,
+            BaseUnit: "Hộp",
+            HasBatches: false
+        )));
+
+        Assert.Equal("PRODUCT_HAS_STOCK_BATCH_MODE_LOCKED", ex.ErrorCode);
+    }
+
+    [Fact]
+    public async Task UpdateProductAsync_WhenOnHandStockPositive_ChangingBaseUnit_ThrowsBusinessException()
+    {
+        var (service, prodRepo, _, _, _, _, catId) = CreateSut();
+        var product = new Product
+        {
+            Id = Guid.NewGuid(),
+            TenantId = "tenant-test",
+            Name = "Nước suối Aquafina",
+            ProductCode = "SP101",
+            CategoryId = catId,
+            BaseUnit = "Chai",
+            HasBatches = false,
+            Status = ProductStatus.Active
+        };
+        await prodRepo.AddAsync(product);
+        prodRepo.OnHandStockByProductId[product.Id] = 24m;
+
+        var ex = await Assert.ThrowsAsync<BusinessException>(() => service.UpdateProductAsync(product.Id, new ProductUpdateRequest(
+            Name: product.Name,
+            CategoryId: catId,
+            SellingPrice: 5000m,
+            BaseUnit: "Thùng",
+            HasBatches: false
+        )));
+
+        Assert.Equal("PRODUCT_HAS_STOCK_BASE_UNIT_LOCKED", ex.ErrorCode);
     }
 }
 
