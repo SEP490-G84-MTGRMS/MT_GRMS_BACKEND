@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using MT_GRMS.Application.Common;
@@ -30,7 +31,22 @@ public class InventoryService : IInventoryService
         var tenantId = _tenantContext.CurrentTenantId ?? string.Empty;
         var effectiveBranchId = BranchScopeGuard.ResolveEffectiveBranchId(_tenantContext, query.BranchId);
         var scopedQuery = query with { BranchId = effectiveBranchId };
-        return await _repository.GetPagedStockSummaryAsync(tenantId, scopedQuery, cancellationToken);
+        var result = await _repository.GetPagedStockSummaryAsync(tenantId, scopedQuery, cancellationToken);
+
+        if (!BranchScopeGuard.IsBranchScopedEmployee(_tenantContext))
+        {
+            return result;
+        }
+
+        var redactedItems = result.Items
+            .Select(item => item with { AvgCost = 0m, TotalValue = 0m })
+            .ToList();
+
+        return result with
+        {
+            Items = redactedItems,
+            KpiSummary = result.KpiSummary with { TotalValue = 0m }
+        };
     }
 
     public async Task<IReadOnlyList<InventoryBatchSummaryDto>> GetProductBatchesAsync(

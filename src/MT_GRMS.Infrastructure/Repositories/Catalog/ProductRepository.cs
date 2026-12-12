@@ -307,6 +307,13 @@ public class ProductRepository : GenericRepository<Product>, IProductRepository
         await _context.BranchStocks.AddAsync(stock, cancellationToken);
     }
 
+    public async Task<decimal> GetTotalOnHandStockAsync(Guid productId, CancellationToken cancellationToken = default)
+    {
+        return await _context.BranchStocks
+            .Where(bs => bs.ProductId == productId && !bs.IsDeleted && bs.QuantityOnHand > 0m)
+            .SumAsync(bs => bs.QuantityOnHand, cancellationToken);
+    }
+
     private sealed class ParameterReplacer(ParameterExpression from, ParameterExpression to) : ExpressionVisitor
     {
         protected override Expression VisitParameter(ParameterExpression node) => node == from ? to : base.VisitParameter(node);

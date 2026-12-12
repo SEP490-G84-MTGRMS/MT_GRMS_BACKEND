@@ -21,4 +21,5 @@ public interface IProductRepository : IRepository<Product>
     Task<Dictionary<Guid, Product>> GetProductsByIdsAsync(IEnumerable<Guid> productIds, CancellationToken cancellationToken = default);
     Task ReplaceProductComponentsAsync(Product product, IReadOnlyList<ProductComponent> newComponents, CancellationToken cancellationToken = default);
     Task AddInitialBranchStockAsync(BranchStock stock, CancellationToken cancellationToken = default) => Task.CompletedTask;
+    Task<decimal> GetTotalOnHandStockAsync(Guid productId, CancellationToken cancellationToken = default) => Task.FromResult(0m);
 }
