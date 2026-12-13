@@ -1151,11 +1151,19 @@ public class OrderService : IOrderService
                 ?? stocksCache.GetValueOrDefault(item.ProductId)?.FirstOrDefault(s => s.Id == a.BranchStockId)).ToList();
             var allocatedBase = lineAllocations.Sum(a => a.QuantityBase);
             var pricingUtcNow = DateTime.UtcNow;
-            decimal fefoDiscount = allocatedBase <= 0m ? 0m : Math.Round(
-                lineAllocations.Select((a, i) =>
-                    FefoDiscountWindow.IsEffective(allocatedStocks[i], pricingUtcNow)
-                        ? lineTotal * a.QuantityBase / allocatedBase * allocatedStocks[i]!.FefoDiscountPercent / 100m
-                        : 0m).Sum(), 2);
+            decimal fefoDiscount = 0m;
+            if (allocatedBase > 0m)
+            {
+                decimal rawFefoDiscount = 0m;
+                for (int i = 0; i < lineAllocations.Count; i++)
+                {
+                    if (FefoDiscountWindow.IsEffective(allocatedStocks[i], pricingUtcNow))
+                    {
+                        rawFefoDiscount += lineTotal * lineAllocations[i].QuantityBase / allocatedBase * allocatedStocks[i]!.FefoDiscountPercent / 100m;
+                    }
+                }
+                fefoDiscount = Math.Round(rawFefoDiscount, 2);
+            }
             decimal itemDiscount = Math.Max(item.DiscountAmount ?? 0m, fefoDiscount);
             decimal actualPrice = item.Quantity > 0 ? Math.Max(0, (lineTotal - itemDiscount) / item.Quantity) : effectiveUnitPrice;
 
@@ -1507,9 +1515,19 @@ public class OrderService : IOrderService
             creatorId = _tenantContext.CurrentUserId;
         }
 
-        string? resolvedCashierName = !string.IsNullOrWhiteSpace(request.CashierName)
-            ? request.CashierName.Trim()
-            : (_tenantContext?.CurrentRole == "STORE_OWNER" ? "Chủ cửa hàng" : "Thu ngân POS");
+        string resolvedCashierName;
+        if (!string.IsNullOrWhiteSpace(request.CashierName))
+        {
+            resolvedCashierName = request.CashierName.Trim();
+        }
+        else if (_tenantContext?.CurrentRole == "STORE_OWNER")
+        {
+            resolvedCashierName = "Chủ cửa hàng";
+        }
+        else
+        {
+            resolvedCashierName = "Thu ngân POS";
+        }
 
         string? normalizedVoucherCode = !string.IsNullOrWhiteSpace(request.VoucherCode)
             ? request.VoucherCode.Trim().ToUpperInvariant()
@@ -1993,8 +2011,8 @@ public class OrderService : IOrderService
 
         // 3. Tiền kiểm tra hàng khách trả và đối chiếu hạn mức còn được trả
         decimal totalReturnAmount = 0m;
-        var resolvedReturns = new List<(ReturnItemDto RetItem, OrderDetail OrigDetail)>();
-        var returnedQtyByDetailId = new Dictionary<Guid, decimal>();
+        var resolvedReturns = new List<(ReturnItemDto RetItem, OrderDetail OrigDetail, decimal BaseQuantity)>();
+        var returnedBaseByDetailId = new Dictionary<Guid, decimal>();
         if (hasReturned)
         {
             foreach (var retItem in request.ReturnedItems!)
@@ -2013,18 +2031,29 @@ public class OrderService : IOrderService
                             ?? originalOrder.Details.FirstOrDefault(d => d.ProductId == retItem.ProductId)
                             ?? throw new InvalidOperationException($"Sản phẩm với ID '{retItem.ProductId}' không có trong hóa đơn gốc '{originalOrder.OrderCode}'.");
 
-                decimal cumulativeQty = returnedQtyByDetailId.GetValueOrDefault(origDetail.Id) + retItem.Quantity;
-                decimal previousReturnedBase = ReadAllocations(origDetail).Sum(a => a.ReturnedBase);
                 decimal conversionRate = origDetail.ConversionRate > 0m ? origDetail.ConversionRate : 1m;
-                if (previousReturnedBase + cumulativeQty * conversionRate > origDetail.Qty * conversionRate)
+                decimal baseQty = retItem.Quantity * conversionRate;
+                if (retItem.ReturnEntireBatch)
+                {
+                    var allocation = ResolveDetailAllocationsWithFallback(origDetail)
+                        .FirstOrDefault(a => a.BranchStockId == retItem.BatchId);
+                    if (allocation == null || allocation.QuantityBase <= allocation.ReturnedBase)
+                        throw new BusinessException("RETURN_BATCH_QUANTITY", "Lô không còn số lượng có thể trả.");
+                    baseQty = allocation.QuantityBase - allocation.ReturnedBase;
+                }
+                decimal cumulativeBase = returnedBaseByDetailId.GetValueOrDefault(origDetail.Id) + baseQty;
+                decimal previousReturnedBase = ReadAllocations(origDetail).Sum(a => a.ReturnedBase);
+                if (previousReturnedBase + cumulativeBase > origDetail.Qty * conversionRate)
                 {
                     var origName = !string.IsNullOrWhiteSpace(origDetail.ProductName) ? origDetail.ProductName : (origDetail.Product?.Name ?? "Sản phẩm");
                     throw new InvalidOperationException($"Số lượng trả vượt quá số lượng còn được trả của sản phẩm '{origName}'.");
                 }
 
-                returnedQtyByDetailId[origDetail.Id] = cumulativeQty;
-                totalReturnAmount += retItem.Quantity * ComputeRefundableUnitPrice(origDetail, retItem.UnitPrice);
-                resolvedReturns.Add((retItem, origDetail));
+                returnedBaseByDetailId[origDetail.Id] = cumulativeBase;
+                // Multiply before dividing so repeating unit fractions do not leave a refund remainder.
+                totalReturnAmount += baseQty * ComputeRefundableUnitPrice(origDetail, retItem.UnitPrice) / conversionRate;
+                var normalizedItem = retItem with { Quantity = baseQty / conversionRate };
+                resolvedReturns.Add((normalizedItem, origDetail, baseQty));
             }
         }
 
@@ -2271,12 +2300,12 @@ public class OrderService : IOrderService
         var viCulture = System.Globalization.CultureInfo.GetCultureInfo("vi-VN");
         var returnedItemSummaries = resolvedReturns.Select(r =>
         {
-            var (retItem, origDetail) = r;
+            var (retItem, origDetail, baseQuantity) = r;
             var rawName = !string.IsNullOrWhiteSpace(origDetail.ProductName) ? origDetail.ProductName : (origDetail.Product?.Name ?? "Sản phẩm");
             var name = rawName.Replace(";", ",").Replace("]", ")");
             var unit = !string.IsNullOrWhiteSpace(origDetail.UnitName) ? origDetail.UnitName : "Cái";
             var condLabel = string.Equals(retItem.Condition?.Trim(), "Damaged", StringComparison.OrdinalIgnoreCase) ? "Hàng lỗi" : "Nhập lại kho";
-            decimal lineRefund = retItem.Quantity * ComputeRefundableUnitPrice(origDetail, retItem.UnitPrice);
+            decimal lineRefund = baseQuantity * ComputeRefundableUnitPrice(origDetail, retItem.UnitPrice) / (origDetail.ConversionRate > 0m ? origDetail.ConversionRate : 1m);
             return $"{name} x {retItem.Quantity:0.###} {unit} ({condLabel}) - {lineRefund.ToString("N0", viCulture)} đ";
         }).ToList();
 
@@ -2364,12 +2393,12 @@ public class OrderService : IOrderService
     /// <summary>Hoàn tồn kho lô hàng trả (Restock) hoặc tách lô hàng lỗi (Damaged), tính tổng giá vốn trả đích danh và cập nhật ReturnedBase trên đơn gốc.</summary>
     private async Task<(Dictionary<Guid, (BranchStock Stock, decimal Quantity, decimal UnitCost)> DamagedReturns, decimal ReturnedCogs)> ApplyReturnedItemsStockChangesAsync(
         Order originalOrder,
-        List<(ReturnItemDto RetItem, OrderDetail OrigDetail)> resolvedReturns,
+        List<(ReturnItemDto RetItem, OrderDetail OrigDetail, decimal BaseQuantity)> resolvedReturns,
         CancellationToken cancellationToken)
     {
         var damagedReturns = new Dictionary<Guid, (BranchStock Stock, decimal Quantity, decimal UnitCost)>();
         decimal totalReturnedCogs = 0m;
-        foreach (var (retItem, origDetail) in resolvedReturns)
+        foreach (var (retItem, origDetail, baseQty) in resolvedReturns)
         {
             var allocations = ResolveDetailAllocationsWithFallback(origDetail);
             if (allocations.Count == 0)
@@ -2380,7 +2409,6 @@ public class OrderService : IOrderService
                 throw new BusinessException("RETURN_BATCH_REQUIRED", "Chọn lô thực tế của hàng trả trước khi hoàn kho.");
 
             decimal convRate = origDetail.ConversionRate > 0m ? origDetail.ConversionRate : 1m;
-            decimal baseQty = retItem.Quantity * convRate;
             int allocationIndex = allocations.FindIndex(a => a.BranchStockId == batchId.Value);
             if (allocationIndex < 0 || allocations[allocationIndex].QuantityBase - allocations[allocationIndex].ReturnedBase < baseQty)
                 throw new BusinessException("RETURN_BATCH_QUANTITY", "Lô hoàn phải là lô đã xuất và số lượng trả không được vượt lượng còn có thể trả của lô.");
@@ -2388,11 +2416,20 @@ public class OrderService : IOrderService
             var stock = await _orderRepository.GetBranchStockByIdAsync(originalOrder.BranchId, retItem.ProductId, batchId.Value, cancellationToken)
                 ?? throw new BusinessException("RETURN_BATCH_NOT_FOUND", "Lô hàng trả không còn thuộc sản phẩm/chi nhánh của hóa đơn.");
 
-            decimal unitBaseCost = allocations[allocationIndex].CostPerBase > 0m
-                ? allocations[allocationIndex].CostPerBase
-                : (origDetail.CostPriceAtSale > 0m
-                    ? origDetail.CostPriceAtSale / convRate
-                    : (origDetail.Product?.CostPrice ?? 0m));
+            // Ưu tiên giá vốn theo lô xuất; fallback sang giá vốn lúc bán hoặc giá vốn danh mục
+            decimal unitBaseCost;
+            if (allocations[allocationIndex].CostPerBase > 0m)
+            {
+                unitBaseCost = allocations[allocationIndex].CostPerBase;
+            }
+            else if (origDetail.CostPriceAtSale > 0m)
+            {
+                unitBaseCost = origDetail.CostPriceAtSale / convRate;
+            }
+            else
+            {
+                unitBaseCost = origDetail.Product?.CostPrice ?? 0m;
+            }
             totalReturnedCogs += baseQty * unitBaseCost;
 
             bool isDamaged = string.Equals(retItem.Condition?.Trim(), "Damaged", StringComparison.OrdinalIgnoreCase);

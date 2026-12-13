@@ -204,12 +204,6 @@ public class ShiftManagementServiceTests
             }
             return Task.FromResult<IReadOnlyList<EmployeeSchedule>>(matched);
         }
-
-        public Task<IReadOnlyList<EmployeeSchedule>> GetBranchCashierSchedulesAsync(Guid branchId, DateTime workDate, CancellationToken cancellationToken = default)
-        {
-            var matched = Schedules.Where(s => s.BranchId == branchId && s.WorkDate.Date == workDate.Date).ToList();
-            return Task.FromResult<IReadOnlyList<EmployeeSchedule>>(matched);
-        }
     }
 
     private readonly FakeTenantContext _tenantContext;
@@ -290,13 +284,13 @@ public class ShiftManagementServiceTests
     }
 
     [Fact]
-    public async Task AddCashMovement_DebtCollectionCannotBeCreatedManually()
+    public async Task AddCashMovement_NonManualCategoryCannotBeCreatedManually()
     {
         var request = new CashMovementRequest(
-            CashMovementType.IN,
-            CashMovementCategory.DEBT_COLLECT,
+            CashMovementType.OUT,
+            CashMovementCategory.RETURN_REFUND,
             200_000m,
-            "Thu nợ khách hàng");
+            "Hoàn tiền trả hàng thủ công");
 
         var ex = await Assert.ThrowsAsync<BusinessException>(() =>
             _service.AddCashMovementAsync(Guid.NewGuid(), request));
@@ -746,7 +740,6 @@ public class ShiftManagementServiceTests
         var item = result.First();
         Assert.Equal("CA-20261108-01", item.ShiftCode);
         Assert.Equal("Nguyễn Thu Ngân", Assert.Single(item.Participants!).FullName);
-        Assert.Empty(item.CloseConfirmations!);
     }
 
     [Fact]

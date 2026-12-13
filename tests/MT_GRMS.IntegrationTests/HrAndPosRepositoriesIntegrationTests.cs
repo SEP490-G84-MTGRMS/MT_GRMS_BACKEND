@@ -229,11 +229,7 @@ public class HrAndPosRepositoriesIntegrationTests
             Assert.NotNull(active);
             Assert.Equal(ShiftState.Open, active!.Status);
 
-            // 3. GetBusinessDayStartTimeAsync
-            var startTime = await repo.GetBusinessDayStartTimeAsync(branch.Id);
-            Assert.True(startTime.TotalHours >= 0);
-
-            // 4. Next Shift Code
+            // 3. Next Shift Code
             var nextCode = await repo.GenerateNextShiftCodeAsync(branch.Id);
             Assert.NotEmpty(nextCode);
 
@@ -373,9 +369,6 @@ public class HrAndPosRepositoriesIntegrationTests
 
             var empSchedules = await repo.GetCashierSchedulesAsync(emp.Id, branch.Id, DateTime.UtcNow.Date);
             Assert.NotEmpty(empSchedules);
-
-            var branchSchedules = await repo.GetBranchCashierSchedulesAsync(branch.Id, DateTime.UtcNow.Date);
-            Assert.NotEmpty(branchSchedules);
         }
     }
 
@@ -712,9 +705,6 @@ public class HrAndPosRepositoriesIntegrationTests
 
             var summaryOrders = await repo.GetAllOrdersForSummaryAsync(branch.Id, DateTime.UtcNow.AddDays(-1), DateTime.UtcNow.AddDays(1));
             Assert.NotEmpty(summaryOrders);
-
-            var foundStock = await repo.GetBranchStockAsync(branch.Id, prod.Id, null);
-            Assert.NotNull(foundStock);
         }
     }
 

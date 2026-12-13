@@ -165,8 +165,6 @@ public class PosSalesApiV1Tests
         var bankId = Guid.NewGuid();
 
         var repo = new Mock<IPosPaymentRepository>();
-        repo.Setup(r => r.GetTenantByIdAsync("tenant_an_nhien_02", It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new Tenant { Id = "tenant_an_nhien_02" });
         repo.Setup(r => r.GetBranchByIdAsync("tenant_an_nhien_02", branchId, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new Branch { Id = branchId, TenantId = "tenant_an_nhien_02", CurrentBankFinanceAccountId = bankId });
         repo.Setup(r => r.GetBranchBankAccountAsync("tenant_an_nhien_02", branchId, bankId, true, It.IsAny<CancellationToken>()))

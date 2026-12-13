@@ -66,13 +66,6 @@ public class ShiftRepository : GenericRepository<ShiftZReport>, IShiftRepository
             .ToListAsync(cancellationToken);
     }
 
-    public async Task<TimeSpan> GetBusinessDayStartTimeAsync(Guid branchId, CancellationToken cancellationToken = default)
-    {
-        var value = await _context.Branches.Where(b => b.Id == branchId)
-            .Select(b => b.BusinessDayStartTime).FirstOrDefaultAsync(cancellationToken);
-        return value == default ? new TimeSpan(6, 0, 0) : value;
-    }
-
     /// <summary>[Mở ca] Lấy ca đã đóng gần nhất của chi nhánh/két quầy để liên kết PrevShiftId và gợi ý tiền mặt đầu ca.</summary>
     public async Task<ShiftZReport?> GetLatestClosedShiftAsync(Guid branchId, Guid? tillId = null, CancellationToken cancellationToken = default)
     {
@@ -105,6 +98,7 @@ public class ShiftRepository : GenericRepository<ShiftZReport>, IShiftRepository
         CancellationToken cancellationToken = default)
         => QueryHistoryAsync(branchId, cashierUserId, fromUtc, toUtc, cancellationToken);
 
+    /// <summary>Truy vấn lịch sử ca theo chi nhánh, thu ngân (tùy chọn) và khoảng thời gian mở ca.</summary>
     private async Task<IReadOnlyList<ShiftZReport>> QueryHistoryAsync(
         Guid branchId,
         Guid? cashierUserId,
@@ -143,6 +137,7 @@ public class ShiftRepository : GenericRepository<ShiftZReport>, IShiftRepository
         await _context.ShiftZReports.AddAsync(shift, cancellationToken);
     }
 
+    /// <summary>Thêm phiếu thu/chi tiền mặt trong ca vào ngữ cảnh EF Core.</summary>
     public async Task AddCashMovementAsync(ShiftCashMovement movement, CancellationToken cancellationToken = default)
     {
         await _context.ShiftCashMovements.AddAsync(movement, cancellationToken);
@@ -206,6 +201,7 @@ public class ShiftRepository : GenericRepository<ShiftZReport>, IShiftRepository
             .FirstOrDefaultAsync(m => m.Id == movementId, cancellationToken);
     }
 
+    /// <summary>Lấy danh sách phiếu chi vượt hạn mức chờ duyệt và phiếu rút két chưa được chủ xác nhận.</summary>
     public async Task<IReadOnlyList<ShiftCashMovement>> GetPendingMovementsAsync(Guid? branchId, CancellationToken cancellationToken = default)
     {
         var query = _context.ShiftCashMovements
@@ -235,6 +231,7 @@ public class ShiftRepository : GenericRepository<ShiftZReport>, IShiftRepository
         return Task.CompletedTask;
     }
 
+    /// <summary>Phân giải branchId từ GUID, mã chi nhánh hoặc tên chi nhánh; fallback chi nhánh đầu tiên nếu trống.</summary>
     public async Task<Guid?> ResolveBranchIdAsync(string? branchIdOrCode, CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(branchIdOrCode))
@@ -280,14 +277,7 @@ public class ShiftRepository : GenericRepository<ShiftZReport>, IShiftRepository
             .ToListAsync(cancellationToken);
     }
 
-    public async Task<IReadOnlyList<EmployeeSchedule>> GetBranchCashierSchedulesAsync(Guid branchId, DateTime workDate, CancellationToken cancellationToken = default)
-    {
-        return await _context.EmployeeSchedules
-            .Include(s => s.Employee)
-            .Where(s => s.BranchId == branchId && s.WorkDate.Date == workDate.Date && s.Status != ScheduleStatus.Cancelled)
-            .ToListAsync(cancellationToken);
-    }
-
+    /// <summary>Lấy các ca POS đã gắn với một lịch phân ca HR cụ thể.</summary>
     public async Task<IReadOnlyList<ShiftZReport>> GetShiftsByScheduleIdAsync(Guid scheduleId, CancellationToken cancellationToken = default)
     {
         return await _context.ShiftZReports
