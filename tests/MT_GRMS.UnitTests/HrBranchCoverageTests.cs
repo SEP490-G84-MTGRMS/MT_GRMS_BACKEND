@@ -193,7 +193,7 @@ public class HrBranchCoverageTests
             WorkDate = DateTime.Today,
             PlannedStartTime = TimeSpan.FromHours(8),
             PlannedEndTime = TimeSpan.FromHours(14),
-            Status = ScheduleStatus.Scheduled
+            Status = ScheduleStatus.Published
         };
         schedRepo.Setup(r => r.GetListAsync(It.IsAny<ScheduleQueryFilter>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new List<EmployeeSchedule> { existingSchedule });
@@ -360,7 +360,7 @@ public class HrBranchCoverageTests
             PlannedStartTime = TimeSpan.FromHours(8),
             PlannedEndTime = TimeSpan.FromHours(12),
             BranchId = Guid.NewGuid(),
-            Status = ScheduleStatus.Scheduled
+            Status = ScheduleStatus.Published
         };
 
         schedRepo.Setup(r => r.GetByIdAsync(schedId, It.IsAny<CancellationToken>())).ReturnsAsync(existing);
@@ -531,7 +531,7 @@ public class HrBranchCoverageTests
             WorkDate = DateTime.Today,
             PlannedStartTime = TimeSpan.FromHours(8),
             PlannedEndTime = TimeSpan.FromHours(17),
-            Status = ScheduleStatus.Scheduled
+            Status = ScheduleStatus.Published
         };
         schedRepo.Setup(r => r.GetByIdAsync(schedId, It.IsAny<CancellationToken>())).ReturnsAsync(sched);
         approvalRepo.Setup(r => r.GetByScheduleIdAsync(schedId, It.IsAny<CancellationToken>()))

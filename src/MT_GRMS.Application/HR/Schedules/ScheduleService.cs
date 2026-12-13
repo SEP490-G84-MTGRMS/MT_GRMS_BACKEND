@@ -70,6 +70,7 @@ public class ScheduleService : IScheduleService
 
     #region Phân ca & Tra cứu lịch làm việc
 
+    /// <summary>Tạo mới một lịch làm việc ở trạng thái nháp sau khi kiểm tra nhân viên, kỳ lương và xung đột ca.</summary>
     public async Task<ScheduleResponse> CreateAsync(
         CreateScheduleItemRequest request,
         CancellationToken cancellationToken = default)
@@ -145,7 +146,7 @@ public class ScheduleService : IScheduleService
             PlannedEndTime = plannedEndTime,
             DurationHours = durationHours,
             IsCheckInNextDay = isNextDay,
-            Status = ScheduleStatus.Draft,
+            Status = ScheduleStatus.Published,
             ApprovalType = request.IsOvertimeShift ? "OVERTIME_SHIFT" : null,
             CreatedAt = VietnamTime.Now
         };
@@ -157,6 +158,7 @@ public class ScheduleService : IScheduleService
         return MapToResponse(schedule);
     }
 
+    /// <summary>Tạo hàng loạt lịch làm việc cho nhiều nhân viên và kiểm tra trùng ca, chồng giờ, giới hạn giờ/ngày.</summary>
     public async Task<IReadOnlyList<ScheduleResponse>> BatchCreateAsync(
         BatchCreateScheduleRequest request,
         CancellationToken cancellationToken = default)
@@ -355,7 +357,7 @@ public class ScheduleService : IScheduleService
                 PlannedEndTime = plannedEndTime,
                 DurationHours = durationHours,
                 IsCheckInNextDay = isNextDay,
-                Status = ScheduleStatus.Draft,
+                Status = ScheduleStatus.Published,
                 ApprovalType = item.IsOvertimeShift ? "OVERTIME_SHIFT" : null,
                 CreatedAt = VietnamTime.Now,
                 Employee = employee
@@ -370,6 +372,7 @@ public class ScheduleService : IScheduleService
         return MapToResponseList(newSchedules);
     }
 
+    /// <summary>Tạo lịch làm việc lặp lại theo các thứ trong tuần trong khoảng ngày chỉ định.</summary>
     public async Task<IReadOnlyList<ScheduleResponse>> CreateRecurringAsync(
         CreateRecurringScheduleRequest request,
         CancellationToken cancellationToken = default)
@@ -442,6 +445,7 @@ public class ScheduleService : IScheduleService
         return await BatchCreateAsync(batchRequest, cancellationToken);
     }
 
+    /// <summary>Truy vấn chuỗi lịch lặp lại của nhân viên theo cấu hình ca hoặc tên ca và khoảng thời gian.</summary>
     public async Task<RecurringSeriesResponse> GetRecurringSeriesAsync(
         Guid employeeId,
         Guid? shiftConfigId,
@@ -525,6 +529,7 @@ public class ScheduleService : IScheduleService
             Schedules: MapToResponseList(matching));
     }
 
+    /// <summary>Đồng bộ chuỗi lịch lặp lại của nhân viên (cập nhật, tạo mới, hủy ca thừa và bỏ qua ca đã khóa).</summary>
     public async Task<SyncRecurringScheduleResponse> SyncRecurringAsync(
         SyncRecurringScheduleRequest request,
         CancellationToken cancellationToken = default)
@@ -742,7 +747,7 @@ public class ScheduleService : IScheduleService
                 PlannedEndTime = plannedEndTime,
                 DurationHours = durationHours,
                 IsCheckInNextDay = isNextDay,
-                Status = ScheduleStatus.Draft,
+                Status = ScheduleStatus.Published,
                 ApprovalType = request.IsOvertimeShift ? "OVERTIME_SHIFT" : null,
                 CreatedAt = vnNow,
                 Employee = employee
@@ -774,6 +779,7 @@ public class ScheduleService : IScheduleService
             Schedules: MapToResponseList(orderedResults));
     }
 
+    /// <summary>Cập nhật thông tin ca làm việc sau khi kiểm tra khóa kỳ lương và xung đột lịch.</summary>
     public async Task<ScheduleResponse> UpdateAsync(
         Guid id,
         UpdateScheduleRequest request,
@@ -854,7 +860,6 @@ public class ScheduleService : IScheduleService
         DateTime startDateTime = GetStartDateTime(workDate, startTime);
         DateTime endDateTime = GetEndDateTime(workDate, startTime, endTime, isNextDay);
 
-        // Kiểm tra xung đột với các ca khác (ngoại trừ ca hiện tại)
         IReadOnlyList<EmployeeSchedule> loadedSchedules = await _scheduleRepository.GetActiveSchedulesForEmployeesAsync(
             new[] { employeeId },
             workDate.AddDays(-1),
@@ -916,6 +921,7 @@ public class ScheduleService : IScheduleService
         return MapToResponse(schedule);
     }
 
+    /// <summary>Xóa ca làm việc nếu chưa hoàn thành, chưa chấm công, không phải nghỉ phép và không vướng ca POS/yêu cầu chờ duyệt.</summary>
     public async Task DeleteAsync(Guid id, CancellationToken cancellationToken = default)
     {
         EmployeeSchedule? schedule = await _scheduleRepository.GetByIdAsync(id, cancellationToken);
@@ -927,7 +933,6 @@ public class ScheduleService : IScheduleService
         await EnsureScheduleNotLockedByPaidPayslipAsync(schedule, cancellationToken);
 
         bool isLeaveSchedule = schedule.IsLeave
-            || schedule.Status == ScheduleStatus.OnLeave
             || string.Equals(schedule.ApprovalType, "PAID_LEAVE", StringComparison.OrdinalIgnoreCase)
             || string.Equals(schedule.ApprovalType, "UNPAID_LEAVE", StringComparison.OrdinalIgnoreCase)
             || string.Equals(schedule.CheckInMethod, "MANUAL_PAID_LEAVE", StringComparison.OrdinalIgnoreCase)
@@ -970,7 +975,6 @@ public class ScheduleService : IScheduleService
 
         if (_shiftRepository != null)
         {
-            // X2: Kiểm tra trực tiếp theo scheduleId trước để không bị lọt khi nhiều két mở song song hoặc UserId không phải GUID
             IReadOnlyList<ShiftZReport>? scheduleShifts = await _shiftRepository.GetShiftsByScheduleIdAsync(schedule.Id, cancellationToken);
             ShiftZReport? linkedOpenShift = null;
             if (scheduleShifts != null)
@@ -1013,6 +1017,7 @@ public class ScheduleService : IScheduleService
         await _unitOfWork.SaveChangesAsync(cancellationToken);
     }
 
+    /// <summary>Lấy chi tiết một lịch làm việc theo ID.</summary>
     public async Task<ScheduleResponse> GetByIdAsync(Guid id, CancellationToken cancellationToken = default)
     {
         EmployeeSchedule? schedule = await _scheduleRepository.GetByIdAsync(id, cancellationToken);
@@ -1024,6 +1029,7 @@ public class ScheduleService : IScheduleService
         return MapToResponse(schedule);
     }
 
+    /// <summary>Lấy danh sách lịch làm việc theo bộ lọc, tự lọc bỏ nhân viên ngừng hoạt động khi không chỉ định nhân viên.</summary>
     public async Task<IReadOnlyList<ScheduleResponse>> GetListAsync(
         ScheduleQueryFilter filter,
         CancellationToken cancellationToken = default)
@@ -1050,6 +1056,7 @@ public class ScheduleService : IScheduleService
         return MapToResponseList(activeEmployeeSchedules);
     }
 
+    /// <summary>Lấy danh sách lịch làm việc của nhân viên đang đăng nhập trong khoảng thời gian.</summary>
     public async Task<IReadOnlyList<ScheduleResponse>> GetMySchedulesAsync(
         string userId,
         DateTime? fromDate,
@@ -1083,6 +1090,7 @@ public class ScheduleService : IScheduleService
         return MapToResponseList(schedules);
     }
 
+    /// <summary>Ban hành các ca làm việc trạng thái nháp và gửi thông báo tới nhân viên liên quan.</summary>
     public async Task<PublishSchedulesResponse> PublishAsync(
         PublishSchedulesRequest request,
         CancellationToken cancellationToken = default)
@@ -1095,7 +1103,7 @@ public class ScheduleService : IScheduleService
             BranchId = request.BranchId,
             FromDate = fromDate,
             ToDate = toDate,
-            Status = ScheduleStatus.Draft,
+            Status = ScheduleStatus.Published,
             Page = 1,
             PageSize = 1000
         };
@@ -1135,6 +1143,7 @@ public class ScheduleService : IScheduleService
 
     #region Chấm công thủ công & Hủy chấm công
 
+    /// <summary>Ghi nhận chấm công thủ công (đi làm, nghỉ có lương, nghỉ không lương) và thưởng/phạt theo ca.</summary>
     public async Task<ScheduleResponse> RecordManualAttendanceAsync(
         Guid id,
         ManualAttendanceRequest request,
@@ -1190,6 +1199,7 @@ public class ScheduleService : IScheduleService
         return MapToResponse(schedule, policy);
     }
 
+    /// <summary>Đảm bảo nhân viên không còn ca bán hàng POS đang mở gắn với lịch trước khi chấm công ra ca hoặc hủy công.</summary>
     private async Task EnsureNoOpenPosShiftBeforeCheckOutAsync(
         EmployeeSchedule schedule,
         CancellationToken cancellationToken)
@@ -1199,7 +1209,6 @@ public class ScheduleService : IScheduleService
             return;
         }
 
-        // X2: Kiểm tra trực tiếp theo scheduleId trước để không bỏ sót khi mở đa két hoặc UserId không phải GUID
         IReadOnlyList<ShiftZReport>? scheduleShifts = await _shiftRepository.GetShiftsByScheduleIdAsync(schedule.Id, cancellationToken);
         if (scheduleShifts != null)
         {
@@ -1255,6 +1264,7 @@ public class ScheduleService : IScheduleService
         }
     }
 
+    /// <summary>Hủy dữ liệu chấm công của ca làm việc và đưa ca về trạng thái chờ vào ca (chỉ dành cho Chủ cửa hàng).</summary>
     public async Task<ResetAttendanceResponse> ResetManualAttendanceAsync(
         Guid id,
         ResetAttendanceRequest? request,
@@ -1316,8 +1326,7 @@ public class ScheduleService : IScheduleService
         // 3. Chặn hủy nếu ca làm việc chưa có dữ liệu chấm công
         bool hasProcessedStatus = schedule.Status == ScheduleStatus.InProgress
             || schedule.Status == ScheduleStatus.Completed
-            || schedule.Status == ScheduleStatus.Cancelled
-            || schedule.Status == ScheduleStatus.OnLeave;
+            || schedule.Status == ScheduleStatus.Cancelled;
 
         bool hasAttendanceData = schedule.CheckInTime.HasValue
             || schedule.CheckOutTime.HasValue
@@ -1404,6 +1413,7 @@ public class ScheduleService : IScheduleService
         return new ResetAttendanceResponse(MapToResponse(schedule), hasUnpaidPayslip, message);
     }
 
+    /// <summary>Áp dụng thông số chấm công đi làm thực tế, tính đi muộn, về sớm, giờ làm và OT cho lịch.</summary>
     private static void ApplyWorkingAttendance(
         EmployeeSchedule schedule,
         ManualAttendanceRequest request,
@@ -1465,6 +1475,7 @@ public class ScheduleService : IScheduleService
         schedule.ApprovalReason = request.Note;
     }
 
+    /// <summary>Đánh dấu ca làm việc là nghỉ phép có lương và giữ nguyên giờ công kế hoạch.</summary>
     private static void ApplyPaidLeaveAttendance(
         EmployeeSchedule schedule,
         ManualAttendanceRequest request)
@@ -1485,6 +1496,7 @@ public class ScheduleService : IScheduleService
         schedule.ApprovalReason = request.Note;
     }
 
+    /// <summary>Đánh dấu ca làm việc là nghỉ phép không lương, đặt giờ công về 0 và hủy ca.</summary>
     private static void ApplyUnpaidLeaveAttendance(
         EmployeeSchedule schedule,
         ManualAttendanceRequest request)
@@ -1505,6 +1517,7 @@ public class ScheduleService : IScheduleService
         schedule.ApprovalReason = request.Note;
     }
 
+    /// <summary>Kiểm tra hợp lệ và tính tổng tiền thưởng/phạt theo ca rồi lưu vào lịch làm việc.</summary>
     private static void ApplyScheduleAdjustments(
         EmployeeSchedule schedule,
         List<ScheduleAdjustmentItemDto> adjustments)
@@ -1581,6 +1594,7 @@ public class ScheduleService : IScheduleService
 
     #region Kiểm tra trùng ca, khóa kỳ lương & tính giờ công
 
+    /// <summary>Xác định mã ca, tên ca, khung giờ, thời lượng và cờ qua ngày từ cấu hình ca hoặc dữ liệu nhập tay.</summary>
     private static void ResolveShiftInfo(
         CreateScheduleItemRequest item,
         ShiftConfig? config,
@@ -1644,11 +1658,13 @@ public class ScheduleService : IScheduleService
         }
     }
 
+    /// <summary>Ghép ngày làm việc với giờ bắt đầu để tạo mốc thời gian bắt đầu ca.</summary>
     private static DateTime GetStartDateTime(DateTime workDate, TimeSpan startTime)
     {
         return workDate.Date + startTime;
     }
 
+    /// <summary>Tính mốc thời gian kết thúc ca dựa trên ngày làm việc, giờ bắt đầu/kết thúc và cờ qua ngày.</summary>
     private static DateTime GetEndDateTime(DateTime workDate, TimeSpan startTime, TimeSpan endTime, bool isNextDay)
     {
         if (isNextDay || endTime <= startTime)
@@ -1659,6 +1675,7 @@ public class ScheduleService : IScheduleService
         return workDate.Date + endTime;
     }
 
+    /// <summary>Tính khoảng thời gian giao nhau giữa hai khung giờ làm việc.</summary>
     private static TimeSpan CalculateOverlap(DateTime startA, DateTime endA, DateTime startB, DateTime endB)
     {
         DateTime overlapStart = startA > startB ? startA : startB;
@@ -1672,6 +1689,7 @@ public class ScheduleService : IScheduleService
         return TimeSpan.Zero;
     }
 
+    /// <summary>Kiểm tra trùng ca trong ngày, chồng lấn khung giờ và giới hạn tối đa 12 giờ làm việc mỗi ngày.</summary>
     private static void CheckConflict(
         Employee employee,
         Guid? newShiftConfigId,
@@ -1762,6 +1780,7 @@ public class ScheduleService : IScheduleService
         }
     }
 
+    /// <summary>Kiểm tra ngày làm việc được phân ca không sớm hơn ngày bắt đầu làm việc của nhân viên.</summary>
     private static void EnsureWorkDateNotBeforeStartDate(Employee employee, DateTime workDate)
     {
         if (employee.StartDate.HasValue && workDate.Date < employee.StartDate.Value.Date)
@@ -1772,13 +1791,13 @@ public class ScheduleService : IScheduleService
         }
     }
 
+    /// <summary>Kiểm tra ca làm việc có đang được bảo vệ (đã hoàn thành, đã chấm công, nghỉ phép hoặc khóa lương) hay không.</summary>
     private async Task<bool> IsScheduleProtectedAsync(EmployeeSchedule schedule, CancellationToken cancellationToken)
     {
         if (schedule.Status == ScheduleStatus.Completed
             || schedule.CheckInTime.HasValue
             || schedule.CheckOutTime.HasValue
-            || schedule.IsLeave
-            || schedule.Status == ScheduleStatus.OnLeave)
+            || schedule.IsLeave)
         {
             return true;
         }
@@ -1794,6 +1813,7 @@ public class ScheduleService : IScheduleService
         }
     }
 
+    /// <summary>Chặn thao tác nếu ca làm việc hoặc kỳ lương tháng tương ứng đã được thanh toán.</summary>
     private async Task EnsureScheduleNotLockedByPaidPayslipAsync(
         EmployeeSchedule schedule,
         CancellationToken cancellationToken)
@@ -1816,6 +1836,7 @@ public class ScheduleService : IScheduleService
         }
     }
 
+    /// <summary>Kiểm tra kỳ lương tháng của nhân viên đã thanh toán chưa (có dùng cache) để khóa chỉnh sửa lịch.</summary>
     private async Task EnsurePeriodNotLockedByPaidPayslipAsync(
         Guid employeeId,
         DateTime workDate,
@@ -1861,11 +1882,13 @@ public class ScheduleService : IScheduleService
         }
     }
 
+    /// <summary>Kiểm tra trạng thái phiếu lương đã khóa sửa đổi (đã thanh toán) hay chưa.</summary>
     private static bool IsPayslipLocked(PayslipStatus status)
     {
-        return status == PayslipStatus.Paid || status == PayslipStatus.Partial;
+        return status == PayslipStatus.Paid;
     }
 
+    /// <summary>Lấy thông tin chi nhánh chứa chính sách chấm công theo ID chi nhánh.</summary>
     private async Task<Branch?> GetBranchPolicyAsync(Guid branchId, CancellationToken cancellationToken)
     {
         if (_branchRepository == null)
@@ -1876,6 +1899,7 @@ public class ScheduleService : IScheduleService
         return await _branchRepository.GetByIdAsync(branchId, cancellationToken);
     }
 
+    /// <summary>Lấy nhãn định danh của người thực hiện thao tác hiện tại từ ngữ cảnh tenant.</summary>
     private string GetCurrentActorLabel()
     {
         if (_tenantContext.CurrentUserId != Guid.Empty)
@@ -1886,6 +1910,7 @@ public class ScheduleService : IScheduleService
         return "Manager";
     }
 
+    /// <summary>Tính số phút đi muộn dựa trên giờ vào thực tế, giờ bắt đầu kế hoạch và ngưỡng cho phép của chi nhánh.</summary>
     private static int CalculateLateMinutes(DateTime actualCheckIn, DateTime plannedStart, Branch? policy)
     {
         if (actualCheckIn <= plannedStart)
@@ -1907,6 +1932,7 @@ public class ScheduleService : IScheduleService
         return 0;
     }
 
+    /// <summary>Tính số phút về sớm dựa trên giờ ra thực tế, giờ kết thúc kế hoạch và ngưỡng cho phép của chi nhánh.</summary>
     private static int CalculateEarlyLeaveMinutes(DateTime actualCheckOut, DateTime plannedEnd, Branch? policy)
     {
         if (actualCheckOut >= plannedEnd)
@@ -1928,6 +1954,7 @@ public class ScheduleService : IScheduleService
         return 0;
     }
 
+    /// <summary>Tính số giờ làm việc thực tế trong khung ca kế hoạch và số phút OT hợp lệ không vượt giới hạn ngày.</summary>
     private static void CalculateWorkSummary(
         EmployeeSchedule schedule,
         DateTime actualCheckIn,
@@ -1944,8 +1971,6 @@ public class ScheduleService : IScheduleService
         int inShiftMinutes = Math.Max(0, (int)(effectiveEnd - effectiveStart).TotalMinutes);
         decimal inShiftHours = Math.Round((decimal)inShiftMinutes / 60m, 2);
 
-        // Ca làm thêm giờ nguyên ca (OVERTIME_SHIFT): toàn bộ giờ làm thực tế tính vào OT,
-        // ActualWorkHours = 0 để không bị cộng trùng 100% lương chính + 150%/200% lương OT.
         if (string.Equals(schedule.ApprovalType, "OVERTIME_SHIFT", StringComparison.OrdinalIgnoreCase))
         {
             actualWorkHours = 0m;
@@ -1953,9 +1978,6 @@ public class ScheduleService : IScheduleService
             return;
         }
 
-        // Không tự tiện tính OT khi check-in sớm hoặc về muộn khi chưa có đơn xin OT được duyệt (ScheduleRequestType.Overtime).
-        // Đơn OT của nhân viên áp dụng cho thời gian kéo dài SAU giờ kết thúc ca kế hoạch (OT trước ca / nguyên buổi dùng OVERTIME_SHIFT),
-        // và tổng Giờ làm + OT không vượt quá 12h (720 phút)/ngày.
         int lateExtraMinutes = actualCheckOut > plannedEnd
             ? (int)(actualCheckOut - plannedEnd).TotalMinutes
             : 0;
@@ -1984,6 +2006,7 @@ public class ScheduleService : IScheduleService
         approvedOvertimeMinutes = approvedOtMinutes;
     }
 
+    /// <summary>Kiểm tra ca làm việc có khớp điều kiện lọc theo ID cấu hình ca hoặc tên ca hay không.</summary>
     private static bool MatchesSeriesFilter(
         EmployeeSchedule schedule,
         Guid? shiftConfigId,
@@ -2002,6 +2025,7 @@ public class ScheduleService : IScheduleService
         return !shiftConfigId.HasValue || shiftConfigId.Value == Guid.Empty;
     }
 
+    /// <summary>Xác định ca làm việc có thuộc chuỗi lịch lặp lại cần đồng bộ hay không.</summary>
     private static bool IsInRecurringSeries(
         EmployeeSchedule schedule,
         Guid? sourceScheduleId,
@@ -2027,6 +2051,7 @@ public class ScheduleService : IScheduleService
         return false;
     }
 
+    /// <summary>Chọn giá trị cập nhật theo thứ tự ưu tiên: giá trị yêu cầu, cấu hình ca, rồi giá trị hiện tại.</summary>
     private static T ResolveUpdatedValue<T>(T? requestedValue, T? configValue, T currentValue) where T : struct
     {
         if (requestedValue.HasValue)
@@ -2042,6 +2067,7 @@ public class ScheduleService : IScheduleService
         return currentValue;
     }
 
+    /// <summary>Gửi thông báo lịch làm việc mới ban hành tới từng nhân viên có lịch.</summary>
     private async Task NotifyPublishedSchedulesAsync(
         IReadOnlyList<EmployeeSchedule> schedules,
         DateTime fromDate,
@@ -2083,6 +2109,7 @@ public class ScheduleService : IScheduleService
         }
     }
 
+    /// <summary>Chuyển đổi giá trị thứ trong tuần sang nhãn viết tắt tiếng Việt (T2-CN).</summary>
     private static string GetVietnameseDayLabel(DayOfWeek day)
     {
         switch (day)
@@ -2106,6 +2133,7 @@ public class ScheduleService : IScheduleService
         }
     }
 
+    /// <summary>Phân tích danh sách chuỗi tên thứ (tiếng Việt, tiếng Anh hoặc số) thành tập hợp DayOfWeek.</summary>
     private static HashSet<DayOfWeek> ParseDaysOfWeek(IEnumerable<string>? days)
     {
         var result = new HashSet<DayOfWeek>();
@@ -2194,6 +2222,7 @@ public class ScheduleService : IScheduleService
         return result;
     }
 
+    /// <summary>Chuyển đổi danh sách thực thể EmployeeSchedule sang danh sách ScheduleResponse.</summary>
     private static List<ScheduleResponse> MapToResponseList(IEnumerable<EmployeeSchedule> schedules)
     {
         var responses = new List<ScheduleResponse>();
@@ -2205,11 +2234,13 @@ public class ScheduleService : IScheduleService
         return responses;
     }
 
+    /// <summary>Chuyển đổi thực thể EmployeeSchedule sang ScheduleResponse với chính sách mặc định từ lịch.</summary>
     private static ScheduleResponse MapToResponse(EmployeeSchedule schedule)
     {
         return MapToResponse(schedule, null);
     }
 
+    /// <summary>Chuyển đổi thực thể EmployeeSchedule sang ScheduleResponse kèm tính số ngày công quy đổi theo chính sách chi nhánh.</summary>
     private static ScheduleResponse MapToResponse(EmployeeSchedule schedule, Branch? policy)
     {
         Branch? branchPolicy = policy ?? schedule.Branch;

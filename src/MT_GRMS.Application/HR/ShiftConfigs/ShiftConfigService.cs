@@ -29,6 +29,7 @@ public class ShiftConfigService : IShiftConfigService
 
     // ─── 1. Truy vấn danh sách & chi tiết cấu hình ca ───
 
+    /// <summary>Lấy danh sách cấu hình ca làm việc có phân trang theo bộ lọc.</summary>
     public async Task<PagedResult<ShiftConfigResponse>> GetShiftConfigsPagedAsync(
         ShiftConfigQueryFilter filter,
         CancellationToken cancellationToken = default)
@@ -50,6 +51,7 @@ public class ShiftConfigService : IShiftConfigService
         };
     }
 
+    /// <summary>Lấy thông tin chi tiết một cấu hình ca làm việc theo ID.</summary>
     public async Task<ShiftConfigResponse> GetShiftConfigByIdAsync(
         Guid id,
         CancellationToken cancellationToken = default)
@@ -65,6 +67,7 @@ public class ShiftConfigService : IShiftConfigService
 
     // ─── 2. Tạo mới, cập nhật, bật/tắt & xóa mềm ca làm việc ───
 
+    /// <summary>Tạo mới cấu hình ca làm việc và kiểm tra trùng mã, tên, khung giờ.</summary>
     public async Task<ShiftConfigResponse> CreateShiftConfigAsync(
         CreateShiftConfigRequest request,
         CancellationToken cancellationToken = default)
@@ -153,6 +156,7 @@ public class ShiftConfigService : IShiftConfigService
         return MapToResponse(shiftConfig);
     }
 
+    /// <summary>Cập nhật thông tin cấu hình ca làm việc theo ID.</summary>
     public async Task<ShiftConfigResponse> UpdateShiftConfigAsync(
         Guid id,
         UpdateShiftConfigRequest request,
@@ -232,6 +236,7 @@ public class ShiftConfigService : IShiftConfigService
         return MapToResponse(shift);
     }
 
+    /// <summary>Bật hoặc tắt trạng thái hoạt động của cấu hình ca làm việc.</summary>
     public async Task<ShiftConfigResponse> UpdateShiftConfigStatusAsync(
         Guid id,
         UpdateShiftConfigStatusRequest request,
@@ -252,6 +257,7 @@ public class ShiftConfigService : IShiftConfigService
         return MapToResponse(shift);
     }
 
+    /// <summary>Xóa cấu hình ca làm việc nếu chưa được sử dụng trong lịch làm việc.</summary>
     public async Task DeleteShiftConfigAsync(
         Guid id,
         CancellationToken cancellationToken = default)
@@ -405,6 +411,7 @@ public class ShiftConfigService : IShiftConfigService
         return durationHours;
     }
 
+    /// <summary>Tính số giờ làm việc giữa giờ bắt đầu và giờ kết thúc (hỗ trợ ca qua đêm).</summary>
     private static decimal CalculateDuration(TimeSpan startTime, TimeSpan endTime)
     {
         TimeSpan diff;
@@ -505,6 +512,7 @@ public class ShiftConfigService : IShiftConfigService
         return result.Distinct().ToList();
     }
 
+    /// <summary>Ánh xạ thực thể ShiftConfig sang DTO phản hồi chi tiết.</summary>
     private static ShiftConfigResponse MapToResponse(ShiftConfig shift)
     {
         List<Guid> branchIds = ParseBranchIds(shift.BranchIds, shift.BranchId);

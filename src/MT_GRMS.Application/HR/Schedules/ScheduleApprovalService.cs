@@ -50,6 +50,7 @@ public class ScheduleApprovalService : IScheduleApprovalService
 
     // ─── 1. Tạo & truy vấn phiếu yêu cầu ─────────────────────────────────────
 
+    /// <summary>Tạo mới phiếu yêu cầu sự cố vào/ra ca hoặc tăng ca cho ca làm việc của nhân viên.</summary>
     public async Task<ScheduleApprovalRequestDto> CreateRequestAsync(
         Guid scheduleId,
         string currentUserId,
@@ -86,9 +87,7 @@ public class ScheduleApprovalService : IScheduleApprovalService
                 schedule.LateMinutes = CalculateLateMinutes(schedule, schedule.CheckInTime.Value);
             }
 
-            if (schedule.Status == ScheduleStatus.Draft
-                || schedule.Status == ScheduleStatus.Scheduled
-                || schedule.Status == ScheduleStatus.Published)
+            if (schedule.Status == ScheduleStatus.Published)
             {
                 schedule.Status = ScheduleStatus.InProgress;
             }
@@ -141,6 +140,7 @@ public class ScheduleApprovalService : IScheduleApprovalService
         return MapToDto(created ?? request);
     }
 
+    /// <summary>Lấy danh sách phiếu yêu cầu thuộc một ca làm việc sau khi kiểm tra quyền truy cập.</summary>
     public async Task<IReadOnlyList<ScheduleApprovalRequestDto>> GetRequestsByScheduleIdAsync(
         Guid scheduleId,
         string currentUserId,
@@ -167,6 +167,7 @@ public class ScheduleApprovalService : IScheduleApprovalService
         return dtos;
     }
 
+    /// <summary>Lấy danh sách các phiếu yêu cầu đang ở trạng thái chờ phê duyệt theo chi nhánh và loại yêu cầu.</summary>
     public Task<PendingApprovalRequestsResponse> GetPendingRequestsAsync(
         Guid? branchId,
         ScheduleRequestType? requestType,
@@ -175,6 +176,7 @@ public class ScheduleApprovalService : IScheduleApprovalService
         return GetAllRequestsAsync(branchId, requestType, ScheduleApprovalStatus.Pending, null, cancellationToken);
     }
 
+    /// <summary>Lấy danh sách phiếu yêu cầu theo chi nhánh, loại yêu cầu, trạng thái và ngày làm việc.</summary>
     public async Task<PendingApprovalRequestsResponse> GetAllRequestsAsync(
         Guid? branchId,
         ScheduleRequestType? requestType,
@@ -189,6 +191,7 @@ public class ScheduleApprovalService : IScheduleApprovalService
 
     // ─── 2. Phê duyệt / từ chối phiếu yêu cầu ───────────────────────────────
 
+    /// <summary>Phê duyệt hoặc từ chối phiếu yêu cầu, đồng thời cập nhật dữ liệu chấm công/OT trên ca làm việc.</summary>
     public async Task<bool> ReviewRequestAsync(
         Guid requestId,
         string reviewerUserId,
@@ -420,6 +423,7 @@ public class ScheduleApprovalService : IScheduleApprovalService
 
     // ─── 3. Cập nhật & xóa phiếu yêu cầu đang chờ duyệt ─────────────────────
 
+    /// <summary>Chỉnh sửa nội dung phiếu yêu cầu đang chờ duyệt và đồng bộ lại thời gian vào/ra ca tạm nếu có.</summary>
     public async Task<ScheduleApprovalRequestDto> UpdateRequestAsync(
         Guid requestId,
         string currentUserId,
@@ -484,6 +488,7 @@ public class ScheduleApprovalService : IScheduleApprovalService
         return MapToDto(updated ?? request);
     }
 
+    /// <summary>Hủy phiếu yêu cầu đang chờ duyệt, hoàn tác trạng thái chấm công tạm và lưu vết hủy.</summary>
     public async Task<bool> DeleteRequestAsync(
         Guid requestId,
         string currentUserId,
@@ -542,6 +547,7 @@ public class ScheduleApprovalService : IScheduleApprovalService
 
     // ─── 4. Kiểm tra điều kiện & tính toán giờ công ─────────────────────────
 
+    /// <summary>Tải phiếu yêu cầu đang chờ duyệt kèm kiểm tra khóa kỳ lương và quyền chỉnh sửa/hủy.</summary>
     private async Task<ScheduleApprovalRequest> LoadModifiablePendingRequestAsync(
         Guid requestId,
         string currentUserId,
@@ -580,6 +586,7 @@ public class ScheduleApprovalService : IScheduleApprovalService
         return request;
     }
 
+    /// <summary>Kiểm tra tính hợp lệ của loại yêu cầu mới dựa trên trạng thái ca và các phiếu đã tồn tại.</summary>
     private static void ValidateRequestCompatibility(
         EmployeeSchedule schedule,
         IReadOnlyList<ScheduleApprovalRequest> existingRequests,
@@ -602,7 +609,7 @@ public class ScheduleApprovalService : IScheduleApprovalService
             throw new InvalidOperationException("Không thể gửi yêu cầu cho ca làm việc đã hủy.");
         }
 
-        if (schedule.Status == ScheduleStatus.OnLeave || schedule.IsLeave)
+        if (schedule.IsLeave)
         {
             throw new InvalidOperationException("Ca làm việc đang ở trạng thái nghỉ, không thể gửi yêu cầu.");
         }
@@ -633,6 +640,7 @@ public class ScheduleApprovalService : IScheduleApprovalService
         }
     }
 
+    /// <summary>Kiểm tra tổng giờ làm kế hoạch và giờ OT (đã duyệt, đang chờ và mới gửi) không vượt 12 giờ/ngày.</summary>
     private async Task ValidateDailyWorkAndOvertimeLimitAsync(
         EmployeeSchedule targetSchedule,
         int additionalOvertimeMinutes,
@@ -651,7 +659,7 @@ public class ScheduleApprovalService : IScheduleApprovalService
             cancellationToken);
 
         List<EmployeeSchedule> activeDaySchedules = daySchedules
-            .Where(s => !s.IsLeave && s.Status != ScheduleStatus.OnLeave && s.Status != ScheduleStatus.Cancelled)
+            .Where(s => !s.IsLeave && s.Status != ScheduleStatus.Cancelled)
             .ToList();
 
         if (!activeDaySchedules.Any(s => s.Id == targetSchedule.Id))
@@ -710,6 +718,7 @@ public class ScheduleApprovalService : IScheduleApprovalService
         }
     }
 
+    /// <summary>Kiểm tra nhân viên chưa có ca POS đang mở hoặc lịch sử ca POS trước khi tạo yêu cầu vào ca.</summary>
     private async Task ValidateCreateCheckInIncidentAsync(
         EmployeeSchedule schedule,
         Employee? currentEmployee,
@@ -750,6 +759,7 @@ public class ScheduleApprovalService : IScheduleApprovalService
         }
     }
 
+    /// <summary>Chặn chỉnh sửa hoặc hủy phiếu yêu cầu vào ca nếu lịch đã phát sinh hoặc đang mở ca bán hàng POS.</summary>
     private async Task ValidateModifyOrCancelPendingCheckInAsync(
         ScheduleApprovalRequest request,
         EmployeeSchedule? schedule,
@@ -792,6 +802,7 @@ public class ScheduleApprovalService : IScheduleApprovalService
         }
     }
 
+    /// <summary>Kiểm tra điều kiện gửi hoặc duyệt đơn OT (không phải OVERTIME_SHIFT, đã check-in, số phút hợp lệ và không vượt trần).</summary>
     private async Task ValidateOvertimeRequestAsync(
         EmployeeSchedule schedule,
         int requestedOrApprovedMinutes,
@@ -823,6 +834,7 @@ public class ScheduleApprovalService : IScheduleApprovalService
         await ValidateDailyWorkAndOvertimeLimitAsync(schedule, requestedOrApprovedMinutes, excludeRequestId, cancellationToken);
     }
 
+    /// <summary>Kiểm tra thời gian tăng ca dự kiến không chồng lấn với giờ bắt đầu của ca làm việc kế tiếp.</summary>
     private async Task ValidateNoOverlapWithNextScheduleAsync(
         EmployeeSchedule targetSchedule,
         int additionalOvertimeMinutes,
@@ -855,7 +867,6 @@ public class ScheduleApprovalService : IScheduleApprovalService
         {
             if (other.Id == targetSchedule.Id
                 || other.IsLeave
-                || other.Status == ScheduleStatus.OnLeave
                 || other.Status == ScheduleStatus.Cancelled)
             {
                 continue;
@@ -872,6 +883,7 @@ public class ScheduleApprovalService : IScheduleApprovalService
         }
     }
 
+    /// <summary>Trích xuất UserId dạng Guid từ thông tin nhân viên hoặc lịch làm việc.</summary>
     private static Guid? ResolveEmployeeUserGuid(EmployeeSchedule schedule, Employee? employee)
     {
         string? rawUserId = employee?.UserId ?? schedule.Employee?.UserId;
@@ -883,15 +895,15 @@ public class ScheduleApprovalService : IScheduleApprovalService
         return null;
     }
 
+    /// <summary>Chặn thao tác trên phiếu yêu cầu nếu ca làm việc thuộc kỳ lương đã được thanh toán.</summary>
     private async Task EnsureScheduleNotLockedByPaidPayslipAsync(
         EmployeeSchedule schedule,
         CancellationToken cancellationToken)
     {
-        bool isLinkedPayslipPaidOrPartial = schedule.Payslip == null
-            || schedule.Payslip.Status == PayslipStatus.Paid
-            || schedule.Payslip.Status == PayslipStatus.Partial;
+        bool isLinkedPayslipPaid = schedule.Payslip == null
+            || schedule.Payslip.Status == PayslipStatus.Paid;
 
-        if (schedule.PayslipId.HasValue && isLinkedPayslipPaidOrPartial)
+        if (schedule.PayslipId.HasValue && isLinkedPayslipPaid)
         {
             throw new BusinessException(
                 "PAYSLIP_LOCKED",
@@ -908,7 +920,7 @@ public class ScheduleApprovalService : IScheduleApprovalService
             schedule.EmployeeId, periodMonth, cancellationToken);
 
         if (periodPayslip != null
-            && (periodPayslip.Status == PayslipStatus.Paid || periodPayslip.Status == PayslipStatus.Partial))
+            && periodPayslip.Status == PayslipStatus.Paid)
         {
             throw new BusinessException(
                 "PAYSLIP_LOCKED",
@@ -916,6 +928,7 @@ public class ScheduleApprovalService : IScheduleApprovalService
         }
     }
 
+    /// <summary>Đảm bảo không còn ca POS đang mở gắn với lịch hoặc thu ngân trước khi thao tác check-out/từ chối vào ca.</summary>
     private async Task EnsureNoOpenPosShiftBeforeCheckOutAsync(
         EmployeeSchedule schedule,
         Employee? employee,
@@ -926,7 +939,6 @@ public class ScheduleApprovalService : IScheduleApprovalService
             return;
         }
 
-        // X2: Kiểm tra trực tiếp theo scheduleId trước để không bỏ sót khi mở đa két hoặc UserId không phải GUID
         IReadOnlyList<ShiftZReport>? scheduleShifts = await _shiftRepository.GetShiftsByScheduleIdAsync(schedule.Id, cancellationToken);
         if (scheduleShifts != null)
         {
@@ -982,11 +994,13 @@ public class ScheduleApprovalService : IScheduleApprovalService
         }
     }
 
+    /// <summary>Lấy mốc thời gian bắt đầu ca kế hoạch theo ngày làm việc.</summary>
     private static DateTime GetPlannedStartDateTime(EmployeeSchedule schedule)
     {
         return schedule.WorkDate.Date.Add(schedule.PlannedStartTime);
     }
 
+    /// <summary>Lấy mốc thời gian kết thúc ca kế hoạch, có xử lý trường hợp ca qua đêm.</summary>
     private static DateTime GetPlannedEndDateTime(EmployeeSchedule schedule)
     {
         DateTime workDate = schedule.WorkDate.Date;
@@ -999,6 +1013,7 @@ public class ScheduleApprovalService : IScheduleApprovalService
         return workDate.Add(schedule.PlannedEndTime);
     }
 
+    /// <summary>Tính số phút đi muộn so với giờ bắt đầu ca kế hoạch.</summary>
     private static int CalculateLateMinutes(EmployeeSchedule schedule, DateTime checkInTime)
     {
         DateTime shiftStart = schedule.WorkDate.Date + schedule.PlannedStartTime;
@@ -1010,6 +1025,7 @@ public class ScheduleApprovalService : IScheduleApprovalService
         return 0;
     }
 
+    /// <summary>Tính số phút về sớm so với giờ kết thúc ca kế hoạch.</summary>
     private static int CalculateEarlyLeaveMinutes(EmployeeSchedule schedule, DateTime checkOutTime)
     {
         DateTime shiftEnd = GetPlannedEndDateTime(schedule);
@@ -1021,6 +1037,7 @@ public class ScheduleApprovalService : IScheduleApprovalService
         return 0;
     }
 
+    /// <summary>Tính số giờ làm thực tế được giới hạn trong khung giờ ca kế hoạch.</summary>
     private static decimal CalculateClampedInShiftHours(EmployeeSchedule schedule)
     {
         if (!schedule.CheckInTime.HasValue || !schedule.CheckOutTime.HasValue)
@@ -1071,6 +1088,7 @@ public class ScheduleApprovalService : IScheduleApprovalService
         return 0;
     }
 
+    /// <summary>Tính số giờ kế hoạch của một ca làm việc từ giờ bắt đầu/kết thúc hoặc DurationHours.</summary>
     private static decimal GetSchedulePlannedHours(EmployeeSchedule schedule)
     {
         if (schedule.PlannedStartTime != TimeSpan.Zero || schedule.PlannedEndTime != TimeSpan.Zero)
@@ -1091,6 +1109,7 @@ public class ScheduleApprovalService : IScheduleApprovalService
 
     // ─── 5. Thông báo, ảnh minh chứng & ánh xạ DTO ──────────────────────────
 
+    /// <summary>Chuẩn hóa danh sách ảnh minh chứng và tải ảnh DataURL lên Cloudinary nếu cần.</summary>
     private Task<List<string>> ResolveEvidenceImagesAsync(
         Guid scheduleId,
         CreateScheduleApprovalRequestDto dto,
@@ -1116,6 +1135,7 @@ public class ScheduleApprovalService : IScheduleApprovalService
             cancellationToken);
     }
 
+    /// <summary>Tìm hồ sơ nhân viên theo UserId hoặc EmployeeId dạng Guid.</summary>
     private async Task<Employee?> ResolveEmployeeAsync(string userId, CancellationToken cancellationToken)
     {
         Employee? employee = await _employeeRepository.GetByUserIdAsync(userId, cancellationToken);
@@ -1127,6 +1147,7 @@ public class ScheduleApprovalService : IScheduleApprovalService
         return employee;
     }
 
+    /// <summary>Trả về tên hiển thị tiếng Việt tương ứng với loại yêu cầu ca làm việc.</summary>
     private static string GetRequestTypeLabel(ScheduleRequestType requestType)
     {
         switch (requestType)
@@ -1142,6 +1163,7 @@ public class ScheduleApprovalService : IScheduleApprovalService
         }
     }
 
+    /// <summary>Gửi thông báo cho Chủ cửa hàng khi có nhân viên gửi đơn yêu cầu mới (bỏ qua nếu lỗi gửi).</summary>
     private async Task NotifyRequestSubmittedSafeAsync(
         EmployeeSchedule schedule,
         ScheduleRequestType requestType,
@@ -1169,6 +1191,7 @@ public class ScheduleApprovalService : IScheduleApprovalService
         }
     }
 
+    /// <summary>Gửi thông báo kết quả duyệt hoặc từ chối đơn yêu cầu tới nhân viên (bỏ qua nếu lỗi gửi).</summary>
     private async Task NotifyRequestReviewedSafeAsync(
         ScheduleApprovalRequest request,
         EmployeeSchedule schedule,
@@ -1209,6 +1232,7 @@ public class ScheduleApprovalService : IScheduleApprovalService
         }
     }
 
+    /// <summary>Chuyển đổi thực thể ScheduleApprovalRequest sang DTO trả về cho API.</summary>
     private static ScheduleApprovalRequestDto MapToDto(ScheduleApprovalRequest r)
     {
         return new ScheduleApprovalRequestDto(

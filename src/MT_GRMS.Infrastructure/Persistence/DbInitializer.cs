@@ -93,6 +93,8 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
         await ExecuteSqlSafeAsync(context, Migrations.DropPosSepaySchema.UpSql, logger);
         await ExecuteSqlSafeAsync(context, Migrations.AddOrderReturnedCogs.UpSql, logger);
 
+        await context.Database.ExecuteSqlRawAsync(Migrations.DropLoyaltyPointsExpiryMonths.UpSql);
+
         // Nới lỏng NOT NULL trên các cột cũ của Suppliers chưa chạy migration xóa cột,
         // tránh lỗi 23502 khi INSERT Supplier mới mà vẫn bảo toàn dữ liệu cũ.
         await context.Database.ExecuteSqlRawAsync("""
@@ -527,7 +529,6 @@ CREATE UNIQUE INDEX IF NOT EXISTS ""IX_OutboxMessages_TenantId_IdempotencyKey""
                 ALTER TABLE IF EXISTS ""Tenants"" ADD COLUMN IF NOT EXISTS ""LoyaltyRedemptionRatePoints"" integer NOT NULL DEFAULT 1;
                 ALTER TABLE IF EXISTS ""Tenants"" ADD COLUMN IF NOT EXISTS ""LoyaltyRedemptionRateAmount"" numeric(18,2) NOT NULL DEFAULT 1000.00;
                 ALTER TABLE IF EXISTS ""Tenants"" ADD COLUMN IF NOT EXISTS ""LoyaltyMinRedemptionPoints"" integer NOT NULL DEFAULT 20;
-                ALTER TABLE IF EXISTS ""Tenants"" ADD COLUMN IF NOT EXISTS ""LoyaltyPointsExpiryMonths"" integer NOT NULL DEFAULT 12;
                 ALTER TABLE IF EXISTS ""Tenants"" ADD COLUMN IF NOT EXISTS ""LoyaltyMaxRedemptionPercent"" integer NOT NULL DEFAULT 50;
                 ALTER TABLE IF EXISTS ""Tenants"" ADD COLUMN IF NOT EXISTS ""LoyaltyAllowPointsWithPromotions"" boolean NOT NULL DEFAULT true;
 
@@ -542,7 +543,6 @@ CREATE UNIQUE INDEX IF NOT EXISTS ""IX_OutboxMessages_TenantId_IdempotencyKey""
                             ""LoyaltyRedemptionRatePoints"" = ls.""RedemptionRatePoints"",
                             ""LoyaltyRedemptionRateAmount"" = ls.""RedemptionRateAmount"",
                             ""LoyaltyMinRedemptionPoints"" = ls.""MinRedemptionPoints"",
-                            ""LoyaltyPointsExpiryMonths"" = COALESCE(ls.""PointsExpiryMonths"", 12),
                             ""LoyaltyMaxRedemptionPercent"" = COALESCE(ls.""MaxRedemptionPercent"", 50),
                             ""LoyaltyAllowPointsWithPromotions"" = ls.""AllowPointsWithPromotions""
                         FROM ""LoyaltySettings"" ls
@@ -550,6 +550,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS ""IX_OutboxMessages_TenantId_IdempotencyKey""
                     END IF;
                 END $$;
 
+                ALTER TABLE IF EXISTS ""Tenants"" DROP COLUMN IF EXISTS ""LoyaltyPointsExpiryMonths"";
                 DROP TABLE IF EXISTS ""LoyaltySettings"" CASCADE;
                 DROP TABLE IF EXISTS ""LoyaltyPointAdjustments"" CASCADE;
             ");

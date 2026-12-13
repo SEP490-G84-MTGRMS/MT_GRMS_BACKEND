@@ -3316,12 +3316,6 @@ public class FakeOrderRepository : IOrderRepository
         return Task.CompletedTask;
     }
 
-    public Task<BranchStock?> GetBranchStockAsync(Guid branchId, Guid productId, string? batchCode, CancellationToken cancellationToken = default)
-    {
-        var stock = BranchStocks.FirstOrDefault(s => s.BranchId == branchId && s.ProductId == productId && (batchCode == null || s.BatchCode == batchCode));
-        return Task.FromResult(stock);
-    }
-
     public Task<IReadOnlyList<Order>> GetAllOrdersForSummaryAsync(Guid? branchId, DateTime? fromDate, DateTime? toDate, CancellationToken cancellationToken = default)
     {
         var list = Orders.AsQueryable();

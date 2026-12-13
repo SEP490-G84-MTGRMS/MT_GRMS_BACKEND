@@ -196,9 +196,6 @@ public class PosOrderServiceExtendedTests
         _shiftRepoMock.Setup(s => s.GetActiveShiftAsync(_branchId, null, It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new ShiftZReport { Id = Guid.NewGuid(), BranchId = _branchId, Status = ShiftState.Open });
 
-        _orderRepoMock.Setup(r => r.GetBranchStockAsync(_branchId, _productId, null, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new BranchStock { Id = Guid.NewGuid(), BranchId = _branchId, ProductId = _productId, QuantityOnHand = 10m });
-
         var service = CreateService();
         var req = new OrderCreateRequest(
             BranchId: _branchId,
@@ -217,9 +214,6 @@ public class PosOrderServiceExtendedTests
         _tenantContextMock.Setup(t => t.CurrentRole).Returns("STORE_OWNER");
         _shiftRepoMock.Setup(s => s.GetActiveShiftAsync(_branchId, null, It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new ShiftZReport { Id = Guid.NewGuid(), BranchId = _branchId, Status = ShiftState.Open });
-
-        _orderRepoMock.Setup(r => r.GetBranchStockAsync(_branchId, _productId, null, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new BranchStock { Id = Guid.NewGuid(), BranchId = _branchId, ProductId = _productId, QuantityOnHand = 10m });
 
         _orderRepoMock.Setup(r => r.GetCustomerByIdAsync(_customerId, It.IsAny<CancellationToken>()))
             .ReturnsAsync((Customer?)null);
@@ -485,6 +479,105 @@ public class PosOrderServiceExtendedTests
 
         Assert.NotNull(capturedExchangeOrder);
         Assert.Equal(10000m, capturedExchangeOrder!.ReturnedAmount);
+        Assert.Equal(0m, originalOrder.ReturnedAmount);
+        Assert.Contains("[HÀNG TRẢ:", capturedExchangeOrder.Note);
+        Assert.Contains("[LÝ DO: Khách đổi ý]", capturedExchangeOrder.Note);
+    }
+
+    [Theory]
+    [InlineData(true, 0, 48000)]
+    [InlineData(true, 1, 40000)]
+    [InlineData(false, 0, 0)]
+    public async Task ProcessReturnExchangeAsync_ReturnEntireSplitBatch_UsesExactBaseQuantity(bool returnEntireBatch, int previouslyReturned, int expectedRefund)
+    {
+        _tenantContextMock.Setup(t => t.CurrentRole).Returns("STORE_OWNER");
+        _uowMock.Setup(u => u.ExecuteInTransactionAsync(
+                It.IsAny<Func<CancellationToken, Task<OrderResponse>>>(),
+                It.IsAny<CancellationToken>(),
+                It.IsAny<System.Data.IsolationLevel>()))
+            .Returns((Func<CancellationToken, Task<OrderResponse>> op, CancellationToken ct, System.Data.IsolationLevel _) => op(ct));
+        _shiftRepoMock.Setup(s => s.GetActiveShiftAsync(_branchId, It.IsAny<Guid?>(), It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((ShiftZReport?)null);
+
+        var originalOrderId = Guid.NewGuid();
+        var detailId = Guid.NewGuid();
+        var batchId = Guid.NewGuid();
+        var secondBatchId = Guid.NewGuid();
+        var originalOrder = new Order
+        {
+            Id = originalOrderId,
+            BranchId = _branchId,
+            TenantId = "tenant-01",
+            OrderCode = "HD261125999",
+            Status = "Completed",
+            PaymentMethod = "CASH",
+            FinalAmount = 20000m,
+            ReturnedAmount = 0m,
+            Details = new List<OrderDetail>
+            {
+                new()
+                {
+                    Id = detailId,
+                    OrderId = originalOrderId,
+                    ProductId = _productId,
+                    ProductName = "Test Product",
+                    BatchId = batchId,
+                    BatchCode = "LOT-TEST-01",
+                    Quantity = 1,
+                    UnitPrice = 48000m,
+                    ActualPrice = 48000m,
+                    UnitName = "Cái",
+                    ConversionRate = 6m,
+                    StockAllocationsJson = System.Text.Json.JsonSerializer.Serialize(new[]
+                    {
+                        new { BranchStockId = batchId, QuantityBase = 2m, ReturnedBase = (decimal)previouslyReturned, CostPerBase = 100m },
+                        new { BranchStockId = secondBatchId, QuantityBase = 4m, ReturnedBase = 0m, CostPerBase = 100m }
+                    })
+                }
+            }
+        };
+
+        _orderRepoMock.Setup(r => r.GetOrderWithDetailsAsync(originalOrderId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(originalOrder);
+        _orderRepoMock.Setup(r => r.GetBranchStockByIdAsync(_branchId, _productId, batchId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new BranchStock
+            {
+                Id = batchId,
+                BranchId = _branchId,
+                ProductId = _productId,
+                BatchCode = "LOT-TEST-01",
+                QuantityOnHand = 10m
+            });
+
+        var secondStock = new BranchStock { Id = secondBatchId, BranchId = _branchId, ProductId = _productId, QuantityOnHand = 0m };
+        _orderRepoMock.Setup(r => r.GetBranchStockByIdAsync(_branchId, _productId, secondBatchId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(secondStock);
+        Order? capturedExchangeOrder = null;
+        _orderRepoMock.Setup(r => r.AddAsync(It.IsAny<Order>(), It.IsAny<CancellationToken>()))
+            .Callback<Order, CancellationToken>((o, _) => capturedExchangeOrder = o)
+            .Returns(Task.CompletedTask);
+
+        var service = CreateService();
+        var req = new ReturnExchangeRequest(
+            ReturnedItems: new List<ReturnItemDto> { new(_productId, 0.333m, 48000m, OrderDetailId: detailId, BatchId: batchId, ReturnEntireBatch: returnEntireBatch), new(_productId, 0.667m, 48000m, OrderDetailId: detailId, BatchId: secondBatchId, ReturnEntireBatch: returnEntireBatch) },
+            NewItems: new List<OrderItemCreateDto>(),
+            SettlementMethod: "CASH",
+            Reason: "Khách đổi ý",
+            CashFundSource: "SAFE"
+        );
+
+        if (!returnEntireBatch)
+        {
+            var error = await Assert.ThrowsAsync<BusinessException>(() => service.ProcessReturnExchangeAsync(originalOrderId, req));
+            Assert.Equal("RETURN_BATCH_QUANTITY", error.ErrorCode);
+            return;
+        }
+        await service.ProcessReturnExchangeAsync(originalOrderId, req);
+
+        Assert.Equal(4m, secondStock.QuantityOnHand);
+        Assert.Equal((6m - previouslyReturned) * 100m, capturedExchangeOrder!.ReturnedCogs);
+        Assert.NotNull(capturedExchangeOrder);
+        Assert.Equal((decimal)expectedRefund, capturedExchangeOrder!.ReturnedAmount);
         Assert.Equal(0m, originalOrder.ReturnedAmount);
         Assert.Contains("[HÀNG TRẢ:", capturedExchangeOrder.Note);
         Assert.Contains("[LÝ DO: Khách đổi ý]", capturedExchangeOrder.Note);

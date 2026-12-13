@@ -85,7 +85,7 @@ public class PosDbSyncOwnerShiftlessAndBranchCatalogTests
             PlannedStartTime = TimeSpan.Zero,
             PlannedEndTime = new TimeSpan(23, 59, 59),
             CheckInTime = DateTime.UtcNow.AddHours(-1),
-            Status = ScheduleStatus.Scheduled
+            Status = ScheduleStatus.Published
         };
 
         var shiftRepoMock = new Mock<IShiftRepository>();

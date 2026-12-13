@@ -20,22 +20,6 @@ public enum CashbookEntryType
 }
 
 /// <summary>
-/// Financial nature of non-POS transactions for P&L and Cashbook classification.
-/// </summary>
-public enum FinancialNature
-{
-    OperatingExpense = 1, // Chi phí vận hành OPEX (Điện, nước, sửa chữa...)
-    Deposit = 2,          // OUT OF SCOPE: Cọc vỏ/bình - giữ giá trị số để không lệch enum đã lưu DB
-    RefundDeposit = 3,    // OUT OF SCOPE: Hoàn cọc vỏ/bình - giữ giá trị số để không lệch enum đã lưu DB
-    OtherIncome = 4,      // Thu nhập khác (Ve chai, phế liệu...)
-    OwnerDraw = 5,        // Rút vốn chủ sở hữu (0% P&L, 0% Thuế)
-    OwnerDeposit = 6,     // Nạp vốn chủ sở hữu (0% P&L, 0% Thuế)
-    InternalTransfer = 7, // Chuyển quỹ nội bộ (0% P&L)
-    TaxPayment = 8,       // Nộp thuế NSNN (Xóa nghĩa vụ thuế, 0% OPEX)
-    Suspense = 9          // Treo tạm chờ phân loại (0% P&L, 0% Thuế)
-}
-
-/// <summary>
 /// Cashier shift status.
 /// </summary>
 public enum ShiftState
@@ -63,9 +47,7 @@ public enum CashMovementCategory
     EXPENSE = 1,       // Chi vặt (mua đá, văn phòng phẩm...)
     CASH_DRAW = 2,     // Rút két nộp chủ cửa hàng / chuyển két an toàn
     CASH_DEPOSIT = 3,  // Nạp thêm tiền lẻ vào két
-    DEBT_COLLECT = 4,  // Thu nợ khách hàng bằng tiền mặt
-    PREORDER_PICKUP = 5, // Thu tiền còn lại khi giao hàng đơn đặt trước
-    RETURN_REFUND = 6   // Hoàn tiền mặt trả hàng cho khách tại quầy
+    RETURN_REFUND = 6  // Hoàn tiền mặt trả hàng cho khách tại quầy (giữ nguyên giá trị 6 để khớp DB)
 }
 
 /// <summary>
@@ -81,8 +63,7 @@ public enum HandoverStatus
 public enum CashbookPostingStatus
 {
     NotPosted = 1,
-    Posted = 2,
-    Failed = 3
+    Posted = 2
 }
 
 /// <summary>

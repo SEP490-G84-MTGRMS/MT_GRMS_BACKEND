@@ -13,12 +13,14 @@ public class EmployeeRepository : IEmployeeRepository
     private readonly AppDbContext _context;
     private readonly DbSet<Employee> _dbSet;
 
+    /// <summary>Khởi tạo repository quản lý dữ liệu nhân viên.</summary>
     public EmployeeRepository(AppDbContext context)
     {
         _context = context;
         _dbSet = context.Set<Employee>();
     }
 
+    /// <summary>Lấy thông tin nhân viên theo ID kèm chi nhánh và tài khoản liên kết.</summary>
     public async Task<Employee?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default)
     {
         return await _dbSet
@@ -28,12 +30,14 @@ public class EmployeeRepository : IEmployeeRepository
             .FirstOrDefaultAsync(e => e.Id == id, cancellationToken);
     }
 
+    /// <summary>Lấy thông tin nhân viên theo mã người dùng liên kết.</summary>
     public async Task<Employee?> GetByUserIdAsync(string userId, CancellationToken cancellationToken = default)
     {
         return await _dbSet
             .FirstOrDefaultAsync(e => e.UserId == userId, cancellationToken);
     }
 
+    /// <summary>Truy vấn danh sách nhân viên phân trang theo bộ lọc tìm kiếm.</summary>
     public async Task<(IReadOnlyList<Employee> Items, int TotalCount)> GetPagedListAsync(
         EmployeeQueryFilter filter,
         CancellationToken cancellationToken = default)
@@ -101,6 +105,7 @@ public class EmployeeRepository : IEmployeeRepository
         return (items, totalCount);
     }
 
+    /// <summary>Lấy mã nhân viên lớn nhất theo tiền tố và độ dài quy định.</summary>
     public async Task<string?> GetMaxSequentialCodeAsync(string prefix, int totalLength, CancellationToken cancellationToken = default)
     {
         var normalizedPrefix = prefix.Trim().ToUpper();
@@ -112,16 +117,19 @@ public class EmployeeRepository : IEmployeeRepository
             .FirstOrDefaultAsync(cancellationToken);
     }
 
+    /// <summary>Kiểm tra có nhân viên nào thỏa mãn điều kiện lọc hay không.</summary>
     public async Task<bool> ExistsAsync(Expression<Func<Employee, bool>> predicate, CancellationToken cancellationToken = default)
     {
         return await _dbSet.AnyAsync(predicate, cancellationToken);
     }
 
+    /// <summary>Kiểm tra tồn tại nhân viên thỏa mãn điều kiện và bỏ qua bộ lọc toàn cục.</summary>
     public async Task<bool> ExistsIgnoringFiltersAsync(Expression<Func<Employee, bool>> predicate, CancellationToken cancellationToken = default)
     {
         return await _dbSet.IgnoreQueryFilters().AnyAsync(predicate, cancellationToken);
     }
 
+    /// <summary>Tìm các bản ghi nhân viên đã xóa mềm bị trùng CCCD, SĐT hoặc mã nhân viên.</summary>
     public async Task<IReadOnlyList<Employee>> GetDeletedDuplicatesAsync(string tenantId, string citizenId, string phone, string? employeeCode = null, Guid? excludeId = null, CancellationToken cancellationToken = default)
     {
         return await _dbSet
@@ -135,11 +143,13 @@ public class EmployeeRepository : IEmployeeRepository
             .ToListAsync(cancellationToken);
     }
 
+    /// <summary>Thêm mới một nhân viên vào DbContext.</summary>
     public async Task AddAsync(Employee employee, CancellationToken cancellationToken = default)
     {
         await _dbSet.AddAsync(employee, cancellationToken);
     }
 
+    /// <summary>Đánh dấu cập nhật thông tin nhân viên nếu thực thể chưa được theo dõi.</summary>
     public void Update(Employee employee)
     {
         var entry = _context.Entry(employee);
@@ -164,6 +174,7 @@ public class EmployeeRepository : IEmployeeRepository
         return hasPayslips;
     }
 
+    /// <summary>Lấy danh sách nhân viên phục vụ tính lương theo chi nhánh tùy chọn.</summary>
     public async Task<IReadOnlyList<Employee>> GetEmployeesForPayrollAsync(Guid? branchId, CancellationToken cancellationToken = default)
     {
         var query = _dbSet

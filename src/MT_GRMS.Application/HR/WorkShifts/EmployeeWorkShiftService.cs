@@ -22,12 +22,6 @@ using MT_GRMS.Domain.Exceptions;
 
 namespace MT_GRMS.Application.HR.WorkShifts;
 
-/// <summary>
-/// Service chuyên biệt cho vòng đời mở ca và chốt ca làm việc của nhân viên:
-/// - Validate điểm danh HR (CheckIn/CheckOut), ca qua đêm và OT đã duyệt (+15p gia hạn).
-/// - Đảm bảo 1 chi nhánh chỉ có 1 ca mở, tự gắn khóa ngoại két quầy (FinanceAccounts.Id loại Till).
-/// - Tổng hợp 4 khối Phiếu bàn giao ca (Bán hàng, Phiếu thu, Phiếu chi, Trả hàng) và phân bổ tiền cuối ca.
-/// </summary>
 public class EmployeeWorkShiftService : IEmployeeWorkShiftService
 {
     private const int ShiftEarlyOpenMinutes = 30;
@@ -68,6 +62,7 @@ public class EmployeeWorkShiftService : IEmployeeWorkShiftService
         _utcNowProvider = utcNowProvider ?? (() => DateTime.UtcNow);
     }
 
+    /// <summary>Kiểm tra điều kiện mở ca, bán hàng và chốt ca của nhân viên theo lịch chấm công và OT đã duyệt.</summary>
     public async Task<CashierShiftEligibilityDto> CheckEligibilityAsync(
         Guid branchId,
         Guid userId,
@@ -146,7 +141,7 @@ public class EmployeeWorkShiftService : IEmployeeWorkShiftService
                 continue;
             }
 
-            if (s.IsLeave || s.Status == ScheduleStatus.OnLeave)
+            if (s.IsLeave)
             {
                 hasLeaveSchedule = true;
                 continue;
@@ -255,6 +250,7 @@ public class EmployeeWorkShiftService : IEmployeeWorkShiftService
         return Denied(role, "NO_SCHEDULE", "Không có ca làm việc hợp lệ tại thời điểm hiện tại.", employee.FullName);
     }
 
+    /// <summary>Lấy danh sách các két quầy của chi nhánh kèm trạng thái sử dụng và tiền đầu ca gợi ý.</summary>
     public async Task<IReadOnlyList<WorkShiftTillOptionDto>> GetBranchTillsForOpenAsync(
         Guid branchId,
         CancellationToken cancellationToken = default)
@@ -317,6 +313,7 @@ public class EmployeeWorkShiftService : IEmployeeWorkShiftService
         return result;
     }
 
+    /// <summary>Lấy thông tin tổng hợp của ca làm việc đang mở của nhân viên tại chi nhánh (null nếu không có).</summary>
     public async Task<WorkShiftHandoverSummaryDto?> GetActiveWorkShiftAsync(
         Guid branchId,
         Guid? userId = null,
@@ -337,6 +334,7 @@ public class EmployeeWorkShiftService : IEmployeeWorkShiftService
         return MapToSummaryDto(shift);
     }
 
+    /// <summary>Lấy phiếu tổng hợp bàn giao ca theo mã định danh ca kèm kiểm tra quyền truy cập.</summary>
     public async Task<WorkShiftHandoverSummaryDto> GetHandoverSummaryAsync(
         Guid shiftId,
         Guid? userId = null,
@@ -366,6 +364,7 @@ public class EmployeeWorkShiftService : IEmployeeWorkShiftService
         return MapToSummaryDto(shift);
     }
 
+    /// <summary>Mở ca làm việc mới cho nhân viên sau khi kiểm tra điều kiện chấm công, két quầy và chênh lệch đầu ca.</summary>
     public async Task<WorkShiftHandoverSummaryDto> OpenWorkShiftAsync(
         Guid userId,
         string? role,
@@ -520,6 +519,7 @@ public class EmployeeWorkShiftService : IEmployeeWorkShiftService
         return MapToSummaryDto(shift, resolvedTillName);
     }
 
+    /// <summary>Chốt ca làm việc trong giao dịch Serializable để khóa số liệu và phân bổ tiền cuối ca.</summary>
     public Task<WorkShiftHandoverSummaryDto> CloseWorkShiftAsync(
         Guid shiftId,
         Guid userId,
@@ -531,6 +531,7 @@ public class EmployeeWorkShiftService : IEmployeeWorkShiftService
             cancellationToken,
             IsolationLevel.Serializable);
 
+    /// <summary>Thực thi logic cốt lõi chốt ca: kiểm tra tiền thực đếm, tính chênh lệch, phân bổ tiền và lưu kết quả.</summary>
     private async Task<WorkShiftHandoverSummaryDto> CloseWorkShiftCoreAsync(
         Guid shiftId,
         Guid userId,
@@ -653,6 +654,7 @@ public class EmployeeWorkShiftService : IEmployeeWorkShiftService
         public FinanceAccount? TillAccount { get; init; }
     }
 
+    /// <summary>Xác định số tiền đầu ca kỳ vọng dựa trên ca chốt liền trước và số dư tài khoản két quầy.</summary>
     private static decimal ResolveExpectedOpeningFloat(FinanceAccount? till, ShiftZReport? prevShift)
     {
         if (prevShift != null)
@@ -673,6 +675,7 @@ public class EmployeeWorkShiftService : IEmployeeWorkShiftService
         return 0m;
     }
 
+    /// <summary>Xác định két quầy hợp lệ để mở ca theo yêu cầu hoặc tự động chọn két trống duy nhất.</summary>
     private async Task<ResolvedTillSelection> ResolveTillAsync(
         Guid branchId,
         Guid? requestedTillId,
@@ -765,6 +768,7 @@ public class EmployeeWorkShiftService : IEmployeeWorkShiftService
         throw new BusinessException("TILL_ACCOUNT_NOT_FOUND", "Không xác định được két tiền mặt của chi nhánh.");
     }
 
+    /// <summary>Tính lại doanh số bán hàng, thu/chi tiền mặt, hoàn trả và tiền mặt kỳ vọng trực tiếp cho ca đang mở.</summary>
     private async Task HydrateLiveMetricsAsync(ShiftZReport shift, CancellationToken cancellationToken)
     {
         var salesMetrics = await _shiftRepository.GetShiftSalesMetricsAsync(shift.Id, cancellationToken);
@@ -798,6 +802,7 @@ public class EmployeeWorkShiftService : IEmployeeWorkShiftService
             - shift.TotalCashRefunds;
     }
 
+    /// <summary>Kiểm tra người dùng hiện tại có quyền chốt ca (chính chủ mở ca hoặc vai trò miễn trừ).</summary>
     private static void EnsureCanCloseShift(
         ShiftZReport shift,
         Guid userId,
@@ -811,6 +816,7 @@ public class EmployeeWorkShiftService : IEmployeeWorkShiftService
             "Bạn không có quyền chốt ca của nhân viên khác. Chỉ người mở ca hoặc Chủ cửa hàng mới được phép chốt ca này.");
     }
 
+    /// <summary>Kiểm tra nhân viên đã có ca nào được chốt trong ngày hôm nay tại chi nhánh hay chưa.</summary>
     private async Task<bool> HasClosedShiftTodayAsync(
         Guid branchId,
         DateTime todayDateVn,
@@ -825,6 +831,7 @@ public class EmployeeWorkShiftService : IEmployeeWorkShiftService
             (s.CashierUserId == userId || s.ClosedByUserId == userId || ReadParticipants(s).Any(p => p.UserId == userId)));
     }
 
+    /// <summary>Chuyển đổi thực thể ShiftZReport sang DTO tổng hợp bàn giao ca 4 khối.</summary>
     private WorkShiftHandoverSummaryDto MapToSummaryDto(ShiftZReport shift, string? tillNameOverride = null)
     {
         var pendingCount = shift.CashMovements.Count(m => !m.IsDeleted && m.Status == CashMovementStatus.PendingApproval);
@@ -870,8 +877,10 @@ public class EmployeeWorkShiftService : IEmployeeWorkShiftService
     }
 
     // Giờ Việt Nam (UTC+7) với Kind=Unspecified để lưu & trả trực tiếp không bị cộng/trừ múi giờ
+    /// <summary>Lấy thời gian hiện tại theo múi giờ Việt Nam (UTC+7, Kind=Unspecified).</summary>
     private DateTime GetVietnamNow() => DateTime.SpecifyKind(_utcNowProvider().AddHours(7), DateTimeKind.Unspecified);
 
+    /// <summary>Kiểm tra vai trò có thuộc nhóm miễn trừ ràng buộc chấm công (Chủ cửa hàng) hay không.</summary>
     private static bool IsExemptRole(string? role)
     {
         if (string.IsNullOrWhiteSpace(role))
@@ -883,6 +892,7 @@ public class EmployeeWorkShiftService : IEmployeeWorkShiftService
         return upper == "STORE_OWNER" || upper == "STOREOWNER";
     }
 
+    /// <summary>Tạo DTO kết quả từ chối điều kiện mở ca/bán hàng kèm mã lý do và thông báo chi tiết.</summary>
     private static CashierShiftEligibilityDto Denied(
         string? role,
         string reasonCode,
@@ -901,6 +911,7 @@ public class EmployeeWorkShiftService : IEmployeeWorkShiftService
             CanCloseShift: false,
             ReasonCode: reasonCode);
 
+    /// <summary>Chuyển đổi thực thể EmployeeSchedule sang thông tin ca rút gọn CashierShiftInfo.</summary>
     private static CashierShiftInfo ToShiftInfo(EmployeeSchedule s) =>
         new(s.Id, s.ShiftCode, s.ShiftName, s.PlannedStartTime, s.PlannedEndTime);
 
@@ -909,6 +920,7 @@ public class EmployeeWorkShiftService : IEmployeeWorkShiftService
         DateTime EffectiveEnd,
         int ApprovedOvertimeMinutes);
 
+    /// <summary>Tính cửa sổ thời gian hiệu lực của lịch làm việc theo giờ Việt Nam bao gồm mở sớm, OT và gia hạn.</summary>
     private static ScheduleWindowVn GetScheduleWindowVn(EmployeeSchedule s)
     {
         var workDate = DateTime.SpecifyKind(s.WorkDate.Date, DateTimeKind.Unspecified);
@@ -937,6 +949,7 @@ public class EmployeeWorkShiftService : IEmployeeWorkShiftService
             ApprovedOvertimeMinutes: approvedOt);
     }
 
+    /// <summary>Tạo tên ca mặc định theo lịch phân công hoặc buổi trong ngày nếu người dùng không nhập tên ca.</summary>
     private static string ResolveShiftName(string? requestedName, string? scheduleShiftName, DateTime nowUtc)
     {
         if (!string.IsNullOrWhiteSpace(requestedName)) return requestedName.Trim();
@@ -947,6 +960,7 @@ public class EmployeeWorkShiftService : IEmployeeWorkShiftService
         return $"{baseName} - {vnNow:dd/MM/yyyy}";
     }
 
+    /// <summary>Nối thêm ghi chú mới vào ghi chú hiện tại nếu chưa tồn tại và giới hạn tối đa 1000 ký tự.</summary>
     private static string AppendUniqueNote(string? current, string addition)
     {
         if (string.IsNullOrWhiteSpace(current)) return addition;
@@ -955,6 +969,7 @@ public class EmployeeWorkShiftService : IEmployeeWorkShiftService
         return combined.Length <= 1000 ? combined : combined[..1000];
     }
 
+    /// <summary>Giải mã chuỗi JSON danh sách nhân sự tham gia ca làm việc thành danh sách DTO.</summary>
     private static List<ShiftParticipantDto> ReadParticipants(ShiftZReport shift)
     {
         if (string.IsNullOrWhiteSpace(shift.ParticipantsJson)) return new List<ShiftParticipantDto>();

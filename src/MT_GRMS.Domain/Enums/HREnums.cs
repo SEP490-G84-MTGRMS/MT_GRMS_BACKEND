@@ -24,13 +24,10 @@ public enum EmployeeStatus
 /// </summary>
 public enum ScheduleStatus
 {
-    Draft = 0,       // Nháp (chưa ban hành lịch cho nhân viên)
-    Scheduled = 1,   // Đã xếp lịch (mặc định khi tạo ca)
-    Published = 2,   // Đã ban hành lịch (sẵn sàng để chấm công)
+    Published = 2,   // Đã xếp lịch & ban hành (sẵn sàng để chấm công)
     InProgress = 3,  // Đang trong ca làm việc (đã Check-in, chưa Check-out)
     Completed = 4,   // Đã hoàn thành ca (đã Check-out hoặc chấm công đi làm / nghỉ có lương)
-    Cancelled = 5,   // Đã hủy ca hoặc nghỉ không lương
-    OnLeave = 6      // Đang nghỉ phép (đã duyệt đơn xin nghỉ)
+    Cancelled = 5    // Đã hủy ca hoặc nghỉ không lương
 }
 
 /// <summary>
@@ -42,7 +39,7 @@ public enum ScheduleApprovalStatus
     Pending = 1,   // Đang chờ quản lý phê duyệt
     Approved = 2,  // Đã được phê duyệt
     Rejected = 3,  // Đã bị từ chối
-    Cancelled = 4  // Đã hủy yêu cầu (dự phòng / chưa dùng trực tiếp trong logic hiện tại)
+    Cancelled = 4  // Đã hủy yêu cầu (nhân viên rút đơn đang chờ duyệt)
 }
 
 /// <summary>
@@ -61,7 +58,6 @@ public enum ScheduleRequestType
 public enum PayslipStatus
 {
     Unpaid = 1,   // Chưa thanh toán (có thể tính lại, tạm ứng hoặc xóa)
-    Partial = 2,  // Thanh toán một phần (dự phòng khóa ca tương tự Paid, hiện chưa gán trực tiếp)
     Paid = 3      // Đã thanh toán (khóa phiếu lương và khóa toàn bộ ca trong kỳ)
 }
 

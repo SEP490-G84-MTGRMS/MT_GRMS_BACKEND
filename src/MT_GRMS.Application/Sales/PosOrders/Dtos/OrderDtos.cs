@@ -317,7 +317,8 @@ public record ReturnItemDto(
     string? Condition = "Restock",
     Guid? OrderDetailId = null,
     bool IsGift = false,
-    Guid? BatchId = null
+    Guid? BatchId = null,
+    bool ReturnEntireBatch = false
 );
 
 /// <summary>Số liệu tổng hợp số lượng hóa đơn và doanh thu theo phương thức thanh toán.</summary>

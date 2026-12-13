@@ -204,6 +204,7 @@ public class PayslipsController : BaseApiController
 
     // ==================== Private Helpers ====================
 
+    /// <summary>Kiểm tra người dùng hiện tại có vai trò chủ cửa hàng hay không.</summary>
     private bool IsStoreOwner()
     {
         string? currentRole = User.FindFirst(ClaimTypes.Role)?.Value
@@ -214,6 +215,7 @@ public class PayslipsController : BaseApiController
             || string.Equals(currentRole, SystemRoles.StoreOwner, StringComparison.OrdinalIgnoreCase);
     }
 
+    /// <summary>Lấy ID người dùng hiện tại từ claims hoặc ngữ cảnh tenant.</summary>
     private string? GetCurrentUserId()
     {
         string? claimUserId = User.FindFirst(ClaimTypes.NameIdentifier)?.Value

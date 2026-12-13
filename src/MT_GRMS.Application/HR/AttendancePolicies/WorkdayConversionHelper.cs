@@ -11,6 +11,7 @@ public static class WorkdayConversionHelper
     public const string DefaultConversionRulesJson =
         "[{\"id\":\"rule-1\",\"type\":\"range\",\"fromHours\":1,\"fromMinutes\":0,\"toHours\":4,\"toMinutes\":30,\"workUnits\":0.5,\"workUnitsLabel\":\"nửa công\"},{\"id\":\"rule-2\",\"type\":\"gte\",\"fromHours\":4,\"fromMinutes\":30,\"workUnits\":1,\"workUnitsLabel\":\"1 công\"}]";
 
+    /// <summary>Quy đổi số giờ làm việc thực tế sang số ngày công theo cấu hình chi nhánh.</summary>
     public static decimal CalculateWorkUnits(decimal workHours, Branch? policy)
     {
         if (workHours <= 0m)

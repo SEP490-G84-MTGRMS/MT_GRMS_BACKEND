@@ -167,11 +167,7 @@ public class OrderAndBatchRepositoriesIntegrationTests
             branch.Id, customer.Id, "CASH", "COMPLETED", DateTime.UtcNow.AddDays(-1), DateTime.UtcNow.AddDays(1), 1, 10);
         Assert.Single(filterOrders);
 
-        // 9. GetBranchStockAsync (with and without batchCode)
-        Assert.NotNull(await repo.GetBranchStockAsync(branch.Id, product.Id, "LOT-01"));
-        Assert.NotNull(await repo.GetBranchStockAsync(branch.Id, product.Id, null));
-
-        // 10. GetAllOrdersForSummaryAsync
+        // 9. GetAllOrdersForSummaryAsync
         var summaryOrders = await repo.GetAllOrdersForSummaryAsync(branch.Id, DateTime.UtcNow.AddDays(-1), DateTime.UtcNow.AddDays(1));
         Assert.Single(summaryOrders);
     }

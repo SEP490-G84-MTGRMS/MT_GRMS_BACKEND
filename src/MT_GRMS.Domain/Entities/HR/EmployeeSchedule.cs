@@ -58,7 +58,7 @@ public class EmployeeSchedule : ITenantEntity
     public string? AdjustmentsJson { get; set; }                            // Chi tiết JSON mảng thưởng/phạt: [{ type, name, count, unitAmount, totalAmount }]
 
     // ─── 5. Trạng thái ca & Quy trình phê duyệt ───
-    public ScheduleStatus Status { get; set; } = ScheduleStatus.Scheduled;  // Trạng thái ca: Scheduled, Published, InProgress, Completed, OnLeave, Cancelled
+    public ScheduleStatus Status { get; set; } = ScheduleStatus.Published;  // Trạng thái ca: Published, InProgress, Completed, Cancelled
     public bool IsLeave { get; set; } = false;                              // Đánh dấu ca nghỉ phép (true: nhân viên nghỉ ca này)
     public bool IsPaidLeave { get; set; } = false;                          // Đánh dấu nghỉ phép có hưởng lương (true) hay không lương (false)
 

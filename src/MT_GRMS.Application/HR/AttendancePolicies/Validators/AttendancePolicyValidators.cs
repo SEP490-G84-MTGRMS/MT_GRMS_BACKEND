@@ -28,6 +28,7 @@ public class UpsertAttendancePolicyRequestValidator : AbstractValidator<UpsertAt
         });
     }
 
+    /// <summary>Kiểm tra tính hợp lệ và không chồng lấn của chuỗi JSON quy tắc quy đổi công.</summary>
     private static bool BeValidConversionRulesJson(string? json)
     {
         if (string.IsNullOrWhiteSpace(json))

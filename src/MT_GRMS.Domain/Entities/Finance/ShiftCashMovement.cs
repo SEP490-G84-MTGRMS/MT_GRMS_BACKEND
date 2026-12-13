@@ -24,7 +24,7 @@ public class ShiftCashMovement : ITenantEntity
     /// <summary>Chiều dòng tiền trong két (IN = thu vào két, OUT = chi ra khỏi két).</summary>
     public CashMovementType MovementType { get; set; }
 
-    /// <summary>Phân loại phiếu (EXPENSE, CASH_DRAW, CASH_DEPOSIT, DEBT_COLLECT, PREORDER_PICKUP, RETURN_REFUND).</summary>
+    /// <summary>Phân loại phiếu (EXPENSE, CASH_DRAW, CASH_DEPOSIT, RETURN_REFUND).</summary>
     public CashMovementCategory Category { get; set; }
 
     /// <summary>Số tiền thu hoặc chi của phiếu (VNĐ).</summary>

@@ -13,12 +13,14 @@ public class ShiftConfigRepository : IShiftConfigRepository
     private readonly AppDbContext _context;
     private readonly DbSet<ShiftConfig> _dbSet;
 
+    /// <summary>Khởi tạo repository quản lý cấu hình ca làm việc.</summary>
     public ShiftConfigRepository(AppDbContext context)
     {
         _context = context;
         _dbSet = context.Set<ShiftConfig>();
     }
 
+    /// <summary>Lấy cấu hình ca làm việc theo ID kèm thông tin chi nhánh.</summary>
     public async Task<ShiftConfig?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default)
     {
         return await _dbSet
@@ -26,6 +28,7 @@ public class ShiftConfigRepository : IShiftConfigRepository
             .FirstOrDefaultAsync(s => s.Id == id, cancellationToken);
     }
 
+    /// <summary>Lấy danh sách cấu hình ca theo chi nhánh và trạng thái hoạt động tùy chọn.</summary>
     public async Task<IReadOnlyList<ShiftConfig>> GetByBranchIdAsync(
         Guid? branchId,
         bool? isActive = null,
@@ -49,6 +52,7 @@ public class ShiftConfigRepository : IShiftConfigRepository
             .ToListAsync(cancellationToken);
     }
 
+    /// <summary>Truy vấn danh sách cấu hình ca làm việc phân trang theo bộ lọc.</summary>
     public async Task<(IReadOnlyList<ShiftConfig> Items, int TotalCount)> GetPagedListAsync(
         ShiftConfigQueryFilter filter,
         CancellationToken cancellationToken = default)
@@ -106,6 +110,7 @@ public class ShiftConfigRepository : IShiftConfigRepository
         return (items, totalCount);
     }
 
+    /// <summary>Tạo biểu thức lọc động cho cấu hình ca thuộc một hoặc nhiều chi nhánh.</summary>
     private static Expression<Func<ShiftConfig, bool>> BuildBranchFilter(List<Guid> branchIds)
     {
         var param = Expression.Parameter(typeof(ShiftConfig), "s");
@@ -130,6 +135,7 @@ public class ShiftConfigRepository : IShiftConfigRepository
         return Expression.Lambda<Func<ShiftConfig, bool>>(combined, param);
     }
 
+    /// <summary>Tìm cấu hình ca làm việc theo chi nhánh và mã ca chuẩn hóa.</summary>
     public async Task<ShiftConfig?> GetByCodeAsync(
         Guid branchId,
         string shiftCode,
@@ -140,6 +146,7 @@ public class ShiftConfigRepository : IShiftConfigRepository
             .FirstOrDefaultAsync(s => s.BranchId == branchId && s.ShiftCode.ToUpper() == normalizedCode, cancellationToken);
     }
 
+    /// <summary>Kiểm tra tồn tại cấu hình ca thỏa mãn biểu thức điều kiện.</summary>
     public async Task<bool> ExistsAsync(
         Expression<Func<ShiftConfig, bool>> predicate,
         CancellationToken cancellationToken = default)
@@ -147,6 +154,7 @@ public class ShiftConfigRepository : IShiftConfigRepository
         return await _dbSet.AnyAsync(predicate, cancellationToken);
     }
 
+    /// <summary>Kiểm tra cấu hình ca có đang được tham chiếu bởi lịch làm việc chưa hủy hay không.</summary>
     public async Task<bool> HasReferencedSchedulesAsync(
         Guid shiftConfigId,
         CancellationToken cancellationToken = default)
@@ -160,17 +168,20 @@ public class ShiftConfigRepository : IShiftConfigRepository
                 cancellationToken);
     }
 
+    /// <summary>Thêm mới một cấu hình ca làm việc vào DbContext.</summary>
     public async Task AddAsync(ShiftConfig shiftConfig, CancellationToken cancellationToken = default)
     {
         await _dbSet.AddAsync(shiftConfig, cancellationToken);
     }
 
+    /// <summary>Cập nhật thời gian chỉnh sửa và thông tin cấu hình ca làm việc.</summary>
     public void Update(ShiftConfig shiftConfig)
     {
         shiftConfig.UpdatedAt = DateTime.UtcNow;
         _dbSet.Update(shiftConfig);
     }
 
+    /// <summary>Xóa mềm cấu hình ca làm việc và cập nhật thời gian chỉnh sửa.</summary>
     public void Delete(ShiftConfig shiftConfig)
     {
         shiftConfig.IsDeleted = true;

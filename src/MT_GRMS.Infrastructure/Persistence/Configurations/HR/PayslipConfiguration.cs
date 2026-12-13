@@ -64,7 +64,7 @@ public class PayslipConfiguration : IEntityTypeConfiguration<Payslip>
         builder.Property(x => x.Status)
             .HasConversion(
                 v => v.ToString().ToUpper(),
-                v => Enum.Parse<PayslipStatus>(v, true))
+                v => ParsePayslipStatus(v))
             .HasMaxLength(30)
             .HasDefaultValue(PayslipStatus.Unpaid)
             .HasSentinel((PayslipStatus)0);
@@ -103,5 +103,15 @@ public class PayslipConfiguration : IEntityTypeConfiguration<Payslip>
             .WithMany()
             .HasForeignKey(x => x.CashbookEntryId)
             .OnDelete(DeleteBehavior.SetNull);
+    }
+
+    private static PayslipStatus ParsePayslipStatus(string value)
+    {
+        if (string.Equals(value, "partial", StringComparison.OrdinalIgnoreCase))
+        {
+            return PayslipStatus.Paid;
+        }
+
+        return Enum.Parse<PayslipStatus>(value, true);
     }
 }

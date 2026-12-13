@@ -194,7 +194,6 @@ public class PayslipServiceTests
                             && s.WorkDate >= fromDate.Date
                             && s.WorkDate <= toDate.Date
                             && (s.Status == ScheduleStatus.Completed
-                                || (s.Status == ScheduleStatus.OnLeave && s.ApprovalStatus == ScheduleApprovalStatus.Approved)
                                 || ((s.ApprovalType == "PAID_LEAVE" || s.ApprovalType == "UNPAID_LEAVE") && s.ApprovalStatus == ScheduleApprovalStatus.Approved)))
                 .ToList();
             return Task.FromResult<IReadOnlyList<EmployeeSchedule>>(list);
@@ -1252,7 +1251,7 @@ public class PayslipServiceTests
             WorkDate = new DateTime(2026, 11, 4),
             DurationHours = 4.0m, // Ca part-time 4h nghỉ phép có lương (không tính thành 8h)
             ActualWorkHours = 0m,
-            Status = ScheduleStatus.OnLeave,
+            Status = ScheduleStatus.Completed,
             IsLeave = true,
             IsPaidLeave = true,
             ApprovalType = "PAID_LEAVE",
@@ -2374,7 +2373,7 @@ public class PayslipServiceTests
             IsPaidLeave = true,
             ApprovalType = "PAID_LEAVE",
             ApprovalStatus = ScheduleApprovalStatus.Approved,
-            Status = ScheduleStatus.OnLeave
+            Status = ScheduleStatus.Completed
         });
 
         // Act
@@ -2440,7 +2439,7 @@ public class PayslipServiceTests
         {
             Id = Guid.NewGuid(), EmployeeId = employeeId, BranchId = branchId, WorkDate = day2,
             DurationHours = 5.0m, ActualWorkHours = 0m, IsLeave = true, IsPaidLeave = true,
-            ApprovalType = "PAID_LEAVE", ApprovalStatus = ScheduleApprovalStatus.Approved, Status = ScheduleStatus.OnLeave
+            ApprovalType = "PAID_LEAVE", ApprovalStatus = ScheduleApprovalStatus.Approved, Status = ScheduleStatus.Completed
         });
 
         // Ngày 3: 2 ca 5h nghỉ có lương
@@ -2449,13 +2448,13 @@ public class PayslipServiceTests
         {
             Id = Guid.NewGuid(), EmployeeId = employeeId, BranchId = branchId, WorkDate = day3,
             DurationHours = 5.0m, ActualWorkHours = 0m, IsLeave = true, IsPaidLeave = true,
-            ApprovalType = "PAID_LEAVE", ApprovalStatus = ScheduleApprovalStatus.Approved, Status = ScheduleStatus.OnLeave
+            ApprovalType = "PAID_LEAVE", ApprovalStatus = ScheduleApprovalStatus.Approved, Status = ScheduleStatus.Completed
         });
         schedRepo.Schedules.Add(new EmployeeSchedule
         {
             Id = Guid.NewGuid(), EmployeeId = employeeId, BranchId = branchId, WorkDate = day3,
             DurationHours = 5.0m, ActualWorkHours = 0m, IsLeave = true, IsPaidLeave = true,
-            ApprovalType = "PAID_LEAVE", ApprovalStatus = ScheduleApprovalStatus.Approved, Status = ScheduleStatus.OnLeave
+            ApprovalType = "PAID_LEAVE", ApprovalStatus = ScheduleApprovalStatus.Approved, Status = ScheduleStatus.Completed
         });
 
         // Ngày 4: 2 ca 5h nghỉ không lương

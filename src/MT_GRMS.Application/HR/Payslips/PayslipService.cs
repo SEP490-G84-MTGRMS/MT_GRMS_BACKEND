@@ -34,6 +34,7 @@ public class PayslipService : IPayslipService
     private readonly ICashbookService? _cashbookService;
     private readonly INotificationService? _notificationService;
 
+    /// <summary>Khởi tạo dịch vụ quản lý và tính toán phiếu lương.</summary>
     public PayslipService(
         IPayslipRepository payslipRepository,
         IEmployeeRepository employeeRepository,
@@ -56,6 +57,7 @@ public class PayslipService : IPayslipService
 
     // ==================== Payroll Generation ====================
 
+    /// <summary>Tạo mới hoặc tính lại bảng lương hàng tháng cho nhân viên có ca làm việc.</summary>
     public async Task<IReadOnlyList<PayslipResponse>> GenerateMonthlyPayrollAsync(
         GeneratePayrollBatchRequest request,
         CancellationToken cancellationToken = default)
@@ -102,7 +104,7 @@ public class PayslipService : IPayslipService
             request.PeriodMonth, request.BranchId, cancellationToken);
         Dictionary<Guid, Payslip> existingPayslipMap = existingPayslips.ToDictionary(p => p.EmployeeId);
 
-        bool hasAnyLockedPayslip = existingPayslips.Any(p => p.Status == PayslipStatus.Paid || p.Status == PayslipStatus.Partial);
+        bool hasAnyLockedPayslip = existingPayslips.Any(p => p.Status == PayslipStatus.Paid);
         if (employeeIdsWithSchedules.Count == 0 && !hasAnyLockedPayslip)
         {
             throw new BusinessException(
@@ -129,7 +131,7 @@ public class PayslipService : IPayslipService
 
             if (hasExistingPayslip && existingPayslip != null)
             {
-                if (existingPayslip.Status == PayslipStatus.Paid || existingPayslip.Status == PayslipStatus.Partial)
+                if (existingPayslip.Status == PayslipStatus.Paid)
                 {
                     resultList.Add(existingPayslip);
                     continue;
@@ -251,6 +253,7 @@ public class PayslipService : IPayslipService
 
     // ==================== Queries ====================
 
+    /// <summary>Truy vấn danh sách phiếu lương phân trang theo bộ lọc.</summary>
     public async Task<PagedResult<PayslipSummaryDto>> GetPayslipsPagedAsync(
         PayslipQueryFilter filter,
         CancellationToken cancellationToken = default)
@@ -292,6 +295,7 @@ public class PayslipService : IPayslipService
         };
     }
 
+    /// <summary>Lấy thông tin chi tiết một phiếu lương theo ID.</summary>
     public async Task<PayslipResponse> GetPayslipByIdAsync(
         Guid id,
         CancellationToken cancellationToken = default)
@@ -307,6 +311,7 @@ public class PayslipService : IPayslipService
 
     // ==================== Salary Advance & Payment ====================
 
+    /// <summary>Thực hiện chi tạm ứng lương từ sổ quỹ và cập nhật dư nợ nhân viên.</summary>
     public async Task<PayslipResponse> AdvanceSalaryAsync(
         Guid id,
         SalaryAdvanceRequest request,
@@ -411,6 +416,7 @@ public class PayslipService : IPayslipService
         return MapToResponse(payslip);
     }
 
+    /// <summary>Thanh toán phiếu lương, hạch toán sổ quỹ và khóa lịch làm việc liên quan.</summary>
     public async Task<PayslipResponse> PayPayslipAsync(
         Guid id,
         PayPayslipRequest request,
@@ -464,6 +470,7 @@ public class PayslipService : IPayslipService
         return MapToResponse(payslip);
     }
 
+    /// <summary>Xóa phiếu lương chưa thanh toán và chưa phát sinh tạm ứng.</summary>
     public async Task<bool> DeletePayslipAsync(
         Guid id,
         CancellationToken cancellationToken = default)
@@ -474,9 +481,9 @@ public class PayslipService : IPayslipService
             throw new NotFoundException("Payslip", id);
         }
 
-        if (payslip.Status == PayslipStatus.Paid || payslip.Status == PayslipStatus.Partial)
+        if (payslip.Status == PayslipStatus.Paid)
         {
-            throw new BusinessException("Không được phép xóa phiếu lương đã ở trạng thái Đã thanh toán hoặc Thanh toán một phần.");
+            throw new BusinessException("Không được phép xóa phiếu lương đã ở trạng thái Đã thanh toán.");
         }
 
         if (payslip.AdvanceDeduction > 0m)
@@ -492,6 +499,7 @@ public class PayslipService : IPayslipService
 
     // ==================== 8-Step Payroll Calculation ====================
 
+    /// <summary>Tính toán đầy đủ các khoản công, tăng ca, phụ cấp, bảo hiểm và lương thực lĩnh cho phiếu lương.</summary>
     private static void CalculateAndPopulatePayslip(
         Payslip target,
         Employee employee,
@@ -767,6 +775,7 @@ public class PayslipService : IPayslipService
         target.BankAccountHolder = employee.BankAccountHolder;
     }
 
+    /// <summary>Gom danh sách ca làm việc hợp lệ (không bị xóa hoặc hủy) của nhân viên trong tháng.</summary>
     private static List<EmployeeSchedule> CollectValidEmployeeSchedules(
         Guid employeeId,
         List<EmployeeSchedule> completedEmployeeSchedules,
@@ -805,6 +814,7 @@ public class PayslipService : IPayslipService
         return result;
     }
 
+    /// <summary>Đọc các khoản thưởng/phạt từ lịch làm việc và cộng dồn vào tổng thưởng, tổng phạt.</summary>
     private static void AppendScheduleAdjustments(
         EmployeeSchedule schedule,
         ref decimal totalBonus,
@@ -918,6 +928,7 @@ public class PayslipService : IPayslipService
         }
     }
 
+    /// <summary>Đọc loại điều chỉnh (Thưởng hoặc Phạt) từ phần tử JSON của lịch làm việc.</summary>
     private static ScheduleAdjustmentType? ReadAdjustmentType(JsonElement element)
     {
         if (!TryGetPropertyCaseInsensitive(element, "type", out JsonElement typeElement))
@@ -957,6 +968,7 @@ public class PayslipService : IPayslipService
         return null;
     }
 
+    /// <summary>Đọc giá trị chuỗi từ thuộc tính JSON không phân biệt hoa thường.</summary>
     private static string ReadStringProperty(JsonElement element, string propertyName)
     {
         if (TryGetPropertyCaseInsensitive(element, propertyName, out JsonElement prop)
@@ -968,6 +980,7 @@ public class PayslipService : IPayslipService
         return string.Empty;
     }
 
+    /// <summary>Đọc giá trị số nguyên từ thuộc tính JSON với giá trị mặc định dự phòng.</summary>
     private static int ReadIntProperty(JsonElement element, string propertyName, int defaultValue)
     {
         if (TryGetPropertyCaseInsensitive(element, propertyName, out JsonElement prop)
@@ -980,6 +993,7 @@ public class PayslipService : IPayslipService
         return defaultValue;
     }
 
+    /// <summary>Đọc giá trị số thập phân từ thuộc tính JSON với giá trị mặc định dự phòng.</summary>
     private static decimal ReadDecimalProperty(JsonElement element, string propertyName, decimal defaultValue)
     {
         if (TryGetPropertyCaseInsensitive(element, propertyName, out JsonElement prop)
@@ -992,6 +1006,7 @@ public class PayslipService : IPayslipService
         return defaultValue;
     }
 
+    /// <summary>Tìm thuộc tính trong JsonElement theo tên không phân biệt chữ hoa chữ thường.</summary>
     private static bool TryGetPropertyCaseInsensitive(
         JsonElement element,
         string propertyName,
@@ -1010,6 +1025,7 @@ public class PayslipService : IPayslipService
         return false;
     }
 
+    /// <summary>Tính đơn giá lương theo giờ dựa trên hình thức trả lương của nhân viên.</summary>
     private static decimal CalculateHourlyRate(
         Employee employee,
         decimal standardDays,
@@ -1050,6 +1066,7 @@ public class PayslipService : IPayslipService
 
     // ==================== Public Calculation Utilities ====================
 
+    /// <summary>Tính số ngày công chuẩn theo lịch tháng (tổng số ngày trừ các ngày Chủ nhật).</summary>
     public static int CalculateCalendarStandardDays(int year, int month)
     {
         int daysInMonth = DateTime.DaysInMonth(year, month);
@@ -1068,6 +1085,7 @@ public class PayslipService : IPayslipService
 
     // ==================== Cashbook, Expense & Schedule Locking Helpers ====================
 
+    /// <summary>Cập nhật trạng thái đã thanh toán cho phiếu lương, trừ nợ tạm ứng và khóa ca làm việc.</summary>
     private async Task MarkPayslipAsPaidAsync(
         Payslip payslip,
         string method,
@@ -1095,6 +1113,7 @@ public class PayslipService : IPayslipService
         await LockEmployeeSchedulesForPaidPayslipAsync(payslip, cancellationToken);
     }
 
+    /// <summary>Gửi thông báo phiếu lương cho nhân viên một cách an toàn, không làm gián đoạn luồng chính.</summary>
     private async Task NotifyPayslipSafeAsync(
         string tenantId,
         Guid employeeId,
@@ -1138,6 +1157,7 @@ public class PayslipService : IPayslipService
         }
     }
 
+    /// <summary>Tổng hợp số tiền đã tạm ứng lương của phiếu lương từ sổ quỹ.</summary>
     private async Task<decimal> GetPayslipAdvanceFromCashbookAsync(
         Guid payslipId,
         string payslipCode,
@@ -1184,6 +1204,7 @@ public class PayslipService : IPayslipService
         }
     }
 
+    /// <summary>Tạo phiếu chi sổ quỹ khi thanh toán lương thực lĩnh dương.</summary>
     private async Task<FinanceAccount?> DisbursePayslipCashbookAsync(
         Payslip payslip,
         string method,
@@ -1222,6 +1243,7 @@ public class PayslipService : IPayslipService
         return account;
     }
 
+    /// <summary>Gắn ID phiếu lương vào các ca làm việc trong kỳ để khóa chỉnh sửa sau thanh toán.</summary>
     private async Task LockEmployeeSchedulesForPaidPayslipAsync(
         Payslip payslip,
         CancellationToken cancellationToken)
@@ -1253,6 +1275,7 @@ public class PayslipService : IPayslipService
 
     // ==================== Parsing, Attendance & Mapping Helpers ====================
 
+    /// <summary>Phân tích chuỗi kỳ tháng yyyy-MM thành năm, tháng và khoảng thời gian đầu/cuối tháng.</summary>
     private static bool TryParsePeriodMonth(
         string? periodMonth,
         out int year,
@@ -1288,6 +1311,7 @@ public class PayslipService : IPayslipService
         return true;
     }
 
+    /// <summary>Chuyển đổi chuỗi hệ số tăng ca (dạng phần trăm hoặc bội số) sang hệ số thập phân.</summary>
     private static decimal ParseOtMultiplier(string? otRateStr, decimal fallbackMultiplier)
     {
         if (string.IsNullOrWhiteSpace(otRateStr))
@@ -1317,6 +1341,7 @@ public class PayslipService : IPayslipService
         return fallbackMultiplier;
     }
 
+    /// <summary>Kiểm tra ca làm việc có phải là nghỉ phép hưởng lương hay không.</summary>
     private static bool IsPaidLeaveSchedule(EmployeeSchedule schedule)
     {
         return string.Equals(schedule.ApprovalType, "PAID_LEAVE", StringComparison.OrdinalIgnoreCase)
@@ -1324,6 +1349,7 @@ public class PayslipService : IPayslipService
                || (schedule.IsLeave && schedule.IsPaidLeave);
     }
 
+    /// <summary>Kiểm tra ca làm việc có phải là nghỉ phép không lương hay không.</summary>
     private static bool IsUnpaidLeaveSchedule(EmployeeSchedule schedule)
     {
         return string.Equals(schedule.ApprovalType, "UNPAID_LEAVE", StringComparison.OrdinalIgnoreCase)
@@ -1331,11 +1357,13 @@ public class PayslipService : IPayslipService
                || (schedule.IsLeave && !schedule.IsPaidLeave);
     }
 
+    /// <summary>Kiểm tra ca làm việc có phải là ca tăng ca bổ sung hay không.</summary>
     private static bool IsOvertimeShift(EmployeeSchedule schedule)
     {
         return string.Equals(schedule.ApprovalType, "OVERTIME_SHIFT", StringComparison.OrdinalIgnoreCase);
     }
 
+    /// <summary>Tính số giờ làm việc thực tế trong ca (loại trừ phần giờ tăng ca nếu đã gộp).</summary>
     private static decimal GetInShiftWorkHours(EmployeeSchedule schedule)
     {
         if (schedule.OvertimeMinutes > 0
@@ -1354,6 +1382,7 @@ public class PayslipService : IPayslipService
         return schedule.ActualWorkHours;
     }
 
+    /// <summary>Tính số phút đi muộn hiệu lực sau khi áp dụng ngưỡng cho phép của chi nhánh.</summary>
     private static int CalculateEffectiveLateMinutes(EmployeeSchedule schedule, Branch? policy)
     {
         if (policy == null)
@@ -1381,6 +1410,7 @@ public class PayslipService : IPayslipService
         return schedule.LateMinutes > policy.LateThresholdMinutes ? schedule.LateMinutes : 0;
     }
 
+    /// <summary>Tính số phút về sớm hiệu lực sau khi áp dụng ngưỡng cho phép của chi nhánh.</summary>
     private static int CalculateEffectiveEarlyLeaveMinutes(EmployeeSchedule schedule, Branch? policy)
     {
         if (policy == null)
@@ -1413,6 +1443,7 @@ public class PayslipService : IPayslipService
         return schedule.EarlyLeaveMinutes > policy.EarlyLeaveThresholdMinutes ? schedule.EarlyLeaveMinutes : 0;
     }
 
+    /// <summary>Tính tổng số ngày công làm việc thực tế theo quy tắc quy đổi giờ sang công.</summary>
     private static decimal CalculateWorkedDays(
         IReadOnlyList<EmployeeSchedule> workingSchedules,
         decimal totalWorkHours,
@@ -1443,6 +1474,7 @@ public class PayslipService : IPayslipService
         return 0m;
     }
 
+    /// <summary>Tính số ngày nghỉ phép hưởng lương quy đổi cho nhân viên lương tháng.</summary>
     private static decimal CalculateMonthlyPaidLeaveDays(
         IReadOnlyList<EmployeeSchedule> workingSchedules,
         IReadOnlyList<EmployeeSchedule> paidLeaveSchedules,
@@ -1491,6 +1523,7 @@ public class PayslipService : IPayslipService
         return (decimal)paidLeaveSchedules.Count;
     }
 
+    /// <summary>Tính số ngày nghỉ phép không lương quy đổi cho nhân viên lương tháng.</summary>
     private static decimal CalculateMonthlyUnpaidLeaveDays(
         IReadOnlyList<EmployeeSchedule> unpaidLeaveSchedules,
         decimal standardDayHours,
@@ -1526,6 +1559,7 @@ public class PayslipService : IPayslipService
         return (decimal)unpaidLeaveSchedules.Count;
     }
 
+    /// <summary>Ánh xạ thực thể Payslip sang DTO phản hồi đầy đủ chi tiết thu nhập và khấu trừ.</summary>
     private static PayslipResponse MapToResponse(Payslip payslip)
     {
         decimal bhxhAmount = 0m;
@@ -1596,6 +1630,7 @@ public class PayslipService : IPayslipService
         );
     }
 
+    /// <summary>Trích xuất số thứ tự từ phần cuối của mã phiếu lương.</summary>
     private static int ParsePayslipCodeSequence(string? payslipCode)
     {
         if (string.IsNullOrWhiteSpace(payslipCode))
@@ -1617,6 +1652,7 @@ public class PayslipService : IPayslipService
         return 0;
     }
 
+    /// <summary>Tạo mã định danh ngắn (6 ký tự hex) từ TenantId để ghép vào mã phiếu lương.</summary>
     private static string BuildTenantTag(string? tenantId)
     {
         string normalized = (tenantId ?? string.Empty).Trim().ToUpperInvariant();

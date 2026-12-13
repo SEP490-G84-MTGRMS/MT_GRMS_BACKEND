@@ -360,7 +360,7 @@ public class ScheduleServiceTests
         // Assert
         Assert.Equal(2, result.Count);
         Assert.Equal(2, scheduleRepo.Schedules.Count);
-        Assert.All(result, r => Assert.Equal(ScheduleStatus.Draft, r.Status));
+        Assert.All(result, r => Assert.Equal(ScheduleStatus.Published, r.Status));
         Assert.True(uow.SaveChangesCalled);
     }
 
@@ -460,7 +460,7 @@ public class ScheduleServiceTests
             ShiftName = "Ca Sáng",
             PlannedStartTime = TimeSpan.FromHours(6),
             PlannedEndTime = TimeSpan.FromHours(12),
-            Status = ScheduleStatus.Draft
+            Status = ScheduleStatus.Published
         });
 
         var service = new ScheduleService(scheduleRepo, employeeRepo, shiftConfigRepo, uow, tenantContext);
@@ -509,7 +509,7 @@ public class ScheduleServiceTests
             PlannedStartTime = TimeSpan.FromHours(6),
             PlannedEndTime = TimeSpan.FromHours(14),
             DurationHours = 8.00m,
-            Status = ScheduleStatus.Draft
+            Status = ScheduleStatus.Published
         });
 
         var service = new ScheduleService(scheduleRepo, employeeRepo, shiftConfigRepo, uow, tenantContext);
@@ -679,9 +679,9 @@ public class ScheduleServiceTests
         var fromDate = new DateTime(2026, 11, 1);
         var toDate = new DateTime(2026, 11, 7);
 
-        scheduleRepo.Schedules.Add(new EmployeeSchedule { Id = Guid.NewGuid(), BranchId = branchId, WorkDate = new DateTime(2026, 11, 2), Status = ScheduleStatus.Draft });
-        scheduleRepo.Schedules.Add(new EmployeeSchedule { Id = Guid.NewGuid(), BranchId = branchId, WorkDate = new DateTime(2026, 11, 4), Status = ScheduleStatus.Draft });
-        scheduleRepo.Schedules.Add(new EmployeeSchedule { Id = Guid.NewGuid(), BranchId = branchId, WorkDate = new DateTime(2026, 11, 6), Status = ScheduleStatus.Draft });
+        scheduleRepo.Schedules.Add(new EmployeeSchedule { Id = Guid.NewGuid(), BranchId = branchId, WorkDate = new DateTime(2026, 11, 2), Status = ScheduleStatus.Published });
+        scheduleRepo.Schedules.Add(new EmployeeSchedule { Id = Guid.NewGuid(), BranchId = branchId, WorkDate = new DateTime(2026, 11, 4), Status = ScheduleStatus.Published });
+        scheduleRepo.Schedules.Add(new EmployeeSchedule { Id = Guid.NewGuid(), BranchId = branchId, WorkDate = new DateTime(2026, 11, 6), Status = ScheduleStatus.Published });
 
         var service = new ScheduleService(scheduleRepo, employeeRepo, shiftConfigRepo, uow, tenantContext);
 
@@ -943,7 +943,7 @@ public class ScheduleServiceTests
             PlannedStartTime = new TimeSpan(8, 0, 0),
             PlannedEndTime = new TimeSpan(12, 0, 0),
             DurationHours = 4.0m,
-            Status = ScheduleStatus.Scheduled,
+            Status = ScheduleStatus.Published,
             ApprovalType = null,
             OvertimeMinutes = 0
         };
@@ -1277,7 +1277,7 @@ public class ScheduleServiceTests
         var created = await service.CreateAsync(createReq);
         Assert.NotNull(created);
         Assert.Equal(empId, created.EmployeeId);
-        Assert.Equal(ScheduleStatus.Draft, created.Status);
+        Assert.Equal(ScheduleStatus.Published, created.Status);
 
         // 3. GetByIdAsync
         var fetched = await service.GetByIdAsync(created.Id);
@@ -1591,7 +1591,7 @@ public class ScheduleServiceTests
             PlannedStartTime = new TimeSpan(8, 0, 0),
             PlannedEndTime = new TimeSpan(16, 0, 0),
             DurationHours = 8.0m,
-            Status = ScheduleStatus.Scheduled
+            Status = ScheduleStatus.Published
         };
         scheduleRepo.Schedules.Add(schedule);
 
@@ -1830,7 +1830,8 @@ public class ScheduleServiceTests
             EmployeeId = Guid.NewGuid(),
             BranchId = Guid.NewGuid(),
             WorkDate = DateTime.Today,
-            Status = ScheduleStatus.OnLeave
+            IsLeave = true,
+            Status = ScheduleStatus.Completed
         };
         scheduleRepo.Schedules.Add(sched);
 
@@ -2107,7 +2108,7 @@ public class ScheduleServiceTests
                 PlannedStartTime = new TimeSpan(8, 0, 0),
                 PlannedEndTime = new TimeSpan(12, 0, 0),
                 DurationHours = 4m,
-                Status = ScheduleStatus.Scheduled
+                Status = ScheduleStatus.Published
             });
         }
 
@@ -2184,7 +2185,7 @@ public class ScheduleServiceTests
             PlannedStartTime = new TimeSpan(13, 0, 0),
             PlannedEndTime = new TimeSpan(17, 0, 0),
             DurationHours = 4m,
-            Status = ScheduleStatus.Scheduled
+            Status = ScheduleStatus.Published
         };
         scheduleRepo.Schedules.AddRange(new[] { monCompleted, wedEditable });
 
