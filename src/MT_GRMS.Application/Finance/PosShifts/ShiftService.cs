@@ -69,6 +69,7 @@ public class ShiftService : IShiftService
         return MapToDetailResponse(shift);
     }
 
+    /// <summary>Lấy danh sách các ca đang mở tại chi nhánh kèm doanh số bán hàng và tiền mặt kỳ vọng hiện tại.</summary>
     public async Task<IReadOnlyList<ShiftDetailResponse>> GetActiveShiftsAsync(
         Guid branchId,
         CancellationToken cancellationToken = default)
@@ -119,6 +120,7 @@ public class ShiftService : IShiftService
         return MapToDetailResponse(shift);
     }
 
+    /// <summary>Ghi nhận phiếu thu/chi két trong ca (dùng ngữ cảnh người dùng hiện tại).</summary>
     public async Task<ShiftCashMovementDto> AddCashMovementAsync(
         Guid shiftId,
         CashMovementRequest request,
@@ -127,6 +129,7 @@ public class ShiftService : IShiftService
         return await AddCashMovementCoreAsync(shiftId, request, null, cancellationToken);
     }
 
+    /// <summary>Ghi nhận phiếu thu/chi két trong ca theo ID người thao tác cụ thể.</summary>
     public async Task<ShiftCashMovementDto> AddCashMovementAsync(
         Guid shiftId,
         CashMovementRequest request,
@@ -136,6 +139,7 @@ public class ShiftService : IShiftService
         return await AddCashMovementCoreAsync(shiftId, request, actorUserId, cancellationToken);
     }
 
+    /// <summary>Xử lý lõi lập phiếu thu/chi két: kiểm tra tồn tiền mặt, hạn mức duyệt chi và trần chi trong ca.</summary>
     private async Task<ShiftCashMovementDto> AddCashMovementCoreAsync(
         Guid shiftId,
         CashMovementRequest request,
@@ -237,9 +241,15 @@ public class ShiftService : IShiftService
             }
         }
 
-        var resolvedActorId = actorUserId.HasValue && actorUserId.Value != Guid.Empty
-            ? actorUserId.Value
-            : (_tenantContext.CurrentUserId != Guid.Empty ? _tenantContext.CurrentUserId : (Guid?)null);
+        Guid? resolvedActorId = null;
+        if (actorUserId.HasValue && actorUserId.Value != Guid.Empty)
+        {
+            resolvedActorId = actorUserId.Value;
+        }
+        else if (_tenantContext.CurrentUserId != Guid.Empty)
+        {
+            resolvedActorId = _tenantContext.CurrentUserId;
+        }
 
         var movement = new ShiftCashMovement
         {
@@ -290,6 +300,7 @@ public class ShiftService : IShiftService
             token => ConfirmHandoverCoreAsync(shiftId, request, receiverUserId, token),
             cancellationToken, System.Data.IsolationLevel.Serializable);
 
+    /// <summary>Xử lý lõi duyệt bàn giao ca trong transaction Serializable: kiểm tra thứ tự ca trước, chốt số thực đếm và ghi sổ quỹ.</summary>
     private async Task<ShiftDetailResponse> ConfirmHandoverCoreAsync(
         Guid shiftId, ConfirmHandoverRequest request, string receiverUserId, CancellationToken cancellationToken)
     {
@@ -928,8 +939,12 @@ public class ShiftService : IShiftService
     }
 
     /// <summary>Chuẩn hóa mốc thời gian sang DateTimeKind.Utc trước khi lưu hoặc trả DTO.</summary>
-    private static DateTime ToUtcKind(DateTime dt) =>
-        dt.Kind == DateTimeKind.Utc ? dt : dt.Kind == DateTimeKind.Local ? dt.ToUniversalTime() : DateTime.SpecifyKind(dt, DateTimeKind.Utc);
+    private static DateTime ToUtcKind(DateTime dt) => dt.Kind switch
+    {
+        DateTimeKind.Utc => dt,
+        DateTimeKind.Local => dt.ToUniversalTime(),
+        _ => DateTime.SpecifyKind(dt, DateTimeKind.Utc)
+    };
 
     /// <summary>Chuẩn hóa mốc thời gian nullable sang DateTimeKind.Utc.</summary>
     private static DateTime? ToUtcKind(DateTime? dt) =>
@@ -965,7 +980,6 @@ public class ShiftService : IShiftService
             .ToList();
 
         var participants = ReadParticipants(shift).OrderBy(p => p.JoinedAtUtc).ToList();
-        var confirmations = Array.Empty<ShiftCloseConfirmationDto>();
         decimal openingFloatExpected = shift.PrevShift?.RetainedFloatAmount ?? shift.OpeningFloat;
         decimal openingDiscrepancy = CalculateOpeningDiscrepancy(shift);
 
@@ -978,7 +992,6 @@ public class ShiftService : IShiftService
             shift.ShiftCode,
             shift.ShiftName,
             shift.CashierUserId,
-            null,
             shift.PrevShiftId,
             VietnamTime.Normalize(shift.OpenedAtUtc),
             VietnamTime.Normalize(shift.ClosedAtUtc),
@@ -998,13 +1011,9 @@ public class ShiftService : IShiftService
             shift.Status,
             shift.Notes,
             movements,
-            null,
-            null,
             shift.ClosedByUserId,
             shift.ForceCloseReason,
             participants,
-            confirmations,
-            null,
             shift.OpenedScheduleId,
             shift.ClosedScheduleId,
             shift.TotalCashSales,

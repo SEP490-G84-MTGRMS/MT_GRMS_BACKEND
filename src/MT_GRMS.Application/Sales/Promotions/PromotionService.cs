@@ -878,9 +878,19 @@ public class PromotionService : IPromotionService
         if (batch == null || batch.Type != "VOUCHER")
             throw new NotFoundException("Đợt phát hành voucher", batchId);
 
-        var prefix = string.IsNullOrWhiteSpace(request.Prefix)
-            ? (string.IsNullOrWhiteSpace(batch.VoucherPrefix) ? "VC" : batch.VoucherPrefix)
-            : request.Prefix.Trim().ToUpper();
+        string prefix;
+        if (!string.IsNullOrWhiteSpace(request.Prefix))
+        {
+            prefix = request.Prefix.Trim().ToUpper();
+        }
+        else if (!string.IsNullOrWhiteSpace(batch.VoucherPrefix))
+        {
+            prefix = batch.VoucherPrefix;
+        }
+        else
+        {
+            prefix = "VC";
+        }
 
         var newCodes = new List<VoucherCode>(request.Quantity);
         var seenCandidates = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -1232,10 +1242,23 @@ public class PromotionService : IPromotionService
     {
         var now = DateTime.UtcNow;
         var endUtc = ToUtcKind(p.EndDate);
-        string status = !p.IsActive ? "PAUSED"
-            : now > endUtc ? "EXPIRED"
-            : (p.UsageLimit.HasValue && p.UsedCount >= p.UsageLimit.Value) ? "DEPLETED"
-            : "ACTIVE";
+        string status;
+        if (!p.IsActive)
+        {
+            status = "PAUSED";
+        }
+        else if (now > endUtc)
+        {
+            status = "EXPIRED";
+        }
+        else if (p.UsageLimit.HasValue && p.UsedCount >= p.UsageLimit.Value)
+        {
+            status = "DEPLETED";
+        }
+        else
+        {
+            status = "ACTIVE";
+        }
 
         string discountType = ResolveVoucherDiscountType(p);
         bool allowWithPromotions = ParseAllowWithPromotions(p.Description);

@@ -63,9 +63,15 @@ public class ShiftsController : BaseApiController
             || role.Equals("ADMIN", StringComparison.OrdinalIgnoreCase)
             || role.Equals("Admin", StringComparison.OrdinalIgnoreCase);
 
-        Guid? effectiveCashierUserId = isOwnerOrAdmin
-            ? cashierUserId
-            : (_tenantContext.CurrentUserId != Guid.Empty ? _tenantContext.CurrentUserId : (Guid?)null);
+        Guid? effectiveCashierUserId = null;
+        if (isOwnerOrAdmin)
+        {
+            effectiveCashierUserId = cashierUserId;
+        }
+        else if (_tenantContext.CurrentUserId != Guid.Empty)
+        {
+            effectiveCashierUserId = _tenantContext.CurrentUserId;
+        }
 
         var shift = await _shiftService.GetCurrentShiftAsync(targetBranchId, tillId, effectiveCashierUserId, cancellationToken);
         if (shift == null)
@@ -360,9 +366,15 @@ public class ShiftsController : BaseApiController
             ?? _tenantContext.CurrentBranchId
             ?? Guid.Empty;
 
-        var userId = _tenantContext.CurrentUserId != Guid.Empty
-            ? _tenantContext.CurrentUserId
-            : (Guid.TryParse(User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value, out var parsedId) ? parsedId : Guid.Empty);
+        Guid userId = _tenantContext.CurrentUserId;
+        if (userId == Guid.Empty)
+        {
+            var claimVal = User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
+            if (Guid.TryParse(claimVal, out var parsedId))
+            {
+                userId = parsedId;
+            }
+        }
 
         var userRole = _tenantContext.CurrentRole;
 

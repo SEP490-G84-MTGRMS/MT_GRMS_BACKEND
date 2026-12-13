@@ -6,6 +6,10 @@ Toàn bộ các thay đổi của repository Backend được tổng hợp tại
 
 ## [Unreleased] - 2026-11-15
 
+### Fixed
+- V31-BUG-01/02: thực thi xóa cột LoyaltyPointsExpiryMonths trong schema repair; trả hết lô dùng lượng cơ sở chính xác để hoàn đủ tiền và tồn kho. [Worklog](./docs/worklogs/2026-12-13_V31-BUG-01-02_AI_schema-and-return-lots.md)
+
+
 ### Changed
 - Bổ sung dòng con `"Dịch vụ gói hệ thống"` vào mục **Chi phí vận hành (P&L)** trên Trang Tổng quan Chủ cửa hàng (`StoreOwnerDashboardService` / `StoreOwnerDashboardRepository`), tổng hợp từ các giao dịch mua/nâng cấp gói và tiện ích thành công (`PURCHASE_PLAN`, `UPGRADE_PLAN`, `PURCHASE_ADDON`) trên `WalletTransactions` (loại trừ `TOPUP`), áp dụng khi xem toàn chuỗi hoặc cửa hàng 1 chi nhánh mà không làm ảnh hưởng Sổ quỹ và Thuế HKD. [Worklog](./docs/worklogs/2026-12-10_DASHBOARD-SUBSCRIPTION-EXPENSE_AI_add-subscription-expense-to-pnl-operating-expenses.md)
 - Bắt buộc `Giá vốn > 0` và `Giá bán > 0` (bao gồm cả giá bán các ĐVT quy đổi) tại `ProductCreateRequestValidator` khi tạo mới hàng hóa có nhập số lượng tồn kho ban đầu (`InitialStock > 0` hoặc `InitialLots` có `Quantity > 0`). [Worklog](./docs/worklogs/2026-12-09_PRODUCT-INITIAL-STOCK-PRICE_AI_validate-positive-cost-and-selling-price-with-initial-stock.md)

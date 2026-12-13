@@ -64,6 +64,7 @@ public class FinanceAccountRepository : IFinanceAccountRepository
             .ThenBy(x => x.Id)
             .ToListAsync(ct);
 
+    /// <summary>Kiểm tra trùng mã ngân hàng + số tài khoản trong toàn tenant (có quy đổi alias ICB/CTG của VietinBank).</summary>
     public async Task<(Guid Id, Guid? BranchId)?> FindDuplicateBankAsync(
         string normalizedBankCode,
         string normalizedAccountNumber,
@@ -102,6 +103,7 @@ public class FinanceAccountRepository : IFinanceAccountRepository
     public Task<List<Branch>> GetBranchesLinkedToBankAsync(Guid bankAccountId, CancellationToken ct = default) =>
         _db.Branches.Where(b => b.CurrentBankFinanceAccountId == bankAccountId).ToListAsync(ct);
 
+    /// <summary>Kiểm tra chi nhánh/két có ca đang mở, đang chốt hoặc chưa duyệt bàn giao để chặn sửa/ngưng tài khoản.</summary>
     public async Task<BranchShiftBlockStatus> GetBranchShiftBlockStatusAsync(
         Guid branchId,
         Guid? tillId = null,
@@ -128,6 +130,7 @@ public class FinanceAccountRepository : IFinanceAccountRepository
         return new BranchShiftBlockStatus(hasOpenOrClosing, hasUnconfirmed);
     }
 
+    /// <summary>Tập hợp ID các tài khoản đã phát sinh số dư hoặc giao dịch (ca POS, sổ quỹ, đơn hàng) để chặn xóa cứng.</summary>
     public async Task<HashSet<Guid>> GetUsedAccountIdsAsync(
         IReadOnlyList<FinanceAccount> accounts,
         CancellationToken ct = default)
@@ -154,6 +157,7 @@ public class FinanceAccountRepository : IFinanceAccountRepository
         return used;
     }
 
+    /// <summary>Thu thập các ID tài khoản đang được tham chiếu ở bảng ShiftZReports (két quầy hoặc quỹ đích).</summary>
     private async Task CollectShiftUsedAccountIdsAsync(
         IReadOnlyList<Guid> ids,
         HashSet<Guid> used,
@@ -174,6 +178,7 @@ public class FinanceAccountRepository : IFinanceAccountRepository
         }
     }
 
+    /// <summary>Tìm tài khoản ngân hàng hoạt động cho chi nhánh (ưu tiên bankId chỉ định → riêng chi nhánh → dùng chung mặc định).</summary>
     public async Task<FinanceAccount?> GetActiveBankForBranchAsync(
         Guid? bankId,
         string tenantId,
@@ -202,6 +207,7 @@ public class FinanceAccountRepository : IFinanceAccountRepository
             .FirstOrDefaultAsync(ct);
     }
 
+    /// <summary>Lấy danh sách tài khoản ngân hàng đang hoạt động khả dụng cho chi nhánh (riêng chi nhánh ưu tiên trước tài khoản dùng chung).</summary>
     public Task<List<FinanceAccount>> GetActiveBanksForBranchAsync(
         string tenantId,
         Guid branchId,

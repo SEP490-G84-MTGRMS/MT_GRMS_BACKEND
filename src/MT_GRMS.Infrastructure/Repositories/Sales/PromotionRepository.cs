@@ -26,6 +26,7 @@ public class PromotionRepository : GenericRepository<Promotion>, IPromotionRepos
             .AnyAsync(p => p.PromotionCode == code && !p.IsDeleted, cancellationToken);
     }
 
+    /// <summary>Truy vấn danh sách chương trình khuyến mãi có lọc theo từ khóa, loại, trạng thái và phân trang tại DB.</summary>
     public async Task<(IReadOnlyList<Promotion> Items, int TotalCount)> GetPagedListAsync(PromotionFilterQuery query, CancellationToken cancellationToken = default)
     {
         var dbQuery = _context.Promotions
@@ -135,6 +136,7 @@ public class PromotionRepository : GenericRepository<Promotion>, IPromotionRepos
         return await query.ToListAsync(cancellationToken);
     }
 
+    /// <summary>Thay thế toàn bộ điều kiện áp dụng (PromotionConditions) của một chương trình khuyến mãi.</summary>
     public async Task ReplaceConditionsAsync(Guid promotionId, IEnumerable<PromotionCondition> conditions, CancellationToken cancellationToken = default)
     {
         var existing = await _context.PromotionConditions
@@ -149,6 +151,7 @@ public class PromotionRepository : GenericRepository<Promotion>, IPromotionRepos
         await _context.PromotionConditions.AddRangeAsync(conditions, cancellationToken);
     }
 
+    /// <summary>Truy vấn danh sách đợt phát hành voucher có lọc và phân trang tại DB.</summary>
     public async Task<(IReadOnlyList<Promotion> Batches, int TotalCount)> GetPagedVoucherBatchesAsync(int pageIndex, int pageSize, string? searchTerm = null, string? status = null, CancellationToken cancellationToken = default)
     {
         var query = _context.Promotions
@@ -229,6 +232,7 @@ public class PromotionRepository : GenericRepository<Promotion>, IPromotionRepos
             .FirstOrDefaultAsync(v => v.Code == code && !v.IsDeleted, cancellationToken);
     }
 
+    /// <summary>Truy vấn danh sách mã voucher thuộc một đợt phát hành theo trạng thái và phân trang.</summary>
     public async Task<(IReadOnlyList<VoucherCode> Codes, int TotalCount)> GetPagedVoucherCodesAsync(Guid promotionId, int pageIndex, int pageSize, string? status = null, CancellationToken cancellationToken = default)
     {
         var query = _context.VoucherCodes
@@ -331,6 +335,7 @@ public class PromotionRepository : GenericRepository<Promotion>, IPromotionRepos
         return true;
     }
 
+    /// <summary>Ghi nhận lượt dùng và cộng dồn ngân sách đã chi cho khuyến mãi / đợt voucher khi chốt đơn POS.</summary>
     public async Task RecordPromotionUsageAsync(
         Guid? promotionId,
         decimal promoBudgetConsumed,
@@ -385,6 +390,7 @@ public class PromotionRepository : GenericRepository<Promotion>, IPromotionRepos
         }
     }
 
+    /// <summary>Hoàn trả lượt dùng, ngân sách khuyến mãi và mở lại mã voucher khi hủy đơn hàng chờ thanh toán.</summary>
     public async Task RestoreOrderPromotionsOnCancelAsync(
         Guid? promotionId,
         decimal promoBudgetConsumed,
@@ -451,6 +457,7 @@ public class PromotionRepository : GenericRepository<Promotion>, IPromotionRepos
         }
     }
 
+    /// <summary>Lấy đơn giá bán chuẩn của tập sản phẩm để tính giá trị quà tặng (BUY_X_GET_Y) trừ vào ngân sách khuyến mãi.</summary>
     public async Task<Dictionary<Guid, decimal>> GetProductSellingPricesAsync(
         IEnumerable<Guid> productIds,
         CancellationToken cancellationToken = default)

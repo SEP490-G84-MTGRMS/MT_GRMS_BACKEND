@@ -57,7 +57,6 @@ public class ShiftsControllerTests
             ShiftCode: "SH-001",
             ShiftName: "Ca sang",
             CashierUserId: _userId,
-            ReceiverUserId: null,
             PrevShiftId: null,
             OpenedAtUtc: DateTime.UtcNow,
             ClosedAtUtc: null,

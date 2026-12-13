@@ -171,8 +171,8 @@ public class OrderRepository : GenericRepository<Order>, IOrderRepository
             return (Array.Empty<Product>(), Array.Empty<BranchStock>(), 0);
         }
 
-        var safePageIndex = pageIndex < 1 ? 1 : pageIndex;
-        var safePageSize = pageSize < 1 ? 1 : (pageSize > 500 ? 500 : pageSize);
+        var safePageIndex = Math.Max(1, pageIndex);
+        var safePageSize = Math.Clamp(pageSize, 1, 500);
 
         var products = await query
             .OrderByDescending(p => p.IsFavorite)
@@ -407,20 +407,6 @@ public class OrderRepository : GenericRepository<Order>, IOrderRepository
     {
         var query = BuildBaseFilterQuery(branchId, customerId, paymentMethod, status, fromDate, toDate);
         return await query.CountAsync(cancellationToken);
-    }
-
-    /// <summary>Tìm 1 lô tồn kho theo chi nhánh, sản phẩm và mã lô (nếu có).</summary>
-    public async Task<BranchStock?> GetBranchStockAsync(Guid branchId, Guid productId, string? batchCode, CancellationToken cancellationToken = default)
-    {
-        var query = _context.BranchStocks
-            .Where(s => s.BranchId == branchId && s.ProductId == productId && !s.IsDeleted);
-
-        if (!string.IsNullOrWhiteSpace(batchCode))
-        {
-            query = query.Where(s => s.BatchCode == batchCode);
-        }
-
-        return await query.OrderBy(s => s.Id).FirstOrDefaultAsync(cancellationToken);
     }
 
     /// <summary>Lấy danh sách hóa đơn trong khoảng thời gian phục vụ thống kê tổng hợp doanh thu.</summary>

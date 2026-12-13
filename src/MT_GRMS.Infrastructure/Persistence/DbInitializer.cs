@@ -93,6 +93,8 @@ ALTER TABLE IF EXISTS ""SupplierDebtHistories"" ADD COLUMN IF NOT EXISTS ""Goods
         await ExecuteSqlSafeAsync(context, Migrations.DropPosSepaySchema.UpSql, logger);
         await ExecuteSqlSafeAsync(context, Migrations.AddOrderReturnedCogs.UpSql, logger);
 
+        await context.Database.ExecuteSqlRawAsync(Migrations.DropLoyaltyPointsExpiryMonths.UpSql);
+
         // Nới lỏng NOT NULL trên các cột cũ của Suppliers chưa chạy migration xóa cột,
         // tránh lỗi 23502 khi INSERT Supplier mới mà vẫn bảo toàn dữ liệu cũ.
         await context.Database.ExecuteSqlRawAsync("""

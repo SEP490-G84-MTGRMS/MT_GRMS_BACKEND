@@ -12,9 +12,6 @@ namespace MT_GRMS.Application.Finance.Payments;
 /// </summary>
 public interface IPosPaymentRepository
 {
-    /// <summary>Lấy thông tin gian hàng (Tenant) theo mã gian hàng.</summary>
-    Task<Tenant?> GetTenantByIdAsync(string tenantId, CancellationToken cancellationToken = default);
-
     /// <summary>Lấy thông tin chi nhánh theo ID và TenantId.</summary>
     Task<Branch?> GetBranchByIdAsync(string tenantId, Guid branchId, CancellationToken cancellationToken = default);
 

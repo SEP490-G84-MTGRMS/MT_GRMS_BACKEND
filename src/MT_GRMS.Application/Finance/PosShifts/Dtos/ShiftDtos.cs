@@ -54,18 +54,6 @@ public record ShiftParticipantDto(
 );
 
 /// <summary>
-/// Xác nhận số đếm tiền khi chốt ca.
-/// </summary>
-public record ShiftCloseConfirmationDto(
-    Guid Id,
-    Guid ShiftId,
-    Guid UserId,
-    string? UserName,
-    decimal ConfirmedCountedCash,
-    DateTime ConfirmedAtUtc
-);
-
-/// <summary>
 /// Chi tiết một giao dịch thu/chi két lẻ trong ca.
 /// </summary>
 public record ShiftCashMovementDto(
@@ -136,7 +124,6 @@ public record ShiftDetailResponse(
     string ShiftCode,
     string ShiftName,
     Guid CashierUserId,
-    string? ReceiverUserId,
     Guid? PrevShiftId,
     DateTime OpenedAtUtc,
     DateTime? ClosedAtUtc,
@@ -156,13 +143,9 @@ public record ShiftDetailResponse(
     ShiftState Status,
     string? Notes,
     IReadOnlyList<ShiftCashMovementDto> CashMovements,
-    Guid? ClosingStartedByUserId = null,
-    DateTime? ClosingStartedAtUtc = null,
     Guid? ClosedByUserId = null,
     string? ForceCloseReason = null,
     IReadOnlyList<ShiftParticipantDto>? Participants = null,
-    IReadOnlyList<ShiftCloseConfirmationDto>? CloseConfirmations = null,
-    string? DiscrepancyReason = null,
     Guid? OpenedScheduleId = null,
     Guid? ClosedScheduleId = null,
     decimal TotalCashSales = 0m,

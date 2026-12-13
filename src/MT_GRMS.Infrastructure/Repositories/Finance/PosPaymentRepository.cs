@@ -23,14 +23,6 @@ public class PosPaymentRepository : IPosPaymentRepository
         _context = context;
     }
 
-    /// <summary>Lấy thông tin gian hàng theo TenantId (không tracking).</summary>
-    public async Task<Tenant?> GetTenantByIdAsync(string tenantId, CancellationToken cancellationToken = default)
-    {
-        return await _context.Tenants
-            .AsNoTracking()
-            .FirstOrDefaultAsync(t => t.Id == tenantId && !t.IsDeleted, cancellationToken);
-    }
-
     /// <summary>Lấy thông tin chi nhánh thuộc gian hàng (không tracking).</summary>
     public async Task<Branch?> GetBranchByIdAsync(string tenantId, Guid branchId, CancellationToken cancellationToken = default)
     {
