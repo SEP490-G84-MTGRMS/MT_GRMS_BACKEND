@@ -35,7 +35,6 @@ public class LoyaltyService : ILoyaltyService
                 RedemptionRateAmount: 1000m,
                 MinRedemptionPoints: 20,
                 AllowPointsWithPromotions: true,
-                PointsExpiryMonths: 12,
                 MaxRedemptionPercent: 50
             );
         }
@@ -50,7 +49,6 @@ public class LoyaltyService : ILoyaltyService
             setting.RedemptionRateAmount,
             setting.MinRedemptionPoints,
             setting.AllowPointsWithPromotions,
-            setting.PointsExpiryMonths,
             maxRedemptionPercent
         );
     }
@@ -74,7 +72,6 @@ public class LoyaltyService : ILoyaltyService
             RedemptionRateAmount: request.RedemptionRateAmount,
             MinRedemptionPoints: request.MinRedemptionPoints,
             AllowPointsWithPromotions: request.AllowPointsWithPromotions,
-            PointsExpiryMonths: request.PointsExpiryMonths,
             MaxRedemptionPercent: request.MaxRedemptionPercent
         );
 

@@ -107,10 +107,6 @@ public class Tenant : IAuditableEntity, ISoftDeletable
     [Range(0, int.MaxValue)]
     public int LoyaltyMinRedemptionPoints { get; set; } = 20;
 
-    /// <summary>Thời hạn hiệu lực điểm thưởng (tháng, 0 = không hết hạn).</summary>
-    [Range(0, int.MaxValue)]
-    public int LoyaltyPointsExpiryMonths { get; set; } = 12;
-
     /// <summary>Tỷ lệ % tối đa giá trị đơn hàng được phép thanh toán bằng điểm (1–100%).</summary>
     [Range(1, 100)]
     public int LoyaltyMaxRedemptionPercent { get; set; } = 50;
