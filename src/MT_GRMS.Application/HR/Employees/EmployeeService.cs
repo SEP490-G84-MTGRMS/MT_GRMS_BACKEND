@@ -48,6 +48,7 @@ public class EmployeeService : IEmployeeService
 
     // ─── 1. Truy vấn danh sách & chi tiết nhân viên ───
 
+    /// <summary>Lấy danh sách nhân viên có phân trang và lọc theo điều kiện.</summary>
     public async Task<PagedResult<EmployeeSummaryDto>> GetEmployeesPagedAsync(
         EmployeeQueryFilter filter,
         CancellationToken cancellationToken = default)
@@ -88,6 +89,7 @@ public class EmployeeService : IEmployeeService
         };
     }
 
+    /// <summary>Lấy thông tin chi tiết nhân viên theo ID.</summary>
     public async Task<EmployeeResponse> GetEmployeeByIdAsync(
         Guid id,
         CancellationToken cancellationToken = default)
@@ -101,6 +103,7 @@ public class EmployeeService : IEmployeeService
         return MapToResponse(employee);
     }
 
+    /// <summary>Lấy thông tin chi tiết nhân viên theo UserId liên kết.</summary>
     public async Task<EmployeeResponse?> GetEmployeeByUserIdAsync(
         string userId,
         CancellationToken cancellationToken = default)
@@ -121,6 +124,7 @@ public class EmployeeService : IEmployeeService
 
     // ─── 2. Tạo mới & cập nhật hồ sơ nhân viên ───
 
+    /// <summary>Tạo mới hồ sơ nhân viên và tài khoản đăng nhập liên kết nếu có.</summary>
     public async Task<EmployeeResponse> CreateEmployeeAsync(
         CreateEmployeeRequest request,
         CancellationToken cancellationToken = default)
@@ -226,6 +230,7 @@ public class EmployeeService : IEmployeeService
         return MapToResponse(created ?? employee);
     }
 
+    /// <summary>Cập nhật thông tin hồ sơ nhân viên và tài khoản đăng nhập liên kết.</summary>
     public async Task<EmployeeResponse> UpdateEmployeeAsync(
         Guid id,
         UpdateEmployeeRequest request,
@@ -353,6 +358,7 @@ public class EmployeeService : IEmployeeService
 
     // ─── 3. Đổi trạng thái & xóa bảo toàn lịch sử ───
 
+    /// <summary>Cập nhật trạng thái hoạt động của nhân viên và đồng bộ khóa tài khoản.</summary>
     public async Task<bool> UpdateStatusAsync(
         Guid id,
         string status,
@@ -388,6 +394,7 @@ public class EmployeeService : IEmployeeService
         return true;
     }
 
+    /// <summary>Xóa mềm nhân viên hoặc chuyển sang ngừng làm việc nếu đã có lịch sử công/lương.</summary>
     public async Task<bool> DeleteEmployeeAsync(
         Guid id,
         CancellationToken cancellationToken = default)
@@ -433,6 +440,7 @@ public class EmployeeService : IEmployeeService
 
     // ─── 4. Cấp & cập nhật tài khoản đăng nhập (Identity) ───
 
+    /// <summary>Cấp mới tài khoản đăng nhập Identity và liên kết với nhân viên.</summary>
     public async Task<string> CreateIdentityAccountAsync(
         Guid employeeId,
         CreateIdentityAccountRequest request,
@@ -473,6 +481,7 @@ public class EmployeeService : IEmployeeService
         return newUser.Id;
     }
 
+    /// <summary>Cập nhật thông tin tài khoản đăng nhập Identity của nhân viên.</summary>
     public async Task<string> UpdateIdentityAccountAsync(
         Guid employeeId,
         CreateIdentityAccountRequest request,
@@ -758,6 +767,7 @@ public class EmployeeService : IEmployeeService
             _cloudinaryService, rawAvatarUrl, EmployeeMediaFolder, employeeCode, cancellationToken);
     }
 
+    /// <summary>Ánh xạ thực thể nhân viên sang DTO phản hồi chi tiết.</summary>
     private static EmployeeResponse MapToResponse(Employee e)
     {
         string? role = e.User?.TenantUsers?.FirstOrDefault()?.Role;
@@ -798,6 +808,7 @@ public class EmployeeService : IEmployeeService
         );
     }
 
+    /// <summary>Tuần tự hóa danh sách phụ cấp nhân viên thành chuỗi JSON.</summary>
     public static string? SerializeAllowancesJson(List<EmployeeAllowanceDto>? allowances)
     {
         if (allowances == null || allowances.Count == 0)
@@ -840,6 +851,7 @@ public class EmployeeService : IEmployeeService
         return JsonSerializer.Serialize(serializedItems);
     }
 
+    /// <summary>Phân tích chuỗi JSON phụ cấp thành danh sách DTO phụ cấp hợp lệ.</summary>
     public static List<EmployeeAllowanceDto> ParseAllowancesJson(string? allowancesJson)
     {
         List<EmployeeAllowanceDto> result = new List<EmployeeAllowanceDto>();
@@ -886,12 +898,14 @@ public class EmployeeService : IEmployeeService
         return result;
     }
 
+    /// <summary>Kiểm tra tính hợp lệ của hệ số làm thêm giờ ngày thường và Chủ nhật.</summary>
     private static void ValidateOtRates(string? otWeekday, string? otSunday)
     {
         ValidateSingleOtRate(otWeekday, "Hệ số làm thêm giờ (OT) ngày thường không được nhỏ hơn 100%.");
         ValidateSingleOtRate(otSunday, "Hệ số làm thêm giờ (OT) Chủ nhật / Nghỉ tuần không được nhỏ hơn 100%.");
     }
 
+    /// <summary>Kiểm tra một giá trị hệ số làm thêm giờ phải từ 100% trở lên.</summary>
     private static void ValidateSingleOtRate(string? rawRate, string errorMessage)
     {
         if (string.IsNullOrWhiteSpace(rawRate)) return;
@@ -900,6 +914,7 @@ public class EmployeeService : IEmployeeService
             throw new BusinessException("INVALID_OT_RATE", errorMessage);
     }
 
+    /// <summary>Chuyển đổi chuỗi loại lương sang giá trị enum SalaryType.</summary>
     private static SalaryType ParseSalaryType(string? salaryType)
     {
         if (string.IsNullOrWhiteSpace(salaryType))
@@ -928,6 +943,7 @@ public class EmployeeService : IEmployeeService
         }
     }
 
+    /// <summary>Chuẩn hóa số CCCD bằng cách loại bỏ khoảng trắng thừa.</summary>
     private static string NormalizeCitizenId(string? citizenId)
     {
         if (string.IsNullOrWhiteSpace(citizenId))
@@ -938,6 +954,7 @@ public class EmployeeService : IEmployeeService
         return Regex.Replace(citizenId.Trim(), @"\s+", "");
     }
 
+    /// <summary>Chuẩn hóa số điện thoại về định dạng bắt đầu bằng số 0.</summary>
     private static string NormalizePhoneNumber(string? phone)
     {
         if (string.IsNullOrWhiteSpace(phone))
@@ -952,6 +969,7 @@ public class EmployeeService : IEmployeeService
         return cleaned;
     }
 
+    /// <summary>Tạo danh sách các biến thể đầu số điện thoại (0, +84, 84) để kiểm tra trùng.</summary>
     private static List<string> BuildPhoneVariants(string normalizedPhone)
     {
         var variants = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { normalizedPhone };
@@ -963,6 +981,7 @@ public class EmployeeService : IEmployeeService
         return variants.ToList();
     }
 
+    /// <summary>Chuẩn hóa tên vai trò nhân viên về hằng số hệ thống tương ứng.</summary>
     private static string NormalizeStaffRole(string? role)
     {
         if (string.IsNullOrWhiteSpace(role)) return SystemRoles.Staff;
@@ -975,6 +994,7 @@ public class EmployeeService : IEmployeeService
         return upper;
     }
 
+    /// <summary>Cắt khoảng trắng đầu cuối hoặc trả về null nếu chuỗi rỗng.</summary>
     private static string? TrimOrNull(string? value)
     {
         if (string.IsNullOrWhiteSpace(value))
@@ -985,6 +1005,7 @@ public class EmployeeService : IEmployeeService
         return value.Trim();
     }
 
+    /// <summary>Cắt ngắn chuỗi theo độ dài tối đa cho phép.</summary>
     private static string Truncate(string value, int maxLength)
     {
         if (value.Length <= maxLength)

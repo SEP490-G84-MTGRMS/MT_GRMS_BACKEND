@@ -8,6 +8,7 @@ public class GeneratePayrollBatchRequestValidator : AbstractValidator<GeneratePa
 {
     private static readonly Regex PeriodMonthRegex = new(@"^\d{4}-(0[1-9]|1[0-2])$", RegexOptions.Compiled);
 
+    /// <summary>Khởi tạo bộ kiểm tra dữ liệu yêu cầu tạo bảng lương hàng tháng.</summary>
     public GeneratePayrollBatchRequestValidator()
     {
         RuleFor(x => x.PeriodMonth)
@@ -24,6 +25,7 @@ public class PayPayslipRequestValidator : AbstractValidator<PayPayslipRequest>
     private static readonly string[] AllowedPaymentMethods = { "CASH", "VIETQR", "BANK_TRANSFER" };
     private static readonly DateTime MinAllowedPaidAt = new(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc);
 
+    /// <summary>Khởi tạo bộ kiểm tra dữ liệu yêu cầu thanh toán phiếu lương.</summary>
     public PayPayslipRequestValidator()
     {
         RuleFor(x => x.PaymentMethod)
@@ -43,6 +45,7 @@ public class PayPayslipRequestValidator : AbstractValidator<PayPayslipRequest>
             .MaximumLength(500).WithMessage("Ghi chú thanh toán không được vượt quá 500 ký tự.");
     }
 
+    /// <summary>Kiểm tra thời gian thanh toán hợp lệ và không vượt quá giới hạn cho phép.</summary>
     private static bool BeValidPaidAt(DateTime? paidAt)
     {
         if (!paidAt.HasValue)
@@ -61,6 +64,7 @@ public class SalaryAdvanceRequestValidator : AbstractValidator<SalaryAdvanceRequ
     private static readonly DateTime MinAllowedPaidAt = new(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc);
     private const decimal MaxAdvanceAmount = 1_000_000_000m;
 
+    /// <summary>Khởi tạo bộ kiểm tra dữ liệu yêu cầu tạm ứng lương.</summary>
     public SalaryAdvanceRequestValidator()
     {
         RuleFor(x => x.Amount)
@@ -84,6 +88,7 @@ public class SalaryAdvanceRequestValidator : AbstractValidator<SalaryAdvanceRequ
             .MaximumLength(500).WithMessage("Ghi chú tạm ứng không được vượt quá 500 ký tự.");
     }
 
+    /// <summary>Kiểm tra thời gian lập phiếu chi tạm ứng hợp lệ và không ở tương lai.</summary>
     private static bool BeValidPaidAt(DateTime? paidAt)
     {
         if (!paidAt.HasValue)

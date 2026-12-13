@@ -1113,7 +1113,7 @@ public class ShiftService : IShiftService
         foreach (var s in schedules)
         {
             if (s.Status == ScheduleStatus.Cancelled) continue;
-            if (s.IsLeave || s.Status == ScheduleStatus.OnLeave)
+            if (s.IsLeave)
             {
                 hasLeaveSchedule = true;
                 continue;

@@ -8,10 +8,12 @@ namespace MT_GRMS.Infrastructure.Repositories;
 
 public class ScheduleApprovalRequestRepository : GenericRepository<ScheduleApprovalRequest>, IScheduleApprovalRequestRepository
 {
+    /// <summary>Khởi tạo repository quản lý yêu cầu phê duyệt lịch làm việc.</summary>
     public ScheduleApprovalRequestRepository(AppDbContext context) : base(context)
     {
     }
 
+    /// <summary>Lấy yêu cầu phê duyệt theo ID kèm chi tiết ca làm việc và nhân viên.</summary>
     public async Task<ScheduleApprovalRequest?> GetByIdWithDetailsAsync(Guid id, CancellationToken cancellationToken = default)
     {
         return await _dbSet
@@ -21,6 +23,7 @@ public class ScheduleApprovalRequestRepository : GenericRepository<ScheduleAppro
             .FirstOrDefaultAsync(r => r.Id == id, cancellationToken);
     }
 
+    /// <summary>Lấy danh sách yêu cầu phê duyệt thuộc một ca làm việc sắp xếp mới nhất.</summary>
     public async Task<IReadOnlyList<ScheduleApprovalRequest>> GetByScheduleIdAsync(Guid scheduleId, CancellationToken cancellationToken = default)
     {
         return await _dbSet
@@ -31,6 +34,7 @@ public class ScheduleApprovalRequestRepository : GenericRepository<ScheduleAppro
             .ToListAsync(cancellationToken);
     }
 
+    /// <summary>Lấy danh sách yêu cầu phê duyệt theo chi nhánh, loại yêu cầu, trạng thái và ngày làm việc.</summary>
     public async Task<IReadOnlyList<ScheduleApprovalRequest>> GetRequestsAsync(
         Guid? branchId,
         ScheduleRequestType? requestType,
@@ -70,11 +74,13 @@ public class ScheduleApprovalRequestRepository : GenericRepository<ScheduleAppro
             .ToListAsync(cancellationToken);
     }
 
+    /// <summary>Kiểm tra ca làm việc có yêu cầu thuộc loại chỉ định đang chờ duyệt hay không.</summary>
     public async Task<bool> HasPendingRequestOfTypeAsync(Guid scheduleId, ScheduleRequestType requestType, CancellationToken cancellationToken = default)
     {
         return await _dbSet.AnyAsync(r => r.ScheduleId == scheduleId && r.RequestType == requestType && r.Status == ScheduleApprovalStatus.Pending, cancellationToken);
     }
 
+    /// <summary>Lấy các yêu cầu tăng ca đang chờ duyệt của nhân viên trong một ngày cụ thể.</summary>
     public async Task<IReadOnlyList<ScheduleApprovalRequest>> GetPendingOvertimeRequestsForEmployeeDateAsync(
         Guid employeeId,
         DateTime workDate,

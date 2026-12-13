@@ -199,7 +199,7 @@ public class ShiftManagementServiceTests
                     PlannedStartTime = TimeSpan.Zero,
                     PlannedEndTime = new TimeSpan(23, 59, 59),
                     CheckInTime = DateTime.UtcNow.AddMinutes(-5),
-                    Status = ScheduleStatus.Scheduled
+                    Status = ScheduleStatus.Published
                 });
             }
             return Task.FromResult<IReadOnlyList<EmployeeSchedule>>(matched);
@@ -932,7 +932,7 @@ public class ShiftManagementServiceTests
             PlannedStartTime = TimeSpan.Zero,
             PlannedEndTime = new TimeSpan(23, 59, 59),
             CheckInTime = DateTime.UtcNow.AddMinutes(-5),
-            Status = ScheduleStatus.Scheduled
+            Status = ScheduleStatus.Published
         });
 
         // Act
@@ -1289,7 +1289,7 @@ public class ShiftManagementServiceTests
             PlannedStartTime = TimeSpan.FromHours(offsetHours),
             PlannedEndTime = TimeSpan.FromHours(Math.Min(offsetHours + 2, 23)).Add(TimeSpan.FromMinutes(59)),
             CheckInTime = DateTime.UtcNow,
-            Status = ScheduleStatus.Scheduled
+            Status = ScheduleStatus.Published
         });
 
         var result = await _service.CheckCashierShiftEligibilityAsync(branchId, staffUserId, "STAFF");
@@ -1326,7 +1326,7 @@ public class ShiftManagementServiceTests
             PlannedEndTime = new TimeSpan(23, 59, 59),
             CheckInTime = DateTime.UtcNow,
             ShiftName = "Ca Toàn Thời Gian",
-            Status = ScheduleStatus.Scheduled
+            Status = ScheduleStatus.Published
         });
 
         _shiftRepository.Shifts.Add(new ShiftZReport

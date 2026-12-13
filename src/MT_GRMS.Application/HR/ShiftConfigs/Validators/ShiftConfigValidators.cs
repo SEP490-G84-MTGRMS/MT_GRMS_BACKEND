@@ -53,6 +53,7 @@ public class CreateShiftConfigRequestValidator : AbstractValidator<CreateShiftCo
         });
     }
 
+    /// <summary>Tính thời lượng ca làm việc theo giờ giữa thời điểm bắt đầu và kết thúc.</summary>
     internal static decimal CalculateDurationHours(TimeSpan startTime, TimeSpan endTime)
     {
         TimeSpan diff = endTime >= startTime

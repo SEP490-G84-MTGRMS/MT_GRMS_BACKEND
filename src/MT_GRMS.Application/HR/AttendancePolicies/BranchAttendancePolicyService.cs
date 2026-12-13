@@ -23,6 +23,7 @@ public class BranchAttendancePolicyService : IBranchAttendancePolicyService
         _unitOfWork = unitOfWork;
     }
 
+    /// <summary>Lấy cấu hình chính sách chấm công theo chi nhánh hoặc trả về mặc định.</summary>
     public async Task<AttendancePolicyResponse> GetByBranchIdAsync(Guid branchId, CancellationToken cancellationToken = default)
     {
         Branch? branch = await _branchRepository.GetByIdAsync(branchId, cancellationToken);
@@ -52,6 +53,7 @@ public class BranchAttendancePolicyService : IBranchAttendancePolicyService
         return MapToResponse(branch);
     }
 
+    /// <summary>Tạo mới hoặc cập nhật chính sách chấm công cho chi nhánh.</summary>
     public async Task<AttendancePolicyResponse> UpsertPolicyAsync(
         Guid branchId,
         UpsertAttendancePolicyRequest request,
@@ -83,6 +85,7 @@ public class BranchAttendancePolicyService : IBranchAttendancePolicyService
         return MapToResponse(branch);
     }
 
+    /// <summary>Sao chép chính sách chấm công từ chi nhánh nguồn sang các chi nhánh đích.</summary>
     public async Task<CopyAttendancePolicyResultDto> CopyPolicyAsync(
         CopyAttendancePolicyRequest request,
         CancellationToken cancellationToken = default)
@@ -189,6 +192,7 @@ public class BranchAttendancePolicyService : IBranchAttendancePolicyService
         target.IsAttendancePolicyCustomized = true;
     }
 
+    /// <summary>Ánh xạ thông tin chính sách chấm công từ thực thể Branch sang DTO.</summary>
     private static AttendancePolicyResponse MapToResponse(Branch branch)
     {
         string conversionRulesJson = branch.ConversionRulesJson ?? DefaultConversionRulesJson;

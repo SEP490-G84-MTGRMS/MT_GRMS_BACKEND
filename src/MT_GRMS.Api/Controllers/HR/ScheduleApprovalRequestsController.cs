@@ -181,6 +181,7 @@ public class ScheduleApprovalRequestsController : BaseApiController
         return Ok(ApiResponse<bool>.Ok(success, "Xóa phiếu yêu cầu thành công."));
     }
 
+    /// <summary>Lấy ID người dùng bắt buộc từ claims, ném ngoại lệ nếu chưa xác thực.</summary>
     private string GetRequiredUserId()
     {
         string? userId = User.FindFirst(ClaimTypes.NameIdentifier)?.Value;

@@ -12,12 +12,14 @@ public class ScheduleRepository : IScheduleRepository
     private readonly AppDbContext _context;
     private readonly DbSet<EmployeeSchedule> _dbSet;
 
+    /// <summary>Khởi tạo repository quản lý lịch làm việc nhân viên.</summary>
     public ScheduleRepository(AppDbContext context)
     {
         _context = context;
         _dbSet = context.Set<EmployeeSchedule>();
     }
 
+    /// <summary>Lấy thông tin ca làm việc theo ID kèm nhân viên, chi nhánh, cấu hình ca và phiếu lương.</summary>
     public async Task<EmployeeSchedule?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default)
     {
         return await _dbSet
@@ -29,6 +31,7 @@ public class ScheduleRepository : IScheduleRepository
             .FirstOrDefaultAsync(s => s.Id == id && !s.IsDeleted, cancellationToken);
     }
 
+    /// <summary>Lấy danh sách lịch làm việc theo bộ lọc chi nhánh, nhân viên, khoảng ngày và từ khóa.</summary>
     public async Task<IReadOnlyList<EmployeeSchedule>> GetListAsync(
         ScheduleQueryFilter filter,
         CancellationToken cancellationToken = default)
@@ -95,6 +98,7 @@ public class ScheduleRepository : IScheduleRepository
         return await query.ToListAsync(cancellationToken);
     }
 
+    /// <summary>Lấy các ca làm việc còn hiệu lực (không hủy) của danh sách nhân viên trong khoảng ngày.</summary>
     public async Task<IReadOnlyList<EmployeeSchedule>> GetActiveSchedulesForEmployeesAsync(
         IEnumerable<Guid> employeeIds,
         DateTime fromDate,
@@ -116,6 +120,7 @@ public class ScheduleRepository : IScheduleRepository
             .ToListAsync(cancellationToken);
     }
 
+    /// <summary>Lấy các ca đã hoàn thành hoặc nghỉ phép đã duyệt của nhân viên trong kỳ tính lương.</summary>
     public async Task<IReadOnlyList<EmployeeSchedule>> GetCompletedSchedulesInPeriodAsync(
         IEnumerable<Guid> employeeIds,
         DateTime fromDate,
@@ -132,12 +137,12 @@ public class ScheduleRepository : IScheduleRepository
                         && s.WorkDate >= from
                         && s.WorkDate < toExclusive
                         && (s.Status == ScheduleStatus.Completed
-                            || (s.Status == ScheduleStatus.OnLeave && s.ApprovalStatus == ScheduleApprovalStatus.Approved)
                             || ((s.ApprovalType == "PAID_LEAVE" || s.ApprovalType == "UNPAID_LEAVE") && s.ApprovalStatus == ScheduleApprovalStatus.Approved))
                         && !s.IsDeleted)
             .ToListAsync(cancellationToken);
     }
 
+    /// <summary>Lấy toàn bộ lịch làm việc của một nhân viên trong khoảng ngày chỉ định.</summary>
     public async Task<IReadOnlyList<EmployeeSchedule>> GetByEmployeeAndDateRangeAsync(
         Guid employeeId,
         DateTime fromDate,
@@ -161,16 +166,19 @@ public class ScheduleRepository : IScheduleRepository
             .ToListAsync(cancellationToken);
     }
 
+    /// <summary>Thêm nhiều lịch làm việc mới vào DbContext.</summary>
     public async Task AddRangeAsync(IEnumerable<EmployeeSchedule> schedules, CancellationToken cancellationToken = default)
     {
         await _dbSet.AddRangeAsync(schedules, cancellationToken);
     }
 
+    /// <summary>Thêm mới một lịch làm việc vào DbContext.</summary>
     public async Task AddAsync(EmployeeSchedule schedule, CancellationToken cancellationToken = default)
     {
         await _dbSet.AddAsync(schedule, cancellationToken);
     }
 
+    /// <summary>Đánh dấu cập nhật lịch làm việc nếu thực thể đang ở trạng thái Detached.</summary>
     public void Update(EmployeeSchedule schedule)
     {
         if (_context.Entry(schedule).State == EntityState.Detached)
@@ -179,6 +187,7 @@ public class ScheduleRepository : IScheduleRepository
         }
     }
 
+    /// <summary>Xóa mềm lịch làm việc và đánh dấu cập nhật nếu thực thể chưa được theo dõi.</summary>
     public void Delete(EmployeeSchedule schedule)
     {
         schedule.IsDeleted = true;

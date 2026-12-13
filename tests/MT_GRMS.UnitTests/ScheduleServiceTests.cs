@@ -943,7 +943,7 @@ public class ScheduleServiceTests
             PlannedStartTime = new TimeSpan(8, 0, 0),
             PlannedEndTime = new TimeSpan(12, 0, 0),
             DurationHours = 4.0m,
-            Status = ScheduleStatus.Scheduled,
+            Status = ScheduleStatus.Published,
             ApprovalType = null,
             OvertimeMinutes = 0
         };
@@ -1591,7 +1591,7 @@ public class ScheduleServiceTests
             PlannedStartTime = new TimeSpan(8, 0, 0),
             PlannedEndTime = new TimeSpan(16, 0, 0),
             DurationHours = 8.0m,
-            Status = ScheduleStatus.Scheduled
+            Status = ScheduleStatus.Published
         };
         scheduleRepo.Schedules.Add(schedule);
 
@@ -1830,7 +1830,8 @@ public class ScheduleServiceTests
             EmployeeId = Guid.NewGuid(),
             BranchId = Guid.NewGuid(),
             WorkDate = DateTime.Today,
-            Status = ScheduleStatus.OnLeave
+            IsLeave = true,
+            Status = ScheduleStatus.Completed
         };
         scheduleRepo.Schedules.Add(sched);
 
@@ -2107,7 +2108,7 @@ public class ScheduleServiceTests
                 PlannedStartTime = new TimeSpan(8, 0, 0),
                 PlannedEndTime = new TimeSpan(12, 0, 0),
                 DurationHours = 4m,
-                Status = ScheduleStatus.Scheduled
+                Status = ScheduleStatus.Published
             });
         }
 
@@ -2184,7 +2185,7 @@ public class ScheduleServiceTests
             PlannedStartTime = new TimeSpan(13, 0, 0),
             PlannedEndTime = new TimeSpan(17, 0, 0),
             DurationHours = 4m,
-            Status = ScheduleStatus.Scheduled
+            Status = ScheduleStatus.Published
         };
         scheduleRepo.Schedules.AddRange(new[] { monCompleted, wedEditable });
 

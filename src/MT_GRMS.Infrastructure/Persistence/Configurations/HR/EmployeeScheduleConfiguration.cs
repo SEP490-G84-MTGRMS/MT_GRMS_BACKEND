@@ -33,7 +33,7 @@ public class EmployeeScheduleConfiguration : IEntityTypeConfiguration<EmployeeSc
         builder.Property(x => x.Status)
             .HasConversion(
                 v => v.ToString().ToLower(),
-                v => Enum.Parse<ScheduleStatus>(v, true))
+                v => ParseScheduleStatus(v))
             .HasMaxLength(30)
             .HasDefaultValue(ScheduleStatus.Draft);
         builder.Property(x => x.ApprovalType).HasMaxLength(30);
@@ -68,5 +68,20 @@ public class EmployeeScheduleConfiguration : IEntityTypeConfiguration<EmployeeSc
             .WithMany(p => p.Schedules)
             .HasForeignKey(x => x.PayslipId)
             .OnDelete(DeleteBehavior.SetNull);
+    }
+
+    private static ScheduleStatus ParseScheduleStatus(string value)
+    {
+        if (string.Equals(value, "scheduled", StringComparison.OrdinalIgnoreCase))
+        {
+            return ScheduleStatus.Published;
+        }
+
+        if (string.Equals(value, "onleave", StringComparison.OrdinalIgnoreCase))
+        {
+            return ScheduleStatus.Completed;
+        }
+
+        return Enum.Parse<ScheduleStatus>(value, true);
     }
 }

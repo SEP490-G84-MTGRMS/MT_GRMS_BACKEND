@@ -8,10 +8,13 @@ namespace MT_GRMS.Application.HR.Employees.Validators;
 
 public static class VietnameseTextNormalizer
 {
+    /// <summary>Lấy thời gian hiện tại theo múi giờ Việt Nam (UTC+7).</summary>
     public static DateTime GetVietnamNow() => DateTime.UtcNow.AddHours(7);
 
+    /// <summary>Lấy ngày hiện tại theo múi giờ Việt Nam (UTC+7).</summary>
     public static DateTime GetVietnamToday() => DateTime.UtcNow.AddHours(7).Date;
 
+    /// <summary>Chuẩn hóa chuỗi tiếng Việt về dạng không dấu, chữ thường để so sánh.</summary>
     public static string NormalizeForComparison(string? input)
     {
         if (string.IsNullOrWhiteSpace(input))
@@ -47,6 +50,7 @@ public static class EmployeePasswordPolicy
     public const string ErrorMessage =
         "Mật khẩu phải có 8–64 ký tự, gồm chữ hoa, chữ thường, số, ký tự đặc biệt và không có khoảng trắng.";
 
+    /// <summary>Kiểm tra mật khẩu có đáp ứng đầy đủ quy tắc độ dài và ký tự bắt buộc hay không.</summary>
     public static bool IsValid(string? password)
     {
         if (string.IsNullOrEmpty(password))

@@ -309,6 +309,7 @@ public class SchedulesController : BaseApiController
         return Ok(ApiResponse<IReadOnlyList<ScheduleApprovalRequestDto>>.Ok(result));
     }
 
+    /// <summary>Thực thi bất đồng bộ một action và ánh xạ lỗi nghiệp vụ sang phản hồi HTTP.</summary>
     private async Task<IActionResult> ExecuteAsync(
         Func<Task<IActionResult>> action,
         string defaultBusinessErrorCode = "BAD_REQUEST",
@@ -333,6 +334,7 @@ public class SchedulesController : BaseApiController
         }
     }
 
+    /// <summary>Lấy ID người dùng hiện tại từ claims hoặc ngữ cảnh tenant.</summary>
     private string? ResolveCurrentUserId()
     {
         string? nameIdentifier = User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
@@ -355,6 +357,7 @@ public class SchedulesController : BaseApiController
         return null;
     }
 
+    /// <summary>Lấy ID người dùng bắt buộc từ claim NameIdentifier.</summary>
     private string GetRequiredClaimUserId()
     {
         string? currentUserId = User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
@@ -366,6 +369,7 @@ public class SchedulesController : BaseApiController
         return currentUserId;
     }
 
+    /// <summary>Kiểm tra người dùng hiện tại có phải chủ cửa hàng hay không.</summary>
     private bool IsCurrentUserStoreOwner()
     {
         if (User.IsInRole(SystemRoles.StoreOwner))

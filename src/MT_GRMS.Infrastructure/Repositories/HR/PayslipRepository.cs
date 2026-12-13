@@ -12,12 +12,14 @@ public class PayslipRepository : IPayslipRepository
     private readonly AppDbContext _context;
     private readonly ITenantContext _tenantContext;
 
+    /// <summary>Khởi tạo repository quản lý phiếu lương.</summary>
     public PayslipRepository(AppDbContext context, ITenantContext tenantContext)
     {
         _context = context;
         _tenantContext = tenantContext;
     }
 
+    /// <summary>Lấy chi tiết phiếu lương theo ID trong phạm vi tenant hiện tại.</summary>
     public async Task<Payslip?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default)
     {
         return await _context.Payslips
@@ -27,6 +29,7 @@ public class PayslipRepository : IPayslipRepository
             .FirstOrDefaultAsync(p => p.Id == id && p.TenantId == _tenantContext.CurrentTenantId, cancellationToken);
     }
 
+    /// <summary>Lấy phiếu lương của một nhân viên theo kỳ tháng trong tenant hiện tại.</summary>
     public async Task<Payslip?> GetByEmployeeAndPeriodAsync(Guid employeeId, string periodMonth, CancellationToken cancellationToken = default)
     {
         return await _context.Payslips
@@ -36,6 +39,7 @@ public class PayslipRepository : IPayslipRepository
             .FirstOrDefaultAsync(p => p.EmployeeId == employeeId && p.PeriodMonth == periodMonth && p.TenantId == _tenantContext.CurrentTenantId, cancellationToken);
     }
 
+    /// <summary>Truy vấn danh sách phiếu lương phân trang theo bộ lọc.</summary>
     public async Task<(IReadOnlyList<Payslip> Items, int TotalCount)> GetPagedListAsync(
         PayslipQueryFilter filter,
         CancellationToken cancellationToken = default)
@@ -91,6 +95,7 @@ public class PayslipRepository : IPayslipRepository
         return (items, totalCount);
     }
 
+    /// <summary>Lấy danh sách phiếu lương theo kỳ tháng và chi nhánh tùy chọn.</summary>
     public async Task<IReadOnlyList<Payslip>> GetByPeriodAndBranchAsync(
         string periodMonth,
         Guid? branchId,
@@ -109,21 +114,25 @@ public class PayslipRepository : IPayslipRepository
         return await query.ToListAsync(cancellationToken);
     }
 
+    /// <summary>Thêm mới một phiếu lương vào DbContext.</summary>
     public async Task AddAsync(Payslip payslip, CancellationToken cancellationToken = default)
     {
         await _context.Payslips.AddAsync(payslip, cancellationToken);
     }
 
+    /// <summary>Cập nhật thông tin phiếu lương trong DbContext.</summary>
     public void Update(Payslip payslip)
     {
         _context.Payslips.Update(payslip);
     }
 
+    /// <summary>Xóa phiếu lương khỏi DbContext.</summary>
     public void Delete(Payslip payslip)
     {
         _context.Payslips.Remove(payslip);
     }
 
+    /// <summary>Lấy số thứ tự mã phiếu lương lớn nhất trong một kỳ tháng của tenant hiện tại.</summary>
     public async Task<int> GetMaxSequenceByPeriodMonthAsync(string periodMonth, CancellationToken cancellationToken = default)
     {
         var codes = await _context.Payslips
