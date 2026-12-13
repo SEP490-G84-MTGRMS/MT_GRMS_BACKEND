@@ -3227,7 +3227,6 @@ public class OrderService : IOrderService
                 RedemptionRateAmount: 1000m,
                 MinRedemptionPoints: 20,
                 AllowPointsWithPromotions: true,
-                PointsExpiryMonths: 12,
                 MaxRedemptionPercent: 50);
         }
 
@@ -3239,7 +3238,6 @@ public class OrderService : IOrderService
             RedemptionRateAmount: setting.RedemptionRateAmount > 0m ? setting.RedemptionRateAmount : 1000m,
             MinRedemptionPoints: Math.Max(0, setting.MinRedemptionPoints),
             AllowPointsWithPromotions: setting.AllowPointsWithPromotions,
-            PointsExpiryMonths: setting.PointsExpiryMonths,
             MaxRedemptionPercent: setting.MaxRedemptionPercent > 0 ? Math.Clamp(setting.MaxRedemptionPercent, 1, 100) : 50);
     }
 
