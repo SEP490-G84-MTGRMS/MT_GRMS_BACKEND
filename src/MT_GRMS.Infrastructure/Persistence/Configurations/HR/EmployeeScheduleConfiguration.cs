@@ -35,7 +35,7 @@ public class EmployeeScheduleConfiguration : IEntityTypeConfiguration<EmployeeSc
                 v => v.ToString().ToLower(),
                 v => ParseScheduleStatus(v))
             .HasMaxLength(30)
-            .HasDefaultValue(ScheduleStatus.Draft);
+            .HasDefaultValue(ScheduleStatus.Published);
         builder.Property(x => x.ApprovalType).HasMaxLength(30);
         builder.Property(x => x.ApprovalStatus)
             .HasConversion(
@@ -72,7 +72,8 @@ public class EmployeeScheduleConfiguration : IEntityTypeConfiguration<EmployeeSc
 
     private static ScheduleStatus ParseScheduleStatus(string value)
     {
-        if (string.Equals(value, "scheduled", StringComparison.OrdinalIgnoreCase))
+        if (string.Equals(value, "draft", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(value, "scheduled", StringComparison.OrdinalIgnoreCase))
         {
             return ScheduleStatus.Published;
         }

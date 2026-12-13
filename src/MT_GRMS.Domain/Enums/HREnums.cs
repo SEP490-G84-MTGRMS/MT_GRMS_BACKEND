@@ -24,8 +24,7 @@ public enum EmployeeStatus
 /// </summary>
 public enum ScheduleStatus
 {
-    Draft = 0,       // Nháp (chưa ban hành lịch cho nhân viên)
-    Published = 2,   // Đã ban hành lịch (sẵn sàng để chấm công)
+    Published = 2,   // Đã xếp lịch & ban hành (sẵn sàng để chấm công)
     InProgress = 3,  // Đang trong ca làm việc (đã Check-in, chưa Check-out)
     Completed = 4,   // Đã hoàn thành ca (đã Check-out hoặc chấm công đi làm / nghỉ có lương)
     Cancelled = 5    // Đã hủy ca hoặc nghỉ không lương

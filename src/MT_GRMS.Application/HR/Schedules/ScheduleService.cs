@@ -146,7 +146,7 @@ public class ScheduleService : IScheduleService
             PlannedEndTime = plannedEndTime,
             DurationHours = durationHours,
             IsCheckInNextDay = isNextDay,
-            Status = ScheduleStatus.Draft,
+            Status = ScheduleStatus.Published,
             ApprovalType = request.IsOvertimeShift ? "OVERTIME_SHIFT" : null,
             CreatedAt = VietnamTime.Now
         };
@@ -357,7 +357,7 @@ public class ScheduleService : IScheduleService
                 PlannedEndTime = plannedEndTime,
                 DurationHours = durationHours,
                 IsCheckInNextDay = isNextDay,
-                Status = ScheduleStatus.Draft,
+                Status = ScheduleStatus.Published,
                 ApprovalType = item.IsOvertimeShift ? "OVERTIME_SHIFT" : null,
                 CreatedAt = VietnamTime.Now,
                 Employee = employee
@@ -747,7 +747,7 @@ public class ScheduleService : IScheduleService
                 PlannedEndTime = plannedEndTime,
                 DurationHours = durationHours,
                 IsCheckInNextDay = isNextDay,
-                Status = ScheduleStatus.Draft,
+                Status = ScheduleStatus.Published,
                 ApprovalType = request.IsOvertimeShift ? "OVERTIME_SHIFT" : null,
                 CreatedAt = vnNow,
                 Employee = employee
@@ -1103,7 +1103,7 @@ public class ScheduleService : IScheduleService
             BranchId = request.BranchId,
             FromDate = fromDate,
             ToDate = toDate,
-            Status = ScheduleStatus.Draft,
+            Status = ScheduleStatus.Published,
             Page = 1,
             PageSize = 1000
         };

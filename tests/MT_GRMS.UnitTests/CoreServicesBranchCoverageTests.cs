@@ -136,8 +136,8 @@ public class CoreServicesBranchCoverageTests
         Assert.Empty(recurringResult);
 
         // 5. PublishAsync with EmployeeIds filter
-        var s1 = new EmployeeSchedule { Id = Guid.NewGuid(), BranchId = branchId, EmployeeId = empId, WorkDate = new DateTime(2026, 11, 20), Status = ScheduleStatus.Draft };
-        var s2 = new EmployeeSchedule { Id = Guid.NewGuid(), BranchId = branchId, EmployeeId = Guid.NewGuid(), WorkDate = new DateTime(2026, 11, 20), Status = ScheduleStatus.Draft };
+        var s1 = new EmployeeSchedule { Id = Guid.NewGuid(), BranchId = branchId, EmployeeId = empId, WorkDate = new DateTime(2026, 11, 20), Status = ScheduleStatus.Published };
+        var s2 = new EmployeeSchedule { Id = Guid.NewGuid(), BranchId = branchId, EmployeeId = Guid.NewGuid(), WorkDate = new DateTime(2026, 11, 20), Status = ScheduleStatus.Published };
         schedRepo.Setup(r => r.GetListAsync(It.IsAny<ScheduleQueryFilter>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new List<EmployeeSchedule> { s1, s2 });
 
@@ -151,7 +151,7 @@ public class CoreServicesBranchCoverageTests
         var pubRes = await service.PublishAsync(pubReq);
         Assert.Equal(1, pubRes.PublishedCount);
         Assert.Equal(ScheduleStatus.Published, s1.Status);
-        Assert.Equal(ScheduleStatus.Draft, s2.Status);
+        Assert.Equal(ScheduleStatus.Published, s2.Status);
     }
 
     [Fact]

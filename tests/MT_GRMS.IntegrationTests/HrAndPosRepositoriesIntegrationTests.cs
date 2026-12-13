@@ -555,7 +555,7 @@ public class HrAndPosRepositoriesIntegrationTests
                 WorkDate = DateTime.UtcNow.Date.AddDays(1),
                 PlannedStartTime = new TimeSpan(9, 0, 0),
                 PlannedEndTime = new TimeSpan(18, 0, 0),
-                Status = ScheduleStatus.Draft,
+                Status = ScheduleStatus.Published,
                 CreatedAt = DateTime.UtcNow
             };
             await schedRepo.AddAsync(sched2);
@@ -569,7 +569,7 @@ public class HrAndPosRepositoriesIntegrationTests
                     WorkDate = DateTime.UtcNow.Date.AddDays(2),
                     PlannedStartTime = new TimeSpan(8, 0, 0),
                     PlannedEndTime = new TimeSpan(17, 0, 0),
-                    Status = ScheduleStatus.Draft,
+                    Status = ScheduleStatus.Published,
                     CreatedAt = DateTime.UtcNow
                 }
             });
