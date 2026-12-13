@@ -487,7 +487,6 @@ public class PromotionRepository : GenericRepository<Promotion>, IPromotionRepos
             RedemptionRateAmount: tenant.LoyaltyRedemptionRateAmount,
             MinRedemptionPoints: tenant.LoyaltyMinRedemptionPoints,
             AllowPointsWithPromotions: tenant.LoyaltyAllowPointsWithPromotions,
-            PointsExpiryMonths: tenant.LoyaltyPointsExpiryMonths,
             MaxRedemptionPercent: tenant.LoyaltyMaxRedemptionPercent
         );
     }
@@ -509,7 +508,6 @@ public class PromotionRepository : GenericRepository<Promotion>, IPromotionRepos
         tenant.LoyaltyRedemptionRatePoints = config.RedemptionRatePoints;
         tenant.LoyaltyRedemptionRateAmount = config.RedemptionRateAmount;
         tenant.LoyaltyMinRedemptionPoints = config.MinRedemptionPoints;
-        tenant.LoyaltyPointsExpiryMonths = config.PointsExpiryMonths;
         tenant.LoyaltyMaxRedemptionPercent = config.MaxRedemptionPercent;
         tenant.LoyaltyAllowPointsWithPromotions = config.AllowPointsWithPromotions;
         tenant.UpdatedAt = DateTime.UtcNow;

@@ -43,7 +43,6 @@ public class TenantConfiguration : IEntityTypeConfiguration<Tenant>
         builder.Property(x => x.LoyaltyRedemptionRatePoints).HasDefaultValue(1);
         builder.Property(x => x.LoyaltyRedemptionRateAmount).HasPrecision(18, 2).HasDefaultValue(1000.00m);
         builder.Property(x => x.LoyaltyMinRedemptionPoints).HasDefaultValue(20);
-        builder.Property(x => x.LoyaltyPointsExpiryMonths).HasDefaultValue(12);
         builder.Property(x => x.LoyaltyMaxRedemptionPercent).HasDefaultValue(50);
         builder.Property(x => x.LoyaltyAllowPointsWithPromotions).HasDefaultValue(true);
 

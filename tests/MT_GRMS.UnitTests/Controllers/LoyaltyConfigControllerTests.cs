@@ -115,7 +115,6 @@ public class LoyaltyConfigControllerTests
             RedemptionRateAmount: 2000m,
             MinRedemptionPoints: 50,
             AllowPointsWithPromotions: false,
-            PointsExpiryMonths: 6,
             MaxRedemptionPercent: 30);
         await repo.SaveLoyaltySettingAsync(TenantId, updated);
 
@@ -128,7 +127,6 @@ public class LoyaltyConfigControllerTests
         Assert.Equal(2000m, reloaded.RedemptionRateAmount);
         Assert.Equal(50, reloaded.MinRedemptionPoints);
         Assert.False(reloaded.AllowPointsWithPromotions);
-        Assert.Equal(6, reloaded.PointsExpiryMonths);
         Assert.Equal(30, reloaded.MaxRedemptionPercent);
     }
 }

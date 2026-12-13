@@ -8,7 +8,6 @@ public record LoyaltyConfigDto(
     decimal RedemptionRateAmount,
     int MinRedemptionPoints,
     bool AllowPointsWithPromotions,
-    int PointsExpiryMonths = 12,
     int MaxRedemptionPercent = 50
 );
 
@@ -20,6 +19,5 @@ public record UpdateLoyaltyConfigRequest(
     decimal RedemptionRateAmount,
     int MinRedemptionPoints,
     bool AllowPointsWithPromotions,
-    int PointsExpiryMonths = 12,
     int MaxRedemptionPercent = 50
 );
