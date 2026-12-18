@@ -60,11 +60,12 @@ public class ProductUnitService : IProductUnitService
         if (!string.IsNullOrWhiteSpace(request.Barcode))
         {
             var trimmedBarcode = request.Barcode.Trim();
-            var barcodeExistsInUnits = await _unitRepository.ExistsByBarcodeAsync(trimmedBarcode, null, cancellationToken);
-            var barcodeExistsInProducts = await _productRepository.ExistsByBarcodeAsync(trimmedBarcode, null, cancellationToken);
+            var branchScopeId = product.BranchId != Guid.Empty ? (Guid?)product.BranchId : null;
+            var barcodeExistsInUnits = await _unitRepository.ExistsByBarcodeAsync(trimmedBarcode, null, branchScopeId, cancellationToken);
+            var barcodeExistsInProducts = await _productRepository.ExistsByBarcodeAsync(trimmedBarcode, null, branchScopeId, cancellationToken);
             if (barcodeExistsInUnits || barcodeExistsInProducts)
             {
-                throw new InvalidOperationException($"Mã vạch '{trimmedBarcode}' đã tồn tại trong hệ thống.");
+                throw new InvalidOperationException($"Mã vạch '{trimmedBarcode}' đã tồn tại tại chi nhánh này.");
             }
         }
 
@@ -137,11 +138,14 @@ public class ProductUnitService : IProductUnitService
         if (!string.IsNullOrWhiteSpace(request.Barcode))
         {
             var trimmedBarcode = request.Barcode.Trim();
-            var barcodeExistsInUnits = await _unitRepository.ExistsByBarcodeAsync(trimmedBarcode, id, cancellationToken);
-            var barcodeExistsInProducts = await _productRepository.ExistsByBarcodeAsync(trimmedBarcode, unit.IsBaseUnit ? unit.ProductId : null, cancellationToken);
+            var ownerBranchId = unit.Product?.BranchId
+                ?? (await _productRepository.GetByIdAsync(unit.ProductId, cancellationToken))?.BranchId;
+            var branchScopeId = ownerBranchId.HasValue && ownerBranchId.Value != Guid.Empty ? ownerBranchId : null;
+            var barcodeExistsInUnits = await _unitRepository.ExistsByBarcodeAsync(trimmedBarcode, id, branchScopeId, cancellationToken);
+            var barcodeExistsInProducts = await _productRepository.ExistsByBarcodeAsync(trimmedBarcode, unit.IsBaseUnit ? unit.ProductId : null, branchScopeId, cancellationToken);
             if (barcodeExistsInUnits || barcodeExistsInProducts)
             {
-                throw new InvalidOperationException($"Mã vạch '{trimmedBarcode}' đã tồn tại trong hệ thống.");
+                throw new InvalidOperationException($"Mã vạch '{trimmedBarcode}' đã tồn tại tại chi nhánh này.");
             }
         }
 

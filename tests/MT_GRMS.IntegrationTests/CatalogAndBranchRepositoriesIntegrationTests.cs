@@ -750,4 +750,62 @@ public class CatalogAndBranchRepositoriesIntegrationTests
             Assert.True(await repoB.ExistsByBarcodeAsync("123456"));
         }
     }
+
+    [Fact]
+    public async Task ProductAndUnitRepositories_CodeAndBarcodeUniqueness_ShouldBeScopedPerBranchWithinSameTenant()
+    {
+        var (context, tenant) = CreateDbContext();
+        using (context)
+        {
+            var branchA = Guid.NewGuid();
+            var branchB = Guid.NewGuid();
+            var cat = new Category { Id = Guid.NewGuid(), TenantId = TenantId, CategoryCode = "CAT-BR", Name = "Đồ uống" };
+            var prodA = new Product
+            {
+                Id = Guid.NewGuid(),
+                TenantId = TenantId,
+                BranchId = branchA,
+                CategoryId = cat.Id,
+                ProductCode = "COCA320",
+                Barcode = "8935049500544",
+                Name = "Coca-Cola 320ml",
+                BaseUnit = "Lon",
+                CreatedAt = DateTime.UtcNow
+            };
+            var unitA = new ProductUnit
+            {
+                Id = Guid.NewGuid(),
+                TenantId = TenantId,
+                ProductId = prodA.Id,
+                UnitName = "Thùng",
+                ConversionRate = 24m,
+                Price = 220_000m,
+                Barcode = "8935049500568",
+                IsBaseUnit = false,
+                CreatedAt = DateTime.UtcNow
+            };
+
+            await context.Categories.AddAsync(cat);
+            await context.Products.AddAsync(prodA);
+            await context.ProductUnits.AddAsync(unitA);
+            await context.SaveChangesAsync();
+
+            var prodRepo = new ProductRepository(context, tenant);
+            var unitRepo = new ProductUnitRepository(context, tenant);
+
+            // Cùng chi nhánh A -> phát hiện trùng SKU, Barcode sản phẩm, và Barcode ĐVT quy đổi
+            Assert.True(await prodRepo.ExistsByCodeAsync("COCA320", null, branchA));
+            Assert.True(await prodRepo.ExistsByBarcodeAsync("8935049500544", null, branchA));
+            Assert.True(await prodRepo.ExistsByUnitBarcodeAsync("8935049500568", null, branchA));
+            Assert.True(await unitRepo.ExistsByBarcodeAsync("8935049500544", null, branchA));
+            Assert.True(await unitRepo.ExistsByBarcodeAsync("8935049500568", null, branchA));
+
+            // Khác chi nhánh B (cùng Tenant) -> KHÔNG báo trùng, cho phép thêm cùng SKU & Barcode
+            Assert.False(await prodRepo.ExistsByCodeAsync("COCA320", null, branchB));
+            Assert.False(await prodRepo.ExistsByBarcodeAsync("8935049500544", null, branchB));
+            Assert.False(await prodRepo.ExistsByUnitBarcodeAsync("8935049500568", null, branchB));
+            Assert.False(await unitRepo.ExistsByBarcodeAsync("8935049500544", null, branchB));
+            Assert.False(await unitRepo.ExistsByBarcodeAsync("8935049500568", null, branchB));
+        }
+    }
 }

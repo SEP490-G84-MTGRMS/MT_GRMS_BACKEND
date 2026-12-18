@@ -80,23 +80,42 @@ public class CatalogServiceTests
             return Task.FromResult(Products.FirstOrDefault(p => p.Id == id && !p.IsDeleted));
         }
 
-        public Task<bool> ExistsByCodeAsync(string code, Guid? excludeId = null, CancellationToken cancellationToken = default)
+        public Task<bool> ExistsByCodeAsync(string code, Guid? excludeId = null, Guid? branchId = null, CancellationToken cancellationToken = default)
         {
+            var scopedBranchId = branchId.HasValue && branchId.Value != Guid.Empty ? branchId : null;
             var exists = Products.Any(p =>
                 !p.IsDeleted &&
+                (!scopedBranchId.HasValue || p.BranchId == scopedBranchId.Value) &&
                 p.ProductCode.Equals(code.Trim(), StringComparison.OrdinalIgnoreCase) &&
                 (!excludeId.HasValue || p.Id != excludeId.Value));
             return Task.FromResult(exists);
         }
 
-        public Task<bool> ExistsByBarcodeAsync(string barcode, Guid? excludeId = null, CancellationToken cancellationToken = default)
+        public Task<bool> ExistsByBarcodeAsync(string barcode, Guid? excludeId = null, Guid? branchId = null, CancellationToken cancellationToken = default)
         {
             if (string.IsNullOrWhiteSpace(barcode)) return Task.FromResult(false);
+            var scopedBranchId = branchId.HasValue && branchId.Value != Guid.Empty ? branchId : null;
             var exists = Products.Any(p =>
                 !p.IsDeleted &&
+                (!scopedBranchId.HasValue || p.BranchId == scopedBranchId.Value) &&
                 p.Barcode != null &&
                 p.Barcode.Equals(barcode.Trim(), StringComparison.OrdinalIgnoreCase) &&
                 (!excludeId.HasValue || p.Id != excludeId.Value));
+            return Task.FromResult(exists);
+        }
+
+        public Task<bool> ExistsByUnitBarcodeAsync(string barcode, Guid? excludeProductId = null, Guid? branchId = null, CancellationToken cancellationToken = default)
+        {
+            if (string.IsNullOrWhiteSpace(barcode)) return Task.FromResult(false);
+            var scopedBranchId = branchId.HasValue && branchId.Value != Guid.Empty ? branchId : null;
+            var exists = Products.Any(p =>
+                !p.IsDeleted &&
+                (!scopedBranchId.HasValue || p.BranchId == scopedBranchId.Value) &&
+                (!excludeProductId.HasValue || p.Id != excludeProductId.Value) &&
+                p.Units.Any(u =>
+                    !u.IsDeleted &&
+                    u.Barcode != null &&
+                    u.Barcode.Equals(barcode.Trim(), StringComparison.OrdinalIgnoreCase)));
             return Task.FromResult(exists);
         }
 
@@ -391,8 +410,8 @@ public class CatalogServiceTests
     [Fact]
     public async Task CreateProductAsync_DuplicateProductCode_ThrowsBusinessException()
     {
-        var (service, prodRepo, _, _, _, _, catId) = CreateSut();
-        prodRepo.Products.Add(new Product { Id = Guid.NewGuid(), Name = "Pepsi", ProductCode = "SP-01", CategoryId = catId });
+        var (service, prodRepo, _, _, _, tenantContext, catId) = CreateSut();
+        prodRepo.Products.Add(new Product { Id = Guid.NewGuid(), BranchId = tenantContext.CurrentBranchId!.Value, Name = "Pepsi", ProductCode = "SP-01", CategoryId = catId });
 
         var request = new ProductCreateRequest("Coca Cola", catId, 10000m, ProductCode: "sp-01");
 
@@ -415,8 +434,8 @@ public class CatalogServiceTests
     [Fact]
     public async Task CreateProductAsync_DuplicateBarcode_ThrowsBusinessException()
     {
-        var (service, prodRepo, _, _, _, _, catId) = CreateSut();
-        prodRepo.Products.Add(new Product { Id = Guid.NewGuid(), Name = "Pepsi 320ml", Barcode = "893111222", ProductCode = "SP-01", CategoryId = catId });
+        var (service, prodRepo, _, _, _, tenantContext, catId) = CreateSut();
+        prodRepo.Products.Add(new Product { Id = Guid.NewGuid(), BranchId = tenantContext.CurrentBranchId!.Value, Name = "Pepsi 320ml", Barcode = "893111222", ProductCode = "SP-01", CategoryId = catId });
 
         var request = new ProductCreateRequest(
             Name: "Coca Cola 320ml",
@@ -909,6 +928,204 @@ public class CatalogServiceTests
         )));
 
         Assert.Equal("PRODUCT_HAS_STOCK_BASE_UNIT_LOCKED", ex.ErrorCode);
+    }
+
+    [Fact]
+    public async Task CreateProductAsync_SameCodeAndBarcodeAcrossDifferentBranches_ShouldSucceed()
+    {
+        var (service, _, _, _, _, _, catId) = CreateSut();
+        var branchA = Guid.NewGuid();
+        var branchB = Guid.NewGuid();
+
+        var createdA = await service.CreateProductAsync(new ProductCreateRequest(
+            Name: "Coca-Cola 320ml",
+            CategoryId: catId,
+            SellingPrice: 10000m,
+            ProductCode: "COCA320",
+            Barcode: "8935049500544",
+            BaseUnit: "Lon",
+            BranchId: branchA,
+            Units: new List<ProductUnitCreateItem>
+            {
+                new("Thùng", 24m, 220000m, "8935049500568", true)
+            }
+        ));
+
+        var createdB = await service.CreateProductAsync(new ProductCreateRequest(
+            Name: "Coca-Cola 320ml",
+            CategoryId: catId,
+            SellingPrice: 11000m,
+            ProductCode: "COCA320",
+            Barcode: "8935049500544",
+            BaseUnit: "Lon",
+            BranchId: branchB,
+            Units: new List<ProductUnitCreateItem>
+            {
+                new("Thùng", 24m, 230000m, "8935049500568", true)
+            }
+        ));
+
+        Assert.NotEqual(createdA.Id, createdB.Id);
+        Assert.Equal(branchA, createdA.BranchId);
+        Assert.Equal(branchB, createdB.BranchId);
+        Assert.Equal("COCA320", createdB.ProductCode);
+        Assert.Equal("8935049500544", createdB.Barcode);
+    }
+
+    [Fact]
+    public async Task CreateProductAsync_SameCodeOrBarcodeInSameBranch_ShouldThrow()
+    {
+        var (service, _, _, _, _, _, catId) = CreateSut();
+        var branchA = Guid.NewGuid();
+
+        await service.CreateProductAsync(new ProductCreateRequest(
+            Name: "Coca-Cola 320ml",
+            CategoryId: catId,
+            SellingPrice: 10000m,
+            ProductCode: "COCA320",
+            Barcode: "8935049500544",
+            BaseUnit: "Lon",
+            BranchId: branchA,
+            Units: new List<ProductUnitCreateItem>
+            {
+                new("Thùng", 24m, 220000m, "8935049500568", true)
+            }
+        ));
+
+        var codeEx = await Assert.ThrowsAsync<BusinessException>(() => service.CreateProductAsync(new ProductCreateRequest(
+            Name: "SP Trùng SKU",
+            CategoryId: catId,
+            SellingPrice: 10000m,
+            ProductCode: "COCA320",
+            BaseUnit: "Lon",
+            BranchId: branchA
+        )));
+        Assert.Equal("PRODUCT_CODE_EXISTS", codeEx.ErrorCode);
+
+        var barcodeEx = await Assert.ThrowsAsync<BusinessException>(() => service.CreateProductAsync(new ProductCreateRequest(
+            Name: "SP Trùng Barcode chính",
+            CategoryId: catId,
+            SellingPrice: 10000m,
+            ProductCode: "COCA320-2",
+            Barcode: "8935049500544",
+            BaseUnit: "Lon",
+            BranchId: branchA
+        )));
+        Assert.Equal("PRODUCT_BARCODE_EXISTS", barcodeEx.ErrorCode);
+
+        var unitBarcodeEx = await Assert.ThrowsAsync<BusinessException>(() => service.CreateProductAsync(new ProductCreateRequest(
+            Name: "SP Trùng Barcode ĐVT quy đổi",
+            CategoryId: catId,
+            SellingPrice: 10000m,
+            ProductCode: "COCA320-3",
+            Barcode: "8935049500568",
+            BaseUnit: "Lon",
+            BranchId: branchA
+        )));
+        Assert.Equal("PRODUCT_BARCODE_EXISTS", unitBarcodeEx.ErrorCode);
+    }
+
+    [Fact]
+    public async Task CreateProductAsync_AutoGeneratedCodeAcrossBranches_RemainsUniquePerTenant()
+    {
+        var (service, _, _, _, _, _, catId) = CreateSut();
+        var branchA = Guid.NewGuid();
+        var branchB = Guid.NewGuid();
+
+        var first = await service.CreateProductAsync(new ProductCreateRequest(
+            Name: "Bánh Oreo",
+            CategoryId: catId,
+            SellingPrice: 15000m,
+            BaseUnit: "Gói",
+            BranchId: branchA
+        ));
+        var second = await service.CreateProductAsync(new ProductCreateRequest(
+            Name: "Nước mắm Nam Ngư",
+            CategoryId: catId,
+            SellingPrice: 35000m,
+            BaseUnit: "Chai",
+            BranchId: branchB
+        ));
+
+        Assert.Equal("SP000001", first.ProductCode);
+        Assert.Equal("SP000002", second.ProductCode);
+    }
+
+    [Fact]
+    public async Task UpdateProductAsync_SameBarcodeInOtherBranchAllowed_SameBranchBlocked()
+    {
+        var (service, _, _, _, _, _, catId) = CreateSut();
+        var branchA = Guid.NewGuid();
+        var branchB = Guid.NewGuid();
+
+        await service.CreateProductAsync(new ProductCreateRequest(
+            Name: "Pepsi A",
+            CategoryId: catId,
+            SellingPrice: 10000m,
+            ProductCode: "PEPSI-A",
+            Barcode: "8930001112223",
+            BaseUnit: "Lon",
+            BranchId: branchA
+        ));
+
+        var prodA2 = await service.CreateProductAsync(new ProductCreateRequest(
+            Name: "Pepsi A2",
+            CategoryId: catId,
+            SellingPrice: 10000m,
+            ProductCode: "PEPSI-A2",
+            BaseUnit: "Lon",
+            BranchId: branchA
+        ));
+
+        var prodB = await service.CreateProductAsync(new ProductCreateRequest(
+            Name: "Pepsi B",
+            CategoryId: catId,
+            SellingPrice: 10000m,
+            ProductCode: "PEPSI-B",
+            BaseUnit: "Lon",
+            BranchId: branchB
+        ));
+
+        // Khác chi nhánh -> cho phép cập nhật cùng barcode
+        var updatedB = await service.UpdateProductAsync(prodB.Id, new ProductUpdateRequest(
+            Name: "Pepsi B",
+            CategoryId: catId,
+            SellingPrice: 10000m,
+            Barcode: "8930001112223",
+            BaseUnit: "Lon"
+        ));
+        Assert.Equal("8930001112223", updatedB.Barcode);
+
+        // Cùng chi nhánh A -> chặn trùng barcode
+        var ex = await Assert.ThrowsAsync<BusinessException>(() => service.UpdateProductAsync(prodA2.Id, new ProductUpdateRequest(
+            Name: "Pepsi A2",
+            CategoryId: catId,
+            SellingPrice: 10000m,
+            Barcode: "8930001112223",
+            BaseUnit: "Lon"
+        )));
+        Assert.Equal("PRODUCT_BARCODE_EXISTS", ex.ErrorCode);
+    }
+
+    [Fact]
+    public async Task GetByBarcodeAsync_WithBranchId_ReturnsMatchingBranchProduct()
+    {
+        var (service, prodRepo, _, _, _, _, catId) = CreateSut();
+        var branchA = Guid.NewGuid();
+        var branchB = Guid.NewGuid();
+
+        var prodA = new Product { Id = Guid.NewGuid(), BranchId = branchA, Name = "Coca A", ProductCode = "COCA", Barcode = "893500112233", CategoryId = catId };
+        var prodB = new Product { Id = Guid.NewGuid(), BranchId = branchB, Name = "Coca B", ProductCode = "COCA", Barcode = "893500112233", CategoryId = catId };
+        prodRepo.Products.Add(prodA);
+        prodRepo.Products.Add(prodB);
+
+        var resA = await service.GetByBarcodeAsync("893500112233", branchA);
+        var resB = await service.GetByBarcodeAsync("893500112233", branchB);
+
+        Assert.NotNull(resA);
+        Assert.NotNull(resB);
+        Assert.Equal(prodA.Id, resA!.Id);
+        Assert.Equal(prodB.Id, resB!.Id);
     }
 }
 

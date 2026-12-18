@@ -191,7 +191,7 @@ public class ProductUnitServiceTests
             .ReturnsAsync(false);
 
         _mockUnitRepo
-            .Setup(r => r.ExistsByBarcodeAsync("893999999999", null, It.IsAny<CancellationToken>()))
+            .Setup(r => r.ExistsByBarcodeAsync("893999999999", null, null, It.IsAny<CancellationToken>()))
             .ReturnsAsync(true);
 
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
@@ -387,6 +387,72 @@ public class ProductUnitServiceTests
 
         _mockUnitRepo.Verify(r => r.Delete(unit), Times.Once);
         _mockUnitOfWork.Verify(u => u.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task Create_AndUpdate_ShouldScopeBarcodeDuplicateCheckByProductBranchId()
+    {
+        var branchId = Guid.NewGuid();
+        var productId = Guid.NewGuid();
+        var product = new Product { Id = productId, BranchId = branchId, BaseUnit = "Lon" };
+
+        _mockProductRepo
+            .Setup(r => r.GetByIdAsync(productId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(product);
+        _mockUnitRepo
+            .Setup(r => r.ExistsByNameAsync(productId, "Thùng", null, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(false);
+        _mockUnitRepo
+            .Setup(r => r.ExistsByBarcodeAsync("8935049500568", null, branchId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(false);
+        _mockProductRepo
+            .Setup(r => r.ExistsByBarcodeAsync("8935049500568", null, branchId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(false);
+
+        await _service.CreateAsync(productId, new ProductUnitCreateRequest
+        {
+            UnitName = "Thùng",
+            ConversionRate = 24m,
+            Price = 220000m,
+            Barcode = "8935049500568"
+        });
+
+        _mockUnitRepo.Verify(r => r.ExistsByBarcodeAsync("8935049500568", null, branchId, It.IsAny<CancellationToken>()), Times.Once);
+        _mockProductRepo.Verify(r => r.ExistsByBarcodeAsync("8935049500568", null, branchId, It.IsAny<CancellationToken>()), Times.Once);
+
+        var unitId = Guid.NewGuid();
+        var existingUnit = new ProductUnit
+        {
+            Id = unitId,
+            ProductId = productId,
+            Product = product,
+            UnitName = "Thùng",
+            ConversionRate = 24m,
+            Price = 220000m,
+            IsBaseUnit = false
+        };
+
+        _mockUnitRepo
+            .Setup(r => r.GetByIdAsync(unitId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(existingUnit);
+        _mockUnitRepo
+            .Setup(r => r.ExistsByNameAsync(productId, "Thùng", unitId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(false);
+        _mockUnitRepo
+            .Setup(r => r.ExistsByBarcodeAsync("8935049500569", unitId, branchId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => _service.UpdateAsync(unitId, new ProductUnitUpdateRequest
+        {
+            UnitName = "Thùng",
+            ConversionRate = 24m,
+            Price = 230000m,
+            Barcode = "8935049500569",
+            IsBaseUnit = false
+        }));
+
+        Assert.Contains("Mã vạch", ex.Message);
+        _mockUnitRepo.Verify(r => r.ExistsByBarcodeAsync("8935049500569", unitId, branchId, It.IsAny<CancellationToken>()), Times.Once);
     }
 }
 
