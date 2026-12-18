@@ -134,17 +134,19 @@ public class ProductRepository : GenericRepository<Product>, IProductRepository
             .FirstOrDefaultAsync(p => p.Id == id && !p.IsDeleted, cancellationToken);
     }
 
-    public async Task<bool> ExistsByCodeAsync(string code, Guid? excludeId = null, CancellationToken cancellationToken = default)
+    public async Task<bool> ExistsByCodeAsync(string code, Guid? excludeId = null, Guid? branchId = null, CancellationToken cancellationToken = default)
     {
         var normalizedCode = code.Trim().ToUpper();
+        var scopedBranchId = branchId.HasValue && branchId.Value != Guid.Empty ? branchId : null;
         return await _dbSet.AnyAsync(p =>
             !p.IsDeleted &&
+            (!scopedBranchId.HasValue || p.BranchId == scopedBranchId.Value) &&
             p.ProductCode.ToUpper() == normalizedCode &&
             (!excludeId.HasValue || p.Id != excludeId.Value),
             cancellationToken);
     }
 
-    public async Task<bool> ExistsByBarcodeAsync(string barcode, Guid? excludeId = null, CancellationToken cancellationToken = default)
+    public async Task<bool> ExistsByBarcodeAsync(string barcode, Guid? excludeId = null, Guid? branchId = null, CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(barcode))
         {
@@ -152,10 +154,31 @@ public class ProductRepository : GenericRepository<Product>, IProductRepository
         }
 
         var normalizedBarcode = barcode.Trim();
+        var scopedBranchId = branchId.HasValue && branchId.Value != Guid.Empty ? branchId : null;
         return await _dbSet.AnyAsync(p =>
             !p.IsDeleted &&
+            (!scopedBranchId.HasValue || p.BranchId == scopedBranchId.Value) &&
             p.Barcode == normalizedBarcode &&
             (!excludeId.HasValue || p.Id != excludeId.Value),
+            cancellationToken);
+    }
+
+    public async Task<bool> ExistsByUnitBarcodeAsync(string barcode, Guid? excludeProductId = null, Guid? branchId = null, CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(barcode))
+        {
+            return false;
+        }
+
+        var normalizedBarcode = barcode.Trim();
+        var scopedBranchId = branchId.HasValue && branchId.Value != Guid.Empty ? branchId : null;
+        return await _context.ProductUnits.AnyAsync(u =>
+            !u.IsDeleted &&
+            u.Barcode == normalizedBarcode &&
+            u.Product != null &&
+            !u.Product.IsDeleted &&
+            (!scopedBranchId.HasValue || u.Product.BranchId == scopedBranchId.Value) &&
+            (!excludeProductId.HasValue || u.ProductId != excludeProductId.Value),
             cancellationToken);
     }
 

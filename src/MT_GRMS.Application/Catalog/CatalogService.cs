@@ -355,9 +355,21 @@ public class CatalogService : ICatalogService
             throw new BusinessException("CATEGORY_NOT_FOUND", "Nhóm hàng không tồn tại trong hệ thống.");
         }
 
-        // Bước 3: Tự sinh hoặc kiểm tra trùng Mã hàng (SKU) và Mã vạch (Barcode)
-        var code = await ResolveProductCodeAsync(request.ProductCode, cancellationToken);
-        var barcode = await ValidateAndNormalizeBarcodeAsync(request.Barcode, cancellationToken);
+        // Bước 2b: Xác định chi nhánh sở hữu sản phẩm trước khi kiểm tra trùng Mã hàng / Mã vạch
+        Guid resolvedBranchId = Guid.Empty;
+        if (request.BranchId.HasValue && request.BranchId.Value != Guid.Empty)
+        {
+            resolvedBranchId = request.BranchId.Value;
+        }
+        else if (_tenantContext.CurrentBranchId.HasValue && _tenantContext.CurrentBranchId.Value != Guid.Empty)
+        {
+            resolvedBranchId = _tenantContext.CurrentBranchId.Value;
+        }
+        Guid? branchScopeId = resolvedBranchId != Guid.Empty ? resolvedBranchId : null;
+
+        // Bước 3: Tự sinh hoặc kiểm tra trùng Mã hàng (SKU) và Mã vạch (Barcode) theo chi nhánh
+        var code = await ResolveProductCodeAsync(request.ProductCode, branchScopeId, cancellationToken);
+        var barcode = await ValidateAndNormalizeBarcodeAsync(request.Barcode, branchScopeId, cancellationToken);
 
         // Bước 4: Chuẩn hóa danh sách ảnh và upload lên Cloudinary (nếu có ảnh data URL)
         var imageUrls = BuildOrderedImageList(request.ImageUrl, request.ImageUrls);
@@ -402,16 +414,6 @@ public class CatalogService : ICatalogService
         if (hasComponents && (!request.CostPrice.HasValue || request.CostPrice.Value <= 0))
         {
             resolvedCostPrice = computedBomCost;
-        }
-
-        Guid resolvedBranchId = Guid.Empty;
-        if (request.BranchId.HasValue)
-        {
-            resolvedBranchId = request.BranchId.Value;
-        }
-        else if (_tenantContext.CurrentBranchId.HasValue)
-        {
-            resolvedBranchId = _tenantContext.CurrentBranchId.Value;
         }
 
         var taxCategory = "STANDARD_1PCT";
@@ -595,9 +597,10 @@ public class CatalogService : ICatalogService
     }
 
     /// <summary>
-    /// Tự sinh mã SKU dạng SP000001 nếu người dùng để trống, hoặc chuẩn hóa và kiểm tra trùng mã SKU đã nhập.
+    /// Tự sinh mã SKU dạng SP000001 nếu người dùng để trống (tăng dần toàn Tenant để tránh trùng khi điều chuyển kho),
+    /// hoặc chuẩn hóa và kiểm tra trùng mã SKU đã nhập trong phạm vi cùng chi nhánh.
     /// </summary>
-    private async Task<string> ResolveProductCodeAsync(string? requestedCode, CancellationToken cancellationToken)
+    private async Task<string> ResolveProductCodeAsync(string? requestedCode, Guid? branchId, CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(requestedCode))
         {
@@ -609,7 +612,7 @@ public class CatalogService : ICatalogService
             }
 
             var code = $"SP{nextNumber:D6}";
-            while (await _productRepository.ExistsByCodeAsync(code, null, cancellationToken))
+            while (await _productRepository.ExistsByCodeAsync(code, null, null, cancellationToken))
             {
                 nextNumber++;
                 code = $"SP{nextNumber:D6}";
@@ -624,18 +627,18 @@ public class CatalogService : ICatalogService
             throw new ArgumentException("Mã hàng không được vượt quá 50 ký tự và chỉ gồm chữ cái không dấu, số, gạch ngang/dưới.");
         }
 
-        if (await _productRepository.ExistsByCodeAsync(normalized, null, cancellationToken))
+        if (await _productRepository.ExistsByCodeAsync(normalized, null, branchId, cancellationToken))
         {
-            throw new BusinessException("PRODUCT_CODE_EXISTS", $"Mã sản phẩm '{normalized}' đã tồn tại trong hệ thống.");
+            throw new BusinessException("PRODUCT_CODE_EXISTS", $"Mã sản phẩm '{normalized}' đã tồn tại tại chi nhánh này.");
         }
 
         return normalized;
     }
 
     /// <summary>
-    /// Chuẩn hóa mã vạch (Barcode) và kiểm tra định dạng / trùng lặp trong hệ thống.
+    /// Chuẩn hóa mã vạch (Barcode) và kiểm tra định dạng / trùng lặp trong phạm vi cùng chi nhánh.
     /// </summary>
-    private async Task<string?> ValidateAndNormalizeBarcodeAsync(string? requestedBarcode, CancellationToken cancellationToken)
+    private async Task<string?> ValidateAndNormalizeBarcodeAsync(string? requestedBarcode, Guid? branchId, CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(requestedBarcode))
         {
@@ -648,9 +651,11 @@ public class CatalogService : ICatalogService
             throw new ArgumentException("Mã vạch không hợp lệ (tối đa 50 ký tự, không chứa khoảng trắng).");
         }
 
-        if (await _productRepository.ExistsByBarcodeAsync(barcode, null, cancellationToken))
+        var barcodeExists = await _productRepository.ExistsByBarcodeAsync(barcode, null, branchId, cancellationToken)
+            || await _productRepository.ExistsByUnitBarcodeAsync(barcode, null, branchId, cancellationToken);
+        if (barcodeExists)
         {
-            throw new BusinessException("PRODUCT_BARCODE_EXISTS", $"Mã vạch '{barcode}' đã được sử dụng bởi sản phẩm khác.");
+            throw new BusinessException("PRODUCT_BARCODE_EXISTS", $"Mã vạch '{barcode}' đã được sử dụng bởi sản phẩm khác tại chi nhánh này.");
         }
 
         return barcode;
@@ -739,9 +744,12 @@ public class CatalogService : ICatalogService
                     throw new ArgumentException($"Mã vạch đơn vị '{uName}' không hợp lệ (tối đa 50 ký tự, không chứa khoảng trắng).");
                 }
 
-                if (!seenBarcodes.Add(uBarcode) || await _productRepository.ExistsByBarcodeAsync(uBarcode, null, cancellationToken))
+                var branchScopeId = product.BranchId != Guid.Empty ? (Guid?)product.BranchId : null;
+                if (!seenBarcodes.Add(uBarcode)
+                    || await _productRepository.ExistsByBarcodeAsync(uBarcode, null, branchScopeId, cancellationToken)
+                    || await _productRepository.ExistsByUnitBarcodeAsync(uBarcode, null, branchScopeId, cancellationToken))
                 {
-                    throw new BusinessException("PRODUCT_BARCODE_EXISTS", $"Mã vạch '{uBarcode}' đã tồn tại trong hệ thống.");
+                    throw new BusinessException("PRODUCT_BARCODE_EXISTS", $"Mã vạch '{uBarcode}' đã tồn tại tại chi nhánh này.");
                 }
             }
 
@@ -848,6 +856,7 @@ public class CatalogService : ICatalogService
             throw new BusinessException("CATEGORY_NOT_FOUND", "Nhóm hàng không tồn tại trong hệ thống.");
         }
 
+        var branchScopeId = product.BranchId != Guid.Empty ? (Guid?)product.BranchId : null;
         if (!string.IsNullOrWhiteSpace(request.Barcode) && request.Barcode.Trim() != product.Barcode)
         {
             var trimmedBarcode = request.Barcode.Trim();
@@ -855,9 +864,11 @@ public class CatalogService : ICatalogService
             {
                 throw new ArgumentException("Mã vạch không hợp lệ (tối đa 50 ký tự, không chứa khoảng trắng).");
             }
-            if (await _productRepository.ExistsByBarcodeAsync(trimmedBarcode, id, cancellationToken))
+            var barcodeExists = await _productRepository.ExistsByBarcodeAsync(trimmedBarcode, id, branchScopeId, cancellationToken)
+                || await _productRepository.ExistsByUnitBarcodeAsync(trimmedBarcode, id, branchScopeId, cancellationToken);
+            if (barcodeExists)
             {
-                throw new BusinessException("PRODUCT_BARCODE_EXISTS", $"Mã vạch '{trimmedBarcode}' đã được sử dụng bởi sản phẩm khác.");
+                throw new BusinessException("PRODUCT_BARCODE_EXISTS", $"Mã vạch '{trimmedBarcode}' đã được sử dụng bởi sản phẩm khác tại chi nhánh này.");
             }
             product.Barcode = trimmedBarcode;
         }
@@ -1033,9 +1044,11 @@ public class CatalogService : ICatalogService
                         {
                             throw new ArgumentException($"Mã vạch đơn vị '{uName}' không hợp lệ.");
                         }
-                        if (!seenBarcodes.Add(uBarcode) || await _productRepository.ExistsByBarcodeAsync(uBarcode, product.Id, cancellationToken))
+                        if (!seenBarcodes.Add(uBarcode)
+                            || await _productRepository.ExistsByBarcodeAsync(uBarcode, product.Id, branchScopeId, cancellationToken)
+                            || await _productRepository.ExistsByUnitBarcodeAsync(uBarcode, product.Id, branchScopeId, cancellationToken))
                         {
-                            throw new BusinessException("PRODUCT_BARCODE_EXISTS", $"Mã vạch '{uBarcode}' đã tồn tại trong hệ thống.");
+                            throw new BusinessException("PRODUCT_BARCODE_EXISTS", $"Mã vạch '{uBarcode}' đã tồn tại tại chi nhánh này.");
                         }
                     }
 
@@ -1232,7 +1245,10 @@ public class CatalogService : ICatalogService
     /// <summary>
     /// Tìm sản phẩm theo mã vạch (Barcode) hoặc mã hàng (ProductCode) phục vụ quét mã POS.
     /// </summary>
-    public async Task<ProductResponse?> GetByBarcodeAsync(string barcode, CancellationToken cancellationToken = default)
+    public Task<ProductResponse?> GetByBarcodeAsync(string barcode, CancellationToken cancellationToken = default)
+        => GetByBarcodeAsync(barcode, null, cancellationToken);
+
+    public async Task<ProductResponse?> GetByBarcodeAsync(string barcode, Guid? branchId, CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(barcode))
         {
@@ -1241,7 +1257,22 @@ public class CatalogService : ICatalogService
 
         var trimmed = barcode.Trim();
         var list = await _productRepository.FindAsync(p => p.Barcode == trimmed || p.ProductCode == trimmed, cancellationToken);
-        var product = list.FirstOrDefault();
+
+        Product? product;
+        if (branchId.HasValue && branchId.Value != Guid.Empty)
+        {
+            product = list.FirstOrDefault(p => p.BranchId == branchId.Value);
+        }
+        else if (_tenantContext.CurrentBranchId.HasValue && _tenantContext.CurrentBranchId.Value != Guid.Empty)
+        {
+            product = list.FirstOrDefault(p => p.BranchId == _tenantContext.CurrentBranchId.Value)
+                ?? list.FirstOrDefault();
+        }
+        else
+        {
+            product = list.FirstOrDefault();
+        }
+
         if (product == null)
         {
             return null;

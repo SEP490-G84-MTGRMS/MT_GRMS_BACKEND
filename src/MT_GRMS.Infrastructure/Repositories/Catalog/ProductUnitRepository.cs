@@ -58,29 +58,32 @@ public class ProductUnitRepository : IProductUnitRepository
                       cancellationToken);
     }
 
-    public async Task<bool> ExistsByBarcodeAsync(string barcode, Guid? excludeId = null, CancellationToken cancellationToken = default)
+    public async Task<bool> ExistsByBarcodeAsync(string barcode, Guid? excludeId = null, Guid? branchId = null, CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(barcode)) return false;
 
         var cleanBarcode = barcode.Trim();
         var tenantId = _tenantContext.CurrentTenantId;
+        var scopedBranchId = branchId.HasValue && branchId.Value != Guid.Empty ? branchId : null;
 
-        // Kiểm tra trong bảng ProductUnits của cùng Tenant
+        // Kiểm tra trong bảng ProductUnits của cùng Tenant (và cùng Chi nhánh nếu có)
         var existsInUnits = await _context.ProductUnits
             .AnyAsync(u => !u.IsDeleted &&
                            u.Barcode == cleanBarcode &&
                            u.Product != null &&
                            !u.Product.IsDeleted &&
                            u.Product.TenantId == tenantId &&
+                           (!scopedBranchId.HasValue || u.Product.BranchId == scopedBranchId.Value) &&
                            (excludeId == null || u.Id != excludeId),
                       cancellationToken);
 
         if (existsInUnits) return true;
 
-        // Kiểm tra với Barcode của Products trong cùng Tenant
+        // Kiểm tra với Barcode của Products trong cùng Tenant (và cùng Chi nhánh nếu có)
         var existsInProducts = await _context.Products
             .AnyAsync(p => !p.IsDeleted &&
                            p.TenantId == tenantId &&
+                           (!scopedBranchId.HasValue || p.BranchId == scopedBranchId.Value) &&
                            p.Barcode == cleanBarcode,
                       cancellationToken);
 

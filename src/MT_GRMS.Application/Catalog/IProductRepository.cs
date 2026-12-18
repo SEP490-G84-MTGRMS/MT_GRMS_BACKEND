@@ -12,8 +12,9 @@ public interface IProductRepository : IRepository<Product>
         CancellationToken cancellationToken = default);
 
     Task<Product?> GetByIdWithCategoryAsync(Guid id, CancellationToken cancellationToken = default);
-    Task<bool> ExistsByCodeAsync(string code, Guid? excludeId = null, CancellationToken cancellationToken = default);
-    Task<bool> ExistsByBarcodeAsync(string barcode, Guid? excludeId = null, CancellationToken cancellationToken = default);
+    Task<bool> ExistsByCodeAsync(string code, Guid? excludeId = null, Guid? branchId = null, CancellationToken cancellationToken = default);
+    Task<bool> ExistsByBarcodeAsync(string barcode, Guid? excludeId = null, Guid? branchId = null, CancellationToken cancellationToken = default);
+    Task<bool> ExistsByUnitBarcodeAsync(string barcode, Guid? excludeProductId = null, Guid? branchId = null, CancellationToken cancellationToken = default) => Task.FromResult(false);
     Task<string?> GetMaxSequentialCodeAsync(string prefix, int totalLength, CancellationToken cancellationToken = default);
     Task<bool> HasOrdersAsync(Guid productId, CancellationToken cancellationToken = default);
     Task<HashSet<Guid>> GetProductIdsWithOrdersAsync(IEnumerable<Guid> productIds, CancellationToken cancellationToken = default);
